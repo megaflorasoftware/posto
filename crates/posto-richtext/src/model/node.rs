@@ -67,6 +67,56 @@ pub struct Node {
     /// Set only on text nodes, and never empty there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Arc<str>>,
+    /// The content size, remembered once asked. Without it every position
+    /// lookup walks the whole document, which in a long one costs more
+    /// than a keystroke may.
+    #[serde(skip)]
+    pub(crate) size_cache: SizeCache,
+}
+
+/// A remembered content size. It belongs to the content it was computed
+/// from (its length and buffer), so pushing to, removing from or replacing
+/// `content` after the fact is noticed; overwriting a child in place is not,
+/// so build a new node for that instead. Clones start empty, and it never
+/// makes two nodes unequal.
+#[derive(Default)]
+pub(crate) struct SizeCache(std::sync::OnceLock<(usize, usize, usize)>);
+
+impl SizeCache {
+    fn get(&self, content: &[Arc<Node>]) -> usize {
+        let key = (content.len(), content.as_ptr() as usize);
+        if let Some(&(len, ptr, size)) = self.0.get() {
+            if (len, ptr) == key {
+                return size;
+            }
+            return sum_sizes(content);
+        }
+        let size = sum_sizes(content);
+        let _ = self.0.set((key.0, key.1, size));
+        size
+    }
+}
+
+fn sum_sizes(content: &[Arc<Node>]) -> usize {
+    content.iter().map(|child| child.node_size()).sum()
+}
+
+impl Clone for SizeCache {
+    fn clone(&self) -> Self {
+        SizeCache::default()
+    }
+}
+
+impl PartialEq for SizeCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for SizeCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_")
+    }
 }
 
 impl NodeKind {
@@ -111,6 +161,7 @@ impl Node {
             content,
             marks: Vec::new(),
             text: None,
+            size_cache: SizeCache::default(),
         }
     }
 
@@ -121,12 +172,16 @@ impl Node {
             content: Vec::new(),
             marks,
             text: Some(text.into()),
+            size_cache: SizeCache::default(),
         }
     }
 
     /// Length of the content, excluding this node's own opening and closing.
     pub fn content_size(&self) -> usize {
-        self.content.iter().map(|child| child.node_size()).sum()
+        if self.content.is_empty() {
+            return 0;
+        }
+        self.size_cache.get(&self.content)
     }
 
     pub fn node_size(&self) -> usize {

@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8909b9a1d483fa116de9cdda8c424a5c829bfdb3a6d2c76a4a96a8ea03a1d234 # shrinks to blocks = [(176, []), (104, []), (4, [])], ops = [(0, 214, 0, 0, 127), (0, 0, 5668, 27844, 159)]
+cc 6bb14be04a94c1e8f0c7e71760a9f24addab918a73ac70b3fe92bfb8630efee4 # shrinks to blocks = [(8, [23]), (16, [170, 20]), (109, []), (52, [16, 65, 120]), (22, [])], ops = [(0, 162, 14123, 45190, 57)]
+cc 55372e5547f645d0cc9e7165244d7b030f943e63cf51e22e07038a6e0accee47 # shrinks to blocks = [(100, [])], ops = [(59, 5, 0, 0, 122), (26, 60, 27894, 7486, 3)], mdx = false
+cc 1b618ffd181d1655177efea909c65beed3a998b3be4a9a074eb273bbe8f73581 # shrinks to blocks = [(60, []), (5, []), (22, []), (8, [97, 90, 223])], ops = [(0, 29, 0, 55889, 90)]
