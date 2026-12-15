@@ -21,7 +21,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, Text
 use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
-use posto_core::{ContentEntry, DataEntryRef, FileEntry};
+use posto_core::{ContentEntry, DataEntryRef, FileEntry, ValuePath};
 use posto_engine::current_file::FileEvent;
 use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
@@ -381,6 +381,19 @@ impl EditorPane {
             }
             FormEvent::EditTemplate(field) => cx.emit(EditorEvent::EditTemplate(field.clone())),
             FormEvent::EditRows(field) => cx.emit(EditorEvent::EditRows(field.clone())),
+        }
+    }
+
+    /// Fills a field from a template, as the field's regenerate button
+    /// does.
+    pub fn regenerate_field(&mut self, path: &ValuePath, template: &str, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let change = file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.regenerate(path, template))
+        });
+        if let Some(change) = change {
+            self.save(change, cx);
+            self.update_document(cx);
         }
     }
 

@@ -1,6 +1,7 @@
 //! One window: the open site and how its panes are arranged.
 
 mod files;
+mod schema;
 
 use crate::app::{self, *};
 use crate::backend::run;
@@ -8,6 +9,7 @@ use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{MediaContext, MediaSidebar};
 use crate::preview::{PreviewEvent, PreviewPane};
+use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{HEADER_HEIGHT, TRAFFIC_LIGHT_INSET};
@@ -298,9 +300,24 @@ impl Workspace {
     fn show_files(&self, cx: &mut Context<Self>) {
         let Some(site) = &self.site else { return };
         let (root, data) = (site.read(cx).root(), site.read(cx).data.clone());
+        let config = &data.schemas.config;
+        let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
-            files.set_files(&root, &data.groups, Some(&data.schemas.config), cx)
+            files.set_developer_mode(developer_mode, cx);
+            files.set_files(&root, &data.groups, Some(config), cx)
         });
+        let seo = SeoSite {
+            root,
+            media: config.media.first().cloned(),
+            cdn_public_urls: config
+                .cdn_sources
+                .iter()
+                .flatten()
+                .map(|source| source.public_url.clone())
+                .collect(),
+        };
+        self.preview
+            .update(cx, |preview, cx| preview.set_seo_site(seo, cx));
     }
 
     fn on_site_event(

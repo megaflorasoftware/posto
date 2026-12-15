@@ -12,6 +12,8 @@ mod media;
 mod preferences;
 mod preview;
 mod rich_text;
+mod schema;
+mod seo;
 mod sidebar;
 mod site;
 mod theme;

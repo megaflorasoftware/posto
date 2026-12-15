@@ -30,7 +30,10 @@ impl Workspace {
             FilesEvent::Open(file) => self.open_file((**file).clone(), true, cx),
             FilesEvent::Delete(file) => self.confirm_delete(file.clone(), window, cx),
             FilesEvent::NewFile(group) => self.create_file(group.clone(), window, cx),
-            FilesEvent::CollectionSettings(..) => {}
+            FilesEvent::CollectionSettings(collection, files) => {
+                self.collection_settings(collection, files, window, cx)
+            }
+            FilesEvent::CollectionOrder => self.collection_order(window, cx),
         }
     }
 
@@ -63,6 +66,8 @@ impl Workspace {
                 if let Some(site) = &self.site {
                     site.update(cx, |site, cx| site.refresh([path.clone()], cx));
                 }
+                self.preview
+                    .update(cx, |preview, cx| preview.file_saved(cx));
                 self.rename_for_template(path, content, window, cx);
             }
             FileEvent::RenameFinished { to, result, .. } => match result {
@@ -172,7 +177,8 @@ impl Workspace {
             EditorEvent::RegenerateFilename(template) => {
                 self.regenerate_filename(template, window, cx)
             }
-            EditorEvent::EditTemplate(_) | EditorEvent::EditRows(_) => {}
+            EditorEvent::EditTemplate(field) => self.edit_template(field, window, cx),
+            EditorEvent::EditRows(field) => self.edit_rows(field, window, cx),
         }
     }
 
@@ -214,7 +220,12 @@ impl Workspace {
         });
     }
 
-    fn regenerate_filename(&mut self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn regenerate_filename(
+        &mut self,
+        template: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let file = self.session.read(cx).file();
         let (Some(path), Some(entry)) = (file.file_path(), self.editor.read(cx).entry()) else {
             return;

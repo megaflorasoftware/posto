@@ -63,6 +63,19 @@ impl WebPreview {
         cx.notify();
     }
 
+    /// Hides the page while something else takes its place. On macOS a page
+    /// that isn't drawn is hidden already.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "macos"))]
+        self.view.update(cx, |view, _| match shown {
+            true => view.show(),
+            false => view.hide(),
+        });
+        #[cfg(target_os = "macos")]
+        let _ = shown;
+        cx.notify();
+    }
+
     /// Shown where the page hasn't caught up with a resize yet.
     #[cfg(target_os = "macos")]
     pub fn set_background(&self, color: Hsla, cx: &mut App) {

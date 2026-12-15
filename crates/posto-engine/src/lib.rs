@@ -21,6 +21,7 @@ pub mod publish;
 pub mod reference_entry;
 pub mod schemas;
 pub mod select_options;
+pub mod seo_preview;
 pub mod sidebar_tree;
 pub mod site_url;
 pub mod spotlight;

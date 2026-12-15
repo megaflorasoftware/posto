@@ -3,8 +3,8 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon};
 use gpui_kit::{prelude::*, *};
 use posto_core::{ContentEntry, FileEntry, FileGroup, PagesConfig};
 use posto_engine::sidebar_tree::{
-    can_create_file_in_group, sidebar_display_tree, visible_rows, DisplayGroup, DisplayGroupNode,
-    OpenFolders, TreeRow, TreeRowContent,
+    can_create_file_in_group, orderable_collections, sidebar_display_tree, visible_rows,
+    DisplayGroup, DisplayGroupNode, OpenFolders, TreeRow, TreeRowContent,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -18,6 +18,8 @@ pub enum FilesEvent {
     Delete(Arc<FileEntry>),
     NewFile(FileGroup),
     CollectionSettings(Arc<ContentEntry>, Vec<FileEntry>),
+    /// Developer mode: the order of collections.
+    CollectionOrder,
 }
 
 /// The site's files as a tree.
@@ -31,6 +33,8 @@ pub struct FilesSidebar {
     /// Key of the row whose delete button was pressed once.
     confirming_delete: Option<String>,
     developer_mode: bool,
+    /// How many collections the order dialog would list.
+    orderable: usize,
     scroll: UniformListScrollHandle,
 }
 
@@ -46,6 +50,7 @@ impl FilesSidebar {
             active: None,
             confirming_delete: None,
             developer_mode: false,
+            orderable: 0,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -62,6 +67,7 @@ impl FilesSidebar {
             self.open = OpenFolders::default();
         }
         self.tree = sidebar_display_tree(groups, config, root);
+        self.orderable = orderable_collections(config).len();
         self.refresh_rows(cx);
     }
 
@@ -71,8 +77,10 @@ impl FilesSidebar {
     }
 
     pub fn set_developer_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.developer_mode = enabled;
-        cx.notify();
+        if self.developer_mode != enabled {
+            self.developer_mode = enabled;
+            cx.notify();
+        }
     }
 
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
@@ -219,6 +227,33 @@ impl FilesSidebar {
     }
 }
 
+impl FilesSidebar {
+    /// Opens the order of collections, as the old sidebar's footer did.
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let foreground = theme.foreground;
+        h_flex()
+            .id("collection-order")
+            .role(Role::Button)
+            .aria_label("Collection settings")
+            .flex_none()
+            .mx_2()
+            .mb_2()
+            .px_1()
+            .py_1p5()
+            .gap_1p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .hover(move |style| style.text_color(foreground))
+            .child(Icon::new(IconName::SlidersHorizontal).size(px(13.)))
+            .child("Collection settings")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::CollectionOrder)))
+    }
+}
+
 /// A row's frame: its indentation, with a guide line per level above it.
 fn row_base(row: &TreeRow, cx: &App) -> Stateful<Div> {
     let border = cx.theme().border;
@@ -276,20 +311,28 @@ fn row_action(id: &'static str, icon: IconName, label: String, cx: &App) -> Stat
 impl Render for FilesSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .id("files")
-            .role(Role::Tree)
-            .aria_label("Files")
             .size_full()
             .child(
-                uniform_list(
-                    "file-rows",
-                    self.rows.len(),
-                    cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .px_2()
-                .pb_2(),
+                v_flex()
+                    .id("files")
+                    .role(Role::Tree)
+                    .aria_label("Files")
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "file-rows",
+                            self.rows.len(),
+                            cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                        )
+                        .track_scroll(&self.scroll)
+                        .flex_1()
+                        .px_2()
+                        .pb_2(),
+                    ),
             )
+            .when(self.developer_mode && self.orderable > 1, |sidebar| {
+                sidebar.child(self.render_footer(cx))
+            })
     }
 }

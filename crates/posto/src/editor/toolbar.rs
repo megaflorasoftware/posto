@@ -146,7 +146,7 @@ impl BodyEditor {
         icon_toggle(label, icon, label, on, cx)
             .tab_stop(false)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.run(&[command.clone()], window, cx);
+                this.run(std::slice::from_ref(&command), window, cx);
             }))
     }
 

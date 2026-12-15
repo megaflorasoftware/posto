@@ -1,4 +1,5 @@
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
+use crate::seo::{SeoPreview, SeoSite};
 use crate::ui::{header, header_button, header_title, icon_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -36,6 +37,7 @@ pub struct PreviewPane {
     /// The route the page is really on, once the dev server has served one.
     served_route: Option<SharedString>,
     page: Option<Entity<WebPreview>>,
+    seo: Entity<SeoPreview>,
     page_error: Option<SharedString>,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
@@ -51,6 +53,8 @@ impl PreviewPane {
         let server = cx.new(DevServer::new);
         cx.observe_in(&server, window, Self::server_changed)
             .detach();
+        let session = server.read(cx).session().clone();
+        let seo = cx.new(|_| SeoPreview::new(session));
         Self {
             server,
             port: None,
@@ -58,6 +62,7 @@ impl PreviewPane {
             route: "/".into(),
             served_route: None,
             page: None,
+            seo,
             page_error: None,
             logs: None,
             header_leading: None,
@@ -81,6 +86,26 @@ impl PreviewPane {
 
     pub fn close_site(&mut self, cx: &mut Context<Self>) {
         self.server.update(cx, |server, cx| server.stop(cx));
+    }
+
+    /// What the Search/Socials tab needs to find the page's images.
+    pub fn set_seo_site(&mut self, site: SeoSite, cx: &mut Context<Self>) {
+        self.seo.update(cx, |seo, cx| seo.set_site(site, cx));
+    }
+
+    /// The open file was saved, so its page may read differently now.
+    pub fn file_saved(&mut self, cx: &mut Context<Self>) {
+        self.seo.update(cx, SeoPreview::file_saved);
+    }
+
+    fn set_tab(&mut self, tab: PreviewTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        // Elsewhere than macOS the page is a window of its own above the
+        // app, which would cover the tab drawn in its place.
+        if let Some(page) = &self.page {
+            page.update(cx, |page, cx| page.set_shown(tab == PreviewTab::Site, cx));
+        }
+        cx.notify();
     }
 
     fn server_changed(
@@ -111,7 +136,11 @@ impl PreviewPane {
         let Some(port) = self.port else { return };
         if self.page.is_none() {
             match WebPreview::new(window, cx) {
-                Ok(page) => self.page = Some(page),
+                Ok(page) => {
+                    let shown = self.tab == PreviewTab::Site;
+                    page.update(cx, |page, cx| page.set_shown(shown, cx));
+                    self.page = Some(page);
+                }
                 Err(error) => {
                     self.page_error = Some(format!("Could not create the preview: {error}").into());
                     return;
@@ -378,12 +407,18 @@ impl Render for PreviewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.tab {
             PreviewTab::Site => self.render_site(cx),
+            PreviewTab::Seo if self.port.is_some() => self.seo.clone().into_any_element(),
             PreviewTab::Seo => placeholder()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Search/social previews need the dev server running.")
                 .into_any_element(),
         };
+        let seo_page = self
+            .port
+            .filter(|_| self.tab == PreviewTab::Seo)
+            .map(|port| (self.route.clone(), port));
+        self.seo.update(cx, |seo, cx| seo.show(seo_page, cx));
         v_flex()
             .size_full()
             .child(self.render_header(cx))
@@ -402,12 +437,12 @@ impl Render for PreviewPane {
                             .child(Tab::new().label("Preview"))
                             .child(Tab::new().label("Search/Socials"))
                             .on_click(cx.listener(|this, index: &usize, _, cx| {
-                                this.tab = if *index == 0 {
+                                let tab = if *index == 0 {
                                     PreviewTab::Site
                                 } else {
                                     PreviewTab::Seo
                                 };
-                                cx.notify();
+                                this.set_tab(tab, cx);
                             })),
                     ),
             )
