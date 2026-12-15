@@ -1,38 +1,99 @@
-//! Runs a src-tauri command by name with the JSON arguments the frontend
-//! would pass to Tauri's `invoke`, and serializes its result the way Tauri
-//! does.
+//! Runs a command by name with the JSON arguments the frontend would pass
+//! to Tauri's `invoke`, and serializes its result the way Tauri does. The
+//! names and arguments are the Tauri mobile app's (src-tauri); the work is
+//! `posto_backend`'s.
 
 use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppDirs, AppHandle, Manager};
 
-#[cfg(mobile)]
-use crate::repos;
-use crate::{auth, fs, git, media, settings, workspace};
-#[cfg(desktop)]
-use crate::{devserver, env, proxy, watch};
+use crate::bridge::Bridge;
 
-/// The app every command runs against, managing the same state as
-/// src-tauri's mobile (or, with `desktop`, desktop) builder.
-pub(crate) fn build_app(
-    dirs: AppDirs,
-    on_event: impl Fn(&str, &str) + Send + Sync + 'static,
-) -> AppHandle {
-    let builder = tauri::Builder::default()
-        .dirs(dirs)
-        .on_event(on_event)
-        .manage(auth::AuthState::default());
-    #[cfg(desktop)]
-    let builder = builder
-        .manage(devserver::DevServerState::default())
-        .manage(proxy::ProxyState::default())
-        .manage(watch::WatchState::default());
-    let app = builder.build();
-    // As src-tauri's desktop setup: a dev server left by a crashed run.
-    #[cfg(desktop)]
-    devserver::kill_stale_server(&app);
-    app
+/// `posto_backend`'s modules, plus adapters for the commands that report
+/// events: they emit what src-tauri's wrappers emit. A local function
+/// shadows the glob import of the same name.
+mod auth {
+    pub use posto_backend::auth::*;
+
+    use crate::bridge::Bridge;
+    use posto_backend::Backend;
+
+    pub async fn sign_in(app: &Bridge, backend: &Backend) -> Result<GitHubUser, String> {
+        posto_backend::auth::sign_in(backend, |device| app.emit(&device)).await
+    }
+}
+
+mod fs {
+    pub use posto_backend::fs::*;
+}
+
+mod git {
+    pub use posto_backend::git::*;
+
+    use crate::bridge::Bridge;
+    use posto_backend::FsChanged;
+
+    pub fn pull_upstream(app: &Bridge, root: String) -> Result<String, String> {
+        let result = posto_backend::git::pull_upstream(root.clone())?;
+        app.emit(&FsChanged::root(root));
+        Ok(result)
+    }
+
+    pub fn checkout_branch(
+        app: &Bridge,
+        root: String,
+        name: String,
+        create: bool,
+        force: bool,
+    ) -> Result<CheckoutOutcome, String> {
+        let outcome = posto_backend::git::checkout_branch(root.clone(), name, create, force)?;
+        if outcome.switched {
+            app.emit(&FsChanged::root(root));
+        }
+        Ok(outcome)
+    }
+}
+
+mod media {
+    pub use posto_backend::media::*;
+
+    use crate::channel::Channel;
+    use posto_backend::media::publish::{PublishProgress, PublishRequest, PublishSummary};
+
+    pub async fn media_publish(
+        request: PublishRequest,
+        on_progress: Channel<PublishProgress>,
+    ) -> Result<PublishSummary, String> {
+        posto_backend::media::media_publish(request, move |progress| on_progress.send(progress))
+            .await
+    }
+}
+
+mod repos {
+    pub use posto_backend::repos::*;
+
+    use crate::bridge::Bridge;
+    use posto_backend::{Backend, FsChanged};
+
+    pub fn clone_repo(app: &Bridge, backend: &Backend, url: String) -> Result<String, String> {
+        let root = posto_backend::repos::clone_repo(backend, url, |progress| app.emit(&progress))?;
+        app.emit(&FsChanged::root(root.clone()));
+        Ok(root)
+    }
+
+    pub fn remove_repo(app: &Bridge, backend: &Backend, root: String) -> Result<(), String> {
+        posto_backend::repos::remove_repo(backend, root.clone())?;
+        app.emit(&FsChanged::root(root));
+        Ok(())
+    }
+}
+
+mod settings {
+    pub use posto_backend::settings::*;
+}
+
+mod workspace {
+    pub use posto_backend::workspace::*;
 }
 
 /// A command `posto_invoke` accepts, as declared in src-tauri.
@@ -40,19 +101,20 @@ pub(crate) fn build_app(
 pub struct Command {
     pub module: &'static str,
     pub name: &'static str,
+    /// Awaited on the runtime; otherwise it runs on the blocking pool (or
+    /// in place, for `inline` ones).
     pub is_async: bool,
-    /// The Rust parameter names, in order. `app` and `state` are injected;
-    /// every other parameter is read from the arguments object under its
-    /// camelCase name.
+    /// The parameter names, in order, as src-tauri declares them. `app`
+    /// (the bridge, for events) and `backend` are injected; every other
+    /// parameter is read from the arguments object under its camelCase name.
     pub params: &'static [&'static str],
 }
 
-/// Generates [`COMMANDS`] and the dispatcher from one table. Sync commands
-/// run on the blocking pool, so no command blocks the caller (Tauri runs
-/// them on the main thread instead).
+/// Generates [`COMMANDS`] and the dispatcher from one table. Blocking
+/// commands run on the blocking pool, so no command blocks the caller.
 macro_rules! commands {
     ($($kind:tt $module:ident::$name:ident($($param:ident),*);)*) => {
-        /// Every command `posto_invoke` accepts: src-tauri's mobile
+        /// Every command `posto_invoke` accepts: src-tauri's
         /// `generate_handler!` list, minus the in-app browser commands that
         /// Swift handles natively.
         pub const COMMANDS: &[Command] = &[$(Command {
@@ -76,44 +138,40 @@ macro_rules! commands {
         $(let $param = param!($invoke, $param);)*
         Output($module::$name($($param),*).await).into_response()
     }};
-    // Sync commands that borrow managed state can't move to the blocking
-    // pool; they are quick, so they run in place.
+    // Quick calls that never block run in place.
     (@call inline $invoke:ident $module:ident::$name:ident($($param:ident),*)) => {{
         $(let $param = param!($invoke, $param);)*
         Output($module::$name($($param),*)).into_response()
     }};
     (@call sync $invoke:ident $module:ident::$name:ident($($param:ident),*)) => {{
         $(let $param = param!($invoke, $param);)*
-        let output = tauri::async_runtime::spawn_blocking(move || $module::$name($($param),*))
+        let output = posto_backend::runtime::runtime()
+            .spawn_blocking(move || $module::$name($($param),*))
             .await
             .map_err(|error| error.to_string())?;
         Output(output).into_response()
     }};
 }
 
-/// One argument for a command, by its Rust parameter name.
+/// One argument for a command, by its parameter name.
 macro_rules! param {
     ($invoke:ident, app) => {
-        $invoke.app.clone()
+        $invoke.bridge
     };
-    ($invoke:ident, state) => {
-        $invoke.state("state")?
-    };
-    ($invoke:ident, proxy) => {
-        $invoke.state("proxy")?
+    ($invoke:ident, backend) => {
+        $invoke.bridge.backend()
     };
     ($invoke:ident, $name:ident) => {
         $invoke.arg(stringify!($name))?
     };
 }
 
-#[cfg(mobile)]
 commands! {
-    async auth::auth_status();
-    async auth::retry_auth_status();
-    async auth::sign_in(app, state);
-    inline auth::cancel_sign_in(state);
-    async auth::sign_out();
+    sync auth::auth_status();
+    sync auth::retry_auth_status();
+    async auth::sign_in(app, backend);
+    inline auth::cancel_sign_in(backend);
+    sync auth::sign_out();
     async auth::github_pages_url(owner, name);
     async auth::list_user_repos();
     async auth::list_workflow_runs(owner, name, branch);
@@ -121,7 +179,7 @@ commands! {
     sync fs::list_dir_files(dir, extensions);
     sync fs::list_dir_files_optional(dir, extensions);
     sync fs::path_exists(path, kind);
-    async fs::image_thumbnail(app, path, max_width, max_height);
+    sync fs::image_thumbnail(backend, path, max_width, max_height);
     sync fs::list_directories(dir);
     sync fs::list_child_directories(dir);
     sync fs::read_text_file(path);
@@ -150,147 +208,52 @@ commands! {
     );
     sync fs::delete_image_library_directory(library_root, directory_path);
     sync fs::move_image_library_directory(library_root, directory_path, destination_directory);
-    sync fs::import_image_library_asset(app, plan);
-    sync fs::import_file_media_item(app, request);
-    sync fs::import_public_media_file(app, request);
-    sync fs::write_temp_image(app, bytes, extension);
+    sync fs::import_image_library_asset(backend, plan);
+    sync fs::import_file_media_item(backend, request);
+    sync fs::import_public_media_file(backend, request);
+    sync fs::write_temp_image(backend, bytes, extension);
     sync fs::read_image_bytes(path);
     sync fs::probe_image_is_heif(path);
-    async media::media_credential_exists(source);
+    sync media::media_credential_exists(source);
     async media::media_credential_save(source, credential, prefix);
-    async media::media_credential_delete(source);
+    sync media::media_credential_delete(source);
     async media::media_list_objects(source, prefix);
-    async media::media_inspect_file(path);
-    async media::media_placeholder(path);
+    sync media::media_inspect_file(path);
+    sync media::media_placeholder(path);
     async media::media_derive_remote(request);
-    async media::media_image_details(path);
+    sync media::media_image_details(path);
     async media::media_remote_image_details(url, needs_date);
     async media::media_publish(request, on_progress);
-    async media::media_publish_recover(root);
-    async media::media_record_delete(root, intent);
-    async media::media_pending_deletes(root);
-    sync settings::get_last_root(app);
-    sync settings::get_last_selection(app);
-    sync settings::get_work_dir(app, root);
-    sync settings::get_recent_roots(app);
-    sync settings::get_developer_mode(app);
-    sync settings::set_developer_mode(app, enabled);
-    sync settings::set_last_root(app, root, work_dir);
-    async git::changed_files(root);
-    async git::changed_files_preview(root, writes, removals);
-    async git::ignored_paths(root, paths);
-    async git::revert_file(root, path, status);
-    async git::fetch_upstream(root);
-    async git::pull_upstream(app, root);
-    async git::publish(root, message);
-    async git::current_branch(root);
-    async git::list_branches(root);
-    async git::checkout_branch(app, root, name, create, force);
+    sync media::media_publish_recover(root);
+    sync media::media_record_delete(root, intent);
+    sync media::media_pending_deletes(root);
+    sync settings::get_last_root(backend);
+    sync settings::get_last_selection(backend);
+    sync settings::get_work_dir(backend, root);
+    sync settings::get_recent_roots(backend);
+    sync settings::get_developer_mode(backend);
+    sync settings::set_developer_mode(backend, enabled);
+    sync settings::set_last_root(backend, root, work_dir);
+    sync git::changed_files(root);
+    sync git::changed_files_preview(root, writes, removals);
+    sync git::ignored_paths(root, paths);
+    sync git::revert_file(root, path, status);
+    sync git::fetch_upstream(root);
+    sync git::pull_upstream(app, root);
+    sync git::publish(root, message);
+    sync git::current_branch(root);
+    sync git::list_branches(root);
+    sync git::checkout_branch(app, root, name, create, force);
     sync workspace::scan_projects(root);
-    async repos::clone_repo(app, url);
-    async repos::doctor_repo(app, root, expected_url);
-    sync repos::list_repos(app);
-    async repos::remove_repo(app, root);
-}
-
-// src-tauri's desktop handler, minus its native menu commands.
-#[cfg(desktop)]
-commands! {
-    async auth::auth_status();
-    async auth::retry_auth_status();
-    async auth::sign_in(app, state);
-    inline auth::cancel_sign_in(state);
-    async auth::sign_out();
-    async auth::github_pages_url(owner, name);
-    async auth::list_workflow_runs(owner, name, branch);
-    async git::github_remote(root);
-    sync fs::list_files(root);
-    sync fs::list_dir_files(dir, extensions);
-    sync fs::list_dir_files_optional(dir, extensions);
-    sync fs::path_exists(path, kind);
-    async fs::image_thumbnail(app, path, max_width, max_height);
-    sync fs::list_directories(dir);
-    sync fs::list_child_directories(dir);
-    sync fs::read_text_file(path);
-    sync fs::read_text_file_optional(path);
-    sync fs::write_text_file(path, content);
-    sync fs::create_text_file(path, content);
-    sync fs::rename_file(from, to);
-    sync fs::delete_file(path);
-    sync fs::delete_media_file(media_root, file_path);
-    sync fs::rename_media_file(media_root, file_path, target_file_path);
-    sync fs::move_media_file(media_root, file_path, destination_directory);
-    sync fs::delete_media_directory(media_root, directory_path);
-    sync fs::move_media_directory(media_root, directory_path, destination_directory);
-    sync fs::create_image_library_directory(library_root, directory_path);
-    sync fs::create_file_media_directory(repository_root, media_root, directory);
-    sync fs::create_public_media_directory(repository_root, directory);
-    sync fs::delete_image_library_asset(library_root, image_path, metadata_path);
-    sync fs::move_image_library_asset(library_root, image_path, metadata_path, destination_directory);
-    sync fs::rename_image_library_asset(
-        library_root,
-        image_path,
-        metadata_path,
-        target_image_path,
-        target_metadata_path,
-        serialized_metadata
-    );
-    sync fs::delete_image_library_directory(library_root, directory_path);
-    sync fs::move_image_library_directory(library_root, directory_path, destination_directory);
-    sync fs::import_image_library_asset(app, plan);
-    sync fs::import_file_media_item(app, request);
-    sync fs::import_public_media_file(app, request);
-    sync fs::write_temp_image(app, bytes, extension);
-    sync fs::read_image_bytes(path);
-    sync fs::probe_image_is_heif(path);
-    async media::media_credential_exists(source);
-    async media::media_credential_save(source, credential, prefix);
-    async media::media_credential_delete(source);
-    async media::media_list_objects(source, prefix);
-    async media::media_inspect_file(path);
-    async media::media_placeholder(path);
-    async media::media_derive_remote(request);
-    async media::media_image_details(path);
-    async media::media_remote_image_details(url, needs_date);
-    async media::media_publish(request, on_progress);
-    async media::media_publish_recover(root);
-    async media::media_record_delete(root, intent);
-    async media::media_pending_deletes(root);
-    async devserver::start_dev_server(app, state, proxy, root);
-    inline devserver::stop_dev_server(state);
-    inline devserver::ping_dev_server(state);
-    inline devserver::get_dev_server_logs(state);
-    async devserver::fetch_page(state, route);
-    inline proxy::get_last_route(state);
-    sync env::needs_install(root);
-    async env::install_dependencies(app, root);
-    async env::check_environment(app, root);
-    async env::install_node(app);
-    async env::install_package_manager(app, root);
-    sync settings::get_last_root(app);
-    sync settings::get_last_selection(app);
-    sync settings::get_work_dir(app, root);
-    sync settings::get_recent_roots(app);
-    sync settings::get_developer_mode(app);
-    sync settings::set_developer_mode(app, enabled);
-    sync settings::set_last_root(app, root, work_dir);
-    async git::changed_files(root);
-    async git::changed_files_preview(root, writes, removals);
-    async git::ignored_paths(root, paths);
-    async git::revert_file(root, path, status);
-    async git::fetch_upstream(root);
-    async git::pull_upstream(app, root);
-    async git::publish(root, message);
-    async git::current_branch(root);
-    async git::list_branches(root);
-    async git::checkout_branch(app, root, name, create, force);
-    sync workspace::scan_projects(root);
-    inline watch::watch_root(app, state, root, ignore_rules, extra_paths, workspace_root);
+    sync repos::clone_repo(app, backend, url);
+    sync repos::doctor_repo(backend, root, expected_url);
+    sync repos::list_repos(backend);
+    sync repos::remove_repo(app, backend, root);
 }
 
 /// Runs `command` and returns the response JSON for the host:
 /// `{"ok": <return value>}` or `{"error": "<message>"}`.
-pub(crate) async fn invoke(app: AppHandle, command: String, args_json: &str) -> String {
+pub(crate) async fn invoke(bridge: &'static Bridge, command: String, args_json: &str) -> String {
     let args = if args_json.trim().is_empty() {
         Value::Object(Default::default())
     } else {
@@ -302,19 +265,12 @@ pub(crate) async fn invoke(app: AppHandle, command: String, args_json: &str) -> 
     // Its own task, so a panicking command fails this request instead of
     // taking the response down with it.
     let name = command.clone();
-    #[cfg(desktop)]
-    let handle = app.clone();
-    let result = tauri::async_runtime::spawn(dispatch(Invoke { app, command, args })).await;
-    // src-tauri removes the dev server's pid file in its exit handler, which
-    // the bridge has no equivalent of: without this, every quit would leave
-    // a pid for the next launch's kill_stale_server to signal, by then
-    // possibly someone else's process group.
-    #[cfg(desktop)]
-    if name == "stop_dev_server" {
-        if let Some(path) = devserver::pid_file(&handle) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    let result = posto_backend::runtime::spawn(dispatch(Invoke {
+        bridge,
+        command,
+        args,
+    }))
+    .await;
     match result {
         Ok(Ok(response)) => response,
         Ok(Err(message)) => error_json(&message),
@@ -327,7 +283,7 @@ pub(crate) fn error_json(message: &str) -> String {
 }
 
 struct Invoke {
-    app: AppHandle,
+    bridge: &'static Bridge,
     command: String,
     args: Value,
 }
@@ -342,18 +298,9 @@ impl Invoke {
             key: &key,
             args: &self.args,
         };
-        tauri::ipc::with_invoke_app(&self.app, || T::deserialize(item)).map_err(|error| {
+        crate::channel::with_invoke_bridge(self.bridge, || T::deserialize(item)).map_err(|error| {
             format!(
                 "invalid args `{key}` for command `{}`: {error}",
-                self.command
-            )
-        })
-    }
-
-    fn state<T: Send + Sync + 'static>(&self, name: &str) -> Result<tauri::State<'_, T>, String> {
-        self.app.try_state().ok_or_else(|| {
-            format!(
-                "state not managed for field `{name}` on command `{}`. You must call `.manage()` before using this command",
                 self.command
             )
         })

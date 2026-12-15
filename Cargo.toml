@@ -12,9 +12,12 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+posto-backend = { path = "crates/posto-backend" }
 posto-core = { path = "crates/posto-core" }
 posto-engine = { path = "crates/posto-engine" }
+posto-images = { path = "crates/posto-images" }
 posto-richtext = { path = "crates/posto-richtext" }
+posto-updater = { path = "crates/posto-updater" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
@@ -25,6 +28,27 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Publish hashes every image bound for a CDN. Unoptimized, that's about 15x
+# slower, which made the Publish dialog take seconds to open in debug builds.
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Publish also decodes photos and makes their smaller sizes.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
+[profile.dev.package.posto-images]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

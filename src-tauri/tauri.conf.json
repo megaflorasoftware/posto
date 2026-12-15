@@ -4,24 +4,15 @@
   "version": "0.10.2",
   "identifier": "net.megaflora.posto",
   "build": {
-    "beforeDevCommand": "pnpm --filter desktop dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm --filter desktop build",
-    "frontendDist": "../apps/desktop/dist"
+    "beforeDevCommand": "pnpm --filter mobile dev",
+    "devUrl": "http://localhost:1422",
+    "beforeBuildCommand": "pnpm --filter mobile build",
+    "frontendDist": "../apps/mobile/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Posto",
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
-        "decorations": true,
-        "trafficLightPosition": {
-          "x": 14,
-          "y": 24
-        },
-        "width": 2400,
-        "height": 1350
+        "title": "Posto"
       }
     ],
     "security": {
@@ -32,18 +23,9 @@
       }
     }
   },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkxMjY4RDQzQzFGQTE4QzgKUldUSUdQckJRNDBta1FVUFdiV2YzRWhza1owamUwMzZaaVNzOWlZYjEyU0l0Ym5pQUVrdVRsRGIK",
-      "endpoints": [
-        "https://github.com/megaflorasoftware/posto/releases/latest/download/latest.json"
-      ]
-    }
-  },
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": true,
     "iOS": {
       "bundleVersion": "1",
       "developmentTeam": "K56D2LK4DS",

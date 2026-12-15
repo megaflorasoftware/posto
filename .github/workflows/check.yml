@@ -58,6 +58,9 @@ jobs:
           filters: |
             rust:
               - 'src-tauri/**'
+              - 'crates/posto-backend/**'
+              - 'crates/posto-images/**'
+              - 'crates/posto-core/**'
               - '.github/workflows/check.yml'
 
       - name: Install Linux dependencies
@@ -93,9 +96,9 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         run: cargo test
 
-  # The native iOS and macOS apps' Rust bridge (apps/ios/native) compiles
-  # src-tauri/src's modules against a small stand-in for the `tauri` crate, so
-  # a src-tauri change can pass the job above and still break those apps.
+  # The native iOS app's Rust bridge (apps/ios/native) exposes posto-backend
+  # under the Tauri app's command names, and checks its table against
+  # src-tauri's, so a change to either can break it.
   native:
     name: Rust (native apps)
     runs-on: macos-latest
@@ -116,7 +119,9 @@ jobs:
           filters: |
             rust:
               - 'src-tauri/src/**'
-              - 'src-tauri/images/**'
+              - 'crates/posto-backend/**'
+              - 'crates/posto-images/**'
+              - 'crates/posto-core/**'
               - 'apps/ios/native/**'
               - '.github/workflows/check.yml'
 
@@ -138,7 +143,7 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --check
 
-      # The iOS app's build (the mobile modules, run here on macOS)...
+      # The iOS app's build, run here on macOS...
       - name: Clippy (iOS build)
         if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -147,16 +152,8 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         run: cargo test --locked
 
-      # ...the macOS app's (src-tauri's desktop modules)...
-      - name: Clippy (macOS build)
-        if: steps.changes.outputs.rust == 'true'
-        run: cargo clippy --locked --all-targets --features desktop -- -D warnings
-
-      - name: Test (macOS build)
-        if: steps.changes.outputs.rust == 'true'
-        run: cargo test --locked --features desktop
-
-      # ...and the iOS-only code paths (e.g. the Keychain store in secrets.rs).
+      # ...and the iOS-only code paths (e.g. the Keychain store in
+      # posto-backend's secrets.rs).
       - name: Check for iOS devices
         if: steps.changes.outputs.rust == 'true'
         run: cargo check --locked --lib --target aarch64-apple-ios
