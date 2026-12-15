@@ -1,0 +1,22 @@
+{
+  "version": 0,
+  "collections": {
+    "order": ["pages", "posts", "gallery", "missing"]
+  },
+  "media": {
+    "sources": [
+      {
+        "name": "photo-cdn",
+        "label": "Photos",
+        "provider": "bunny",
+        "bucket": "example-zone",
+        "region": "ny",
+        "prefix": "/photo/",
+        "publicUrl": "https://media.example.com/",
+        "images": { "widths": [1600, 480, 800], "format": "webp", "quality": 80 }
+      },
+      { "name": "bad name", "provider": "bunny", "bucket": "x", "publicUrl": "https://x.example.com" }
+    ]
+  },
+  "futureSetting": { "kept": true }
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "description": { "type": "string" },
+    "publish_date": { "type": "string", "format": "date-time" },
+    "updated": { "anyOf": [{ "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }, { "type": "null" }] },
+    "icon": { "type": "string", "enum": ["sun", "moon", "star"] },
+    "kind": { "type": "string", "const": "article" },
+    "draft": { "type": "boolean", "default": false },
+    "rating": { "type": "integer", "minimum": 1, "exclusiveMaximum": 6 },
+    "weight": { "type": ["number", "null"] },
+    "mixed": { "type": ["string", "number"], "default": 1 },
+    "author": {"anyOf":[{"type":"number"},{"type":"string"},{"type":"object","properties":{"id":{"type":"string"},"collection":{"type":"string"}},"required":["id","collection"]},{"type":"object","properties":{"slug":{"type":"string"},"collection":{"type":"string"}},"required":["slug","collection"]}]},
+    "tags": { "type": "array", "items": {"anyOf":[{"type":"number"},{"type":"string"},{"type":"object","properties":{"id":{"type":"string"},"collection":{"type":"string"}},"required":["id","collection"]},{"type":"object","properties":{"slug":{"type":"string"},"collection":{"type":"string"}},"required":["slug","collection"]}]}, "minItems": 1, "maxItems": 5 },
+    "hero": { "type": "string" },
+    "seo": {
+      "type": "object",
+      "properties": {
+        "image": { "type": "string" },
+        "noindex": { "type": "boolean" },
+        "keywords": { "type": "array", "items": { "type": "string" }, "default": [] }
+      },
+      "required": ["noindex"]
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "label": { "type": "string" }, "url": { "type": "string", "format": "uri" } },
+        "required": ["label"]
+      }
+    },
+    "matrix": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } },
+    "extra": {},
+    "$schema": { "type": "string" }
+  },
+  "required": ["title", "slug", "publish_date", "author", "tags", "seo"]
+}

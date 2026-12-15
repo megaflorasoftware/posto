@@ -1,0 +1,241 @@
+//! What each framework adapter provides: derived config, invalidation rules,
+//! preview routes, site URLs and optional capabilities. Adapters are
+//! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
+
+use crate::project::detect::ProjectType;
+use crate::project::entry_ids::EntryIdSource;
+use crate::types::{Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+pub type ProjectDiagnostic = Diagnostic;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DerivedConfig {
+    pub config: PagesConfig,
+    pub diagnostics: Vec<ProjectDiagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRoute {
+    pub route: String,
+    pub certain: bool,
+}
+
+/// Astro and other static-site generators commonly serve both `/post` and
+/// `/post/`. Treat those spellings as the same page when syncing preview
+/// navigation back to a source file.
+pub fn routes_equal(left: &str, right: &str) -> bool {
+    let normalized = |route: &str| {
+        if route == "/" {
+            route.to_string()
+        } else {
+            route.trim_end_matches('/').to_string()
+        }
+    };
+    normalized(left) == normalized(right)
+}
+
+/// A file that may name the site's public URL, and how to read it.
+#[derive(Clone, Debug)]
+pub struct SiteUrlSource {
+    pub path: String,
+    pub extract: fn(&str) -> Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathMatcher {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glob: Option<String>,
+}
+
+impl PathMatcher {
+    pub fn exact(path: impl Into<String>) -> Self {
+        Self {
+            exact: Some(path.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn prefix(path: impl Into<String>) -> Self {
+        Self {
+            prefix: Some(path.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn glob(pattern: impl Into<String>) -> Self {
+        Self {
+            glob: Some(pattern.into()),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InvalidationScope {
+    DerivedConfig,
+    ComponentSchemas,
+    MediaLibraries,
+    DataDocuments,
+    SiteUrl,
+    ProjectType,
+    WorkspaceLayout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvalidationRule {
+    pub paths: Vec<PathMatcher>,
+    pub refresh: InvalidationScope,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoreRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glob: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except_prefixes: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentRef {
+    pub name: String,
+    pub path: String,
+}
+
+/// A component's editable props, from its source.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentFields {
+    pub fields: Vec<Field>,
+    pub diagnostics: Vec<ProjectDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_default_slot: Option<bool>,
+}
+
+pub trait ComponentSchemaSource: Send + Sync {
+    fn component_dirs(&self, root: &str) -> Vec<String>;
+    fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
+    /// `None` when the framework doesn't own a schema for this component.
+    fn component_fields(
+        &self,
+        component: &ComponentRef,
+        io: &dyn ProjectIo,
+        config: Option<&PagesConfig>,
+    ) -> Result<Option<ComponentFields>, String>;
+    fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
+}
+
+#[derive(Clone, Copy)]
+pub struct Capabilities {
+    pub media_libraries: bool,
+    pub data_documents: bool,
+    pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
+    pub entry_ids: Option<&'static dyn EntryIdSource>,
+}
+
+impl std::fmt::Debug for Capabilities {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Capabilities")
+            .field("media_libraries", &self.media_libraries)
+            .field("data_documents", &self.data_documents)
+            .field("component_blocks", &self.component_blocks.is_some())
+            .field("entry_ids", &self.entry_ids.is_some())
+            .finish()
+    }
+}
+
+pub trait ProjectAdapter: Send + Sync {
+    fn kind(&self) -> ProjectType;
+    /// Media fallback applied only when neither Pages CMS nor derived config declares one.
+    fn default_media(&self) -> Vec<MediaEntry>;
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String>;
+    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule>;
+    fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
+    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
+    fn watch_ignores(&self) -> Vec<IgnoreRule>;
+    fn capabilities(&self) -> Capabilities;
+}
+
+fn matches(path: &str, matcher: &PathMatcher) -> bool {
+    if matcher
+        .exact
+        .as_deref()
+        .is_some_and(|exact| !exact.is_empty() && path == exact)
+    {
+        return true;
+    }
+    if matcher
+        .prefix
+        .as_deref()
+        .is_some_and(|prefix| !prefix.is_empty() && path.starts_with(prefix))
+    {
+        return true;
+    }
+    if let Some(glob) = matcher.glob.as_deref().filter(|glob| !glob.is_empty()) {
+        // JavaScript's `.` stops at line terminators.
+        const ANY: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
+        let mut pattern = String::from("^");
+        let mut chars = glob.chars().peekable();
+        while let Some(char) = chars.next() {
+            match char {
+                '*' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    pattern.push_str(ANY);
+                    pattern.push('*');
+                }
+                '*' => pattern.push_str("[^/]*"),
+                '?' => pattern.push_str("[^/]"),
+                char => pattern.push_str(&regex::escape(&char.to_string())),
+            }
+        }
+        pattern.push('$');
+        return Regex::new(&pattern).is_ok_and(|regex| regex.is_match(path));
+    }
+    false
+}
+
+/// Refresh scopes for the rules some changed path matches, de-duplicated in
+/// rule order.
+pub fn invalidation_scopes_for_rules<S: AsRef<str>>(
+    rules: &[InvalidationRule],
+    paths: &[S],
+) -> Vec<InvalidationScope> {
+    let mut scopes = Vec::new();
+    for rule in rules {
+        let hit = paths.iter().any(|path| {
+            rule.paths
+                .iter()
+                .any(|matcher| matches(path.as_ref(), matcher))
+        });
+        if hit && !scopes.contains(&rule.refresh) {
+            scopes.push(rule.refresh);
+        }
+    }
+    scopes
+}
+
+/// Resolves changed paths to a de-duplicated set of adapter refresh scopes.
+pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
+    adapter: &dyn ProjectAdapter,
+    root: &str,
+    paths: &[S],
+    config: Option<&PagesConfig>,
+) -> Vec<InvalidationScope> {
+    invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
+}

@@ -1,0 +1,4 @@
+{
+  "type": "object",
+  "properties": { "title": { "type": "string" }, "1": { "type": "string" } }
+}

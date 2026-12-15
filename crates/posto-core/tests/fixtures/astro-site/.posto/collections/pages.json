@@ -1,0 +1,6 @@
+{
+  "displayName": "Pages",
+  "sort": { "by": "fields.title", "direction": "sideways" },
+  "pinned": ["index.mdx", 3, "about.mdx"],
+  "fields": { "filename": {} }
+}

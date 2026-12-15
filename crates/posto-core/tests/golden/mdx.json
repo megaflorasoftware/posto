@@ -1,0 +1,2472 @@
+{
+ "elements": [
+  {
+   "src": "<Card />",
+   "jsx": {
+    "raw": "<Card />",
+    "name": "Card",
+    "propsSource": " ",
+    "children": null
+   },
+   "any": {
+    "raw": "<Card />",
+    "name": "Card",
+    "propsSource": " ",
+    "children": null
+   }
+  },
+  {
+   "src": "<Card/>",
+   "jsx": {
+    "raw": "<Card/>",
+    "name": "Card",
+    "propsSource": "",
+    "children": null
+   },
+   "any": {
+    "raw": "<Card/>",
+    "name": "Card",
+    "propsSource": "",
+    "children": null
+   }
+  },
+  {
+   "src": "<Card title=\"Hi\" />",
+   "jsx": {
+    "raw": "<Card title=\"Hi\" />",
+    "name": "Card",
+    "propsSource": " title=\"Hi\" ",
+    "children": null
+   },
+   "any": {
+    "raw": "<Card title=\"Hi\" />",
+    "name": "Card",
+    "propsSource": " title=\"Hi\" ",
+    "children": null
+   }
+  },
+  {
+   "src": "<Card title='It\"s' count={3} flag {...rest} />",
+   "jsx": {
+    "raw": "<Card title='It\"s' count={3} flag {...rest} />",
+    "name": "Card",
+    "propsSource": " title='It\"s' count={3} flag {...rest} ",
+    "children": null
+   },
+   "any": {
+    "raw": "<Card title='It\"s' count={3} flag {...rest} />",
+    "name": "Card",
+    "propsSource": " title='It\"s' count={3} flag {...rest} ",
+    "children": null
+   }
+  },
+  {
+   "src": "<Card>child</Card>",
+   "jsx": {
+    "raw": "<Card>child</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "child"
+   },
+   "any": {
+    "raw": "<Card>child</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "child"
+   }
+  },
+  {
+   "src": "<Card>\n  nested <Card>inner</Card> text\n</Card> after",
+   "jsx": {
+    "raw": "<Card>\n  nested <Card>inner</Card> text\n</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "\n  nested <Card>inner</Card> text\n"
+   },
+   "any": {
+    "raw": "<Card>\n  nested <Card>inner</Card> text\n</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "\n  nested <Card>inner</Card> text\n"
+   }
+  },
+  {
+   "src": "<Card><Card /><Card>x</Card></Card>",
+   "jsx": {
+    "raw": "<Card><Card /><Card>x</Card></Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "<Card /><Card>x</Card>"
+   },
+   "any": {
+    "raw": "<Card><Card /><Card>x</Card></Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "<Card /><Card>x</Card>"
+   }
+  },
+  {
+   "src": "<Card data={{ a: { b: \"}\" } }}>x</Card>",
+   "jsx": {
+    "raw": "<Card data={{ a: { b: \"}\" } }}>x</Card>",
+    "name": "Card",
+    "propsSource": " data={{ a: { b: \"}\" } }}",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card data={{ a: { b: \"}\" } }}>x</Card>",
+    "name": "Card",
+    "propsSource": " data={{ a: { b: \"}\" } }}",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card tpl={`a ${b} }`}>x</Card>",
+   "jsx": {
+    "raw": "<Card tpl={`a ${b} }`}>x</Card>",
+    "name": "Card",
+    "propsSource": " tpl={`a ${b} }`}",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card tpl={`a ${b} }`}>x</Card>",
+    "name": "Card",
+    "propsSource": " tpl={`a ${b} }`}",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card str=\"a > b\">x</Card>",
+   "jsx": {
+    "raw": "<Card str=\"a > b\">x</Card>",
+    "name": "Card",
+    "propsSource": " str=\"a > b\"",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card str=\"a > b\">x</Card>",
+    "name": "Card",
+    "propsSource": " str=\"a > b\"",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card fn={() => \"<Card>\"}>x</Card>",
+   "jsx": {
+    "raw": "<Card fn={() => \"<Card>\"}>x</Card>",
+    "name": "Card",
+    "propsSource": " fn={() => \"<Card>\"}",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card fn={() => \"<Card>\"}>x</Card>",
+    "name": "Card",
+    "propsSource": " fn={() => \"<Card>\"}",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card>{/* comment </Card> */}</Card>",
+   "jsx": {
+    "raw": "<Card>{/* comment </Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "{/* comment "
+   },
+   "any": {
+    "raw": "<Card>{/* comment </Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "{/* comment "
+   }
+  },
+  {
+   "src": "<Card>unclosed",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<Card title=\"unterminated />",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<Card data={{ unbalanced }>x</Card>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<Card.Body>x</Card.Body>",
+   "jsx": {
+    "raw": "<Card.Body>x</Card.Body>",
+    "name": "Card.Body",
+    "propsSource": "",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card.Body>x</Card.Body>",
+    "name": "Card.Body",
+    "propsSource": "",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card.Body>x</Card>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<Card>x</Card >",
+   "jsx": {
+    "raw": "<Card>x</Card >",
+    "name": "Card",
+    "propsSource": "",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card>x</Card >",
+    "name": "Card",
+    "propsSource": "",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card>x</ Card>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<Card>x</Card\n>",
+   "jsx": {
+    "raw": "<Card>x</Card\n>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card>x</Card\n>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Cards>x</Cards><Card>",
+   "jsx": {
+    "raw": "<Cards>x</Cards>",
+    "name": "Cards",
+    "propsSource": "",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Cards>x</Cards>",
+    "name": "Cards",
+    "propsSource": "",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card>a<Cards>b</Cards>c</Card>",
+   "jsx": {
+    "raw": "<Card>a<Cards>b</Cards>c</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "a<Cards>b</Cards>c"
+   },
+   "any": {
+    "raw": "<Card>a<Cards>b</Cards>c</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "a<Cards>b</Cards>c"
+   }
+  },
+  {
+   "src": "<Card>a</CardX></Card>",
+   "jsx": {
+    "raw": "<Card>a</CardX></Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "a</CardX>"
+   },
+   "any": null
+  },
+  {
+   "src": "<Card>a<Card b=\"unterminated>c</Card></Card>",
+   "jsx": {
+    "raw": "<Card>a<Card b=\"unterminated>c</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "a<Card b=\"unterminated>c"
+   },
+   "any": {
+    "raw": "<Card>a<Card b=\"unterminated>c</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "a<Card b=\"unterminated>c"
+   }
+  },
+  {
+   "src": "<card>x</card>",
+   "jsx": null,
+   "any": {
+    "raw": "<card>x</card>",
+    "name": "card",
+    "propsSource": "",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<x:Svg>y</x:Svg>",
+   "jsx": null,
+   "any": {
+    "raw": "<x:Svg>y</x:Svg>",
+    "name": "x:Svg",
+    "propsSource": "",
+    "children": "y"
+   }
+  },
+  {
+   "src": "<svg:rect width=\"1\" />",
+   "jsx": null,
+   "any": {
+    "raw": "<svg:rect width=\"1\" />",
+    "name": "svg:rect",
+    "propsSource": " width=\"1\" ",
+    "children": null
+   }
+  },
+  {
+   "src": "<my-element a=\"1\">x</my-element>",
+   "jsx": null,
+   "any": {
+    "raw": "<my-element a=\"1\">x</my-element>",
+    "name": "my-element",
+    "propsSource": " a=\"1\"",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<div>a<span>b</span><br>c<img src=\"x\"></div>",
+   "jsx": null,
+   "any": {
+    "raw": "<div>a<span>b</span><br>c<img src=\"x\"></div>",
+    "name": "div",
+    "propsSource": "",
+    "children": "a<span>b</span><br>c<img src=\"x\">"
+   }
+  },
+  {
+   "src": "<div>a<span>b</div></span>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<div><!-- </div> --></div>",
+   "jsx": null,
+   "any": {
+    "raw": "<div><!-- </div> --></div>",
+    "name": "div",
+    "propsSource": "",
+    "children": "<!-- </div> -->"
+   }
+  },
+  {
+   "src": "<div><!-- unclosed</div>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<div>a < b</div>",
+   "jsx": null,
+   "any": {
+    "raw": "<div>a < b</div>",
+    "name": "div",
+    "propsSource": "",
+    "children": "a < b"
+   }
+  },
+  {
+   "src": "<div>1 <2</div>",
+   "jsx": null,
+   "any": {
+    "raw": "<div>1 <2</div>",
+    "name": "div",
+    "propsSource": "",
+    "children": "1 <2"
+   }
+  },
+  {
+   "src": "<br>",
+   "jsx": null,
+   "any": {
+    "raw": "<br>",
+    "name": "br",
+    "propsSource": "",
+    "children": null
+   }
+  },
+  {
+   "src": "<BR>",
+   "jsx": null,
+   "any": {
+    "raw": "<BR>",
+    "name": "BR",
+    "propsSource": "",
+    "children": null
+   }
+  },
+  {
+   "src": "<hr/>",
+   "jsx": null,
+   "any": {
+    "raw": "<hr/>",
+    "name": "hr",
+    "propsSource": "",
+    "children": null
+   }
+  },
+  {
+   "src": "<img src=\"a.png\" alt=\"x\">rest",
+   "jsx": null,
+   "any": {
+    "raw": "<img src=\"a.png\" alt=\"x\">",
+    "name": "img",
+    "propsSource": " src=\"a.png\" alt=\"x\"",
+    "children": null
+   }
+  },
+  {
+   "src": "<p>x</P>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<>fragment</>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "< div>x</div>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<div",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<div>",
+   "jsx": null,
+   "any": null
+  },
+  {
+   "src": "<div class=\"x\">nbsp</div>",
+   "jsx": null,
+   "any": {
+    "raw": "<div class=\"x\">nbsp</div>",
+    "name": "div",
+    "propsSource": " class=\"x\"",
+    "children": "nbsp"
+   }
+  },
+  {
+   "src": "<Card title=\"é\">ünïcödé 🎉</Card>",
+   "jsx": {
+    "raw": "<Card title=\"é\">ünïcödé 🎉</Card>",
+    "name": "Card",
+    "propsSource": " title=\"é\"",
+    "children": "ünïcödé 🎉"
+   },
+   "any": {
+    "raw": "<Card title=\"é\">ünïcödé 🎉</Card>",
+    "name": "Card",
+    "propsSource": " title=\"é\"",
+    "children": "ünïcödé 🎉"
+   }
+  },
+  {
+   "src": "<Card title=\"🎉\">{\"🎉\"}</Card>",
+   "jsx": {
+    "raw": "<Card title=\"🎉\">{\"🎉\"}</Card>",
+    "name": "Card",
+    "propsSource": " title=\"🎉\"",
+    "children": "{\"🎉\"}"
+   },
+   "any": {
+    "raw": "<Card title=\"🎉\">{\"🎉\"}</Card>",
+    "name": "Card",
+    "propsSource": " title=\"🎉\"",
+    "children": "{\"🎉\"}"
+   }
+  },
+  {
+   "src": "<Fragment slot=\"a\">x</Fragment>",
+   "jsx": {
+    "raw": "<Fragment slot=\"a\">x</Fragment>",
+    "name": "Fragment",
+    "propsSource": " slot=\"a\"",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Fragment slot=\"a\">x</Fragment>",
+    "name": "Fragment",
+    "propsSource": " slot=\"a\"",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card>\n  <Fragment slot=\"title\">Hi</Fragment>\n  Body\n</Card>",
+   "jsx": {
+    "raw": "<Card>\n  <Fragment slot=\"title\">Hi</Fragment>\n  Body\n</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "\n  <Fragment slot=\"title\">Hi</Fragment>\n  Body\n"
+   },
+   "any": {
+    "raw": "<Card>\n  <Fragment slot=\"title\">Hi</Fragment>\n  Body\n</Card>",
+    "name": "Card",
+    "propsSource": "",
+    "children": "\n  <Fragment slot=\"title\">Hi</Fragment>\n  Body\n"
+   }
+  },
+  {
+   "src": "<_x>y</_x>",
+   "jsx": null,
+   "any": {
+    "raw": "<_x>y</_x>",
+    "name": "_x",
+    "propsSource": "",
+    "children": "y"
+   }
+  },
+  {
+   "src": "<Card a={'{'} b=\"}\">x</Card>",
+   "jsx": {
+    "raw": "<Card a={'{'} b=\"}\">x</Card>",
+    "name": "Card",
+    "propsSource": " a={'{'} b=\"}\"",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card a={'{'} b=\"}\">x</Card>",
+    "name": "Card",
+    "propsSource": " a={'{'} b=\"}\"",
+    "children": "x"
+   }
+  },
+  {
+   "src": "<Card a={\"\\\"}\"}>x</Card>",
+   "jsx": {
+    "raw": "<Card a={\"\\\"}\"}>x</Card>",
+    "name": "Card",
+    "propsSource": " a={\"\\\"}\"}",
+    "children": "x"
+   },
+   "any": {
+    "raw": "<Card a={\"\\\"}\"}>x</Card>",
+    "name": "Card",
+    "propsSource": " a={\"\\\"}\"}",
+    "children": "x"
+   }
+  }
+ ],
+ "slots": [
+  {
+   "children": null,
+   "buckets": {
+    "defaultContent": "",
+    "named": []
+   }
+  },
+  {
+   "children": "",
+   "buckets": {
+    "defaultContent": "",
+    "named": []
+   }
+  },
+  {
+   "children": "plain text",
+   "buckets": {
+    "defaultContent": "plain text",
+    "named": []
+   }
+  },
+  {
+   "children": "<Fragment slot=\"title\">The *title*</Fragment>\nBody text",
+   "buckets": {
+    "defaultContent": "\nBody text",
+    "named": [
+     {
+      "name": "title",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "The *title*"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "Intro\n<Fragment slot=\"a\">A1</Fragment><Fragment slot=\"a\">A2</Fragment>\n<Fragment slot=\"b\">B</Fragment>",
+   "buckets": {
+    "defaultContent": "Intro\n\n",
+    "named": [
+     {
+      "name": "a",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "A1"
+       },
+       {
+        "kind": "markdown",
+        "text": "A2"
+       }
+      ]
+     },
+     {
+      "name": "b",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "B"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "<Badge slot=\"icon\" kind=\"x\" />rest",
+   "buckets": {
+    "defaultContent": "rest",
+    "named": [
+     {
+      "name": "icon",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "<Badge slot=\"icon\" kind=\"x\" />"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "<span slot=\"note\">raw <b>html</b></span> and default",
+   "buckets": {
+    "defaultContent": " and default",
+    "named": [
+     {
+      "name": "note",
+      "pieces": [
+       {
+        "kind": "raw",
+        "text": "<span slot=\"note\">raw <b>html</b></span>"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "<span slot={dyn}>dynamic</span>",
+   "buckets": {
+    "defaultContent": "<span slot={dyn}>dynamic</span>",
+    "named": []
+   }
+  },
+  {
+   "children": "<div>no slot</div> <Card slot='q'>q</Card>",
+   "buckets": {
+    "defaultContent": "<div>no slot</div> ",
+    "named": [
+     {
+      "name": "q",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "<Card slot='q'>q</Card>"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "a < b <c <unclosed slot=\"x\">",
+   "buckets": {
+    "defaultContent": "a < b <c <unclosed slot=\"x\">",
+    "named": []
+   }
+  },
+  {
+   "children": "<Fragment slot=\"x\">unclosed",
+   "buckets": {
+    "defaultContent": "<Fragment slot=\"x\">unclosed",
+    "named": []
+   }
+  },
+  {
+   "children": "  <Fragment slot=\"a\">\n    indented\n  </Fragment>\n  default",
+   "buckets": {
+    "defaultContent": "  \n  default",
+    "named": [
+     {
+      "name": "a",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "\n    indented\n  "
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "é <Fragment slot=\"ü\">ö</Fragment> 🎉",
+   "buckets": {
+    "defaultContent": "é  🎉",
+    "named": [
+     {
+      "name": "ü",
+      "pieces": [
+       {
+        "kind": "markdown",
+        "text": "ö"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "children": "<p slot=\"x\">one</p><p slot=\"x\">two</p>",
+   "buckets": {
+    "defaultContent": "",
+    "named": [
+     {
+      "name": "x",
+      "pieces": [
+       {
+        "kind": "raw",
+        "text": "<p slot=\"x\">one</p>"
+       },
+       {
+        "kind": "raw",
+        "text": "<p slot=\"x\">two</p>"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "slotAttr": [
+  {
+   "source": "",
+   "value": null
+  },
+  {
+   "source": " title=\"Hi\" count={3} flag",
+   "value": null
+  },
+  {
+   "source": " a='x\"y' b=\"it's\"",
+   "value": null
+  },
+  {
+   "source": " {...rest} a={{b: 1}}",
+   "value": null
+  },
+  {
+   "source": " {notSpread}",
+   "value": null
+  },
+  {
+   "source": " a=b",
+   "value": null
+  },
+  {
+   "source": " a=\"unterminated",
+   "value": null
+  },
+  {
+   "source": " a={unbalanced",
+   "value": null
+  },
+  {
+   "source": " data-x=\"1\" aria:label='y' _z",
+   "value": null
+  },
+  {
+   "source": " 9bad=\"x\"",
+   "value": null
+  },
+  {
+   "source": " a = \"spaced\"  b =  {2} ",
+   "value": null
+  },
+  {
+   "source": " a=\"é\" b={\"🎉\"}",
+   "value": null
+  },
+  {
+   "source": " a=\"nbsp\"",
+   "value": null
+  },
+  {
+   "source": " a={`tpl ${x}`}",
+   "value": null
+  },
+  {
+   "source": " a=\"\" b={} c={ }",
+   "value": null
+  },
+  {
+   "source": " slot=\"x\" class=\"y\"",
+   "value": "x"
+  },
+  {
+   "source": "slot='single'",
+   "value": "single"
+  },
+  {
+   "source": " xslot=\"no\"",
+   "value": null
+  }
+ ],
+ "assemble": [
+  {
+   "defaultContent": "",
+   "named": [],
+   "result": null
+  },
+  {
+   "defaultContent": "  ",
+   "named": [
+    {
+     "name": "a",
+     "text": "  "
+    }
+   ],
+   "result": null
+  },
+  {
+   "defaultContent": "Body",
+   "named": [
+    {
+     "name": "title",
+     "text": "Hi"
+    }
+   ],
+   "result": "Body<Fragment slot=\"title\">Hi</Fragment>"
+  },
+  {
+   "defaultContent": "",
+   "named": [
+    {
+     "name": "icon",
+     "text": " <Badge slot=\"icon\" /> "
+    }
+   ],
+   "result": "<Badge slot=\"icon\" />"
+  },
+  {
+   "defaultContent": "",
+   "named": [
+    {
+     "name": "icon",
+     "text": "<Badge slot=\"other\" />"
+    }
+   ],
+   "result": "<Fragment slot=\"icon\"><Badge slot=\"other\" /></Fragment>"
+  },
+  {
+   "defaultContent": "x",
+   "named": [
+    {
+     "name": "a",
+     "text": "<span slot=\"a\">s</span> trailing"
+    }
+   ],
+   "result": "x<Fragment slot=\"a\"><span slot=\"a\">s</span> trailing</Fragment>"
+  }
+ ],
+ "dedent": [
+  {
+   "text": "",
+   "result": ""
+  },
+  {
+   "text": "no indent",
+   "result": "no indent"
+  },
+  {
+   "text": "  a\n  b",
+   "result": "a\nb"
+  },
+  {
+   "text": "    a\n  b\n\n      c",
+   "result": "  a\nb\n\n    c"
+  },
+  {
+   "text": "\ta\n\t\tb",
+   "result": "a\n\tb"
+  },
+  {
+   "text": "  a\n\n  \n  b",
+   "result": "a\n\n  \nb"
+  },
+  {
+   "text": "  a\n  b",
+   "result": " a\n b"
+  },
+  {
+   "text": "  a\n  b",
+   "result": "  a\n  b"
+  },
+  {
+   "text": "   \n   ",
+   "result": "   \n   "
+  },
+  {
+   "text": "  é\n    ü",
+   "result": "é\n  ü"
+  }
+ ],
+ "props": [
+  {
+   "source": "",
+   "props": [],
+   "serialized": "<Card />",
+   "withChildren": "<Card>kids</Card>",
+   "values": []
+  },
+  {
+   "source": " title=\"Hi\" count={3} flag",
+   "props": [
+    {
+     "name": "title",
+     "value": "Hi",
+     "kind": "string"
+    },
+    {
+     "name": "count",
+     "value": "3",
+     "kind": "expression"
+    },
+    {
+     "name": "flag",
+     "value": "true",
+     "kind": "boolean"
+    }
+   ],
+   "serialized": "<Card title=\"Hi\" count={3} flag />",
+   "withChildren": "<Card title=\"Hi\" count={3} flag>kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "Hi"
+     }
+    },
+    {
+     "value": {
+      "number": "3"
+     }
+    },
+    {
+     "value": {
+      "scalar": true
+     }
+    }
+   ]
+  },
+  {
+   "source": " a='x\"y' b=\"it's\"",
+   "props": [
+    {
+     "name": "a",
+     "value": "x\"y",
+     "kind": "string"
+    },
+    {
+     "name": "b",
+     "value": "it's",
+     "kind": "string"
+    }
+   ],
+   "serialized": "<Card a='x\"y' b=\"it's\" />",
+   "withChildren": "<Card a='x\"y' b=\"it's\">kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "x\"y"
+     }
+    },
+    {
+     "value": {
+      "scalar": "it's"
+     }
+    }
+   ]
+  },
+  {
+   "source": " {...rest} a={{b: 1}}",
+   "props": [
+    {
+     "name": "",
+     "value": "...rest",
+     "kind": "spread"
+    },
+    {
+     "name": "a",
+     "value": "{b: 1}",
+     "kind": "expression"
+    }
+   ],
+   "serialized": "<Card {...rest} a={{b: 1}} />",
+   "withChildren": "<Card {...rest} a={{b: 1}}>kids</Card>",
+   "values": [
+    {
+     "unparsed": true
+    },
+    {
+     "value": {
+      "object": [
+       [
+        "b",
+        {
+         "number": "1"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "source": " {notSpread}",
+   "props": null,
+   "serialized": null,
+   "withChildren": null,
+   "values": null
+  },
+  {
+   "source": " a=b",
+   "props": null,
+   "serialized": null,
+   "withChildren": null,
+   "values": null
+  },
+  {
+   "source": " a=\"unterminated",
+   "props": null,
+   "serialized": null,
+   "withChildren": null,
+   "values": null
+  },
+  {
+   "source": " a={unbalanced",
+   "props": null,
+   "serialized": null,
+   "withChildren": null,
+   "values": null
+  },
+  {
+   "source": " data-x=\"1\" aria:label='y' _z",
+   "props": [
+    {
+     "name": "data-x",
+     "value": "1",
+     "kind": "string"
+    },
+    {
+     "name": "aria:label",
+     "value": "y",
+     "kind": "string"
+    },
+    {
+     "name": "_z",
+     "value": "true",
+     "kind": "boolean"
+    }
+   ],
+   "serialized": "<Card data-x=\"1\" aria:label=\"y\" _z />",
+   "withChildren": "<Card data-x=\"1\" aria:label=\"y\" _z>kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "1"
+     }
+    },
+    {
+     "value": {
+      "scalar": "y"
+     }
+    },
+    {
+     "value": {
+      "scalar": true
+     }
+    }
+   ]
+  },
+  {
+   "source": " 9bad=\"x\"",
+   "props": null,
+   "serialized": null,
+   "withChildren": null,
+   "values": null
+  },
+  {
+   "source": " a = \"spaced\"  b =  {2} ",
+   "props": [
+    {
+     "name": "a",
+     "value": "spaced",
+     "kind": "string"
+    },
+    {
+     "name": "b",
+     "value": "2",
+     "kind": "expression"
+    }
+   ],
+   "serialized": "<Card a=\"spaced\" b={2} />",
+   "withChildren": "<Card a=\"spaced\" b={2}>kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "spaced"
+     }
+    },
+    {
+     "value": {
+      "number": "2"
+     }
+    }
+   ]
+  },
+  {
+   "source": " a=\"é\" b={\"🎉\"}",
+   "props": [
+    {
+     "name": "a",
+     "value": "é",
+     "kind": "string"
+    },
+    {
+     "name": "b",
+     "value": "\"🎉\"",
+     "kind": "expression"
+    }
+   ],
+   "serialized": "<Card a=\"é\" b={\"🎉\"} />",
+   "withChildren": "<Card a=\"é\" b={\"🎉\"}>kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "é"
+     }
+    },
+    {
+     "value": {
+      "scalar": "🎉"
+     }
+    }
+   ]
+  },
+  {
+   "source": " a=\"nbsp\"",
+   "props": [
+    {
+     "name": "a",
+     "value": "nbsp",
+     "kind": "string"
+    }
+   ],
+   "serialized": "<Card a=\"nbsp\" />",
+   "withChildren": "<Card a=\"nbsp\">kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "nbsp"
+     }
+    }
+   ]
+  },
+  {
+   "source": " a={`tpl ${x}`}",
+   "props": [
+    {
+     "name": "a",
+     "value": "`tpl ${x}`",
+     "kind": "expression"
+    }
+   ],
+   "serialized": "<Card a={`tpl ${x}`} />",
+   "withChildren": "<Card a={`tpl ${x}`}>kids</Card>",
+   "values": [
+    {
+     "unparsed": true
+    }
+   ]
+  },
+  {
+   "source": " a=\"\" b={} c={ }",
+   "props": [
+    {
+     "name": "a",
+     "value": "",
+     "kind": "string"
+    },
+    {
+     "name": "b",
+     "value": "",
+     "kind": "expression"
+    },
+    {
+     "name": "c",
+     "value": " ",
+     "kind": "expression"
+    }
+   ],
+   "serialized": "<Card c={ } />",
+   "withChildren": "<Card c={ }>kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": ""
+     }
+    },
+    {
+     "unparsed": true
+    },
+    {
+     "unparsed": true
+    }
+   ]
+  },
+  {
+   "source": " slot=\"x\" class=\"y\"",
+   "props": [
+    {
+     "name": "slot",
+     "value": "x",
+     "kind": "string"
+    },
+    {
+     "name": "class",
+     "value": "y",
+     "kind": "string"
+    }
+   ],
+   "serialized": "<Card slot=\"x\" class=\"y\" />",
+   "withChildren": "<Card slot=\"x\" class=\"y\">kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "x"
+     }
+    },
+    {
+     "value": {
+      "scalar": "y"
+     }
+    }
+   ]
+  },
+  {
+   "source": "slot='single'",
+   "props": [
+    {
+     "name": "slot",
+     "value": "single",
+     "kind": "string"
+    }
+   ],
+   "serialized": "<Card slot=\"single\" />",
+   "withChildren": "<Card slot=\"single\">kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "single"
+     }
+    }
+   ]
+  },
+  {
+   "source": " xslot=\"no\"",
+   "props": [
+    {
+     "name": "xslot",
+     "value": "no",
+     "kind": "string"
+    }
+   ],
+   "serialized": "<Card xslot=\"no\" />",
+   "withChildren": "<Card xslot=\"no\">kids</Card>",
+   "values": [
+    {
+     "value": {
+      "scalar": "no"
+     }
+    }
+   ]
+  }
+ ],
+ "importInfo": [
+  {
+   "statement": "import Card from \"../components/Card.astro\";",
+   "info": {
+    "names": [
+     "Card"
+    ],
+    "spec": "../components/Card.astro"
+   }
+  },
+  {
+   "statement": "import Card, { Badge, Icon as Ico } from './x.astro'",
+   "info": {
+    "names": [
+     "Card",
+     "Badge",
+     "Ico"
+    ],
+    "spec": "./x.astro"
+   }
+  },
+  {
+   "statement": "import { a,\n  b as c,\n} from \"y\"",
+   "info": {
+    "names": [
+     "a",
+     "c"
+    ],
+    "spec": "y"
+   }
+  },
+  {
+   "statement": "import \"./side-effect.css\";",
+   "info": {
+    "names": [],
+    "spec": "./side-effect.css"
+   }
+  },
+  {
+   "statement": "import * as ns from \"z\";",
+   "info": {
+    "names": [],
+    "spec": null
+   }
+  },
+  {
+   "statement": "import type { T } from \"t\";",
+   "info": {
+    "names": [
+     "type",
+     "T"
+    ],
+    "spec": "t"
+   }
+  },
+  {
+   "statement": "import   Weird$Name   from   'w'",
+   "info": {
+    "names": [
+     "Weird$Name"
+    ],
+    "spec": "w"
+   }
+  },
+  {
+   "statement": "import {} from \"empty\"",
+   "info": {
+    "names": [],
+    "spec": "empty"
+   }
+  },
+  {
+   "statement": "import x from bare",
+   "info": {
+    "names": [],
+    "spec": null
+   }
+  },
+  {
+   "statement": "import { alias as } from \"a\"",
+   "info": {
+    "names": [
+     "alias as"
+    ],
+    "spec": "a"
+   }
+  },
+  {
+   "statement": "import { has as  b } from \"a\"",
+   "info": {
+    "names": [
+     "b"
+    ],
+    "spec": "a"
+   }
+  }
+ ],
+ "extractImports": [
+  {
+   "markdown": "",
+   "imports": [],
+   "leading": {
+    "imports": [],
+    "body": ""
+   }
+  },
+  {
+   "markdown": "import Card from \"./Card.astro\";\n\n# Title",
+   "imports": [
+    "import Card from \"./Card.astro\";"
+   ],
+   "leading": {
+    "imports": [
+     "import Card from \"./Card.astro\";"
+    ],
+    "body": "# Title"
+   }
+  },
+  {
+   "markdown": "import A from \"a\";\nimport { B,\n  C } from \"b\";\n\n\nBody\nimport D from \"d\";",
+   "imports": [
+    "import A from \"a\";",
+    "import { B,\n  C } from \"b\";",
+    "import D from \"d\";"
+   ],
+   "leading": {
+    "imports": [
+     "import A from \"a\";",
+     "import { B,\n  C } from \"b\";"
+    ],
+    "body": "Body\nimport D from \"d\";"
+   }
+  },
+  {
+   "markdown": "\n\nimport A from \"a\";\n\n\n\nText",
+   "imports": [
+    "import A from \"a\";"
+   ],
+   "leading": {
+    "imports": [
+     "import A from \"a\";"
+    ],
+    "body": "Text"
+   }
+  },
+  {
+   "markdown": "# No imports\nimport A from \"a\";",
+   "imports": [
+    "import A from \"a\";"
+   ],
+   "leading": {
+    "imports": [],
+    "body": "# No imports\nimport A from \"a\";"
+   }
+  },
+  {
+   "markdown": "```js\nimport x from 'y';\n```",
+   "imports": [
+    "import x from 'y';"
+   ],
+   "leading": {
+    "imports": [],
+    "body": "```js\nimport x from 'y';\n```"
+   }
+  },
+  {
+   "markdown": "import { unclosed\nfrom \"a\"",
+   "imports": [
+    "import { unclosed\nfrom \"a\""
+   ],
+   "leading": {
+    "imports": [
+     "import { unclosed\nfrom \"a\""
+    ],
+    "body": ""
+   }
+  },
+  {
+   "markdown": "importer is not an import",
+   "imports": [],
+   "leading": {
+    "imports": [],
+    "body": "importer is not an import"
+   }
+  },
+  {
+   "markdown": "import\tTabbed from \"t\";\nText",
+   "imports": [
+    "import\tTabbed from \"t\";"
+   ],
+   "leading": {
+    "imports": [
+     "import\tTabbed from \"t\";"
+    ],
+    "body": "Text"
+   }
+  },
+  {
+   "markdown": "import A from \"a\";",
+   "imports": [
+    "import A from \"a\";"
+   ],
+   "leading": {
+    "imports": [
+     "import A from \"a\";"
+    ],
+    "body": ""
+   }
+  },
+  {
+   "markdown": "import A from \"a\";\n",
+   "imports": [
+    "import A from \"a\";"
+   ],
+   "leading": {
+    "imports": [
+     "import A from \"a\";"
+    ],
+    "body": ""
+   }
+  },
+  {
+   "markdown": "  import Indented from \"i\";\nText",
+   "imports": [],
+   "leading": {
+    "imports": [],
+    "body": "  import Indented from \"i\";\nText"
+   }
+  }
+ ],
+ "resolveImportPath": [
+  {
+   "file": "src/content/blog/post.mdx",
+   "spec": "../../components/Card.astro",
+   "result": "src/components/Card.astro"
+  },
+  {
+   "file": "src/content/blog/post.mdx",
+   "spec": "./local.astro",
+   "result": "src/content/blog/local.astro"
+  },
+  {
+   "file": "src/content/blog/post.mdx",
+   "spec": "././a/./b.astro",
+   "result": "src/content/blog/a/b.astro"
+  },
+  {
+   "file": "post.mdx",
+   "spec": "../../up.astro",
+   "result": "up.astro"
+  },
+  {
+   "file": "src/a.mdx",
+   "spec": "@/components/Card.astro",
+   "result": null
+  },
+  {
+   "file": "src/a.mdx",
+   "spec": "pkg",
+   "result": null
+  }
+ ],
+ "relativeImportPath": [
+  {
+   "from": "src/content/blog/post.mdx",
+   "to": "src/components/Card.astro",
+   "result": "../../components/Card.astro"
+  },
+  {
+   "from": "src/content/blog/post.mdx",
+   "to": "src/content/blog/Card.astro",
+   "result": "./Card.astro"
+  },
+  {
+   "from": "post.mdx",
+   "to": "Card.astro",
+   "result": "./Card.astro"
+  },
+  {
+   "from": "post.mdx",
+   "to": "src/Card.astro",
+   "result": "./src/Card.astro"
+  },
+  {
+   "from": "a/b/c.mdx",
+   "to": "a/b",
+   "result": "../b"
+  },
+  {
+   "from": "a/b/c.mdx",
+   "to": "x/y/z.astro",
+   "result": "../../x/y/z.astro"
+  }
+ ],
+ "componentName": [
+  {
+   "file": "captioned-image.astro",
+   "name": "CaptionedImage"
+  },
+  {
+   "file": "Card.astro",
+   "name": "Card"
+  },
+  {
+   "file": "my_component.name.astro",
+   "name": "MyComponentName"
+  },
+  {
+   "file": "noext",
+   "name": "Noext"
+  },
+  {
+   "file": ".hidden",
+   "name": ""
+  },
+  {
+   "file": "a--b__c  d.astro",
+   "name": "ABCD"
+  },
+  {
+   "file": "über-card.astro",
+   "name": "ÜberCard"
+  },
+  {
+   "file": "ßeta.astro",
+   "name": "SSeta"
+  },
+  {
+   "file": "😀-face.astro",
+   "name": "😀Face"
+  },
+  {
+   "file": "",
+   "name": ""
+  }
+ ],
+ "astro": [
+  {
+   "source": "---\ninterface Props { title: string; count?: number }\n---\n<div><slot /><slot name=\"footer\"/><slot name='footer'/><slot name=\"aside\"></slot></div>",
+   "slots": {
+    "named": [
+     "footer",
+     "aside"
+    ],
+    "hasDefault": true
+   },
+   "props": [
+    {
+     "name": "title",
+     "optional": false,
+     "type": "string"
+    },
+    {
+     "name": "count",
+     "optional": true,
+     "type": "number"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "<slot name=\"a\"><slot>",
+   "slots": {
+    "named": [
+     "a"
+    ],
+    "hasDefault": true
+   },
+   "props": [],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\r\nconst x = 1;\r\n---\r\n<slot\nname=\"crlf\" />",
+   "slots": {
+    "named": [
+     "crlf"
+    ],
+    "hasDefault": false
+   },
+   "props": [],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "<slotted /><slot-x /><slot>",
+   "slots": {
+    "named": [],
+    "hasDefault": true
+   },
+   "props": [],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "no slots",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\nexport interface Props extends Base<T> {\n  readonly id: string,\n  tags: string[]\n  kind: 'a' | \"b\"\n  onClick(): void;\n  nested: { a: number; b?: { c: string } };\n  map: Record<string, number>;\n  fn: (a: number, b: string) => void;\n}\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "id",
+     "optional": false,
+     "type": "string"
+    },
+    {
+     "name": "tags",
+     "optional": false,
+     "type": "string[]"
+    },
+    {
+     "name": "kind",
+     "optional": false,
+     "type": "'a' | \"b\""
+    },
+    {
+     "name": "nested",
+     "optional": false,
+     "type": "{ a: number; b?: { c: string } }"
+    },
+    {
+     "name": "map",
+     "optional": false,
+     "type": "Record<string, number>"
+    },
+    {
+     "name": "fn",
+     "optional": false,
+     "type": "(a: number, b: string) => void"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": "{\n  readonly id: string,\n  tags: string[]\n  kind: 'a' | \"b\"\n  onClick(): void;\n  nested: { a: number; b?: { c: string } };\n  map: Record<string, number>;\n  fn: (a: number, b: string) => void;\n}"
+  },
+  {
+   "source": "---\ntype Props = {\n  a: string;\n  b?: 'x' | 'y';\n};\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "string"
+    },
+    {
+     "name": "b",
+     "optional": true,
+     "type": "'x' | 'y'"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\nimport type { CollectionEntry } from 'astro:content';\ntype Props = CollectionEntry<'blog'>['data'];\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [],
+   "propsType": "CollectionEntry<'blog'>['data']",
+   "exportedProps": null
+  },
+  {
+   "source": "---\nimport type { CollectionEntry as E } from \"astro:content\";\ntype A = E<'a'>;\ntype B = A['data'];\ninterface Props { b: B; c: A }\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "b",
+     "optional": false,
+     "type": "CollectionEntry<'a'>['data']"
+    },
+    {
+     "name": "c",
+     "optional": false,
+     "type": "CollectionEntry<'a'>"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\nimport type * as C from 'astro:content';\ninterface Props { k: C.CollectionKey; e: C . CollectionEntry<'x'>; i: import(\"astro:content\").SchemaContext }\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "k",
+     "optional": false,
+     "type": "CollectionKey"
+    },
+    {
+     "name": "e",
+     "optional": false,
+     "type": "CollectionEntry<'x'>"
+    },
+    {
+     "name": "i",
+     "optional": false,
+     "type": "SchemaContext"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\nconst s = \"type Fake = string;\";\ntype Props = { a: string };\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "string"
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "---\ntype Props = { unterminated: string;\n---",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [],
+   "propsType": null,
+   "exportedProps": null
+  },
+  {
+   "source": "interface Props { é: string; ü?: number; emoji: '🎉' | \"✓\" }",
+   "slots": {
+    "named": [],
+    "hasDefault": false
+   },
+   "props": [
+    {
+     "name": "emoji",
+     "optional": false,
+     "type": "'🎉' | \"✓\""
+    }
+   ],
+   "propsType": null,
+   "exportedProps": null
+  }
+ ],
+ "typeMembers": [
+  {
+   "body": "a: string; b?: number",
+   "defs": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "string"
+    },
+    {
+     "name": "b",
+     "optional": true,
+     "type": "number"
+    }
+   ]
+  },
+  {
+   "body": "readonly a: string\nreadonly: boolean",
+   "defs": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "string"
+    },
+    {
+     "name": "readonly",
+     "optional": false,
+     "type": "boolean"
+    }
+   ]
+  },
+  {
+   "body": "a: { b: string; c: number }, d: 'x;y'",
+   "defs": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "{ b: string; c: number }"
+    },
+    {
+     "name": "d",
+     "optional": false,
+     "type": "'x;y'"
+    }
+   ]
+  },
+  {
+   "body": "fn: (x: number) => void; g: Array<string>",
+   "defs": [
+    {
+     "name": "fn",
+     "optional": false,
+     "type": "(x: number) => void; g: Array<string>"
+    }
+   ]
+  },
+  {
+   "body": "method(): void; other?(): string",
+   "defs": []
+  },
+  {
+   "body": "a: string;;;",
+   "defs": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "body": "",
+   "defs": []
+  },
+  {
+   "body": "é: string",
+   "defs": []
+  },
+  {
+   "body": "a: `tpl;${x}`; b: string",
+   "defs": [
+    {
+     "name": "a",
+     "optional": false,
+     "type": "`tpl;${x}`"
+    },
+    {
+     "name": "b",
+     "optional": false,
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "literals": [
+  {
+   "src": "1",
+   "value": {
+    "value": {
+     "number": "1"
+    }
+   }
+  },
+  {
+   "src": "-2.5e3",
+   "value": {
+    "value": {
+     "number": "-2500"
+    }
+   }
+  },
+  {
+   "src": "1e400",
+   "value": {
+    "value": {
+     "number": "Infinity"
+    }
+   }
+  },
+  {
+   "src": "0.000001",
+   "value": {
+    "value": {
+     "number": "0.000001"
+    }
+   }
+  },
+  {
+   "src": "1e-7",
+   "value": {
+    "value": {
+     "number": "1e-7"
+    }
+   }
+  },
+  {
+   "src": "123456789012345678901234",
+   "value": {
+    "value": {
+     "number": "1.2345678901234569e+23"
+    }
+   }
+  },
+  {
+   "src": "'single'",
+   "value": {
+    "value": {
+     "scalar": "single"
+    }
+   }
+  },
+  {
+   "src": "\"esc \\n \\t \\\" \\\\ \\q\"",
+   "value": {
+    "value": {
+     "scalar": "esc \n \t \" \\ q"
+    }
+   }
+  },
+  {
+   "src": "{ a: 1, 'b': [true, false, null], c: undefined, }",
+   "value": {
+    "value": {
+     "object": [
+      [
+       "a",
+       {
+        "number": "1"
+       }
+      ],
+      [
+       "b",
+       {
+        "array": [
+         {
+          "scalar": true
+         },
+         {
+          "scalar": false
+         },
+         {
+          "scalar": null
+         }
+        ]
+       }
+      ],
+      [
+       "c",
+       {
+        "undefined": true
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "src": "{ b: 1, 2: 'two', a: 3, 1: 'one' }",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "{ b: 1, '2': 'two', '01': 'x' }",
+   "value": {
+    "value": {
+     "object": [
+      [
+       "2",
+       {
+        "scalar": "two"
+       }
+      ],
+      [
+       "b",
+       {
+        "number": "1"
+       }
+      ],
+      [
+       "01",
+       {
+        "scalar": "x"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "src": "[1, 2, ]",
+   "value": {
+    "value": {
+     "array": [
+      {
+       "number": "1"
+      },
+      {
+       "number": "2"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "src": "[undefined, 1]",
+   "value": {
+    "value": {
+     "array": [
+      {
+       "undefined": true
+      },
+      {
+       "number": "1"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "src": "{}",
+   "value": {
+    "value": {
+     "object": []
+    }
+   }
+  },
+  {
+   "src": "[]",
+   "value": {
+    "value": {
+     "array": []
+    }
+   }
+  },
+  {
+   "src": "{ a: b }",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "foo()",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "`tpl`",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "trueish",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "{ a: 1 } extra",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "'unterminated",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "'trailing\\",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "{ $x_1: 'ok' }",
+   "value": {
+    "value": {
+     "object": [
+      [
+       "$x_1",
+       {
+        "scalar": "ok"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "src": " { a : 'é🎉' } ",
+   "value": {
+    "value": {
+     "object": [
+      [
+       "a",
+       {
+        "scalar": "é🎉"
+       }
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "src": "-0",
+   "value": {
+    "value": {
+     "number": "0"
+    }
+   }
+  },
+  {
+   "src": "1.",
+   "value": {
+    "unparsed": true
+   }
+  },
+  {
+   "src": "{ a: 1, a: 2 }",
+   "value": {
+    "value": {
+     "object": [
+      [
+       "a",
+       {
+        "number": "2"
+       }
+      ]
+     ]
+    }
+   }
+  }
+ ],
+ "jsValueProps": [
+  {
+   "value": {
+    "undefined": true
+   },
+   "required": false,
+   "prop": null
+  },
+  {
+   "value": {
+    "scalar": null
+   },
+   "required": false,
+   "prop": null
+  },
+  {
+   "value": {
+    "scalar": ""
+   },
+   "required": false,
+   "prop": null
+  },
+  {
+   "value": {
+    "scalar": true
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "true",
+    "kind": "boolean"
+   }
+  },
+  {
+   "value": {
+    "scalar": false
+   },
+   "required": false,
+   "prop": null
+  },
+  {
+   "value": {
+    "scalar": false
+   },
+   "required": true,
+   "prop": {
+    "name": "p",
+    "value": "false",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "scalar": "text"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "text",
+    "kind": "string"
+   }
+  },
+  {
+   "value": {
+    "number": "3"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "3",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "number": "0.1"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "0.1",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "number": "1e+21"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "1e+21",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "number": "1.5e-7"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "1.5e-7",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "number": "0"
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "0",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "array": []
+   },
+   "required": false,
+   "prop": null
+  },
+  {
+   "value": {
+    "array": []
+   },
+   "required": true,
+   "prop": {
+    "name": "p",
+    "value": "[]",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "array": [
+     {
+      "number": "1"
+     },
+     {
+      "scalar": "a"
+     },
+     {
+      "scalar": null
+     },
+     {
+      "undefined": true
+     }
+    ]
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "[1,\"a\",null,null]",
+    "kind": "expression"
+   }
+  },
+  {
+   "value": {
+    "object": [
+     [
+      "2",
+      {
+       "scalar": "two"
+      }
+     ],
+     [
+      "b",
+      {
+       "number": "1"
+      }
+     ],
+     [
+      "a",
+      {
+       "object": [
+        [
+         "c",
+         {
+          "scalar": "é\n\u0001"
+         }
+        ],
+        [
+         "d",
+         {
+          "undefined": true
+         }
+        ]
+       ]
+      }
+     ]
+    ]
+   },
+   "required": false,
+   "prop": {
+    "name": "p",
+    "value": "{\"2\":\"two\",\"b\":1,\"a\":{\"c\":\"é\\n\\u0001\"}}",
+    "kind": "expression"
+   }
+  }
+ ]
+}

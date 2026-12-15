@@ -137,7 +137,7 @@ pub enum MetadataExtension {
 }
 
 /// A metadata-backed collection of paired media and metadata files.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaLibrary {
     pub collection: String,
@@ -321,13 +321,13 @@ pub struct CdnImageSizes {
 }
 
 /// Connection details for a CDN source. Secrets are never part of this model.
+/// Fields are in the order `parseCdnSources` builds them, so JSON matches.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CdnSource {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    pub provider: CdnProvider,
     /// Bunny storage zone name or S3 bucket.
     pub bucket: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,11 +337,12 @@ pub struct CdnSource {
     /// Public base URL stored in content, without a trailing slash.
     pub public_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<CdnImageSizes>,
+    pub provider: CdnProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_style: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<CdnImageSizes>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
