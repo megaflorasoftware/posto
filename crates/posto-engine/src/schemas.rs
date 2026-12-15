@@ -407,7 +407,7 @@ mod tests {
             ..derived
         };
         let config =
-            resolve_effective_config(Some(&pages), Some(&derived), None, &[relative.clone()]);
+            resolve_effective_config(Some(&pages), Some(&derived), None, std::slice::from_ref(&relative));
         assert_eq!(config.media, [relative, pages.media[0].clone()]);
 
         let config = resolve_effective_config(None, None, None, &default);

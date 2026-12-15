@@ -604,14 +604,13 @@ async function moveFilesCase(
     destinationDirectory: `${ROOT}/${destination}`,
   };
   await record(name, "moveFiles", site, { media: [], content: [] } as never, documents, input, async (groups) => {
-    const relocations: Array<{ from: string; to: string }> = [];
     await moveFileMediaItems({
       root: ROOT,
       groups,
       ...input,
       onBeforeChange: async () => undefined,
     } as never);
-    return relocations;
+    return null;
   });
 }
 
