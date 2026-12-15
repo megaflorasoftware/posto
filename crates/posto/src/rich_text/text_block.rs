@@ -10,6 +10,8 @@ use std::rc::Rc;
 pub enum InlineContent {
     Text(SharedString, TextRun, Pixels),
     Element(AnyElement),
+    /// An element that keeps its shape and takes the width it is given.
+    Picture(AnyElement),
     Break,
 }
 
@@ -81,7 +83,8 @@ impl Wrapped {
 
 pub struct TextBlockLayout {
     wrapped: Rc<Wrapped>,
-    atoms: Vec<AnyElement>,
+    /// With the size each was measured at.
+    atoms: Vec<(AnyElement, Size<Pixels>)>,
 }
 
 impl Element for TextBlock {
@@ -111,8 +114,13 @@ impl Element for TextBlock {
                 InlineContent::Break => Inline::Break,
                 InlineContent::Element(mut element) => {
                     let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-                    atoms.push(element);
+                    atoms.push((element, size));
                     Inline::Atom(size)
+                }
+                InlineContent::Picture(mut element) => {
+                    let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
+                    atoms.push((element, size));
+                    Inline::Picture(size)
                 }
             })
             .collect();
@@ -153,8 +161,12 @@ impl Element for TextBlock {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let layout = state.wrapped.at(Some(bounds.size.width));
-        for (index, position) in layout.atoms() {
-            state.atoms[index].prepaint_at(bounds.origin + position, window, cx);
+        for (index, place) in layout.atoms() {
+            let (atom, measured) = &mut state.atoms[index];
+            if place.size != *measured {
+                atom.layout_as_root(place.size.map(AvailableSpace::Definite), window, cx);
+            }
+            atom.prepaint_at(bounds.origin + place.origin, window, cx);
         }
         self.boxes.push(TextBox {
             start: self.start,
@@ -210,7 +222,7 @@ impl Element for TextBlock {
                 .ok();
         }
         layout.paint(origin, window, cx);
-        for atom in &mut state.atoms {
+        for (atom, _) in &mut state.atoms {
             atom.paint(window, cx);
         }
         if let Some(offset) = decorations.caret {

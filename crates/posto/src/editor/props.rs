@@ -27,7 +27,7 @@ pub struct DocumentContext {
 
 pub enum PropsEvent {
     Changed(Vec<MdxProp>),
-    PickImage(ImageRequest),
+    PickImage(Box<ImageRequest>),
 }
 
 pub struct PropsForm {
@@ -128,7 +128,7 @@ pub fn unparsed_props(source: &str, cx: &App) -> Div {
 pub enum ChipEvent {
     /// The chip's whole new source.
     Changed(String),
-    PickImage(ImageRequest),
+    PickImage(Box<ImageRequest>),
 }
 
 /// What an inline chip's popover edits.

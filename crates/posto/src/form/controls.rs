@@ -2,6 +2,7 @@
 //! menus between frames.
 
 use super::fields::FieldForm;
+use super::library::LibraryField;
 use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -9,7 +10,7 @@ use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::time_field::TimePrecision;
 use gpui_kit::{prelude::*, *};
 use jiff::civil;
-use posto_core::ValuePath;
+use posto_core::{MediaLibrary, ValuePath};
 use posto_engine::form_model::SelectValue;
 
 #[derive(Clone)]
@@ -52,6 +53,7 @@ enum Kind {
         state: Entity<Choices>,
         options: Vec<SelectValue>,
     },
+    Library(Entity<LibraryField>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,6 +226,26 @@ impl FieldForm {
         }
         self.keep(slot, Kind::Number(input.clone(), range), text);
         input
+    }
+
+    pub(super) fn library(
+        &mut self,
+        slot: Slot,
+        library: &MediaLibrary,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> Entity<LibraryField> {
+        let field = match self.previous(slot) {
+            Some((Kind::Library(field), _)) => field,
+            _ => {
+                let (site, owner) = (self.site.clone(), cx.weak_entity());
+                let library = library.clone();
+                cx.new(|cx| LibraryField::new(site, owner, library, cx))
+            }
+        };
+        self.keep(slot, Kind::Library(field.clone()), &value);
+        field.update(cx, |field, cx| field.show(slot.path, library, value, cx));
+        field
     }
 
     /// `value` is `YYYY-MM-DD`, with `THH:MM` or `THH:MM:SS` when it has a

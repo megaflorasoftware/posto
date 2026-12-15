@@ -359,7 +359,7 @@ fn cached_image_thumbnail(
     Ok(destination)
 }
 
-fn decode_oriented_image(
+pub(crate) fn decode_oriented_image(
     source: &Path,
 ) -> Result<(image::DynamicImage, image::ImageFormat), String> {
     use image::ImageDecoder;

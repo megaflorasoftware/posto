@@ -4,7 +4,9 @@
 
 use super::wrap::{self, ATOM};
 use gpui_kit::*;
+use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// One inline node, ready to shape. Text comes with its font size.
@@ -12,6 +14,8 @@ pub enum Inline {
     Text(SharedString, TextRun, Pixels),
     /// An element of this size that the caller paints.
     Atom(Size<Pixels>),
+    /// An atom that shrinks, keeping its shape, when it is wider than the block.
+    Picture(Size<Pixels>),
     Break,
 }
 
@@ -23,7 +27,7 @@ pub struct Paragraph {
 }
 
 /// The content between two hard breaks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Line {
     start: usize,
     pieces: Vec<Piece>,
@@ -48,8 +52,8 @@ struct Piece {
 
 #[derive(Clone)]
 enum PieceKind {
-    Text(ShapedLine),
-    Atom(usize),
+    Text(Rc<ShapedLine>),
+    Atom { index: usize, shrinks: bool },
     Tab,
 }
 
@@ -90,6 +94,7 @@ impl Paragraph {
         let mut runs: Vec<TextRun> = Vec::new();
         let mut font_size = px(0.);
         for inline in content {
+            let shrinks = matches!(inline, Inline::Picture(_));
             match inline {
                 Inline::Text(content, run, size_of_text) => {
                     if size_of_text != font_size {
@@ -116,10 +121,13 @@ impl Paragraph {
                         }
                     }
                 }
-                Inline::Atom(size) => {
+                Inline::Atom(size) | Inline::Picture(size) => {
                     this.flush(&mut text, &mut runs, font_size, window);
                     this.push(
-                        PieceKind::Atom(atoms),
+                        PieceKind::Atom {
+                            index: atoms,
+                            shrinks,
+                        },
                         1,
                         ATOM.encode_utf8(&mut [0; 4]),
                         size,
@@ -152,7 +160,12 @@ impl Paragraph {
             .text_system()
             .shape_line(content.clone().into(), font_size, &runs, None);
         let size = size(line.width(), px(0.));
-        self.push(PieceKind::Text(line), content.len(), &content, size);
+        self.push(
+            PieceKind::Text(Rc::new(line)),
+            content.len(),
+            &content,
+            size,
+        );
     }
 
     fn push(&mut self, kind: PieceKind, len: usize, text: &str, size: Size<Pixels>) {
@@ -198,6 +211,7 @@ impl Paragraph {
         let mut rows = Vec::new();
         let mut top = px(0.);
         for line in &self.lines {
+            let line = &line.fitted(width);
             let starts = width.map_or_else(Vec::new, |width| {
                 wrap::row_starts(&line.text, width.as_f32(), |offset| {
                     line.x_at(offset).as_f32()
@@ -240,6 +254,28 @@ impl Paragraph {
 }
 
 impl Line {
+    /// The line with its pictures no wider than the block.
+    fn fitted(&self, width: Option<Pixels>) -> Cow<'_, Self> {
+        let too_wide = |piece: &Piece| {
+            let shrinks = matches!(piece.kind, PieceKind::Atom { shrinks: true, .. });
+            width.filter(|width| shrinks && piece.width > *width)
+        };
+        if !self.pieces.iter().any(|piece| too_wide(piece).is_some()) {
+            return Cow::Borrowed(self);
+        }
+        let mut line = self.clone();
+        let mut x = px(0.);
+        for piece in &mut line.pieces {
+            if let Some(width) = too_wide(piece) {
+                piece.height = piece.height * (width / piece.width);
+                piece.width = width;
+            }
+            piece.x = x;
+            x += piece.width;
+        }
+        Cow::Owned(line)
+    }
+
     fn x_at(&self, offset: usize) -> Pixels {
         let Some(piece) = self
             .pieces
@@ -299,7 +335,7 @@ impl Piece {
             x: self.x + line.x_for_index(range.start),
             width: part.width(),
             height: self.height,
-            kind: PieceKind::Text(part),
+            kind: PieceKind::Text(Rc::new(part)),
         }
     }
 
@@ -458,13 +494,16 @@ impl TextLayout {
         rects
     }
 
-    /// Each atom's number and where its top-left corner goes.
-    pub fn atoms(&self) -> impl Iterator<Item = (usize, Point<Pixels>)> + '_ {
+    /// Each atom's number and where it goes.
+    pub fn atoms(&self) -> impl Iterator<Item = (usize, Bounds<Pixels>)> + '_ {
         self.rows.iter().flat_map(|row| {
             row.pieces.iter().filter_map(move |piece| match piece.kind {
-                PieceKind::Atom(index) => Some((
+                PieceKind::Atom { index, .. } => Some((
                     index,
-                    point(piece.x, row.top + (row.height - piece.height) / 2.),
+                    Bounds::new(
+                        point(piece.x, row.top + (row.height - piece.height) / 2.),
+                        size(piece.width, piece.height),
+                    ),
                 )),
                 _ => None,
             })
@@ -488,8 +527,8 @@ impl TextLayout {
 mod tests {
     use super::{Inline, Paragraph, TextLayout};
     use gpui_kit::{
-        black, div, font, point, px, size, Context, IntoElement, Render, TestAppContext, TextRun,
-        VisualTestContext, Window,
+        black, div, font, point, px, size, Bounds, Context, IntoElement, Render, TestAppContext,
+        TextRun, VisualTestContext, Window,
     };
 
     struct Blank;
@@ -581,6 +620,26 @@ mod tests {
         assert_eq!(layout.size.height, px(50.));
         assert_eq!(layout.caret(0).size.height, px(20.));
         assert_eq!(layout.atoms().count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn wide_pictures_shrink_to_fit(cx: &mut TestAppContext) {
+        let content = vec![
+            text("ab"),
+            Inline::Picture(size(px(400.), px(200.))),
+            text("cd"),
+        ];
+        let paragraph = paragraph(content, cx);
+        let layout = paragraph.wrap(Some(px(100.)));
+        let (_, picture) = layout.atoms().next().unwrap();
+        assert_eq!(
+            picture,
+            Bounds::new(point(px(0.), px(20.)), size(px(100.), px(50.)))
+        );
+        assert_eq!(layout.size.height, px(90.));
+        check_round_trip(&layout, 0..=5);
+        let (_, picture) = paragraph.wrap(None).atoms().next().unwrap();
+        assert_eq!(picture.size, size(px(400.), px(200.)));
     }
 
     #[gpui_kit::test]

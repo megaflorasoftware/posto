@@ -331,9 +331,9 @@ impl Frame<'_> {
                 content.push(InlineContent::Break);
             } else {
                 let special = self.special_inline(child, position, window, cx);
-                let element =
-                    special.unwrap_or_else(|| unknown_block(child, cx).into_any_element());
-                content.push(InlineContent::Element(element));
+                content.push(special.unwrap_or_else(|| {
+                    InlineContent::Element(unknown_block(child, cx).into_any_element())
+                }));
             }
             position += size;
         }

@@ -1,0 +1,647 @@
+//! Bringing images into a library: choose them, choose where they go, then
+//! fill in each one's details.
+
+use super::browser::{MediaBrowser, Place};
+use super::index::MediaFolder;
+use super::manage::{beside_preview, labeled, metadata_form, preview_box};
+use super::tabs::tabs;
+use super::{choose_files, media_changed, path_strings, problem, MediaContext};
+use crate::backend::run;
+use crate::form::{FieldForm, FormEvent};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+    WindowExt as _,
+};
+use gpui_kit::{prelude::*, *};
+use posto_backend::heif::prepare_image_source;
+use posto_core::{MediaLibrary, MetadataExtension};
+use posto_engine::form::Form;
+use posto_engine::media::image_library_import::{
+    details_for, ImageLibraryImport, ImageLibraryImportDraft,
+};
+use posto_engine::media::image_library_metadata::image_library_metadata_fields;
+use posto_engine::media::media_browser::{media_library_tabs, CardModes, PUBLIC_MEDIA_TAB};
+use posto_engine::media::media_io::BackendMediaIo;
+use posto_engine::media::public_media_files::import_public_media;
+use serde_json::{Map, Value};
+use std::rc::Rc;
+
+/// An image that was imported.
+pub enum Imported {
+    Library {
+        library: Box<MediaLibrary>,
+        entry_id: String,
+        image_path: String,
+        metadata: Map<String, Value>,
+    },
+    /// A file in `public`.
+    Public(String),
+}
+
+type OnImported = Rc<dyn Fn(Vec<Imported>, &mut Window, &mut App)>;
+
+pub struct ImportRequest {
+    pub library: MediaLibrary,
+    /// Offer the site's other libraries and `public` too.
+    pub anywhere: bool,
+    /// Images chosen already.
+    pub sources: Vec<String>,
+    /// The folder in the library to start from.
+    pub folder: String,
+    /// Import into `folder`, without asking where.
+    pub folder_chosen: bool,
+    pub on_imported: OnImported,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Source,
+    Location,
+    Details,
+}
+
+struct ImportDialog {
+    context: MediaContext,
+    import: ImageLibraryImport,
+    step: Step,
+    anywhere: bool,
+    folder_chosen: bool,
+    /// Where the images go: a library, or `public`.
+    browser: Entity<MediaBrowser>,
+    filename: Entity<InputState>,
+    fields: Entity<FieldForm>,
+    on_imported: OnImported,
+    busy: bool,
+}
+
+pub fn import_images(
+    context: &MediaContext,
+    request: ImportRequest,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let context = context.clone();
+    let sources = request.sources.clone();
+    let dialog = cx.new(|cx| ImportDialog::new(context, request, window, cx));
+    if !sources.is_empty() {
+        dialog.update(cx, |dialog, cx| dialog.set_sources(sources, window, cx));
+    }
+    window.open_dialog(cx, move |frame, _, cx| {
+        frame
+            .title(dialog.read(cx).title(cx))
+            .w(px(760.))
+            .child(dialog.clone())
+    });
+}
+
+fn draft_form(library: &MediaLibrary, draft: Option<&ImageLibraryImportDraft>) -> Form {
+    let metadata = draft.map(|draft| draft.metadata.clone());
+    Form::props(
+        "",
+        image_library_metadata_fields(library),
+        metadata.unwrap_or_default(),
+    )
+}
+
+impl ImportDialog {
+    fn new(
+        context: MediaContext,
+        request: ImportRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let root = context.root(cx);
+        let folder = request.folder_chosen.then_some(request.folder.as_str());
+        let import = ImageLibraryImport::new(&root, request.library.clone(), &[], folder);
+        let filename = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&filename, |this: &mut Self, filename, event, cx| {
+            if let InputEvent::Change = event {
+                let name = filename.read(cx).value().to_string();
+                let index = this.import.index;
+                this.import
+                    .update_draft(index, |draft| draft.filename = name);
+                cx.notify();
+            }
+        })
+        .detach();
+        let form = draft_form(&request.library, None);
+        let fields = metadata_form(&context, form, window, cx);
+        cx.subscribe(&fields, |this: &mut Self, fields, event, cx| {
+            if let FormEvent::Changed(_) = event {
+                let metadata = fields.read(cx).form().values().clone();
+                let index = this.import.index;
+                this.import
+                    .update_draft(index, |draft| draft.metadata = metadata);
+                cx.notify();
+            }
+        })
+        .detach();
+        let place = Place::Library {
+            library: request.library,
+            subset: request.folder,
+        };
+        Self {
+            browser: cx.new(|cx| MediaBrowser::new(&context, place, CardModes::default(), cx)),
+            context,
+            import,
+            step: Step::Source,
+            anywhere: request.anywhere,
+            folder_chosen: request.folder_chosen,
+            filename,
+            fields,
+            on_imported: request.on_imported,
+            busy: false,
+        }
+    }
+
+    fn title(&self, cx: &App) -> String {
+        let count = match self.import.drafts.len() {
+            0 | 1 => String::new(),
+            count => format!(" ({count} images)"),
+        };
+        match self.step {
+            Step::Source => "Choose images to import".to_string(),
+            Step::Location => {
+                let place = match &self.browser.read(cx).place {
+                    Place::Library { library, .. } => library.collection.clone(),
+                    Place::Folder(folder) => folder.name().to_string(),
+                };
+                format!("Choose a location in {place}{count}")
+            }
+            Step::Details => format!("Import into {}{count}", self.import.library.collection),
+        }
+    }
+
+    fn set_sources(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.import.error = None;
+        let prepared = run(cx, move |backend| {
+            paths
+                .into_iter()
+                .map(|path| prepare_image_source(&backend, path))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = prepared.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match prepared {
+                    Ok(paths) => {
+                        let paths = this.import.set_sources(&paths);
+                        this.prefill(paths, cx);
+                        this.step = match this.folder_chosen {
+                            true => Step::Details,
+                            false => Step::Location,
+                        };
+                        this.show_draft(0, window, cx);
+                    }
+                    Err(error) => this.import.error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = choose_files(true, cx).await;
+            this.update_in(cx, |this, window, cx| this.set_sources(paths, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Fills in what the schema takes from each photo, such as its size.
+    fn prefill(&self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let library = self.import.library.clone();
+        cx.spawn(async move |this, cx| {
+            for path in paths {
+                let read = {
+                    let (library, path) = (library.clone(), path.clone());
+                    cx.background_executor()
+                        .spawn(async move { details_for(&library, &path, &BackendMediaIo) })
+                };
+                let Some(details) = read.await else { continue };
+                let updated = this.update(cx, |this, cx| {
+                    if this.import.library.collection != library.collection {
+                        return;
+                    }
+                    this.import.details_read(&path, &library, &details);
+                    this.show_metadata(cx);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn show_metadata(&self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.import.drafts.get(self.import.index) {
+            let metadata = draft.metadata.clone();
+            self.fields.update(cx, |fields, cx| {
+                fields.update_form(cx, |form| form.set_values(metadata))
+            });
+        }
+    }
+
+    fn show_draft(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.import.index = index;
+        let draft = self.import.drafts.get(index);
+        let name = draft.map(|draft| draft.filename.clone());
+        let form = draft_form(&self.import.library, draft);
+        self.filename.update(cx, |input, cx| {
+            input.set_value(name.unwrap_or_default(), window, cx)
+        });
+        self.fields.update(cx, |fields, cx| {
+            fields.replace_form(form, Default::default(), cx)
+        });
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let libraries = self
+            .context
+            .config(cx)
+            .media_libraries
+            .clone()
+            .unwrap_or_default();
+        let library = libraries
+            .into_iter()
+            .find(|library| library.collection == tab);
+        let place = match library {
+            Some(library) => {
+                let paths = self.import.retarget(library.clone());
+                self.prefill(paths, cx);
+                self.show_draft(0, window, cx);
+                Place::library(library)
+            }
+            None => Place::Folder(MediaFolder::Public),
+        };
+        let context = self.context.clone();
+        self.browser = cx.new(|cx| MediaBrowser::new(&context, place, CardModes::default(), cx));
+        cx.notify();
+    }
+
+    fn choose_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let browser = self.browser.read(cx);
+        let directory = browser.directory();
+        match &browser.place {
+            Place::Library { subset, .. } => {
+                let parts = [subset.as_str(), directory];
+                let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+                self.import.folder = parts.join("/");
+                self.step = Step::Details;
+                cx.notify();
+            }
+            Place::Folder(_) => {
+                let directory = directory.to_string();
+                self.import_into_public(directory, window, cx);
+            }
+        }
+    }
+
+    fn import_into_public(
+        &mut self,
+        directory: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drafts = self.import.drafts.iter();
+        let paths: Vec<_> = drafts
+            .map(|draft| draft.source_image_path.clone())
+            .collect();
+        let root = self.context.root(cx);
+        self.busy = true;
+        self.import.error = None;
+        let work = run(cx, move |backend| {
+            let mut landed = Vec::new();
+            let result = import_public_media(&backend, &root, &directory, &paths, &mut |path| {
+                landed.push(Imported::Public(path.to_string()))
+            });
+            let left = paths[landed.len().min(paths.len())..].to_vec();
+            (landed, left, result.err())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (landed, left, error) = work.await;
+            this.update_in(cx, |this, window, cx| {
+                if !landed.is_empty() && error.is_some() {
+                    this.import.set_sources(&left);
+                    this.show_draft(0, window, cx);
+                }
+                this.finish(landed, error, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn import_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.import.error = None;
+        let mut import = self.import.clone();
+        let work = run(cx, move |backend| {
+            let mut landed = Vec::new();
+            let library = import.library.clone();
+            import.execute(&backend, &BackendMediaIo, &mut |result, draft| {
+                landed.push(Imported::Library {
+                    library: Box::new(library.clone()),
+                    entry_id: result.entry_id.clone(),
+                    image_path: result.image_path.clone(),
+                    metadata: draft.metadata.clone(),
+                });
+            });
+            (import, landed)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (import, landed) = work.await;
+            this.update_in(cx, |this, window, cx| {
+                let error = import.error.clone();
+                this.import = import;
+                if error.is_some() {
+                    this.show_draft(0, window, cx);
+                }
+                this.finish(landed, error, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Closes once everything landed, and otherwise says why not.
+    fn finish(
+        &mut self,
+        landed: Vec<Imported>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        let any = !landed.is_empty();
+        if any {
+            self.context.refresh(cx);
+        }
+        if error.is_none() {
+            window.close_dialog(cx);
+        }
+        self.import.error = error;
+        if any {
+            (self.on_imported)(landed, window, cx);
+            media_changed(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_source(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let highlight = theme.primary;
+        if self.busy {
+            return h_flex()
+                .h(px(220.))
+                .justify_center()
+                .child(Spinner::new())
+                .into_any_element();
+        }
+        h_flex()
+            .id("import-drop")
+            .h(px(220.))
+            .justify_center()
+            .gap_8()
+            .rounded(theme.radius)
+            .border_2()
+            .border_dashed()
+            .border_color(theme.border)
+            .drag_over::<ExternalPaths>(move |area, _, _, _| {
+                area.border_color(highlight).bg(highlight.opacity(0.08))
+            })
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                cx.stop_propagation();
+                use posto_engine::media::dropped_images::dropped_image_paths;
+                let images = dropped_image_paths(&path_strings(files.paths()));
+                if images.is_empty() {
+                    this.import.error = Some("Choose supported image files.".to_string());
+                    cx.notify();
+                }
+                this.set_sources(images, window, cx);
+            }))
+            .child(Icon::new(IconName::Upload).with_size(px(42.)))
+            .child(
+                v_flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Drop images here"),
+                    )
+                    .child(
+                        div()
+                            .pb_3()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("or choose them from your device"),
+                    )
+                    .child(
+                        Button::new("choose-images")
+                            .primary()
+                            .label("Choose images")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_sources(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_location(&self, cx: &mut Context<Self>) -> AnyElement {
+        let browser = self.browser.read(cx);
+        let (selected, public) = match &browser.place {
+            Place::Library { library, .. } => (library.collection.clone(), false),
+            Place::Folder(_) => (PUBLIC_MEDIA_TAB.to_string(), true),
+        };
+        let count = self.import.drafts.len();
+        let label = match (public, count) {
+            (false, _) => "Choose location".to_string(),
+            (true, 1) => "Import image here".to_string(),
+            (true, count) => format!("Import {count} images here"),
+        };
+        let libraries = self
+            .context
+            .config(cx)
+            .media_libraries
+            .clone()
+            .unwrap_or_default();
+        v_flex()
+            .gap_3()
+            .when(self.anywhere, |step| {
+                let this = cx.weak_entity();
+                step.child(tabs(
+                    media_library_tabs(&libraries, false),
+                    &selected,
+                    move |tab, window, cx| {
+                        this.update(cx, |this, cx| this.select_tab(tab, window, cx))
+                            .ok();
+                    },
+                    cx,
+                ))
+            })
+            .child(div().h(px(400.)).child(self.browser.clone()))
+            .child(
+                Button::new("choose-location")
+                    .primary()
+                    .w_full()
+                    .label(label)
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_location(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (index, count) = (self.import.index, self.import.drafts.len());
+        let Some(draft) = self.import.drafts.get(index) else {
+            return div().into_any_element();
+        };
+        let library = &self.import.library;
+        let ready =
+            self.import.drafts.iter().all(|draft| {
+                !draft.filename.is_empty() && draft_form(library, Some(draft)).is_valid()
+            });
+        let path = &draft.source_image_path;
+        let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+        let pager = |id: &'static str, icon: IconName, label: &'static str, to: Option<usize>| {
+            Button::new(id)
+                .small()
+                .icon(icon)
+                .accessibility_label(label)
+                .disabled(to.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(to) = to {
+                        this.show_draft(to, window, cx);
+                    }
+                }))
+        };
+        let previous = index.checked_sub(1);
+        let next = (index + 1 < count).then_some(index + 1);
+        let preview = preview_box(Some(path.clone()), cx).when(count > 1, |preview| {
+            preview.child(
+                h_flex()
+                    .absolute()
+                    .bottom(px(8.))
+                    .left(px(8.))
+                    .right(px(8.))
+                    .justify_between()
+                    .child(pager(
+                        "previous-image",
+                        IconName::ChevronLeft,
+                        "Previous image",
+                        previous,
+                    ))
+                    .child(
+                        div()
+                            .px_2()
+                            .rounded_full()
+                            .bg(black().opacity(0.6))
+                            .text_color(white())
+                            .text_xs()
+                            .child(format!("{} / {count}", index + 1)),
+                    )
+                    .child(pager(
+                        "next-image",
+                        IconName::ChevronRight,
+                        "Next image",
+                        next,
+                    )),
+            )
+        });
+        let muted = cx.theme().muted_foreground;
+        let note = match self.import.folder.as_str() {
+            "" => "Importing at the library root".to_string(),
+            folder => format!("Importing into {folder}"),
+        };
+        let filename = Input::new(&self.filename).small().suffix(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(format!(".{extension}")),
+        );
+        let missing = draft.filename.is_empty().then(|| "Required".to_string());
+        let extensions = &library.metadata_extensions;
+        let form = v_flex()
+            .gap_3()
+            .child(labeled("Filename (framework ID)", filename, missing, cx))
+            .child(div().text_xs().text_color(muted).child(note))
+            .when(extensions.len() > 1, |form| {
+                let chosen = draft.metadata_extension;
+                let choices = extensions.iter().map(|extension| {
+                    let extension = *extension;
+                    let name = extension_name(extension);
+                    Button::new(name)
+                        .outline()
+                        .small()
+                        .label(name)
+                        .selected(chosen == Some(extension))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let index = this.import.index;
+                            this.import.update_draft(index, |draft| {
+                                draft.metadata_extension = Some(extension)
+                            });
+                            cx.notify();
+                        }))
+                });
+                let choices = h_flex().gap_1().children(choices.collect::<Vec<_>>());
+                form.child(labeled("Metadata format", choices, None, cx))
+            })
+            .child(self.fields.clone())
+            .child(
+                Button::new("import-images")
+                    .primary()
+                    .w_full()
+                    .label(match count {
+                        1 => "Import image".to_string(),
+                        count => format!("Import {count} images"),
+                    })
+                    .loading(self.busy)
+                    .disabled(!ready)
+                    .on_click(cx.listener(|this, _, window, cx| this.import_all(window, cx))),
+            );
+        beside_preview(preview, form).into_any_element()
+    }
+}
+
+fn extension_name(extension: MetadataExtension) -> &'static str {
+    match extension {
+        MetadataExtension::Json => ".json",
+        MetadataExtension::Yaml => ".yaml",
+        MetadataExtension::Yml => ".yml",
+    }
+}
+
+impl Render for ImportDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.import.error.clone();
+        let step = match self.step {
+            Step::Source => self.render_source(cx),
+            Step::Location => self.render_location(cx),
+            Step::Details => self.render_details(cx),
+        };
+        v_flex()
+            .gap_3()
+            .children(error.map(|error| problem("import-error", error)))
+            .child(step)
+    }
+}

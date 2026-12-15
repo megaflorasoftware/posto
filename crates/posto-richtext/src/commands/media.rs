@@ -6,60 +6,10 @@ use super::{run_chain, Command, Content, InsertOptions};
 use crate::model::content::create_and_fill;
 use crate::model::{Attrs, NodeKind};
 use crate::state::{EditorState, Transaction};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MediaKind {
-    Image,
-    Audio,
-    Video,
-    Link,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MediaLibraryRef {
-    pub collection: String,
-    #[serde(rename = "entryId")]
-    pub entry_id: String,
-}
-
-/// A media file picked or dropped for the body (TS `MarkdownMediaPick`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaPick {
-    /// The path the document stores.
-    pub output_path: String,
-    /// The file on disk, when the pick came from one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_path: Option<String>,
-    pub label: String,
-    pub kind: MediaKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub library: Option<MediaLibraryRef>,
-}
-
-fn escape_html_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// `markdownMediaHtml`: the HTML Markdown stores for audio and video.
-pub fn media_html(pick: &MediaPick) -> Option<String> {
-    let src = escape_html_attribute(&pick.output_path);
-    match pick.kind {
-        MediaKind::Audio => Some(format!("<audio controls src=\"{src}\"></audio>")),
-        MediaKind::Video => Some(format!("<video controls src=\"{src}\"></video>")),
-        _ => None,
-    }
-}
+pub use crate::markdown::media::{media_html, MediaKind, MediaPick};
 
 /// `markdownMediaEditorContent`: an inline image, an HTML block for audio
 /// and video, or a link with the file's label.

@@ -35,8 +35,13 @@ impl LibrarySelection {
         }
     }
 
+    /// A selected folder covers what's inside it, so that is dropped from the
+    /// selection.
     pub fn toggle_directory(&mut self, path: &str) {
+        let outside = |item: &String| !item.starts_with(&format!("{path}/"));
+        self.selected.retain(outside);
         if !self.selected_directories.remove(path) {
+            self.selected_directories.retain(outside);
             self.selected_directories.insert(path.to_string());
         }
     }
@@ -128,4 +133,23 @@ pub fn selected_library_assets(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selected_folder_covers_its_contents() {
+        let mut selection = LibrarySelection::default();
+        selection.toggle_asset("/lib/trips/a.yaml");
+        selection.toggle_asset("/lib/b.yaml");
+        selection.toggle_directory("/lib/trips/rome");
+        selection.toggle_directory("/lib/trips");
+        assert_eq!(selection.len(), 2);
+        assert!(selection.selected.contains("/lib/b.yaml"));
+        assert!(selection.selected_directories.contains("/lib/trips"));
+        selection.toggle_directory("/lib/trips");
+        assert_eq!(selection.len(), 1);
+    }
 }

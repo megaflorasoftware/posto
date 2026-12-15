@@ -1,5 +1,6 @@
 //! The open site: its project type, schemas and files, kept in step with disk.
 
+use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
 use posto_backend::watch::{self, WatchSession};
 use posto_backend::NativeIo;
@@ -188,6 +189,7 @@ pub enum SiteEvent {
 pub struct SiteSession {
     pub site: Site,
     pub data: SiteData,
+    pub media: Entity<MediaIndex>,
     watch: WatchSession,
     /// Changed paths the running refresh doesn't cover.
     pending: Option<BTreeSet<String>>,
@@ -213,7 +215,9 @@ impl SiteSession {
                 }
             }
         });
+        let root = site.root_str();
         Self {
+            media: cx.new(|cx| MediaIndex::new(root, cx)),
             site,
             data,
             watch,
@@ -234,6 +238,8 @@ impl SiteSession {
             cx.emit(SiteEvent::ProjectsChanged);
         }
         self.refresh(paths.iter().cloned(), cx);
+        self.media
+            .update(cx, |media, cx| media.files_changed(&paths, cx));
         cx.emit(SiteEvent::FilesChanged(paths));
     }
 

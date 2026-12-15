@@ -1,6 +1,8 @@
 //! A form's fields: their labels, actions, errors and controls.
 
 use super::controls::{Control as ControlState, Range, Slot};
+use super::image::{image_button, takes_image};
+use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
@@ -10,9 +12,10 @@ use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
 };
 use gpui_kit::{prelude::*, *};
+use posto_core::pagescms::config::media_output_path;
 use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
     reference_listings, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,
@@ -23,7 +26,7 @@ use std::rc::Rc;
 
 pub enum FormEvent {
     Changed(FormChange),
-    PickImage(ImageRequest),
+    PickImage(Box<ImageRequest>),
     /// Developer mode: edit the template that fills this field.
     EditTemplate(String),
     /// Developer mode: set how many rows this field has.
@@ -291,7 +294,7 @@ impl FieldForm {
                     .xsmall()
                     .label("Choose image")
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::PickImage(request.clone()));
+                        cx.emit(FormEvent::PickImage(Box::new(request.clone())));
                     }))
             }
             FieldAction::Template {
@@ -477,21 +480,7 @@ impl FieldForm {
             Control::Image(image) => self.image(row, id, image, cx),
             Control::ImageLibraryReference { value, library } => {
                 let name = posto_engine::form_model::as_string(value.as_ref());
-                let target = ImageTarget::Library(library.clone());
-                let request = self.image_request(row, target, false, cx);
-                Button::new(SharedString::from(format!("library-{id}")))
-                    .outline()
-                    .small()
-                    .icon(IconName::Image)
-                    .label(if name.is_empty() {
-                        "Choose image".into()
-                    } else {
-                        name
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::PickImage(request.clone()));
-                    }))
-                    .into_any_element()
+                self.library(slot, library, name, cx).into_any_element()
             }
             Control::Object { children } => {
                 let children: Vec<_> = children
@@ -596,50 +585,37 @@ impl FieldForm {
             };
             self.image_request(row, target, !empty, cx)
         });
-        let group = SharedString::from(format!("image-{id}"));
-        let theme = cx.theme();
-        div()
-            .id(group.clone())
-            .group(group.clone())
-            .role(Role::Button)
-            .aria_label(if empty {
-                "Choose image"
-            } else {
-                "Change image"
-            })
-            .focusable()
-            .tab_index(0)
-            .relative()
-            .size(px(128.))
-            .flex_none()
-            .overflow_hidden()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .focus_visible(|image| image.border_color(theme.ring))
-            .child(Thumbnail::new(image.preview_path.clone(), 320))
-            .when_some(request, |image, request| {
-                image
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::PickImage(request.clone()));
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(black().opacity(0.45))
-                            .text_color(white())
-                            .invisible()
-                            .group_hover(group, |cover| cover.visible())
-                            .child(Icon::new(IconName::Pencil)),
-                    )
-            })
-            .into_any_element()
+        let id = SharedString::from(format!("image-{id}"));
+        let button = image_button(
+            id,
+            Thumbnail::new(image.preview_path.clone(), 320),
+            empty,
+            cx,
+        )
+        .when_some(request, |image, request| {
+            image
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(FormEvent::PickImage(Box::new(request.clone())));
+                }))
+        });
+        let (path, media) = (row.path.clone(), image.media.clone());
+        let dropped = cx.listener(move |this, drag: &MediaDrag, _, cx| {
+            let Some(pick) = drag.selection.media.first() else {
+                return;
+            };
+            let output = match (&pick.source_path, &media) {
+                (Some(source), Some(media)) => {
+                    let root = this.site.read(cx).root();
+                    media_output_path(&root, media, source, Some(this.form.path()))
+                }
+                _ => Some(pick.output_path.clone()),
+            };
+            if let Some(output) = output {
+                this.set_image(&path, Some(&output), cx);
+            }
+        });
+        takes_image(button, |_| true, dropped, cx).into_any_element()
     }
 }
 

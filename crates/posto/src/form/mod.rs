@@ -4,6 +4,8 @@
 mod controls;
 mod drafts;
 mod fields;
+mod image;
+mod library;
 mod lists;
 
-pub use fields::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest};
+pub use fields::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget};

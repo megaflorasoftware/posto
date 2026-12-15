@@ -2,6 +2,7 @@
 
 use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
+use super::text_block::InlineContent;
 use super::view::{RichText, RichTextEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -104,7 +105,7 @@ impl Frame<'_> {
         let element = match node.kind {
             NodeKind::BlockImage => div()
                 .flex()
-                .child(self.image(node, position, window, cx))
+                .child(self.image(node, position, window, cx).0)
                 .into_any_element(),
             NodeKind::MdxComponent => self.card(node, position, style, window, cx),
             NodeKind::HtmlBlock => div()
@@ -161,28 +162,34 @@ impl Frame<'_> {
         position: usize,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<AnyElement> {
-        match node.kind {
-            NodeKind::Image => Some(self.image(node, position, window, cx)),
-            NodeKind::HtmlInline => Some(self.chip(node, position, cx)),
-            NodeKind::MdxRawInline if scan_jsx_block(attr(node, "source")).is_some() => {
-                Some(self.chip(node, position, cx))
+    ) -> Option<InlineContent> {
+        let element = match node.kind {
+            NodeKind::Image => {
+                let (element, shrinks) = self.image(node, position, window, cx);
+                return Some(if shrinks {
+                    InlineContent::Picture(element)
+                } else {
+                    InlineContent::Element(element)
+                });
             }
-            NodeKind::MdxRawInline => Some(
-                div()
-                    .px_1()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(cx.theme().border)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(attr(node, "source").to_string())
-                    .into_any_element(),
-            ),
-            _ => None,
-        }
+            NodeKind::HtmlInline => self.chip(node, position, cx),
+            NodeKind::MdxRawInline if scan_jsx_block(attr(node, "source")).is_some() => {
+                self.chip(node, position, cx)
+            }
+            NodeKind::MdxRawInline => div()
+                .px_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_dashed()
+                .border_color(cx.theme().border)
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(attr(node, "source").to_string())
+                .into_any_element(),
+            _ => return None,
+        };
+        Some(InlineContent::Element(element))
     }
 
     /// Selects the whole node on click, and shows when it is selected.
@@ -219,7 +226,15 @@ impl Frame<'_> {
         }
     }
 
-    fn image(&self, node: &Node, position: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// The second value is whether there is a picture, which can shrink, rather
+    /// than a label standing in for one.
+    fn image(
+        &self,
+        node: &Node,
+        position: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, bool) {
         let target = self.reference(position);
         let (src, alt) = (attr(node, "src"), attr(node, "alt"));
         let name = src.rsplit('/').next().unwrap_or(src);
@@ -245,27 +260,20 @@ impl Frame<'_> {
                     .child(label.clone())
             }
         };
-        let picture = match self.host.image(src, window, cx) {
-            Some(source) => {
-                let colors = missing(cx);
-                let fallback = std::cell::RefCell::new(Some(colors.into_any_element()));
-                img(source)
-                    .max_w_full()
-                    .with_fallback(move || {
-                        fallback
-                            .borrow_mut()
-                            .take()
-                            .unwrap_or_else(|| div().into_any_element())
-                    })
-                    .into_any_element()
-            }
-            None => missing(cx).into_any_element(),
+        let source = self.host.image(src, window, cx);
+        let natural = match &source {
+            Some(ImageSource::Resource(resource)) => window
+                .use_asset::<ImgResourceLoader>(resource, cx)
+                .and_then(Result::ok)
+                .map(|image| image.size(0).map(|side| px(side.0 as f32))),
+            _ => None,
         };
         let group = SharedString::from(format!("image-{}", target.id.0));
         let action = |id: &'static str, icon, label: &'static str| {
             Button::new(SharedString::from(format!("{id}-{}", target.id.0)))
                 .icon(icon)
                 .small()
+                .bg(cx.theme().popover)
                 .tooltip(label)
                 .accessibility_label(label)
                 .tab_stop(false)
@@ -275,12 +283,19 @@ impl Frame<'_> {
             source: target.clone(),
             label,
         };
-        self.selectable(("image", target.id.0), position, cx)
+        let element = self
+            .selectable(("image", target.id.0), position, cx)
             .group(group.clone())
-            .max_w_full()
             .cursor_grab()
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .child(picture)
+            .map(|frame| match (source, natural) {
+                (Some(source), Some(natural)) => frame
+                    .w(natural.width)
+                    .max_w_full()
+                    .aspect_ratio(natural.width / natural.height)
+                    .child(img(source).size_full()),
+                _ => frame.child(missing(cx)),
+            })
             .child(
                 h_flex()
                     .absolute()
@@ -316,7 +331,8 @@ impl Frame<'_> {
                         }),
                     ),
             )
-            .into_any_element()
+            .into_any_element();
+        (element, natural.is_some())
     }
 
     /// A pill for source the document doesn't show, with a popover to edit it.

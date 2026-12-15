@@ -172,11 +172,7 @@ impl Workspace {
             EditorEvent::RegenerateFilename(template) => {
                 self.regenerate_filename(template, window, cx)
             }
-            EditorEvent::EditTemplate(_)
-            | EditorEvent::EditRows(_)
-            | EditorEvent::PickFieldImage(_)
-            | EditorEvent::PickMedia
-            | EditorEvent::EditImage(_) => {}
+            EditorEvent::EditTemplate(_) | EditorEvent::EditRows(_) => {}
         }
     }
 

@@ -6,6 +6,7 @@ use crate::app::{self, *};
 use crate::backend::run;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
+use crate::media::{MediaContext, MediaSidebar};
 use crate::preview::{PreviewEvent, PreviewPane};
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
@@ -15,7 +16,7 @@ use crate::ui::{divider, drag_layer, header, icon_button, icon_toggle, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
@@ -49,6 +50,8 @@ pub struct Workspace {
     sidebar_split: Entity<Split>,
     editor_split: Entity<Split>,
     files: Entity<FilesSidebar>,
+    /// The open site's media.
+    media: Option<Entity<MediaSidebar>>,
     session: Entity<FileSession>,
     editor: Entity<EditorPane>,
     /// Whether the file being opened takes the preview to its page.
@@ -101,6 +104,7 @@ impl Workspace {
             sidebar_split,
             editor_split,
             files,
+            media: None,
             session,
             editor,
             show_opened_page: true,
@@ -267,6 +271,11 @@ impl Workspace {
         self.leave_file(cx);
         self.editor
             .update(cx, |editor, cx| editor.set_site(session.clone(), cx));
+        let context = MediaContext {
+            site: session.clone(),
+            session: self.session.clone(),
+        };
+        self.media = Some(cx.new(|cx| MediaSidebar::new(context, cx)));
         self.site = Some(session);
         self.choice = None;
         self.opening = None;
@@ -575,7 +584,6 @@ impl Workspace {
                             view == SidebarView::Media,
                             cx,
                         )
-                        .disabled(true)
                         .on_click(cx.listener(|this, _, _, cx| this.show(SidebarView::Media, cx))),
                     )
                     .child(div().flex_1())
@@ -584,7 +592,10 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.files.clone()))
+            .child(div().flex_1().min_h_0().map(|body| match &self.media {
+                Some(media) if view == SidebarView::Media => body.child(media.clone()),
+                _ => body.child(self.files.clone()),
+            }))
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {

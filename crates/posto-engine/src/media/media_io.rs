@@ -220,7 +220,16 @@ impl MediaIo for BackendMediaIo {
     }
 
     fn image_details(&self, path: &str) -> Result<ImageDetails, String> {
-        posto_backend::media::media_image_details(PathBuf::from(path)).map(details)
+        let read =
+            |path: &str| posto_backend::media::media_image_details(PathBuf::from(path)).map(details);
+        let image = read(path)?;
+        let Some(original) = posto_backend::heif::converted_from(path) else {
+            return Ok(image);
+        };
+        Ok(ImageDetails {
+            capture_date: read(&original)?.capture_date.or(image.capture_date),
+            ..image
+        })
     }
 
     fn remote_image_details(&self, url: &str, needs_date: bool) -> Result<ImageDetails, String> {

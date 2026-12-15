@@ -8,6 +8,7 @@ mod backend;
 mod editor;
 mod file_session;
 mod form;
+mod media;
 mod preferences;
 mod preview;
 mod rich_text;

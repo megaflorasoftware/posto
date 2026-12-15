@@ -60,7 +60,7 @@ impl BodyHost {
     }
 
     /// The file an image in the document is, or its address on the web.
-    fn image_path(&self, src: &str, cx: &App) -> Option<String> {
+    pub fn image_path(&self, src: &str, cx: &App) -> Option<String> {
         if src.is_empty() || src.starts_with("data:") {
             return None;
         }

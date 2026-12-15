@@ -11,9 +11,12 @@ use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentSchemaSource;
+use posto_engine::media::media_browser::MarkdownMediaPick;
 use posto_richtext::commands::active::active_state;
-use posto_richtext::commands::Command;
+use posto_richtext::commands::media::{media_editor_content, MediaPick};
+use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
+use posto_richtext::markdown::media::media_output_path;
 use posto_richtext::markdown::{serialize, MarkdownOptions};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig};
@@ -25,7 +28,7 @@ pub enum BodyEvent {
     /// Put an image or another file at the caret.
     PickMedia,
     /// A component's prop wants an image.
-    PickFieldImage(ImageRequest),
+    PickFieldImage(Box<ImageRequest>),
     /// Edit the image behind this node.
     EditImage(NodeRef),
 }
@@ -195,6 +198,38 @@ impl BodyEditor {
             rich.focus_handle(cx).focus(window, cx);
             rich.run_chain(chain, cx);
         });
+    }
+
+    /// Puts media where the text is selected.
+    pub fn insert_media(
+        &mut self,
+        picks: &[MarkdownMediaPick],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.site.read(cx).root();
+        for pick in picks {
+            let insert = Command::InsertContent {
+                content: Content::Json(media_editor_content(&self.resolve(pick, &root))),
+                options: InsertOptions::default(),
+            };
+            self.run(&[insert], window, cx);
+        }
+    }
+
+    /// The pick as this document refers to it.
+    fn resolve(&self, pick: &MarkdownMediaPick, root: &str) -> MediaPick {
+        let mut resolved = pick.to_media_pick();
+        if let Some(source) = &pick.source_path {
+            resolved.output_path = media_output_path(root, &self.path, source);
+        }
+        resolved
+    }
+
+    /// The file that an image in the document is, or its URL.
+    pub fn image_path(&self, node: &NodeRef, cx: &App) -> Option<String> {
+        let (_, image) = self.rich.read(cx).node(node.id)?;
+        self.host.image_path(image.attrs.get("src")?.as_str()?, cx)
     }
 
     pub(super) fn edit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {

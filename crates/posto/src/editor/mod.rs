@@ -8,9 +8,9 @@ mod props;
 mod toolbar;
 
 use crate::file_session::FileSession;
-use crate::form::{FieldForm, FormEvent, FormLayout, ImageRequest};
+use crate::form::{FieldForm, FormEvent, FormLayout};
+use crate::media::{self, MediaContext, MediaTarget};
 use crate::preferences::developer_mode;
-use crate::rich_text::NodeRef;
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{header, header_title, icon_button};
 use body::{BodyEditor, BodyEvent};
@@ -39,9 +39,6 @@ pub enum EditorEvent {
     /// Developer mode: edit the template behind a field, or `filename`.
     EditTemplate(String),
     EditRows(String),
-    PickFieldImage(ImageRequest),
-    PickMedia,
-    EditImage(NodeRef),
 }
 
 pub struct EditorPane {
@@ -199,7 +196,8 @@ impl EditorPane {
         let body = form.body().map(str::to_string);
         let frontmatter = form.values().clone();
         let fields = cx.new(|cx| FieldForm::new(site.clone(), form, FormLayout::Page, cx));
-        cx.subscribe(&fields, Self::on_form_event).detach();
+        cx.subscribe_in(&fields, window, Self::on_form_event)
+            .detach();
 
         let body = body.map(|body| {
             if MarkdownOptions::for_path(path).mdx || is_markdown(path) {
@@ -211,7 +209,8 @@ impl EditorPane {
                 };
                 let scroll = self.scroll.clone();
                 let editor = cx.new(|cx| BodyEditor::new(document, &body, scroll, window, cx));
-                cx.subscribe(&editor, Self::on_body_event).detach();
+                cx.subscribe_in(&editor, window, Self::on_body_event)
+                    .detach();
                 Body::Formatted(editor)
             } else {
                 let area = cx.new(|cx| {
@@ -356,27 +355,79 @@ impl EditorPane {
         }
     }
 
-    fn on_form_event(&mut self, _: Entity<FieldForm>, event: &FormEvent, cx: &mut Context<Self>) {
+    fn media(&self) -> Option<MediaContext> {
+        Some(MediaContext {
+            site: self.site.clone()?,
+            session: self.session.clone(),
+        })
+    }
+
+    fn on_form_event(
+        &mut self,
+        _: &Entity<FieldForm>,
+        event: &FormEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             FormEvent::Changed(change) => {
                 self.save(change.clone(), cx);
                 self.update_document(cx);
             }
-            FormEvent::PickImage(request) => cx.emit(EditorEvent::PickFieldImage(request.clone())),
+            FormEvent::PickImage(request) => {
+                if let Some(context) = self.media() {
+                    media::pick_field_image(&context, request, window, cx);
+                }
+            }
             FormEvent::EditTemplate(field) => cx.emit(EditorEvent::EditTemplate(field.clone())),
             FormEvent::EditRows(field) => cx.emit(EditorEvent::EditRows(field.clone())),
         }
     }
 
-    fn on_body_event(&mut self, _: Entity<BodyEditor>, event: &BodyEvent, cx: &mut Context<Self>) {
-        match event {
-            BodyEvent::Changed(body) => self.edit_body(body, cx),
-            BodyEvent::PickMedia => cx.emit(EditorEvent::PickMedia),
-            BodyEvent::PickFieldImage(request) => {
-                cx.emit(EditorEvent::PickFieldImage(request.clone()))
-            }
-            BodyEvent::EditImage(node) => cx.emit(EditorEvent::EditImage(node.clone())),
+    fn on_body_event(
+        &mut self,
+        editor: &Entity<BodyEditor>,
+        event: &BodyEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let BodyEvent::Changed(body) = event {
+            self.edit_body(body, cx);
         }
+        let Some(context) = self.media() else { return };
+        match event {
+            BodyEvent::Changed(_) => {}
+            BodyEvent::PickMedia => self.pick_media(editor, &context, window, cx),
+            BodyEvent::PickFieldImage(request) => {
+                media::pick_field_image(&context, request, window, cx)
+            }
+            BodyEvent::EditImage(node) => {
+                let path = editor.read(cx).image_path(node, cx);
+                media::edit_image(&context, node.clone(), path, window, cx);
+            }
+        }
+    }
+
+    fn pick_media(
+        &self,
+        editor: &Entity<BodyEditor>,
+        context: &MediaContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(file) = &self.file else { return };
+        let target = MediaTarget {
+            document_path: file.path.clone(),
+            media: file.entry.as_ref().and_then(|entry| entry.media.clone()),
+            frontmatter: file.fields.read(cx).form().values().clone(),
+        };
+        let editor = editor.downgrade();
+        let insert = move |picks: Vec<_>, window: &mut Window, cx: &mut App| {
+            editor
+                .update(cx, |editor, cx| editor.insert_media(&picks, window, cx))
+                .ok();
+        };
+        media::pick_media(context, target, Vec::new(), insert, window, cx);
     }
 
     fn edit_body(&mut self, body: &str, cx: &mut Context<Self>) {
