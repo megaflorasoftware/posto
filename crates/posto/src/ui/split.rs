@@ -11,10 +11,6 @@ pub struct Split {
     container: Bounds<Pixels>,
 }
 
-pub struct SplitEvent;
-
-impl EventEmitter<SplitEvent> for Split {}
-
 impl Split {
     pub fn new(percent: f32, min: f32, max: f32) -> Self {
         Self {
@@ -40,7 +36,6 @@ impl Split {
         }
         let share = (x - self.container.left()) / self.container.size.width * 100.;
         self.percent = share.clamp(self.min, self.max);
-        cx.emit(SplitEvent);
         cx.notify();
     }
 }

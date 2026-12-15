@@ -1,0 +1,605 @@
+//! The pane that edits the open file.
+
+mod body;
+mod components;
+mod filename;
+mod host;
+mod props;
+mod toolbar;
+
+use crate::file_session::FileSession;
+use crate::form::{FieldForm, FormEvent, FormLayout, ImageRequest};
+use crate::preferences::developer_mode;
+use crate::rich_text::NodeRef;
+use crate::site::{SiteEvent, SiteSession};
+use crate::ui::{header, header_title, icon_button};
+use body::{BodyEditor, BodyEvent};
+use filename::Filename;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::{prelude::*, *};
+use posto_core::pagescms::config::match_entry;
+use posto_core::{ContentEntry, DataEntryRef, FileEntry};
+use posto_engine::current_file::FileEvent;
+use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
+use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
+use posto_engine::form::{Form, FormChange};
+use posto_richtext::markdown::MarkdownOptions;
+use props::DocumentContext;
+
+pub enum EditorEvent {
+    Close,
+    ToggleFullscreen,
+    /// The user typed another name for the file.
+    Rename(String),
+    /// Name the file after its collection's template.
+    RegenerateFilename(String),
+    /// Developer mode: edit the template behind a field, or `filename`.
+    EditTemplate(String),
+    EditRows(String),
+    PickFieldImage(ImageRequest),
+    PickMedia,
+    EditImage(NodeRef),
+}
+
+pub struct EditorPane {
+    session: Entity<FileSession>,
+    site: Option<Entity<SiteSession>>,
+    file: Option<OpenFile>,
+    tab: EditorTab,
+    filename: Entity<Filename>,
+    scroll: ScrollHandle,
+    header_leading: Option<AnyElement>,
+    _site: Option<Subscription>,
+}
+
+struct OpenFile {
+    path: String,
+    entry: Option<ContentEntry>,
+    data_entry: Option<DataEntryRef>,
+    /// Holds the document that the fields and the body both edit.
+    fields: Entity<FieldForm>,
+    body: Option<Body>,
+    /// The whole file as text, while that's what is shown.
+    raw: Option<Entity<EditorState>>,
+}
+
+enum Body {
+    Formatted(Entity<BodyEditor>),
+    Plain(Entity<TextareaState>),
+}
+
+impl EventEmitter<EditorEvent> for EditorPane {}
+
+impl EditorPane {
+    pub fn new(session: Entity<FileSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.subscribe_in(
+            &session,
+            window,
+            |this, session, event, window, cx| match event {
+                FileEvent::Opened {
+                    path,
+                    content,
+                    file,
+                } => this.show(path, content, file.as_ref(), window, cx),
+                FileEvent::Reloaded { .. } => this.show_content(window, cx),
+                FileEvent::RenameFinished {
+                    result: Ok(()),
+                    from,
+                    to,
+                    ..
+                } => {
+                    if this.path() == Some(from) {
+                        this.renamed(to, cx);
+                    }
+                }
+                FileEvent::RenameFinished { .. } => this.filename.update(cx, Filename::reset),
+                _ => {
+                    if session.read(cx).file().file_path().is_none() && this.file.take().is_some() {
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+        // Closing without saving has no event.
+        cx.observe(&session, |this, session, cx| {
+            if session.read(cx).file().file_path().is_none() && this.file.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
+        let filename = cx.new(|cx| Filename::new(window, cx));
+        cx.subscribe(&filename, |_, _, event: &filename::Renamed, cx| {
+            cx.emit(EditorEvent::Rename(event.0.clone()));
+        })
+        .detach();
+        Self {
+            session,
+            site: None,
+            file: None,
+            tab: EditorTab::Content,
+            filename,
+            scroll: ScrollHandle::new(),
+            header_leading: None,
+            _site: None,
+        }
+    }
+
+    pub fn set_site(&mut self, site: Entity<SiteSession>, cx: &mut Context<Self>) {
+        self._site = Some(cx.subscribe(&site, |this, _, event, cx| {
+            if let SiteEvent::Refreshed = event {
+                this.refresh_schema(cx);
+            }
+        }));
+        self.site = Some(site);
+        self.file = None;
+        cx.notify();
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.file.as_ref().map(|file| file.path.as_str())
+    }
+
+    /// The collection the open file belongs to.
+    pub fn entry(&self) -> Option<&ContentEntry> {
+        self.file.as_ref()?.entry.as_ref()
+    }
+
+    /// Controls the window puts at the start of this header for the next frame.
+    pub fn set_header_leading(&mut self, leading: Option<impl IntoElement>) {
+        self.header_leading = leading.map(IntoElement::into_any_element);
+    }
+
+    /// The name on disk didn't change after all.
+    pub fn reset_filename(&mut self, cx: &mut Context<Self>) {
+        self.filename.update(cx, Filename::reset);
+    }
+
+    fn matching_entry(
+        &self,
+        path: &str,
+        data_entry: Option<&DataEntryRef>,
+        cx: &App,
+    ) -> Option<ContentEntry> {
+        let site = self.site.as_ref()?.read(cx);
+        let config = &site.data.schemas.config;
+        match data_entry {
+            Some(data) => config
+                .content
+                .iter()
+                .find(|entry| entry.name == data.collection),
+            None => match_entry(config, &site.root(), path),
+        }
+        .cloned()
+    }
+
+    fn show(
+        &mut self,
+        path: &str,
+        content: &str,
+        file: Option<&FileEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        let data_entry = file.and_then(|file| file.data_entry.clone());
+        let entry = self.matching_entry(path, data_entry.as_ref(), cx);
+        self.scroll.set_offset(Point::default());
+        self.tab = default_editor_tab_for_file(path, data_entry.as_ref());
+
+        let form = match (&data_entry, &entry) {
+            (Some(data), Some(entry)) => Form::data(path, content, entry.clone(), data.clone()),
+            _ => Form::frontmatter(path, content, entry.clone()),
+        };
+        let body = form.body().map(str::to_string);
+        let frontmatter = form.values().clone();
+        let fields = cx.new(|cx| FieldForm::new(site.clone(), form, FormLayout::Page, cx));
+        cx.subscribe(&fields, Self::on_form_event).detach();
+
+        let body = body.map(|body| {
+            if MarkdownOptions::for_path(path).mdx || is_markdown(path) {
+                let document = DocumentContext {
+                    site,
+                    path: path.to_string(),
+                    entry: entry.clone(),
+                    frontmatter,
+                };
+                let scroll = self.scroll.clone();
+                let editor = cx.new(|cx| BodyEditor::new(document, &body, scroll, window, cx));
+                cx.subscribe(&editor, Self::on_body_event).detach();
+                Body::Formatted(editor)
+            } else {
+                let area = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(12, usize::MAX)
+                        .placeholder("Start writing...")
+                        .default_value(body)
+                });
+                cx.subscribe(&area, |this, area, event, cx| {
+                    if let InputEvent::Change = event {
+                        let text = area.read(cx).value();
+                        this.edit_body(&text, cx);
+                    }
+                })
+                .detach();
+                Body::Plain(area)
+            }
+        });
+        self.file = Some(OpenFile {
+            path: path.to_string(),
+            entry,
+            data_entry,
+            fields,
+            body,
+            raw: None,
+        });
+        if self.header(cx).content == PaneContent::Raw {
+            self.show_raw(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the session's content, after something other than this pane's
+    /// visual editor changed it.
+    fn show_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let content = self.session.read(cx).file().content().to_string();
+        if let Some(raw) = &file.raw {
+            if raw.read(cx).value() != content {
+                raw.update(cx, |raw, cx| raw.set_value(content, window, cx));
+            }
+            return;
+        }
+        let body = file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| {
+                form.sync(&content);
+                form.body().unwrap_or_default().to_string()
+            })
+        });
+        match &file.body {
+            Some(Body::Formatted(editor)) => {
+                editor.update(cx, |editor, cx| editor.set_body(&body, cx))
+            }
+            Some(Body::Plain(area)) if area.read(cx).value() != body => {
+                area.update(cx, |area, cx| area.set_value(body, window, cx))
+            }
+            _ => {}
+        }
+        self.update_document(cx);
+    }
+
+    fn show_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else { return };
+        let content = self.session.read(cx).file().content().to_string();
+        let language = language(&file.path);
+        let raw = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language)
+                .soft_wrap(true)
+                .default_value(content)
+        });
+        cx.subscribe(&raw, |this, raw, event, cx| {
+            if let InputEvent::Change = event {
+                let content = raw.read(cx).value().to_string();
+                this.session
+                    .update(cx, |session, cx| session.edit(content, true, cx));
+            }
+        })
+        .detach();
+        raw.update(cx, |raw, cx| raw.focus(window, cx));
+        file.raw = Some(raw);
+    }
+
+    fn set_tab(&mut self, tab: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        let raw = self.header(cx).content == PaneContent::Raw;
+        match &mut self.file {
+            Some(file) if !raw => {
+                file.raw = None;
+                self.show_content(window, cx);
+            }
+            Some(_) => self.show_raw(window, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn renamed(&mut self, path: &str, cx: &mut Context<Self>) {
+        let entry = self.matching_entry(path, None, cx);
+        let Some(file) = &mut self.file else { return };
+        file.path = path.to_string();
+        file.entry = entry;
+        self.update_form(cx);
+    }
+
+    fn refresh_schema(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let entry = self.matching_entry(&file.path, file.data_entry.as_ref(), cx);
+        if let Some(file) = self.file.as_mut().filter(|file| file.entry != entry) {
+            file.entry = entry;
+            self.update_form(cx);
+        }
+        cx.notify();
+    }
+
+    fn update_form(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| {
+                form.set_path(&file.path);
+                form.set_entry(file.entry.clone());
+            })
+        });
+        self.update_document(cx);
+        cx.notify();
+    }
+
+    /// Tells the body about its frontmatter, which media folders can depend
+    /// on.
+    fn update_document(&self, cx: &mut Context<Self>) {
+        let (Some(site), Some(file)) = (&self.site, &self.file) else {
+            return;
+        };
+        if let Some(Body::Formatted(editor)) = &file.body {
+            let document = DocumentContext {
+                site: site.clone(),
+                path: file.path.clone(),
+                entry: file.entry.clone(),
+                frontmatter: file.fields.read(cx).form().values().clone(),
+            };
+            editor.update(cx, |editor, cx| editor.set_document(document, cx));
+        }
+    }
+
+    fn on_form_event(&mut self, _: Entity<FieldForm>, event: &FormEvent, cx: &mut Context<Self>) {
+        match event {
+            FormEvent::Changed(change) => {
+                self.save(change.clone(), cx);
+                self.update_document(cx);
+            }
+            FormEvent::PickImage(request) => cx.emit(EditorEvent::PickFieldImage(request.clone())),
+            FormEvent::EditTemplate(field) => cx.emit(EditorEvent::EditTemplate(field.clone())),
+            FormEvent::EditRows(field) => cx.emit(EditorEvent::EditRows(field.clone())),
+        }
+    }
+
+    fn on_body_event(&mut self, _: Entity<BodyEditor>, event: &BodyEvent, cx: &mut Context<Self>) {
+        match event {
+            BodyEvent::Changed(body) => self.edit_body(body, cx),
+            BodyEvent::PickMedia => cx.emit(EditorEvent::PickMedia),
+            BodyEvent::PickFieldImage(request) => {
+                cx.emit(EditorEvent::PickFieldImage(request.clone()))
+            }
+            BodyEvent::EditImage(node) => cx.emit(EditorEvent::EditImage(node.clone())),
+        }
+    }
+
+    fn edit_body(&mut self, body: &str, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let change = file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.edit_body(body))
+        });
+        if let Some(change) = change {
+            self.save(change, cx);
+        }
+    }
+
+    fn save(&mut self, change: FormChange, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.edit(change.content, change.valid, cx)
+        });
+    }
+
+    fn header(&self, cx: &App) -> EditorHeader {
+        let file = self.file.as_ref();
+        editor_header(
+            self.path(),
+            self.session.read(cx).file().content(),
+            file.and_then(|file| file.entry.as_ref()),
+            file.and_then(|file| file.data_entry.as_ref()),
+            self.tab,
+            developer_mode(cx),
+        )
+    }
+
+    fn render_header(
+        &mut self,
+        state: &EditorHeader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.filename.update(cx, |filename, cx| {
+            filename.show(&state.file_name, window, cx)
+        });
+        let open = self.file.is_some();
+        let title = if !open {
+            header_title("Editor").pl_1().into_any_element()
+        } else if state.filename_read_only {
+            header_title(state.file_name.clone())
+                .pl_1()
+                .into_any_element()
+        } else {
+            let regenerate = state.regenerate_filename.clone().map(|template| {
+                icon_button(
+                    "regenerate-filename",
+                    IconName::RefreshCw,
+                    "Regenerate Filename from its template",
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(EditorEvent::RegenerateFilename(template.clone()));
+                }))
+            });
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(self.filename.clone()))
+                .children(regenerate)
+                .into_any_element()
+        };
+        let tab = if state.show_raw_action {
+            Some((IconName::CodeXml, "Show raw file", EditorTab::Raw))
+        } else if state.show_visual_action {
+            Some((IconName::FileText, "Show visual editor", EditorTab::Content))
+        } else {
+            None
+        };
+        header("editor-header", cx)
+            .children(self.header_leading.take())
+            .child(title)
+            .when(state.filename_template_action, |header| {
+                header.child(
+                    icon_button("filename-template", IconName::Braces, "Filename template")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(EditorEvent::EditTemplate("filename".to_string()));
+                        })),
+                )
+            })
+            .children(tab.map(|(icon, label, tab)| {
+                icon_button("switch-tab", icon, label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            }))
+            .child(
+                icon_button(
+                    "fullscreen-editor",
+                    IconName::Maximize2,
+                    "Open fullscreen editor",
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::ToggleFullscreen))),
+            )
+            .child(
+                icon_button("close-editor", IconName::X, "Close editor")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+            )
+    }
+
+    fn render_content(&self, content: PaneContent, cx: &App) -> AnyElement {
+        let Some(file) = self
+            .file
+            .as_ref()
+            .filter(|_| content != PaneContent::Placeholder)
+        else {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Select a file to edit")
+                .into_any_element();
+        };
+        if let Some(raw) = &file.raw {
+            return Editor::new(raw)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .aria_label("File content")
+                .into_any_element();
+        }
+        let fields = file.fields.read(cx);
+        if let Some(notice) = fields.form().notice() {
+            return div()
+                .p_3()
+                .child(Alert::warning("form-notice", notice.message()))
+                .into_any_element();
+        }
+        let has_fields = !fields.is_empty();
+        div()
+            .id(SharedString::from(format!("page:{}", file.path)))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .when(has_fields, |page| {
+                page.child(div().p_3().child(file.fields.clone()))
+            })
+            .children(file.body.as_ref().map(|body| {
+                match body {
+                    Body::Formatted(editor) => div()
+                        .w_full()
+                        .min_h_full()
+                        .child(editor.clone())
+                        .into_any_element(),
+                    Body::Plain(area) => v_flex()
+                        .p_3()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Body"),
+                        )
+                        .child(
+                            Textarea::new(area)
+                                .small()
+                                .aria_label("Body")
+                                .font_family(cx.theme().mono_font_family.clone()),
+                        )
+                        .into_any_element(),
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+fn is_markdown(path: &str) -> bool {
+    let extension = path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(extension.as_str(), "md" | "mdx" | "markdown")
+}
+
+/// What to highlight a file as.
+fn language(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default() {
+        "md" | "mdx" | "markdown" => "markdown",
+        "json" => "json",
+        "yml" | "yaml" => "yaml",
+        "toml" => "toml",
+        "html" => "html",
+        "css" => "css",
+        "js" | "mjs" => "javascript",
+        "ts" => "typescript",
+        "astro" => "astro",
+        _ => "text",
+    }
+}
+
+impl Render for EditorPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.header(cx);
+        let schemas = self
+            .site
+            .as_ref()
+            .map(|site| site.read(cx).data.schemas.clone());
+        let notice = schemas.filter(|_| self.file.is_some()).and_then(|schemas| {
+            config_error_notice(schemas.error.as_deref(), schemas.has_derived())
+        });
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(self.render_header(&state, window, cx))
+            .children(notice.map(|notice| {
+                div()
+                    .flex_none()
+                    .p_2()
+                    .child(Alert::warning("schema-notice", notice).small())
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_content(state.content, cx)),
+            )
+    }
+}

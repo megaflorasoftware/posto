@@ -1,11 +1,18 @@
 //! Turning the document tree into elements.
 
+use super::node_ids::{NodeId, NodeIds};
+use super::nodes::NodeHost;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
+use super::view::RichText;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
+use posto_richtext::state::{gap_valid, Selection};
+use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 const BODY: TextMetrics = TextMetrics {
     font_size: px(15.),
@@ -17,27 +24,31 @@ const LIST_INDENT: Pixels = px(26.);
 
 /// What a frame draws besides the document itself.
 pub struct Frame<'a> {
+    pub doc: &'a Arc<Node>,
     pub boxes: &'a TextBoxes,
-    /// The selected range, empty for a caret.
-    pub selection: Range<usize>,
+    pub selection: Selection,
     /// The caret shows only in the focused editor, and blinks.
     pub caret_visible: bool,
     /// Text the input method is still composing.
     pub composing: Option<Range<usize>>,
     pub matches: &'a [Range<usize>],
     pub current_match: Option<usize>,
-    /// Draws the blocks with their own interface: images, components, HTML.
-    pub custom: &'a dyn Fn(&Node, usize, &mut Window, &mut App) -> Option<AnyElement>,
+    pub editor: WeakEntity<RichText>,
+    pub host: Rc<dyn NodeHost>,
+    pub ids: &'a NodeIds,
+    /// Cards whose props are hidden.
+    pub folded: &'a HashSet<NodeId>,
 }
 
 #[derive(Clone)]
-struct TextStyle {
+pub(super) struct TextStyle {
     metrics: TextMetrics,
     font: Font,
     color: Hsla,
 }
 
-pub fn render_document(doc: &Node, frame: &Frame, window: &mut Window, cx: &mut App) -> Div {
+pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div {
+    let doc = frame.doc;
     let style = TextStyle {
         metrics: BODY,
         font: font(cx.theme().font_family.clone()),
@@ -49,6 +60,13 @@ pub fn render_document(doc: &Node, frame: &Frame, window: &mut Window, cx: &mut 
 }
 
 impl Frame<'_> {
+    /// Whether a caret can stand between two blocks, as neither takes text.
+    fn takes_gap(&self, position: usize) -> bool {
+        self.doc
+            .resolve(position)
+            .is_ok_and(|position| gap_valid(&position))
+    }
+
     /// Stacks a node's children. `start` is where its content begins.
     #[allow(clippy::too_many_arguments)]
     fn blocks(
@@ -62,16 +80,23 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> Div {
         let mut position = start;
-        let mut children = Vec::with_capacity(parent.content.len());
+        let mut children = Vec::with_capacity(parent.content.len() * 2 + 1);
         for (index, node) in parent.content.iter().enumerate() {
-            let top = match node.kind {
+            let height = match node.kind {
                 _ if index == 0 => px(0.),
                 NodeKind::Heading => gap + px(8.),
                 _ => gap,
             };
-            let block = self.block(node, position, style, placeholder, window, cx);
-            children.push(div().w_full().mt(top).child(block));
+            let valid = self.takes_gap(position);
+            if index > 0 || valid {
+                let space = self.gap(position, height, valid, cx);
+                children.push(space.into_any_element());
+            }
+            children.push(self.block(node, position, style, placeholder, window, cx));
             position += node.node_size();
+        }
+        if !parent.content.is_empty() && self.takes_gap(position) {
+            children.push(self.gap(position, px(0.), true, cx).into_any_element());
         }
         v_flex().w_full().children(children)
     }
@@ -85,8 +110,8 @@ impl Frame<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        if let Some(custom) = (self.custom)(node, position, window, cx) {
-            return custom;
+        if let Some(special) = self.special_block(node, position, style, window, cx) {
+            return special;
         }
         let start = position + 1;
         match node.kind {
@@ -124,11 +149,6 @@ impl Frame<'_> {
             NodeKind::BulletList | NodeKind::OrderedList => {
                 self.list(node, start, style, window, cx).into_any_element()
             }
-            NodeKind::HorizontalRule => div()
-                .w_full()
-                .py_2()
-                .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-                .into_any_element(),
             kind if kind.is_textblock() => self
                 .text(node, start, style, placeholder, window, cx)
                 .into_any_element(),
@@ -138,6 +158,18 @@ impl Frame<'_> {
                 .into_any_element(),
             _ => unknown_block(node, cx).into_any_element(),
         }
+    }
+
+    /// A component slot's content.
+    pub(super) fn slot_content(
+        &self,
+        slot: &Node,
+        start: usize,
+        style: &TextStyle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        self.blocks(slot, start, style, BLOCK_GAP, None, window, cx)
     }
 
     fn list(
@@ -216,12 +248,19 @@ impl Frame<'_> {
             code_color: theme.muted,
             ..Decorations::default()
         };
-        if self.selection.is_empty() {
-            let position = self.selection.start;
+        if self.selection.is_gap() || self.selection.is_node() {
+            // Drawn by the gap or the node.
+        } else if self.selection.empty() {
+            let position = self.selection.head;
             decorations.caret = (self.caret_visible && start <= position && position <= end)
                 .then(|| position.wrapping_sub(start));
         } else {
-            decorations.selection = self.within(&self.selection, start, end, true);
+            decorations.selection = self.within(
+                &(self.selection.from()..self.selection.to()),
+                start,
+                end,
+                true,
+            );
         }
         for (index, range) in self.matches.iter().enumerate() {
             let strength = if self.current_match == Some(index) {
@@ -291,8 +330,9 @@ impl Frame<'_> {
             } else if child.kind == NodeKind::HardBreak {
                 content.push(InlineContent::Break);
             } else {
-                let custom = (self.custom)(child, position, window, cx);
-                let element = custom.unwrap_or_else(|| unknown_block(child, cx).into_any_element());
+                let special = self.special_inline(child, position, window, cx);
+                let element =
+                    special.unwrap_or_else(|| unknown_block(child, cx).into_any_element());
                 content.push(InlineContent::Element(element));
             }
             position += size;

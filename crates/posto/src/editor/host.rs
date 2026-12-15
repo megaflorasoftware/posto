@@ -1,0 +1,215 @@
+//! What the body editor can't know from the document alone: where images
+//! are, and which props its components take.
+
+use super::body::{BodyEditor, BodyEvent};
+use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
+use crate::form::FormLayout;
+use crate::rich_text::{NodeHost, NodeId, NodeRef};
+use crate::ui::preview_image;
+use gpui_kit::{prelude::*, *};
+use posto_core::js::decode_uri_component;
+use posto_core::mdx::MdxProp;
+use posto_core::pagescms::config::{
+    expand_media_entry, media_input_path, resolve_relative_media_path,
+};
+use posto_core::project::adapter::ComponentFields;
+use posto_core::MediaEntry;
+use posto_richtext::model::{Node, NodeKind};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The longest side images in the body are prepared for, in pixels.
+const IMAGE_RESOLUTION: u32 = 1600;
+
+/// Component schemas by the name this document imports them as.
+pub type Components = Rc<HashMap<String, ComponentFields>>;
+
+pub struct BodyHost {
+    body: WeakEntity<BodyEditor>,
+    document: RefCell<DocumentContext>,
+    components: RefCell<Components>,
+    cards: RefCell<HashMap<NodeId, Entity<PropsForm>>>,
+    chips: RefCell<HashMap<NodeId, Entity<ChipForm>>>,
+}
+
+impl BodyHost {
+    pub fn new(body: WeakEntity<BodyEditor>, document: DocumentContext) -> Self {
+        Self {
+            body,
+            document: RefCell::new(document),
+            components: RefCell::default(),
+            cards: RefCell::default(),
+            chips: RefCell::default(),
+        }
+    }
+
+    pub fn set_document(&self, document: DocumentContext) {
+        *self.document.borrow_mut() = document;
+    }
+
+    pub fn set_components(&self, components: Components) {
+        *self.components.borrow_mut() = components;
+        // Their slots depend on the component, so start them over.
+        self.chips.borrow_mut().clear();
+    }
+
+    pub fn components(&self) -> Components {
+        self.components.borrow().clone()
+    }
+
+    /// The file an image in the document is, or its address on the web.
+    fn image_path(&self, src: &str, cx: &App) -> Option<String> {
+        if src.is_empty() || src.starts_with("data:") {
+            return None;
+        }
+        let document = self.document.borrow();
+        if !src.starts_with('/') {
+            return Some(
+                resolve_relative_media_path(&document.path, src).unwrap_or_else(|| src.to_string()),
+            );
+        }
+        let site = document.site.read(cx);
+        let root = site.root();
+        // Malformed percent escapes stay as written.
+        let path = decode_uri_component(src).unwrap_or_else(|| src.to_string());
+        let configured = document
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| expand_media_entry(media, &document.frontmatter));
+        let libraries = site
+            .data
+            .schemas
+            .config
+            .media_libraries
+            .iter()
+            .flatten()
+            .map(|library| {
+                let base = library.base.trim_start_matches("./").trim_matches('/');
+                MediaEntry {
+                    name: format!("library:{}", library.collection),
+                    input: base.to_string(),
+                    output: format!("/{base}"),
+                    ..MediaEntry::default()
+                }
+            });
+        configured
+            .into_iter()
+            .chain(libraries)
+            .find_map(|media| media_input_path(&root, &media, &path, None))
+            // Other paths from the site's root are usually in `public`.
+            .or_else(|| Some(format!("{root}/public{path}")))
+    }
+
+    fn emit(body: &WeakEntity<BodyEditor>, event: BodyEvent, cx: &mut App) {
+        body.update(cx, |_, cx| cx.emit(event)).ok();
+    }
+}
+
+impl NodeHost for BodyHost {
+    fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> Option<ImageSource> {
+        preview_image(&self.image_path(src, cx)?, IMAGE_RESOLUTION, window, cx)
+    }
+
+    fn knows_fields(&self, component: &str, _: &App) -> bool {
+        self.components.borrow().contains_key(component)
+    }
+
+    fn card_form(
+        &self,
+        target: NodeRef,
+        node: &Node,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let attr = |name: &str| node.attrs.get(name);
+        let props: Vec<MdxProp> = match attr("props") {
+            None | Some(Value::Null) => {
+                let source = attr("propsSource")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                return Some(unparsed_props(source, cx).into_any_element());
+            }
+            Some(props) => serde_json::from_value(props.clone()).unwrap_or_default(),
+        };
+        let name = attr("name").and_then(Value::as_str).unwrap_or_default();
+        let document = self.document.borrow();
+        let form = self
+            .cards
+            .borrow_mut()
+            .entry(target.id)
+            .or_insert_with(|| {
+                let form = cx.new(|cx| PropsForm::new(&document, FormLayout::Card, cx));
+                let body = self.body.clone();
+                cx.subscribe(&form, move |_, event, cx| match event {
+                    PropsEvent::Changed(props) => {
+                        let props = serde_json::to_value(props).unwrap_or(Value::Null);
+                        target.set_attrs(vec![("props", props), ("raw", Value::Null)], cx);
+                    }
+                    PropsEvent::PickImage(request) => {
+                        Self::emit(&body, BodyEvent::PickFieldImage(request.clone()), cx)
+                    }
+                })
+                .detach();
+                form
+            })
+            .clone();
+        let components = self.components();
+        form.update(cx, |form, cx| {
+            form.show(&document, components.get(name), &props, cx)
+        });
+        (!form.read(cx).is_empty()).then(|| form.into_any_element())
+    }
+
+    fn chip_form(
+        &self,
+        target: NodeRef,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        // The popover may be open for a chip that has changed since.
+        let current = target
+            .editor
+            .read_with(cx, |editor, _| editor.node(target.id))
+            .ok()
+            .flatten();
+        let node = current.as_ref().map_or(node, |(_, node)| node);
+        let source = node
+            .attrs
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let existing = self.chips.borrow().get(&target.id).cloned();
+        if let Some(chip) = existing.filter(|chip| chip.read(cx).is_for(source)) {
+            return chip.into_any_element();
+        }
+        let chip = if matches!(node.kind, NodeKind::MdxRawInline) {
+            let name = posto_core::mdx::scan_jsx_block(source).map(|block| block.name);
+            let components = self.components();
+            let schema = name.and_then(|name| components.get(&name));
+            let document = self.document.borrow();
+            match ChipForm::component(&document, schema, source, window, cx) {
+                Some(chip) => chip,
+                None => return div().into_any_element(),
+            }
+        } else {
+            cx.new(|cx| ChipForm::html(source, window, cx))
+        };
+        let body = self.body.clone();
+        let id = target.id;
+        cx.subscribe(&chip, move |_, event, cx| match event {
+            ChipEvent::Changed(source) => {
+                target.set_attrs(vec![("source", source.clone().into())], cx)
+            }
+            ChipEvent::PickImage(request) => {
+                Self::emit(&body, BodyEvent::PickFieldImage(request.clone()), cx)
+            }
+        })
+        .detach();
+        self.chips.borrow_mut().insert(id, chip.clone());
+        chip.into_any_element()
+    }
+}

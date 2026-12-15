@@ -38,7 +38,6 @@ pub enum ServerStatus {
     Running {
         port: u16,
     },
-    Error(SharedString),
 }
 
 impl ServerStatus {

@@ -1,4 +1,4 @@
-use super::{ServerStatus, SetupStep, StepStatus, WebPreview};
+use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::ui::{header, header_button, header_title, icon_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -7,13 +7,16 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_core::project::adapter::{routes_equal, FileRoute};
+use std::time::Duration;
 
-/// What the pane asks its window to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How often to ask which page the preview is on. The page is in another
+/// process and can't be relied on to report moves within the site.
+const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
+
 pub enum PreviewEvent {
-    Install,
-    Retry,
-    Restart,
+    /// The user followed a link in the page.
+    RouteOpened(String),
     OpenPublish,
 }
 
@@ -24,27 +27,42 @@ enum PreviewTab {
 }
 
 pub struct PreviewPane {
-    server: ServerStatus,
+    server: Entity<DevServer>,
+    /// Port of the server the page was loaded from.
+    port: Option<u16>,
     tab: PreviewTab,
     /// The route the open file implies.
     route: SharedString,
     /// The route the page is really on, once the dev server has served one.
     served_route: Option<SharedString>,
     page: Option<Entity<WebPreview>>,
+    page_error: Option<SharedString>,
+    /// The failed server's output, once asked for.
+    logs: Option<SharedString>,
     header_leading: Option<AnyElement>,
+    route_check: Option<Task<()>>,
+    following: Option<Task<()>>,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPane {}
 
 impl PreviewPane {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let server = cx.new(DevServer::new);
+        cx.observe_in(&server, window, Self::server_changed)
+            .detach();
         Self {
-            server: ServerStatus::Idle,
+            server,
+            port: None,
             tab: PreviewTab::Site,
             route: "/".into(),
             served_route: None,
             page: None,
+            page_error: None,
+            logs: None,
             header_leading: None,
+            route_check: None,
+            following: None,
         }
     }
 
@@ -53,50 +71,123 @@ impl PreviewPane {
         self.header_leading = leading.map(IntoElement::into_any_element);
     }
 
-    pub fn set_server(
+    /// Starts over at the root of another site.
+    pub fn open_site(&mut self, root: String, cx: &mut Context<Self>) {
+        self.route = "/".into();
+        self.served_route = None;
+        self.route_check = None;
+        self.server.update(cx, |server, cx| server.start(root, cx));
+    }
+
+    pub fn close_site(&mut self, cx: &mut Context<Self>) {
+        self.server.update(cx, |server, cx| server.stop(cx));
+    }
+
+    fn server_changed(
         &mut self,
-        server: ServerStatus,
+        server: Entity<DevServer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let started = server.port().is_some() && server != self.server;
-        self.server = server;
-        if started {
+        let port = server.read(cx).status().port();
+        if port != self.port {
+            self.port = port;
             self.served_route = None;
-            let route = self.route.clone();
-            self.navigate(route, window, cx);
+            self.following = None;
+            self.logs = None;
+            if port.is_some() {
+                self.navigate(self.route.clone(), window, cx);
+                self.follow_page(cx);
+            }
         }
         cx.notify();
     }
 
     /// Loads a route even if it is already the current one, because the page
     /// may have moved on by itself.
-    pub fn navigate(&mut self, route: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn navigate(&mut self, route: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.route = route.clone();
-        let Some(port) = self.server.port() else {
-            return cx.notify();
-        };
+        cx.notify();
+        let Some(port) = self.port else { return };
         if self.page.is_none() {
             match WebPreview::new(window, cx) {
                 Ok(page) => self.page = Some(page),
                 Err(error) => {
-                    self.server = ServerStatus::Error(
-                        format!("Could not create the preview: {error}").into(),
-                    );
-                    return cx.notify();
+                    self.page_error = Some(format!("Could not create the preview: {error}").into());
+                    return;
                 }
             }
         }
         if let Some(page) = &self.page {
+            #[cfg(target_os = "macos")]
+            {
+                let background = cx.theme().background;
+                page.update(cx, |page, cx| page.set_background(background, cx));
+            }
             let url = format!("http://localhost:{port}{route}");
             page.update(cx, |page, cx| page.load(&url, cx));
         }
-        cx.notify();
+    }
+
+    /// Shows the page an opened file implies, but only when it's sure to
+    /// exist. A guess (a collection entry's route) has to be served by the
+    /// running server first; a wrong one leaves the preview where it is.
+    pub fn show_file(&mut self, target: FileRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.route_check = None;
+        if routes_equal(&target.route, &self.route) {
+            return;
+        }
+        let route = SharedString::from(target.route.clone());
+        if self.port.is_none() {
+            if target.certain {
+                self.route = route;
+                cx.notify();
+            }
+            return;
+        }
+        let session = self.server.read(cx).session().clone();
+        let fetch = cx
+            .background_executor()
+            .spawn(async move { session.fetch_page(target.route) });
+        self.route_check = Some(cx.spawn_in(window, async move |this, cx| {
+            if fetch.await.is_ok() {
+                this.update_in(cx, |this, window, cx| this.navigate(route, window, cx))
+                    .ok();
+            }
+        }));
+    }
+
+    /// Notices when the user moves around inside the page.
+    fn follow_page(&mut self, cx: &mut Context<Self>) {
+        let session = self.server.read(cx).session().clone();
+        self.following = Some(cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor().timer(ROUTE_INTERVAL).await;
+                let route = session.get_last_route();
+                if route == last {
+                    continue;
+                }
+                last = route.clone();
+                let Some(route) = route else { continue };
+                let handled = this.update(cx, |this, cx| {
+                    this.served_route = Some(route.clone().into());
+                    if !routes_equal(&route, &this.route) {
+                        this.route = route.clone().into();
+                        cx.emit(PreviewEvent::RouteOpened(route));
+                    }
+                    cx.notify();
+                });
+                if handled.is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.server.port().is_some();
-        let in_setup = matches!(self.server, ServerStatus::Setup { .. });
+        let running = self.port.is_some();
+        let in_setup = matches!(self.server.read(cx).status(), ServerStatus::Setup { .. });
         let title = self
             .served_route
             .clone()
@@ -116,7 +207,9 @@ impl PreviewPane {
                 header_button("restart-preview", "Restart Preview")
                     .outline()
                     .disabled(in_setup)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Restart))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.server.update(cx, |server, cx| server.restart(cx))
+                    })),
             )
             .child(
                 header_button("publish", "Publish…")
@@ -126,21 +219,22 @@ impl PreviewPane {
     }
 
     fn render_site(&self, cx: &mut Context<Self>) -> AnyElement {
-        match &self.server {
+        if let Some(error) = &self.page_error {
+            return placeholder()
+                .child(Alert::error("preview-error", error.clone()))
+                .into_any_element();
+        }
+        match self.server.read(cx).status().clone() {
             ServerStatus::Idle => div().into_any_element(),
             ServerStatus::Setup {
                 steps,
                 awaiting_install,
             } => self
-                .render_setup(steps, *awaiting_install, cx)
+                .render_setup(&steps, awaiting_install, cx)
                 .into_any_element(),
             ServerStatus::Running { .. } => div()
                 .size_full()
                 .children(self.page.clone())
-                .into_any_element(),
-            ServerStatus::Error(message) => placeholder()
-                .child(Alert::error("preview-error", message.clone()))
-                .child(retry_button(cx))
                 .into_any_element(),
         }
     }
@@ -153,6 +247,9 @@ impl PreviewPane {
     ) -> Div {
         let muted = cx.theme().muted_foreground;
         let failed = steps.iter().any(|step| step.status == StepStatus::Error);
+        let server_failed = steps
+            .iter()
+            .any(|step| step.id == StepId::Server && step.status == StepStatus::Error);
         placeholder()
             .child(
                 v_flex()
@@ -202,10 +299,68 @@ impl PreviewPane {
                         .primary()
                         .small()
                         .label("Install")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Install))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.server.update(cx, |server, cx| server.install(cx))
+                        })),
                 )
             })
-            .when(failed, |pane| pane.child(retry_button(cx)))
+            .when(failed, |pane| {
+                pane.child(
+                    Button::new("retry")
+                        .outline()
+                        .small()
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.server.update(cx, |server, cx| server.restart(cx))
+                        })),
+                )
+            })
+            // There is output only once the server has been launched.
+            .when(server_failed, |pane| pane.child(self.render_logs(cx)))
+    }
+
+    fn render_logs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(logs) = self.logs.clone() else {
+            return Button::new("show-logs")
+                .ghost()
+                .small()
+                .label("Show info for developers")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let lines = this.server.read(cx).session().get_dev_server_logs();
+                    this.logs = Some(lines.join("\n").into());
+                    cx.notify();
+                }))
+                .into_any_element();
+        };
+        let text = if logs.is_empty() {
+            "The dev server produced no output.".into()
+        } else {
+            logs.clone()
+        };
+        div()
+            .relative()
+            .w_full()
+            .max_w(px(720.))
+            .child(
+                div()
+                    .id("dev-server-logs")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().muted)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .child(text),
+            )
+            .child(div().absolute().top_2().right_2().child(
+                icon_button("copy-logs", IconName::Copy, "Copy logs").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(logs.to_string()))
+                }),
+            ))
+            .into_any_element()
     }
 }
 
@@ -217,14 +372,6 @@ fn placeholder() -> Div {
         .gap_4()
         .items_center()
         .justify_center()
-}
-
-fn retry_button(cx: &mut Context<PreviewPane>) -> Button {
-    Button::new("retry")
-        .outline()
-        .small()
-        .label("Retry")
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Retry)))
 }
 
 impl Render for PreviewPane {

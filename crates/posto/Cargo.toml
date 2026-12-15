@@ -10,10 +10,16 @@ description = "Posto, a desktop editor for static, markdown-based websites."
 gpui-kit = "1.0.0"
 wry = "0.57"
 anyhow = "1"
+arboard = { version = "3", default-features = false }
+jiff = "1"
+async-channel = "2"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 serde.workspace = true
 serde_json.workspace = true
+# The version and TLS setup posto-backend uses.
+reqwest = { version = "0.13", default-features = false }
+posto-backend = { workspace = true, features = ["desktop"] }
 posto-core.workspace = true
 posto-engine.workspace = true
 posto-richtext.workspace = true
@@ -33,3 +39,8 @@ driver = ["gpui-kit/driver"]
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
+
+# build.rs: Windows icon, version details and static VC++ runtime.
+[build-dependencies]
+embed-resource = "3"
+static_vcruntime = "3"

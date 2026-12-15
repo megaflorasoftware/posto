@@ -3,7 +3,7 @@
 //! content, so text counts bytes and every other inline node counts one.
 
 use super::wrap::{self, ATOM};
-use gpui_kit::{prelude::*, *};
+use gpui_kit::*;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation as _;
 

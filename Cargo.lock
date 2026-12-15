@@ -6715,6 +6715,7 @@ dependencies = [
  "env_logger",
  "gpui-kit",
  "gpui-webview",
+ "jiff 1.1.1",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6722,6 +6723,7 @@ dependencies = [
  "posto-core",
  "posto-engine",
  "posto-richtext",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "static_vcruntime",
@@ -6782,6 +6784,7 @@ dependencies = [
 name = "posto-engine"
 version = "0.10.2"
 dependencies = [
+ "git2",
  "posto-backend",
  "posto-core",
  "posto-richtext",
@@ -6789,6 +6792,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]

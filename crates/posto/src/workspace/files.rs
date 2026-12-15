@@ -1,0 +1,358 @@
+//! Opening, saving, renaming, creating and deleting files.
+
+use super::Workspace;
+use crate::editor::EditorEvent;
+use crate::file_session::FileSession;
+use crate::sidebar::FilesEvent;
+use crate::ui::notify_error;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{prelude::*, *};
+use posto_core::project::adapter::routes_equal;
+use posto_core::{FileEntry, FileGroup};
+use posto_engine::current_file::{CloseOutcome, FileEvent};
+use posto_engine::file_actions::{
+    create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
+    rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
+};
+use std::sync::Arc;
+
+impl Workspace {
+    pub(super) fn on_files_event(
+        &mut self,
+        _: &Entity<crate::sidebar::FilesSidebar>,
+        event: &FilesEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FilesEvent::Open(file) => self.open_file((**file).clone(), true, cx),
+            FilesEvent::Delete(file) => self.confirm_delete(file.clone(), window, cx),
+            FilesEvent::NewFile(group) => self.create_file(group.clone(), window, cx),
+            FilesEvent::CollectionSettings(..) => {}
+        }
+    }
+
+    /// `show_page` moves the preview to the file's page, unless it was the
+    /// preview that led here.
+    pub(super) fn open_file(&mut self, file: FileEntry, show_page: bool, cx: &mut Context<Self>) {
+        self.show_opened_page = show_page;
+        self.session.update(cx, |session, cx| {
+            session.update_file(cx, |open| open.open_file(file))
+        });
+    }
+
+    pub(super) fn on_session_event(
+        &mut self,
+        session: &Entity<FileSession>,
+        event: &FileEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FileEvent::Opened { path, content, .. } => {
+                if self.show_opened_page {
+                    self.show_page_for(path, content, window, cx);
+                }
+            }
+            FileEvent::OpenFailed { error, .. } | FileEvent::SaveFailed { error, .. } => {
+                notify_error(error.clone(), window, cx)
+            }
+            FileEvent::Saved { path, content } => {
+                if let Some(site) = &self.site {
+                    site.update(cx, |site, cx| site.refresh([path.clone()], cx));
+                }
+                self.rename_for_template(path, content, window, cx);
+            }
+            FileEvent::RenameFinished { to, result, .. } => match result {
+                Ok(()) => {
+                    let content = session.read(cx).file().content().to_string();
+                    if let Some(site) = &self.site {
+                        site.update(cx, |site, cx| site.refresh([to.clone()], cx));
+                    }
+                    self.show_page_for(to, &content, window, cx);
+                }
+                Err(_) => {
+                    let name = to.rsplit('/').next().unwrap_or(to);
+                    notify_error(rename_failed_message(name), window, cx);
+                }
+            },
+            FileEvent::CloseFinished {
+                outcome: CloseOutcome::Unsaved,
+                ..
+            } => self.confirm_discard(window, cx),
+            FileEvent::DeleteFinished { file, result, .. } => match result {
+                Ok(()) => {
+                    if let Some(site) = &self.site {
+                        site.update(cx, |site, cx| site.refresh([file.path.clone()], cx));
+                    }
+                    // The open entry may be in the document this one left.
+                    if session.read(cx).file().file_path() == Some(&file.path) {
+                        self.reload_open_file(cx);
+                    }
+                }
+                Err(error) => notify_error(error.clone(), window, cx),
+            },
+            FileEvent::CloseFinished { .. }
+            | FileEvent::Flushed { .. }
+            | FileEvent::Reloaded { .. } => {}
+        }
+        self.follow_open_file(cx);
+    }
+
+    /// Marks the open file in the sidebar, and gives its pane back once
+    /// there is none.
+    pub(super) fn follow_open_file(&mut self, cx: &mut Context<Self>) {
+        let file = self.session.read(cx).file();
+        let key = file.active_key().map(str::to_string);
+        if key.is_none() && !file.is_opening() {
+            self.fullscreen_editor = false;
+        }
+        self.files.update(cx, |files, cx| files.set_active(key, cx));
+        cx.notify();
+    }
+
+    pub(super) fn reload_open_file(&self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.update_file(cx, |file| file.reload_from_disk())
+        });
+    }
+
+    fn show_page_for(
+        &self,
+        path: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = &self.site else { return };
+        let site = site.read(cx);
+        if let Some(route) = site
+            .data
+            .adapter()
+            .route_for_file(&site.root(), path, content)
+        {
+            self.preview
+                .update(cx, |preview, cx| preview.show_file(route, window, cx));
+        }
+    }
+
+    /// The file whose page is at `route`.
+    pub(super) fn file_for_route(&self, route: &str, cx: &App) -> Option<FileEntry> {
+        let site = self.site.as_ref()?.read(cx);
+        let (root, adapter) = (site.root(), site.data.adapter());
+        site.data
+            .groups
+            .iter()
+            .flat_map(|group| &group.files)
+            .find(|file| {
+                adapter
+                    .route_for_file(&root, &file.path, "")
+                    .is_some_and(|page| routes_equal(&page.route, route))
+            })
+            .cloned()
+    }
+
+    pub(super) fn on_editor_event(
+        &mut self,
+        _: &Entity<crate::editor::EditorPane>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Close => {
+                self.session.update(cx, |session, cx| {
+                    session.update_file(cx, |file| file.close_file_after_save());
+                });
+            }
+            EditorEvent::ToggleFullscreen => self.toggle_fullscreen_editor(cx),
+            EditorEvent::Rename(name) => self.rename_open_file(name, window, cx),
+            EditorEvent::RegenerateFilename(template) => {
+                self.regenerate_filename(template, window, cx)
+            }
+            EditorEvent::EditTemplate(_)
+            | EditorEvent::EditRows(_)
+            | EditorEvent::PickFieldImage(_)
+            | EditorEvent::PickMedia
+            | EditorEvent::EditImage(_) => {}
+        }
+    }
+
+    /// After a save, keeps a name that a template derives from the
+    /// frontmatter in step with it.
+    fn rename_for_template(
+        &mut self,
+        path: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = &self.site else { return };
+        let site = site.read(cx);
+        let open = self.session.read(cx).file().file_path();
+        let config = &site.data.schemas.config;
+        match rename_for_template(&site.root(), open, path, content, config, &site.data.groups) {
+            TemplateRename::None => {}
+            TemplateRename::Conflict(message) => notify_error(message, window, cx),
+            TemplateRename::Rename { from, to } => self.rename(&from, &to, cx),
+        }
+    }
+
+    fn rename_open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(site) = &self.site else { return };
+        let open = self.session.read(cx).file().file_path();
+        match rename_open_filename(open, name, &site.read(cx).data.groups) {
+            FilenameRename::Rename { from, to } => return self.rename(&from, &to, cx),
+            FilenameRename::Conflict(message) => notify_error(message, window, cx),
+            FilenameRename::Unchanged | FilenameRename::Rejected => {}
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.reset_filename(cx));
+    }
+
+    fn rename(&self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.update_file(cx, |file| file.rename_open_file(from, to));
+        });
+    }
+
+    fn regenerate_filename(&mut self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.session.read(cx).file();
+        let (Some(path), Some(entry)) = (file.file_path(), self.editor.read(cx).entry()) else {
+            return;
+        };
+        match refresh_filename_template(path, file.content(), entry, template) {
+            Ok(Some(name)) => self.rename_open_file(&name, window, cx),
+            Ok(None) => {}
+            Err(message) => notify_error(message, window, cx),
+        }
+    }
+
+    fn create_file(&mut self, group: FileGroup, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        let (root, config) = {
+            let site = site.read(cx);
+            (site.root(), site.data.schemas.config.clone())
+        };
+        // A new entry can go into the document that's open, so it takes its
+        // turn between saves.
+        let created = self.session.update(cx, |session, cx| {
+            session.run_exclusive(cx, move |_| create_new_file(&root, &group, &config))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(created) = created.await else { return };
+            let created = match created {
+                Ok(Some(created)) => created,
+                Ok(None) => return,
+                Err(error) => {
+                    cx.update(|window, cx| notify_error(error, window, cx)).ok();
+                    return;
+                }
+            };
+            site.update(cx, |site, cx| site.refresh_now(cx)).await;
+            this.update(cx, |this, cx| match created {
+                CreatedFile::File { path, .. } => {
+                    let file = this.listed_file(&path, cx);
+                    this.open_file(file, true, cx);
+                }
+                CreatedFile::DataEntry { collection, id } => {
+                    let groups = site.read(cx).data.groups.clone();
+                    if let Some(file) = find_data_entry(&groups, &collection, &id) {
+                        this.open_file(file, true, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn listed_file(&self, path: &str, cx: &App) -> FileEntry {
+        let groups = self
+            .site
+            .as_ref()
+            .map(|site| site.read(cx).data.groups.clone());
+        groups
+            .iter()
+            .flat_map(|groups| groups.iter())
+            .flat_map(|group| &group.files)
+            .find(|file| file.path == path)
+            .cloned()
+            .unwrap_or_else(|| FileEntry {
+                name: path.rsplit('/').next().unwrap_or(path).to_string(),
+                path: path.to_string(),
+                ..FileEntry::default()
+            })
+    }
+
+    fn confirm_delete(
+        &mut self,
+        file: Arc<FileEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file.title.clone().unwrap_or_else(|| file.name.clone());
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (this, file) = (this.clone(), file.clone());
+            dialog
+                .title(format!("Delete {name}?"))
+                .description("This deletes it from your site's folder.")
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .ok_variant(ButtonVariant::Danger)
+                        .ok_text("Delete"),
+                )
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.session.update(cx, |session, cx| {
+                            session.update_file(cx, |open| open.delete_file((*file).clone()));
+                        })
+                    })
+                    .ok();
+                    true
+                })
+        });
+    }
+
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let session = session.clone();
+            dialog
+                .title("Discard unsaved changes?")
+                .description(
+                    "Some edits to this file could not be saved because a field is invalid or \
+                     the last save failed. Closing the editor will discard them.",
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text("Keep editing")
+                        .ok_variant(ButtonVariant::Danger)
+                        .ok_text("Discard and close"),
+                )
+                .on_ok(move |_, _, cx| {
+                    session.update(cx, |session, cx| {
+                        session.update_file(cx, |file| file.close_file());
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Saves what it can, then leaves no file open.
+    pub(super) fn leave_file(&self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.update_file(cx, |file| {
+                file.flush_pending_save();
+                file.close_file();
+            });
+        });
+    }
+}

@@ -1,7 +1,7 @@
 //! Actions, menus, shortcuts and windows.
 
-use crate::theme;
-use crate::workspace::{Site, Workspace};
+use crate::workspace::{Open, Workspace};
+use crate::{rich_text, theme};
 use gpui_kit::{prelude::*, *};
 
 actions!(
@@ -37,6 +37,8 @@ macro_rules! shortcut {
     };
 }
 
+pub(crate) use shortcut;
+
 /// Which menu items apply to the focused window's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MenuState {
@@ -47,6 +49,7 @@ pub struct MenuState {
 
 pub fn init(cx: &mut App) {
     theme::init(cx);
+    rich_text::init(cx);
 
     cx.bind_keys([
         KeyBinding::new(shortcut!(","), OpenSettings, None),
@@ -69,7 +72,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &NewWindow, cx| open_window(None, cx));
+    cx.on_action(|_: &NewWindow, cx| open_window(Open::Nothing, cx));
 
     // A Mac app stays open without windows; elsewhere the last one closing quits.
     if cfg!(not(target_os = "macos")) {
@@ -84,7 +87,7 @@ pub fn init(cx: &mut App) {
     set_menus(MenuState::default(), cx);
 }
 
-pub fn open_window(site: Option<Site>, cx: &mut App) {
+pub fn open_window(open: Open, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Posto".into()),
@@ -105,9 +108,7 @@ pub fn open_window(site: Option<Site>, cx: &mut App) {
         theme::follow_system(window, cx);
         cx.new(|cx| {
             let mut workspace = Workspace::new(window, cx);
-            if let Some(site) = site {
-                workspace.open_site(site, window, cx);
-            }
+            workspace.open(open, window, cx);
             workspace
         })
     })
