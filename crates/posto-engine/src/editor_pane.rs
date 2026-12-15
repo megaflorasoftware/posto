@@ -1,0 +1,266 @@
+//! The editor pane's header and notices: the filename field, the Raw
+//! toggle, the schema notice and which editor fills the pane. Ported from
+//! `EditorPane.tsx`.
+
+use crate::editor_tabs::{editor_tabs_for_file, resolve_editor_tab, EditorTab};
+use posto_core::{ContentEntry, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
+
+/// What fills the pane below the header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneContent {
+    /// "Select a file to edit".
+    Placeholder,
+    Raw,
+    /// [`Form::data`](crate::form::Form::data), keyed by path, collection
+    /// and entry id.
+    DataForm,
+    /// [`Form::frontmatter`](crate::form::Form::frontmatter) with the body
+    /// editor, keyed by path.
+    Form,
+}
+
+/// The pane header for the open file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorHeader {
+    /// A data entry's id, else the file's name.
+    pub file_name: String,
+    /// The collection's filename template, from `.posto` or `.pages.yml`.
+    pub filename_schema: Option<FieldTemplateSchema>,
+    /// Data entries, and files a controlled template names, can't be
+    /// renamed by hand.
+    pub filename_read_only: bool,
+    /// The manual template "Regenerate Filename" applies.
+    pub regenerate_filename: Option<String>,
+    /// Shows the filename's template button (developer mode, collection
+    /// files).
+    pub filename_template_action: bool,
+    pub tabs: Vec<EditorTab>,
+    pub active_tab: EditorTab,
+    /// "Show raw file" (developer mode, on the visual editor).
+    pub show_raw_action: bool,
+    /// "Show visual editor" (developer mode, on Raw).
+    pub show_visual_action: bool,
+    pub content: PaneContent,
+}
+
+/// The collection's filename schema: its `.posto` entry, else a controlled
+/// one from `.pages.yml`'s `filename`.
+pub fn filename_schema(entry: Option<&ContentEntry>) -> Option<FieldTemplateSchema> {
+    let entry = entry?;
+    let configured = entry
+        .field_schemas
+        .iter()
+        .flatten()
+        .find(|(name, _)| name == "filename")
+        .map(|(_, schema)| schema.clone());
+    configured.or_else(|| {
+        entry
+            .filename
+            .as_ref()
+            .filter(|filename| !filename.is_empty())
+            .map(|filename| FieldTemplateSchema {
+                template: Some(filename.clone()),
+                edit_behavior: TemplateEditBehavior::Controlled,
+                rows: None,
+            })
+    })
+}
+
+/// The header for `file_path` (`None` when no file is open).
+pub fn editor_header(
+    file_path: Option<&str>,
+    file_content: &str,
+    entry: Option<&ContentEntry>,
+    data_entry: Option<&DataEntryRef>,
+    requested_tab: EditorTab,
+    developer_mode: bool,
+) -> EditorHeader {
+    let file_name = data_entry
+        .map(|entry| entry.id.clone())
+        .or_else(|| file_path.map(|path| path.rsplit('/').next().unwrap_or(path).to_string()))
+        .unwrap_or_default();
+    let schema = filename_schema(entry);
+    let template = schema
+        .as_ref()
+        .and_then(|schema| schema.template.clone())
+        .filter(|template| !template.is_empty());
+    let behavior = schema.as_ref().map(|schema| schema.edit_behavior);
+    let read_only = data_entry.is_some()
+        || (template.is_some() && behavior == Some(TemplateEditBehavior::Controlled));
+    let regenerate = template
+        .clone()
+        .filter(|_| !read_only && behavior == Some(TemplateEditBehavior::Manual));
+    let tabs = editor_tabs_for_file(file_path, file_content, entry, developer_mode);
+    let active_tab = resolve_editor_tab(&tabs, requested_tab);
+    let show_form = active_tab != EditorTab::Raw;
+    let content = match (file_path, show_form, data_entry, entry) {
+        (None, ..) => PaneContent::Placeholder,
+        (_, false, ..) => PaneContent::Raw,
+        (_, true, Some(_), Some(_)) => PaneContent::DataForm,
+        _ => PaneContent::Form,
+    };
+    EditorHeader {
+        file_name,
+        filename_template_action: developer_mode && entry.is_some() && data_entry.is_none(),
+        filename_schema: schema,
+        filename_read_only: read_only,
+        regenerate_filename: regenerate,
+        show_raw_action: file_path.is_some() && developer_mode && show_form,
+        show_visual_action: file_path.is_some()
+            && developer_mode
+            && !show_form
+            && tabs.contains(&EditorTab::Content),
+        tabs,
+        active_tab,
+        content,
+    }
+}
+
+/// The notice above the editor when a schema source can't be read.
+pub fn config_error_notice(
+    config_error: Option<&str>,
+    has_derived_fallback: bool,
+) -> Option<String> {
+    let error = config_error?;
+    let fallback = if has_derived_fallback {
+        " (using the last available schemas)"
+    } else {
+        ""
+    };
+    Some(format!("Schema configuration issue{fallback} — {error}"))
+}
+
+/// What leaving the filename field does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilenameCommit {
+    Unchanged,
+    /// Not a usable name: put the current one back.
+    Reset,
+    /// Rename to this (see [`crate::file_actions::rename_open_filename`]);
+    /// put the current name back if it fails.
+    Rename(String),
+}
+
+pub fn filename_commit(draft: &str, current: &str) -> FilenameCommit {
+    let next = crate::date_values::js_trim(draft);
+    if next == current {
+        FilenameCommit::Unchanged
+    } else if next.is_empty() || next.contains('/') || next == "." || next == ".." {
+        FilenameCommit::Reset
+    } else {
+        FilenameCommit::Rename(next.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use posto_core::DataFormat;
+
+    fn entry(filename: Option<&str>, schema: Option<FieldTemplateSchema>) -> ContentEntry {
+        ContentEntry {
+            name: "posts".into(),
+            filename: filename.map(str::to_string),
+            field_schemas: schema.map(|schema| vec![("filename".to_string(), schema)]),
+            ..ContentEntry::default()
+        }
+    }
+
+    #[test]
+    fn controlled_templates_make_the_filename_read_only() {
+        let posts = entry(Some("{fields.title|slug}.md"), None);
+        let header = editor_header(
+            Some("/site/posts/a.md"),
+            "",
+            Some(&posts),
+            None,
+            EditorTab::Content,
+            false,
+        );
+        assert!(header.filename_read_only);
+        assert_eq!(header.regenerate_filename, None);
+        assert_eq!(header.file_name, "a.md");
+        assert_eq!(header.content, PaneContent::Form);
+    }
+
+    #[test]
+    fn manual_templates_offer_regenerating() {
+        let manual = FieldTemplateSchema {
+            template: Some("{fields.title}.md".into()),
+            edit_behavior: TemplateEditBehavior::Manual,
+            rows: None,
+        };
+        let posts = entry(Some("{x}.md"), Some(manual));
+        let header = editor_header(
+            Some("/site/posts/a.md"),
+            "",
+            Some(&posts),
+            None,
+            EditorTab::Content,
+            true,
+        );
+        assert!(!header.filename_read_only);
+        assert_eq!(
+            header.regenerate_filename.as_deref(),
+            Some("{fields.title}.md")
+        );
+        assert!(header.filename_template_action);
+        assert!(header.show_raw_action);
+    }
+
+    #[test]
+    fn data_entries_show_their_id_and_the_data_form() {
+        let authors = entry(None, None);
+        let data = DataEntryRef {
+            collection: "authors".into(),
+            id: "ada".into(),
+            path: vec![0.into()],
+            format: DataFormat::Json,
+        };
+        let header = editor_header(
+            Some("/site/authors.json"),
+            "[]",
+            Some(&authors),
+            Some(&data),
+            EditorTab::Content,
+            true,
+        );
+        assert_eq!(header.file_name, "ada");
+        assert!(header.filename_read_only);
+        assert!(!header.filename_template_action);
+        assert_eq!(header.content, PaneContent::DataForm);
+    }
+
+    #[test]
+    fn raw_files_and_no_file() {
+        let header = editor_header(
+            Some("/site/styles.css"),
+            "body {}",
+            None,
+            None,
+            EditorTab::Content,
+            true,
+        );
+        assert_eq!(header.content, PaneContent::Raw);
+        assert!(!header.show_visual_action);
+        let header = editor_header(None, "", None, None, EditorTab::Content, true);
+        assert_eq!(header.content, PaneContent::Placeholder);
+        assert!(!header.show_raw_action);
+    }
+
+    #[test]
+    fn notices_and_filename_commits() {
+        assert_eq!(
+            config_error_notice(Some("bad yaml"), true).as_deref(),
+            Some("Schema configuration issue (using the last available schemas) — bad yaml")
+        );
+        assert_eq!(config_error_notice(None, true), None);
+        assert_eq!(filename_commit(" a.md ", "a.md"), FilenameCommit::Unchanged);
+        assert_eq!(filename_commit("..", "a.md"), FilenameCommit::Reset);
+        assert_eq!(filename_commit("x/y.md", "a.md"), FilenameCommit::Reset);
+        assert_eq!(
+            filename_commit(" b.md", "a.md"),
+            FilenameCommit::Rename("b.md".into())
+        );
+    }
+}

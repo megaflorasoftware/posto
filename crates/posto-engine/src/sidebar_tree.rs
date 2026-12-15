@@ -1,0 +1,618 @@
+//! The sidebar's files: the backend's flat list of directories, with collection
+//! settings applied, as a tree.
+
+use crate::collection_prefs::apply_collection_prefs;
+use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
+use posto_core::pagescms::config::match_collection_for_dir;
+use posto_core::posto::config::expand_entry_name;
+use posto_core::{ContentEntry, EntryType, FileEntry, FileGroup, PagesConfig};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayGroup {
+    pub group: FileGroup,
+    /// Collection the group's directory belongs to, when one is defined.
+    pub collection: Option<Arc<ContentEntry>>,
+    /// The group is the collection's own folder, not a subfolder. Only these
+    /// carry the collection's label and settings button.
+    pub exact: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayGroupNode {
+    pub display: DisplayGroup,
+    pub children: Vec<DisplayGroupNode>,
+    /// Zero for sidebar roots, which start open.
+    pub depth: usize,
+}
+
+fn normalized_path(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+fn joined_path(parent: &str, child: &str) -> String {
+    let child = child.replace('\\', "/");
+    format!("{}/{}", normalized_path(parent), child.trim_matches('/'))
+}
+
+/// `child` below `parent`: empty when they are the same, `None` when it isn't inside.
+fn relative_path(parent: &str, child: &str) -> Option<String> {
+    let child = normalized_path(child);
+    let rest = child.strip_prefix(&normalized_path(parent))?;
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    rest.strip_prefix('/').map(str::to_string)
+}
+
+fn collection_label(collection: &ContentEntry) -> &str {
+    collection.label.as_deref().unwrap_or(&collection.name)
+}
+
+fn compare_order(a: Option<f64>, b: Option<f64>) -> Ordering {
+    a.unwrap_or(f64::INFINITY)
+        .total_cmp(&b.unwrap_or(f64::INFINITY))
+}
+
+fn compare_labels(a: &str, b: &str) -> Ordering {
+    locale_compare_with(
+        a,
+        b,
+        CompareOptions {
+            sensitivity: Sensitivity::Base,
+            ..CompareOptions::default()
+        },
+    )
+}
+
+impl DisplayGroupNode {
+    fn new(mut display: DisplayGroup, depth: usize, label: String) -> Self {
+        display.group.label = label;
+        Self {
+            display,
+            children: Vec::new(),
+            depth,
+        }
+    }
+
+    /// A folder the backend didn't list because it holds only other folders.
+    fn inferred(
+        path: &str,
+        label: String,
+        collection: Option<Arc<ContentEntry>>,
+        exact: bool,
+        depth: usize,
+    ) -> Self {
+        let group = FileGroup {
+            label,
+            path: path.to_string(),
+            ..FileGroup::default()
+        };
+        Self {
+            display: DisplayGroup {
+                group,
+                collection,
+                exact,
+            },
+            children: Vec::new(),
+            depth,
+        }
+    }
+}
+
+/// Groups in display order with collection settings applied. Loose root files
+/// come first, then folders belonging to a collection (by `.posto` order, then
+/// by label), then plain folders in the backend's order, then styles.
+pub fn sidebar_display_groups(
+    groups: &[FileGroup],
+    config: Option<&PagesConfig>,
+    root: &str,
+) -> Vec<DisplayGroup> {
+    let plain = |group: &FileGroup| DisplayGroup {
+        group: group.clone(),
+        collection: None,
+        exact: false,
+    };
+    let Some(config) = config else {
+        return groups.iter().map(plain).collect();
+    };
+
+    // Groups of one collection share its entry instead of each copying it.
+    let mut shared: HashMap<*const ContentEntry, Arc<ContentEntry>> = HashMap::new();
+    let mut displays: Vec<(u8, DisplayGroup)> = groups
+        .iter()
+        .map(|group| {
+            if group.kind.as_deref() == Some("styles") {
+                return (3, plain(group));
+            }
+            if group.label.is_empty() {
+                return (0, plain(group));
+            }
+            let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
+                return (2, plain(group));
+            };
+            let collection = shared
+                .entry(entry)
+                .or_insert_with(|| Arc::new(entry.clone()))
+                .clone();
+            let exact = normalized_path(&group.path) == joined_path(root, &entry.path);
+            let mut group = group.clone();
+            group.files = apply_collection_prefs(&group.files, entry);
+            if exact {
+                group.label = collection_label(entry).to_string();
+            }
+            (
+                1,
+                DisplayGroup {
+                    group,
+                    collection: Some(collection),
+                    exact,
+                },
+            )
+        })
+        .collect();
+    displays.sort_by(|(a_tier, a), (b_tier, b)| {
+        let order = |display: &DisplayGroup| display.collection.as_ref().and_then(|c| c.order);
+        let label = |display: &DisplayGroup| {
+            display
+                .collection
+                .as_ref()
+                .map_or_else(String::new, |c| collection_label(c).to_string())
+        };
+        a_tier
+            .cmp(b_tier)
+            .then_with(|| compare_order(order(a), order(b)))
+            .then_with(|| compare_labels(&label(a), &label(b)))
+            .then_with(|| b.exact.cmp(&a.exact))
+    });
+    displays.into_iter().map(|(_, display)| display).collect()
+}
+
+/// Nests the display groups. A collection's folder is a root even when it is
+/// nested on disk; other folders hang from their first directory below `root`.
+/// Missing folders in between are filled in.
+pub fn sidebar_display_tree(
+    groups: &[FileGroup],
+    config: Option<&PagesConfig>,
+    root: &str,
+) -> Vec<DisplayGroupNode> {
+    let mut roots: Vec<DisplayGroupNode> = Vec::new();
+    let mut roots_by_key: HashMap<String, usize> = HashMap::new();
+
+    for display in sidebar_display_groups(groups, config, root) {
+        let label = display.group.label.clone();
+        // Loose root files and made-up groups (Styles, collections stored in
+        // one data file) are complete sections already.
+        let complete = label.is_empty() || display.group.kind.is_some();
+        let collection = display.collection.clone();
+        let group_path = normalized_path(&display.group.path);
+        let collection_root = collection
+            .as_ref()
+            .map(|collection| joined_path(root, &collection.path));
+        let relative = match (&collection_root, relative_path(root, &group_path)) {
+            (_, None) => None,
+            (Some(collection_root), _) => relative_path(collection_root, &group_path),
+            (None, relative) => relative,
+        };
+        let (Some(relative), false) = (relative, complete) else {
+            roots.push(DisplayGroupNode::new(display, 0, label));
+            continue;
+        };
+
+        let mut segments = relative.split('/').filter(|segment| !segment.is_empty());
+        let (tree_root, root_label) = match (&collection_root, &collection) {
+            (Some(path), Some(collection)) => {
+                (path.clone(), collection_label(collection).to_string())
+            }
+            _ => match segments.next() {
+                Some(segment) => (joined_path(root, segment), segment.to_string()),
+                // The site's own folder, labelled: nothing to nest it under.
+                None => {
+                    roots.push(DisplayGroupNode::new(display, 0, label));
+                    continue;
+                }
+            },
+        };
+        let is_root = group_path == tree_root;
+        let key = match &collection {
+            Some(collection) => {
+                format!(
+                    "collection:{}:{}",
+                    collection.name,
+                    normalized_path(&collection.path)
+                )
+            }
+            None => format!("folder:{tree_root}"),
+        };
+        let index = *roots_by_key.entry(key).or_insert_with(|| {
+            let exact = collection.is_some();
+            let label = root_label.clone();
+            roots.push(DisplayGroupNode::inferred(
+                &tree_root,
+                label,
+                collection.clone(),
+                exact,
+                0,
+            ));
+            roots.len() - 1
+        });
+        if is_root {
+            // A subfolder may have made this root before its own group came.
+            let children = std::mem::take(&mut roots[index].children);
+            roots[index] = DisplayGroupNode::new(display, 0, root_label);
+            roots[index].children = children;
+            continue;
+        }
+
+        let segments: Vec<&str> = segments.collect();
+        let mut parent = &mut roots[index];
+        let mut path = tree_root;
+        for segment in &segments {
+            path = joined_path(&path, segment);
+            let existing = parent
+                .children
+                .iter()
+                .position(|child| normalized_path(&child.display.group.path) == path);
+            let child = existing.unwrap_or_else(|| {
+                let depth = parent.depth + 1;
+                let label = segment.to_string();
+                let node =
+                    DisplayGroupNode::inferred(&path, label, collection.clone(), false, depth);
+                parent.children.push(node);
+                parent.children.len() - 1
+            });
+            parent = &mut parent.children[child];
+        }
+        if let Some(segment) = segments.last() {
+            parent.display = display;
+            parent.display.group.label = segment.to_string();
+        }
+    }
+    roots
+}
+
+/// Collections the order dialog lists, once each, in display order. Taken from
+/// the config rather than the visible groups, so empty ones still appear.
+pub fn orderable_collections(config: Option<&PagesConfig>) -> Vec<&ContentEntry> {
+    let mut seen = HashSet::new();
+    let mut entries: Vec<&ContentEntry> = config
+        .into_iter()
+        .flat_map(|config| &config.content)
+        .filter(|entry| entry.kind == EntryType::Collection && seen.insert(&entry.name))
+        .collect();
+    entries.sort_by(|a, b| {
+        compare_order(a.order, b.order)
+            .then_with(|| compare_labels(collection_label(a), collection_label(b)))
+    });
+    entries
+}
+
+/// Public media is managed in the media library, not in this list of text files.
+pub fn can_create_file_in_group(root: &str, group: &FileGroup) -> bool {
+    group.kind.as_deref() != Some("styles")
+        && normalized_path(&group.path) != format!("{}/public", normalized_path(root))
+}
+
+/// The collection's entry label template when it gives one, else the filename.
+pub fn sidebar_file_label(file: &FileEntry, collection: Option<&ContentEntry>) -> String {
+    collection
+        .and_then(|collection| collection.entry_name.as_deref())
+        .filter(|template| !template.is_empty())
+        .and_then(|template| expand_entry_name(template, file.frontmatter.as_ref()))
+        .unwrap_or_else(|| file.name.clone())
+}
+
+/// One visible line of the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRow {
+    /// Identifies the row between refreshes.
+    pub key: String,
+    pub depth: usize,
+    pub label: String,
+    pub content: TreeRowContent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TreeRowContent {
+    Directory {
+        display: Arc<DisplayGroup>,
+        open: bool,
+    },
+    File {
+        file: Arc<FileEntry>,
+        collection: Option<Arc<ContentEntry>>,
+        pinned: bool,
+    },
+}
+
+/// Which folders are open. Only those the user changed are stored, so a folder
+/// that shows up later starts in its default state.
+#[derive(Clone, Debug, Default)]
+pub struct OpenFolders(HashMap<String, bool>);
+
+impl OpenFolders {
+    fn is_open(&self, key: &str, depth: usize) -> bool {
+        self.0.get(key).copied().unwrap_or(depth == 0)
+    }
+
+    pub fn set(&mut self, key: &str, open: bool) {
+        self.0.insert(key.to_string(), open);
+    }
+}
+
+/// The lines to show, skipping what closed folders hide.
+pub fn visible_rows(nodes: &[DisplayGroupNode], open: &OpenFolders) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    for node in nodes {
+        if node.display.group.label.is_empty() {
+            push_files(&node.display, 0, &mut rows);
+        } else {
+            push_directory(node, open, &mut rows);
+        }
+    }
+    rows
+}
+
+fn push_directory(node: &DisplayGroupNode, folders: &OpenFolders, rows: &mut Vec<TreeRow>) {
+    let group = &node.display.group;
+    let key = format!(
+        "directory:{}:{}",
+        group.kind.as_deref().unwrap_or(""),
+        group.path
+    );
+    let open = folders.is_open(&key, node.depth);
+    rows.push(TreeRow {
+        key,
+        depth: node.depth,
+        label: group.label.clone(),
+        content: TreeRowContent::Directory {
+            display: Arc::new(node.display.clone()),
+            open,
+        },
+    });
+    if open {
+        push_files(&node.display, node.depth + 1, rows);
+        for child in &node.children {
+            push_directory(child, folders, rows);
+        }
+    }
+}
+
+fn push_files(display: &DisplayGroup, depth: usize, rows: &mut Vec<TreeRow>) {
+    let collection = &display.collection;
+    let pinned = collection
+        .as_ref()
+        .and_then(|collection| collection.pinned.as_ref());
+    rows.extend(display.group.files.iter().map(|file| TreeRow {
+        key: format!("file:{}", file.key()),
+        depth,
+        label: sidebar_file_label(file, collection.as_deref()),
+        content: TreeRowContent::File {
+            file: Arc::new(file.clone()),
+            collection: collection.clone(),
+            pinned: pinned.is_some_and(|names| names.contains(&file.name)),
+        },
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn file(path: &str) -> FileEntry {
+        FileEntry {
+            name: path.rsplit('/').next().unwrap().to_string(),
+            path: path.to_string(),
+            ..FileEntry::default()
+        }
+    }
+
+    fn group(label: &str, path: &str, files: &[&str]) -> FileGroup {
+        FileGroup {
+            label: label.to_string(),
+            path: path.to_string(),
+            files: files
+                .iter()
+                .map(|name| file(&format!("{path}/{name}")))
+                .collect(),
+            ..FileGroup::default()
+        }
+    }
+
+    fn collection(name: &str, path: &str) -> ContentEntry {
+        ContentEntry {
+            name: name.to_string(),
+            path: path.to_string(),
+            ..ContentEntry::default()
+        }
+    }
+
+    fn labels(nodes: &[DisplayGroupNode]) -> Vec<&str> {
+        nodes
+            .iter()
+            .map(|node| node.display.group.label.as_str())
+            .collect()
+    }
+
+    fn titled(name: &str, title: &str) -> FileEntry {
+        FileEntry {
+            title: Some(title.to_string()),
+            frontmatter: Some(BTreeMap::from([("title".to_string(), title.to_string())])),
+            ..file(&format!("/repo/docs/{name}"))
+        }
+    }
+
+    #[test]
+    fn shows_custom_entry_labels_and_filenames_otherwise() {
+        let entry = titled("getting-started.mdx", "Frontmatter title");
+        let docs = collection("docs", "docs");
+        assert_eq!(
+            sidebar_file_label(&entry, Some(&docs)),
+            "getting-started.mdx"
+        );
+        let named = |template: &str| ContentEntry {
+            entry_name: Some(template.to_string()),
+            ..docs.clone()
+        };
+        assert_eq!(
+            sidebar_file_label(&entry, Some(&named("Guide: {fields.title}"))),
+            "Guide: Frontmatter title"
+        );
+        assert_eq!(
+            sidebar_file_label(&entry, Some(&named("{fields.missing}"))),
+            "getting-started.mdx"
+        );
+    }
+
+    #[test]
+    fn nests_a_collections_folders_under_one_open_root() {
+        let root = "/repo/apps/docs";
+        let docs = format!("{root}/src/content/docs");
+        let nested = |path: &str, name: &str| {
+            group(
+                &format!("src/content/docs/{path}"),
+                &format!("{docs}/{path}"),
+                &[name],
+            )
+        };
+        let groups = [
+            group("src/content/docs", &docs, &["index.mdx", "install.mdx"]),
+            nested("development", "getting-started.md"),
+            nested("deployment/github", "tracking-deployment-status.md"),
+            nested("features", "editing-a-site.md"),
+            nested("frameworks/astro", "getting-started.md"),
+            nested("frameworks/pages-cms", "getting-started.md"),
+        ];
+        let entry = ContentEntry {
+            label: Some("Docs".to_string()),
+            ..collection("docs", "src/content/docs")
+        };
+        let config = PagesConfig {
+            content: vec![entry],
+            ..PagesConfig::default()
+        };
+
+        let tree = sidebar_display_tree(&groups, Some(&config), root);
+        assert_eq!(labels(&tree), ["Docs"]);
+        assert!(tree[0].display.exact);
+        let children = &tree[0].children;
+        assert_eq!(
+            labels(children),
+            ["development", "deployment", "features", "frameworks"]
+        );
+        assert!(children[1].display.group.files.is_empty());
+        assert_eq!(labels(&children[1].children), ["github"]);
+        assert_eq!(children[1].children[0].depth, 2);
+        assert_eq!(labels(&children[3].children), ["astro", "pages-cms"]);
+
+        let mut open = OpenFolders::default();
+        let shown = |open: &OpenFolders| -> Vec<String> {
+            visible_rows(&tree, open)
+                .into_iter()
+                .map(|row| row.label)
+                .collect()
+        };
+        let closed = [
+            "Docs",
+            "index.mdx",
+            "install.mdx",
+            "development",
+            "deployment",
+            "features",
+            "frameworks",
+        ];
+        assert_eq!(shown(&open), closed);
+        open.set(&format!("directory::{docs}/deployment"), true);
+        assert_eq!(shown(&open)[5], "github");
+        open.set(&format!("directory::{docs}"), false);
+        assert_eq!(shown(&open), ["Docs"]);
+    }
+
+    #[test]
+    fn infers_parent_folders_and_puts_styles_last() {
+        let mut styles = group("Styles", "/site", &["global.css"]);
+        styles.kind = Some("styles".to_string());
+        let groups = [
+            group("public", "/site/public", &["robots.txt"]),
+            group("src/pages", "/site/src/pages", &["index.mdx"]),
+            group("src/pages/blog", "/site/src/pages/blog", &["index.mdx"]),
+            styles,
+        ];
+        let tree = sidebar_display_tree(&groups, None, "/site");
+        assert_eq!(labels(&tree), ["public", "src", "Styles"]);
+        assert_eq!(labels(&tree[1].children), ["pages"]);
+        assert_eq!(labels(&tree[1].children[0].children), ["blog"]);
+        assert!(!can_create_file_in_group("/site/", &groups[0]));
+        assert!(!can_create_file_in_group("/site", &groups[3]));
+        assert!(can_create_file_in_group("/site", &groups[1]));
+    }
+
+    #[test]
+    fn a_root_keeps_its_folders_when_its_own_group_comes_later() {
+        let groups = [
+            group("src/pages", "/site/src/pages", &["index.mdx"]),
+            group("src", "/site/src", &["notes.md"]),
+        ];
+        let tree = sidebar_display_tree(&groups, None, "/site");
+        assert_eq!(labels(&tree), ["src"]);
+        assert_eq!(tree[0].display.group.files.len(), 1);
+        assert_eq!(labels(&tree[0].children), ["pages"]);
+    }
+
+    #[test]
+    fn orders_collections_before_other_folders() {
+        let groups = [
+            group("notes", "/site/notes", &["a.md"]),
+            group("beta", "/site/beta", &["a.md"]),
+            group("Alpha", "/site/alpha", &["a.md"]),
+            group("last", "/site/last", &["a.md"]),
+            group("", "/site", &["README.md"]),
+        ];
+        let ordered = ContentEntry {
+            order: Some(0.),
+            ..collection("last", "last")
+        };
+        let content = vec![
+            collection("beta", "beta"),
+            collection("Alpha", "alpha"),
+            ordered,
+        ];
+        let config = PagesConfig {
+            content,
+            ..PagesConfig::default()
+        };
+        let tree = sidebar_display_tree(&groups, Some(&config), "/site");
+        assert_eq!(labels(&tree), ["", "last", "Alpha", "beta", "notes"]);
+        let names: Vec<_> = orderable_collections(Some(&config))
+            .iter()
+            .map(|entry| &entry.name)
+            .collect();
+        assert_eq!(names, ["last", "Alpha", "beta"]);
+    }
+
+    #[test]
+    fn sorts_entries_and_pins_some_on_top() {
+        use posto_core::{CollectionSort, SortDirection};
+        let files = [
+            titled("a.md", "Entry 10"),
+            titled("b.md", "Entry 2"),
+            titled("c.md", "Entry 1"),
+        ];
+        let entry = ContentEntry {
+            sort: Some(CollectionSort {
+                by: "title".to_string(),
+                direction: SortDirection::Asc,
+            }),
+            pinned: Some(vec!["a.md".to_string()]),
+            ..collection("docs", "docs")
+        };
+        let names: Vec<_> = apply_collection_prefs(&files, &entry)
+            .into_iter()
+            .map(|file| file.name)
+            .collect();
+        assert_eq!(names, ["a.md", "c.md", "b.md"]);
+    }
+}

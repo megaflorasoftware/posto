@@ -7,10 +7,14 @@ publish.workspace = true
 description = "Posto's headless editing logic: sessions, forms, sidebar, media and publish planning."
 
 [dependencies]
+posto-backend.workspace = true
 posto-core.workspace = true
+posto-richtext.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+url = "2"
 
 [dev-dependencies]
 tempfile.workspace = true
+git2 = "0.21.0"

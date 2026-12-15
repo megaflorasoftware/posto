@@ -1,0 +1,286 @@
+//! The template and rows dialogs beside a field (and the filename): what
+//! they start with, when they can save, and what they write to the
+//! collection's `.posto/collections/<name>.json`. Ported from
+//! `FieldTemplateActions.tsx`.
+//!
+//! ```ignore
+//! let mut draft = TemplateDraft::new("title", field_schema(&collection, "title"));
+//! draft.template = "{fields.name}".into();
+//! if draft.can_save() {
+//!     let schema = draft.saved_schema();
+//!     write_field_template(root, &collection.name, "title", Some(&schema))?; // blocks
+//!     // Reload the schemas; then, for a controlled template, fill the field:
+//!     if let Some(template) = draft.generate_after_save() { form.regenerate(&path, &template); }
+//! }
+//! ```
+
+use crate::date_values::js_trim;
+use posto_core::posto::config::{update_posto_field_template_source, POSTO_COLLECTIONS_DIR};
+use posto_core::{ContentEntry, FieldTemplateSchema, TemplateEditBehavior};
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// The two edit behaviors, as the dialog lists them.
+pub const BEHAVIORS: [(TemplateEditBehavior, &str, &str); 2] = [
+    (
+        TemplateEditBehavior::Controlled,
+        "Controlled",
+        "Read-only and controlled only by its dependencies.",
+    ),
+    (
+        TemplateEditBehavior::Manual,
+        "Manual",
+        "Updated only when you use the refresh button.",
+    ),
+];
+
+/// A field's template schema in a collection, by dotted field name.
+pub fn field_schema<'a>(
+    collection: &'a ContentEntry,
+    field_name: &str,
+) -> Option<&'a FieldTemplateSchema> {
+    collection
+        .field_schemas
+        .iter()
+        .flatten()
+        .find(|(name, _)| name == field_name)
+        .map(|(_, schema)| schema)
+}
+
+/// The collection's `.posto` settings file.
+pub fn collection_settings_path(root: &str, collection: &str) -> String {
+    format!("{root}/{POSTO_COLLECTIONS_DIR}/{collection}.json")
+}
+
+/// The template dialog's state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateDraft {
+    pub field_name: String,
+    pub template: String,
+    pub edit_behavior: TemplateEditBehavior,
+    existing: Option<FieldTemplateSchema>,
+}
+
+impl TemplateDraft {
+    /// Starts from the field's schema. A new filename template is
+    /// controlled; other new templates are manual.
+    pub fn new(field_name: &str, existing: Option<&FieldTemplateSchema>) -> Self {
+        let default = if field_name == "filename" {
+            TemplateEditBehavior::Controlled
+        } else {
+            TemplateEditBehavior::Manual
+        };
+        Self {
+            field_name: field_name.to_string(),
+            template: existing
+                .and_then(|schema| schema.template.clone())
+                .unwrap_or_default(),
+            edit_behavior: existing.map_or(default, |schema| schema.edit_behavior),
+            existing: existing.cloned(),
+        }
+    }
+
+    /// The dialog title, from the field's label.
+    pub fn title(label: &str) -> String {
+        format!("{label} template")
+    }
+
+    /// Filename templates must name an extension.
+    pub fn missing_filename_extension(&self) -> bool {
+        static EXTENSION: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]+$").expect("extension"));
+        let trimmed = js_trim(&self.template);
+        self.field_name == "filename" && !trimmed.is_empty() && !EXTENSION.is_match(trimmed)
+    }
+
+    /// The template field's error, if any.
+    pub fn error(&self) -> Option<&'static str> {
+        self.missing_filename_extension()
+            .then_some("Filename templates must end with an extension, such as .mdx.")
+    }
+
+    pub fn can_save(&self) -> bool {
+        !js_trim(&self.template).is_empty() && !self.missing_filename_extension()
+    }
+
+    /// "Remove template" shows while the field has one.
+    pub fn can_remove(&self) -> bool {
+        self.existing
+            .as_ref()
+            .and_then(|schema| schema.template.as_deref())
+            .is_some_and(|template| !template.is_empty())
+    }
+
+    /// What "Save template" writes.
+    pub fn saved_schema(&self) -> FieldTemplateSchema {
+        FieldTemplateSchema {
+            template: Some(js_trim(&self.template).to_string()),
+            edit_behavior: self.edit_behavior,
+            rows: self.existing.as_ref().and_then(|schema| schema.rows),
+        }
+    }
+
+    /// What "Remove template" writes: the behavior (and rows) stay for the
+    /// filename and for fields with custom rows; otherwise the entry goes.
+    pub fn removed_schema(&self) -> Option<FieldTemplateSchema> {
+        let rows = self.existing.as_ref().and_then(|schema| schema.rows);
+        (self.field_name == "filename" || rows.is_some()).then_some(FieldTemplateSchema {
+            template: None,
+            edit_behavior: self.edit_behavior,
+            rows,
+        })
+    }
+
+    /// After saving: a controlled template fills the field at once.
+    pub fn generate_after_save(&self) -> Option<String> {
+        let schema = self.saved_schema();
+        (schema.edit_behavior == TemplateEditBehavior::Controlled)
+            .then_some(schema.template)
+            .flatten()
+            .filter(|template| !template.is_empty())
+    }
+}
+
+/// The rows a number input means: at least one, whole.
+pub fn clamp_rows(value: f64) -> u32 {
+    if value.is_nan() {
+        return 1;
+    }
+    value.floor().clamp(1.0, u32::MAX as f64) as u32
+}
+
+/// What the rows dialog writes: the template and behavior kept (manual when
+/// there was none) with the new row count.
+pub fn rows_schema(existing: Option<&FieldTemplateSchema>, rows: u32) -> FieldTemplateSchema {
+    FieldTemplateSchema {
+        template: existing
+            .and_then(|schema| schema.template.clone())
+            .filter(|template| !template.is_empty()),
+        edit_behavior: existing.map_or(TemplateEditBehavior::Manual, |schema| schema.edit_behavior),
+        rows: Some(rows),
+    }
+}
+
+/// Writes one field's template schema (`None` removes it) into the
+/// collection's settings file, keeping everything else in it. Blocks.
+pub fn write_field_template(
+    root: &str,
+    collection: &str,
+    field_name: &str,
+    schema: Option<&FieldTemplateSchema>,
+) -> Result<(), String> {
+    let path = collection_settings_path(root, collection);
+    // The collection gets its first settings file on save.
+    let source = posto_backend::fs::read_text_file(path.clone()).ok();
+    let content = update_posto_field_template_source(source.as_deref(), field_name, schema);
+    posto_backend::fs::write_text_file(path, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema(
+        template: Option<&str>,
+        behavior: TemplateEditBehavior,
+        rows: Option<u32>,
+    ) -> FieldTemplateSchema {
+        FieldTemplateSchema {
+            template: template.map(str::to_string),
+            edit_behavior: behavior,
+            rows,
+        }
+    }
+
+    #[test]
+    fn new_templates_default_by_field() {
+        assert_eq!(
+            TemplateDraft::new("filename", None).edit_behavior,
+            TemplateEditBehavior::Controlled
+        );
+        assert_eq!(
+            TemplateDraft::new("title", None).edit_behavior,
+            TemplateEditBehavior::Manual
+        );
+    }
+
+    #[test]
+    fn filename_templates_need_an_extension() {
+        let mut draft = TemplateDraft::new("filename", None);
+        draft.template = " {fields.title|slug} ".into();
+        assert!(draft.missing_filename_extension());
+        assert!(!draft.can_save());
+        draft.template = "{fields.title|slug}.mdx ".into();
+        assert!(draft.can_save());
+        assert_eq!(
+            draft.saved_schema().template.as_deref(),
+            Some("{fields.title|slug}.mdx")
+        );
+    }
+
+    #[test]
+    fn removing_keeps_rows_and_filename_behavior() {
+        let existing = schema(Some("{x}"), TemplateEditBehavior::Manual, Some(3));
+        let draft = TemplateDraft::new("summary", Some(&existing));
+        assert!(draft.can_remove());
+        assert_eq!(
+            draft.removed_schema(),
+            Some(schema(None, TemplateEditBehavior::Manual, Some(3)))
+        );
+        let plain = TemplateDraft::new(
+            "summary",
+            Some(&schema(Some("{x}"), TemplateEditBehavior::Manual, None)),
+        );
+        assert_eq!(plain.removed_schema(), None);
+        let filename = TemplateDraft::new(
+            "filename",
+            Some(&schema(
+                Some("{x}.md"),
+                TemplateEditBehavior::Controlled,
+                None,
+            )),
+        );
+        assert_eq!(
+            filename.removed_schema(),
+            Some(schema(None, TemplateEditBehavior::Controlled, None))
+        );
+    }
+
+    #[test]
+    fn rows_keep_the_template() {
+        let existing = schema(Some("{x}"), TemplateEditBehavior::Controlled, None);
+        assert_eq!(
+            rows_schema(Some(&existing), 4),
+            schema(Some("{x}"), TemplateEditBehavior::Controlled, Some(4))
+        );
+        assert_eq!(
+            rows_schema(None, 2),
+            schema(None, TemplateEditBehavior::Manual, Some(2))
+        );
+        assert_eq!(clamp_rows(0.5), 1);
+        assert_eq!(clamp_rows(3.7), 3);
+    }
+
+    #[test]
+    fn writes_into_the_collection_settings_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_string_lossy().into_owned();
+        let path = collection_settings_path(&root, "posts");
+        std::fs::create_dir_all(dir.path().join(".posto/collections")).expect("settings dir");
+        std::fs::write(&path, "{\n  \"displayName\": \"Writing\"\n}\n").expect("settings");
+        let saved = schema(
+            Some("{fields.title}"),
+            TemplateEditBehavior::Controlled,
+            None,
+        );
+        write_field_template(&root, "posts", "summary", Some(&saved)).expect("written");
+        let written = std::fs::read_to_string(&path).expect("settings");
+        assert!(
+            written.contains("\"displayName\": \"Writing\""),
+            "{written}"
+        );
+        assert!(written.contains("\"summary\""), "{written}");
+        write_field_template(&root, "fresh", "filename", None).expect("created");
+        assert!(std::path::Path::new(&collection_settings_path(&root, "fresh")).exists());
+    }
+}

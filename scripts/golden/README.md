@@ -38,3 +38,19 @@ POSTO_GOLDEN_SITE=/path/to/site POSTO_GOLDEN_SITE_OUT=/tmp/site-golden.json \
   packages/editor/node_modules/.bin/vitest run \
   --config scripts/golden/richtext-markdown.vitest.config.ts richtext-site
 ```
+
+## Form edits and new files (`crates/posto-engine`)
+
+`forms.mjs` replays edits through the frontmatter and data form editors
+(`FormEditor.tsx`, `DataFormEditor.tsx` and the `FieldEditor` handlers the
+operations stand for) over the real `@posto/core` and editor modules, plus
+`buildNewFileFromValues` and `renameTargetForContent`, and writes
+`crates/posto-engine/tests/golden/forms.json`:
+
+```sh
+node scripts/golden/forms.mjs
+```
+
+`tests/forms_golden.rs` checks every write byte for byte, except cases marked
+`exact: false`, where npm `yaml` or smol-toml reformats bytes the port leaves
+alone on purpose; those compare the values and body instead.

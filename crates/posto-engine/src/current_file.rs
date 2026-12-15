@@ -1,0 +1,798 @@
+//! The open file: what it holds in memory, when edits reach disk, and how
+//! opening, closing, renaming and deleting interleave with saves. Ported from
+//! `useCurrentFile.ts`.
+//!
+//! [`CurrentFile`] is a plain state machine with no threads or timers. The UI
+//! tells it about edits and timers, and it hands out one blocking [`Step`] at
+//! a time (a write, read, rename or delete). The UI runs the step off the UI
+//! thread ([`Step::run`] does it with `posto-backend`) and reports the result
+//! with [`CurrentFile::finish`]. Steps run strictly in the order they were
+//! queued, so:
+//!
+//! - saves land in order, and before anything queued after them;
+//! - opening another file first writes the pending edit to the old one;
+//! - a rename waits for earlier saves, and saves queued behind it follow the
+//!   file to its new name;
+//! - a reload after an outside change is read after our own saves, and is
+//!   dropped if anything was typed since it was asked for;
+//! - an open that a later open or close replaced never shows.
+//!
+//! ```ignore
+//! let mut file = CurrentFile::new();
+//! file.open_file("/site/post.md");
+//! // After every call: handle events, run the next step if there is one.
+//! let (events, step) = file.poll();
+//! if let Some(step) = step {
+//!     let result = step.run(); // on a background thread
+//!     file.finish(step.id, result);
+//! }
+//! // Each edit restarts the autosave timer.
+//! let token = file.on_edit(new_content);
+//! // ...AUTOSAVE_DELAY later, unless another edit came first:
+//! file.autosave_elapsed(token);
+//! ```
+
+use crate::data_entries::delete_data_document_entry;
+use posto_core::{DataEntryRef, FileEntry};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// How long typing has to pause before an edit is saved.
+pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveState {
+    Saved,
+    Saving,
+    Error,
+    /// The form doesn't validate, so its edits aren't saved.
+    Invalid,
+}
+
+/// What to open: a path, or a sidebar entry (which may be one of several
+/// entries sharing a data document).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTarget {
+    pub path: String,
+    pub file: Option<FileEntry>,
+}
+
+impl OpenTarget {
+    fn key(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|file| file.key.clone())
+            .unwrap_or_else(|| self.path.clone())
+    }
+}
+
+impl From<&str> for OpenTarget {
+    fn from(path: &str) -> Self {
+        Self {
+            path: path.to_string(),
+            file: None,
+        }
+    }
+}
+
+impl From<String> for OpenTarget {
+    fn from(path: String) -> Self {
+        Self { path, file: None }
+    }
+}
+
+impl From<FileEntry> for OpenTarget {
+    fn from(file: FileEntry) -> Self {
+        Self {
+            path: file.path.clone(),
+            file: Some(file),
+        }
+    }
+}
+
+/// Identifies a queued step, and the request it belongs to in events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct RequestId(u64);
+
+/// Identifies one start of the autosave timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct AutosaveToken(u64);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepKind {
+    Write {
+        path: String,
+        content: String,
+    },
+    Read {
+        path: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    /// A file, or one entry of a data document.
+    Delete {
+        file: FileEntry,
+    },
+    /// The caller's own work on files the editor may be saving, such as a
+    /// git revert. Nothing else runs until it is finished.
+    Exclusive,
+}
+
+/// Blocking work for the UI to run off the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub id: RequestId,
+    pub kind: StepKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepOutput {
+    Done,
+    /// What a read returned.
+    Text(String),
+}
+
+pub type StepResult = Result<StepOutput, String>;
+
+impl Step {
+    /// Runs the step with `posto-backend`. Blocks. [`StepKind::Exclusive`]
+    /// does nothing here: the caller runs its own work instead.
+    pub fn run(&self) -> StepResult {
+        use posto_backend::fs;
+        match &self.kind {
+            StepKind::Write { path, content } => {
+                fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
+            }
+            StepKind::Read { path } => fs::read_text_file(path.clone()).map(StepOutput::Text),
+            StepKind::Rename { from, to } => {
+                fs::rename_file(from.clone(), to.clone()).map(|()| StepOutput::Done)
+            }
+            StepKind::Delete { file } => match file.data_entry {
+                Some(_) => delete_data_document_entry(file).map(|()| StepOutput::Done),
+                None => fs::delete_file(file.path.clone()).map(|()| StepOutput::Done),
+            },
+            StepKind::Exclusive => Ok(StepOutput::Done),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseOutcome {
+    Closed,
+    /// Some edits couldn't be saved (an invalid form or a failed write), so
+    /// the file stays open. The caller asks before discarding them with
+    /// [`CurrentFile::close_file`].
+    Unsaved,
+    /// Another file was opened, or the file was closed, while saving.
+    Superseded,
+}
+
+/// Something that happened, for the UI to react to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileEvent {
+    /// A file finished opening (`onOpened`).
+    Opened {
+        path: String,
+        content: String,
+        file: Option<FileEntry>,
+    },
+    /// Opening failed (`onOpenError`); the previous file stays open.
+    OpenFailed {
+        path: String,
+        error: String,
+    },
+    /// A write reached disk (`onAfterSave`).
+    Saved {
+        path: String,
+        content: String,
+    },
+    SaveFailed {
+        path: String,
+        error: String,
+    },
+    RenameFinished {
+        request: RequestId,
+        from: String,
+        to: String,
+        result: Result<(), String>,
+    },
+    CloseFinished {
+        request: RequestId,
+        outcome: CloseOutcome,
+    },
+    /// Every save queued before the flush has finished.
+    Flushed {
+        request: RequestId,
+    },
+    /// The open file's content was replaced by what's on disk.
+    Reloaded {
+        path: String,
+        content: String,
+    },
+    DeleteFinished {
+        request: RequestId,
+        file: FileEntry,
+        result: Result<(), String>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Save {
+        path: String,
+        content: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    Open {
+        generation: u64,
+        target: OpenTarget,
+    },
+    Reload {
+        path: String,
+        edits: u64,
+    },
+    Close {
+        generation: u64,
+    },
+    Flush,
+    Delete {
+        file: FileEntry,
+        /// The deleted entry is the open one.
+        open: bool,
+    },
+    Exclusive,
+}
+
+#[derive(Debug, Default)]
+pub struct CurrentFile {
+    file_path: Option<String>,
+    active_key: Option<String>,
+    data_entry: Option<DataEntryRef>,
+    content: String,
+    /// The open file's content as last read from or written to disk. Content
+    /// still differing after a flush couldn't be saved.
+    saved_content: String,
+    invalid: bool,
+    save_failed: bool,
+    autosave: Option<AutosaveToken>,
+    /// Bumped when another file opens or the file closes, never on renames,
+    /// so work that waited on a save can tell whether it still applies.
+    generation: u64,
+    /// The open in progress and the key it opens.
+    pending_open: Option<(u64, String)>,
+    /// Counts edits, so a reload can tell whether anything was typed since
+    /// it was asked for.
+    edits: u64,
+    queue: VecDeque<(RequestId, Op)>,
+    in_flight: Option<(RequestId, Op)>,
+    next_id: u64,
+    events: Vec<FileEvent>,
+}
+
+impl CurrentFile {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn file_path(&self) -> Option<&str> {
+        self.file_path.as_deref()
+    }
+
+    /// The open entry's key: its path, or for a data-document entry the
+    /// entry's own key.
+    pub fn active_key(&self) -> Option<&str> {
+        self.active_key.as_deref()
+    }
+
+    pub fn data_entry(&self) -> Option<&DataEntryRef> {
+        self.data_entry.as_ref()
+    }
+
+    /// The latest content, including edits not yet saved.
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn save_state(&self) -> SaveState {
+        if self.file_path.is_none() {
+            SaveState::Saved
+        } else if self.invalid {
+            SaveState::Invalid
+        } else if self.autosave.is_some() || self.saving_current() {
+            SaveState::Saving
+        } else if self.save_failed {
+            SaveState::Error
+        } else {
+            SaveState::Saved
+        }
+    }
+
+    /// An edit is waiting for the autosave timer.
+    pub fn has_pending_save(&self) -> bool {
+        self.autosave.is_some()
+    }
+
+    /// The content differs from what was last read or written.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.file_path.is_some() && self.content != self.saved_content
+    }
+
+    /// A file is being opened.
+    pub fn is_opening(&self) -> bool {
+        self.pending_open.is_some()
+    }
+
+    /// Steps are queued or running.
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some() || !self.queue.is_empty()
+    }
+
+    fn saving_current(&self) -> bool {
+        let current = self.file_path.as_deref();
+        self.in_flight
+            .iter()
+            .chain(self.queue.iter())
+            .any(|(_, op)| matches!(op, Op::Save { path, .. } if Some(path.as_str()) == current))
+    }
+
+    fn next_request(&mut self) -> RequestId {
+        self.next_id += 1;
+        RequestId(self.next_id)
+    }
+
+    fn enqueue(&mut self, op: Op) -> RequestId {
+        let id = self.next_request();
+        self.queue.push_back((id, op));
+        id
+    }
+
+    /// Queues a write of the latest content when the autosave timer is
+    /// running.
+    fn flush_timer(&mut self) {
+        if self.autosave.take().is_some() {
+            if let Some(path) = self.file_path.clone() {
+                let content = self.content.clone();
+                self.enqueue(Op::Save { path, content });
+            }
+        }
+    }
+
+    /// Records an edit and restarts the autosave timer: call
+    /// [`CurrentFile::autosave_elapsed`] with the token after
+    /// [`AUTOSAVE_DELAY`].
+    pub fn on_edit(&mut self, content: String) -> AutosaveToken {
+        self.content = content;
+        self.invalid = false;
+        self.edits += 1;
+        self.next_id += 1;
+        let token = AutosaveToken(self.next_id);
+        self.autosave = Some(token);
+        token
+    }
+
+    /// Form edits only reach disk while the form validates. An invalid state
+    /// is kept in memory (so Raw shows it) but never saved, and it cancels a
+    /// pending autosave of the previous valid state.
+    pub fn on_form_edit(&mut self, content: String, valid: bool) -> Option<AutosaveToken> {
+        if valid {
+            return Some(self.on_edit(content));
+        }
+        self.content = content;
+        self.edits += 1;
+        self.autosave = None;
+        self.invalid = true;
+        None
+    }
+
+    /// The autosave timer ran out. Tokens from timers a later edit replaced
+    /// are ignored.
+    pub fn autosave_elapsed(&mut self, token: AutosaveToken) {
+        if self.autosave == Some(token) {
+            self.flush_timer();
+        }
+    }
+
+    /// Saves a pending edit now. [`FileEvent::Flushed`] follows once it and
+    /// every earlier save have finished.
+    pub fn flush_pending_save(&mut self) -> RequestId {
+        self.flush_timer();
+        self.enqueue(Op::Flush)
+    }
+
+    /// Drops a pending autosave without writing it, for flows where a late
+    /// write would bring back a deleted file or reverted edits.
+    pub fn clear_pending_save(&mut self) {
+        self.autosave = None;
+    }
+
+    /// The writes that may not have reached disk, in order, for an app that is
+    /// quitting. An invalid form's edits are left out, as ever.
+    pub fn unwritten(&mut self) -> Vec<(String, String)> {
+        self.flush_timer();
+        let mut writes: Vec<_> = self
+            .in_flight
+            .iter()
+            .chain(self.queue.iter())
+            .filter_map(|(_, op)| match op {
+                Op::Save { path, content } => Some((path.clone(), content.clone())),
+                _ => None,
+            })
+            .collect();
+        // A save that failed earlier gets one more try.
+        if let Some(path) = self.file_path.clone() {
+            let written = writes.iter().any(|(saved, _)| *saved == path);
+            if self.has_unsaved_changes() && !self.invalid && !written {
+                writes.push((path, self.content.clone()));
+            }
+        }
+        writes
+    }
+
+    /// Opens a file once pending edits are saved. Opening the entry already
+    /// open (or already opening) does nothing.
+    pub fn open_file(&mut self, target: impl Into<OpenTarget>) {
+        let target = target.into();
+        let key = target.key();
+        match &self.pending_open {
+            Some((_, pending)) if *pending == key => return,
+            None if self.active_key.as_deref() == Some(key.as_str()) => return,
+            _ => {}
+        }
+        self.generation += 1;
+        if self.active_key.as_deref() == Some(key.as_str()) {
+            // Back to the open entry before another finished opening.
+            self.pending_open = None;
+            return;
+        }
+        self.flush_timer();
+        self.pending_open = Some((self.generation, key));
+        let generation = self.generation;
+        self.enqueue(Op::Open { generation, target });
+    }
+
+    /// Resets to no file, dropping unsaved edits. Saves already queued still
+    /// run.
+    pub fn close_file(&mut self) {
+        self.generation += 1;
+        self.pending_open = None;
+        self.file_path = None;
+        self.active_key = None;
+        self.data_entry = None;
+        self.content.clear();
+        self.saved_content.clear();
+        self.invalid = false;
+        self.save_failed = false;
+        self.autosave = None;
+    }
+
+    /// Saves pending edits, then closes the file;
+    /// [`FileEvent::CloseFinished`] reports the outcome.
+    pub fn close_file_after_save(&mut self) -> RequestId {
+        self.flush_timer();
+        let generation = self.generation;
+        self.enqueue(Op::Close { generation })
+    }
+
+    /// Moves the open file once earlier saves have finished. Saves queued
+    /// behind the rename go to the new name. On failure (the target appeared
+    /// meanwhile, say) the file keeps its name.
+    pub fn rename_open_file(&mut self, from: &str, to: &str) -> RequestId {
+        self.enqueue(Op::Rename {
+            from: from.to_string(),
+            to: to.to_string(),
+        })
+    }
+
+    /// Replaces the content with what's on disk (already read), as after a
+    /// revert.
+    pub fn set_content_from_disk(&mut self, content: String) {
+        self.content = content.clone();
+        self.saved_content = content;
+        self.invalid = false;
+        self.save_failed = false;
+        self.edits += 1;
+    }
+
+    /// Re-reads the open file after an outside change (a pull, another
+    /// editor). Never while an edit is pending or unsaved, so the user's
+    /// changes are never overwritten.
+    pub fn reload_from_disk(&mut self) {
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        if self.reload_blocked() {
+            return;
+        }
+        let edits = self.edits;
+        self.enqueue(Op::Reload { path, edits });
+    }
+
+    fn reload_blocked(&self) -> bool {
+        self.autosave.is_some() || self.content != self.saved_content
+    }
+
+    /// Deletes a file or data-document entry once earlier saves have
+    /// finished. Deleting the open entry drops its pending edit first, so a
+    /// late write can't bring it back, and closes it on success.
+    pub fn delete_file(&mut self, file: FileEntry) -> RequestId {
+        let open = self.active_key.as_deref() == Some(file.key());
+        if open {
+            self.autosave = None;
+        }
+        self.enqueue(Op::Delete { file, open })
+    }
+
+    /// Queues the caller's own work on files: [`CurrentFile::poll`] hands
+    /// out a [`StepKind::Exclusive`] step when earlier saves are done, and
+    /// nothing else runs until it is finished.
+    pub fn run_exclusive(&mut self) -> RequestId {
+        self.enqueue(Op::Exclusive)
+    }
+
+    /// Events since the last call.
+    pub fn take_events(&mut self) -> Vec<FileEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The next step to run, unless one is running. Work that needs no file
+    /// access (switching between entries of one document, finishing a close
+    /// or flush) is done here and reported as events.
+    pub fn next_step(&mut self) -> Option<Step> {
+        if self.in_flight.is_some() {
+            return None;
+        }
+        while let Some((id, op)) = self.queue.pop_front() {
+            if let Some(kind) = self.start(id, &op) {
+                self.in_flight = Some((id, op));
+                return Some(Step { id, kind });
+            }
+        }
+        None
+    }
+
+    /// Events, then the next step: what the UI does after every call.
+    pub fn poll(&mut self) -> (Vec<FileEvent>, Option<Step>) {
+        let step = self.next_step();
+        (self.take_events(), step)
+    }
+
+    /// Reports a step's result. Results for anything but the running step
+    /// are ignored.
+    pub fn finish(&mut self, id: RequestId, result: StepResult) {
+        let Some((running, op)) = self.in_flight.take() else {
+            return;
+        };
+        if running != id {
+            self.in_flight = Some((running, op));
+            return;
+        }
+        match op {
+            Op::Save { path, content } => self.saved(path, content, result),
+            Op::Rename { from, to } => self.renamed(id, from, to, result),
+            Op::Open { generation, target } => self.opened(generation, target, result),
+            Op::Reload { path, edits } => self.reloaded(path, edits, result),
+            Op::Delete { file, open } => self.deleted(id, file, open, result),
+            Op::Exclusive | Op::Close { .. } | Op::Flush => {}
+        }
+    }
+
+    /// Runs every step on this thread until the queue is empty, returning
+    /// the events. Blocks; for tests and tools without a UI.
+    pub fn run_until_idle(&mut self) -> Vec<FileEvent> {
+        let mut events = Vec::new();
+        loop {
+            let (mut new, step) = self.poll();
+            events.append(&mut new);
+            let Some(step) = step else {
+                return events;
+            };
+            let result = step.run();
+            self.finish(step.id, result);
+        }
+    }
+
+    /// Starts `op`: the step to run, or `None` once it's done without one.
+    fn start(&mut self, id: RequestId, op: &Op) -> Option<StepKind> {
+        match op {
+            Op::Save { path, content } => Some(StepKind::Write {
+                path: path.clone(),
+                content: content.clone(),
+            }),
+            Op::Rename { from, to } => Some(StepKind::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            }),
+            Op::Open { generation, target } => {
+                if *generation != self.generation {
+                    return None;
+                }
+                if self.file_path.as_deref() == Some(target.path.as_str()) {
+                    // Another entry of the document already open.
+                    self.pending_open = None;
+                    self.active_key = Some(target.key());
+                    self.data_entry = target
+                        .file
+                        .as_ref()
+                        .and_then(|file| file.data_entry.clone());
+                    self.events.push(FileEvent::Opened {
+                        path: target.path.clone(),
+                        content: self.content.clone(),
+                        file: target.file.clone(),
+                    });
+                    return None;
+                }
+                Some(StepKind::Read {
+                    path: target.path.clone(),
+                })
+            }
+            Op::Reload { path, edits } => {
+                let current = self.file_path.as_deref() == Some(path.as_str());
+                (current && *edits == self.edits && !self.reload_blocked())
+                    .then(|| StepKind::Read { path: path.clone() })
+            }
+            Op::Close { generation } => {
+                self.finish_close(id, *generation);
+                None
+            }
+            Op::Flush => {
+                self.events.push(FileEvent::Flushed { request: id });
+                None
+            }
+            Op::Delete { file, .. } => Some(StepKind::Delete { file: file.clone() }),
+            Op::Exclusive => Some(StepKind::Exclusive),
+        }
+    }
+
+    fn finish_close(&mut self, request: RequestId, generation: u64) {
+        let outcome = if generation != self.generation {
+            CloseOutcome::Superseded
+        } else if self.autosave.is_some() || self.saving_current() {
+            // Typed while the save ran: save that too, then try again.
+            self.flush_timer();
+            self.queue.push_back((request, Op::Close { generation }));
+            return;
+        } else if self.content != self.saved_content {
+            CloseOutcome::Unsaved
+        } else {
+            self.close_file();
+            CloseOutcome::Closed
+        };
+        self.events
+            .push(FileEvent::CloseFinished { request, outcome });
+    }
+
+    fn saved(&mut self, path: String, content: String, result: StepResult) {
+        let current = self.file_path.as_deref() == Some(path.as_str());
+        match result {
+            Ok(_) => {
+                if current {
+                    self.saved_content = content.clone();
+                    self.save_failed = false;
+                }
+                self.events.push(FileEvent::Saved { path, content });
+            }
+            Err(error) => {
+                if current {
+                    self.save_failed = true;
+                }
+                self.events.push(FileEvent::SaveFailed { path, error });
+            }
+        }
+    }
+
+    fn renamed(&mut self, request: RequestId, from: String, to: String, result: StepResult) {
+        let result = result.map(|_| ());
+        if result.is_ok() {
+            // Saves queued behind the rename were meant for the file that
+            // moved; written to the old name they would bring it back.
+            for (_, op) in &mut self.queue {
+                if let Op::Save { path, .. } = op {
+                    if *path == from {
+                        path.clone_from(&to);
+                    }
+                }
+            }
+            // The user may have switched files while the rename waited.
+            if self.file_path.as_deref() == Some(from.as_str()) {
+                self.file_path = Some(to.clone());
+                self.active_key = Some(to.clone());
+            }
+        }
+        self.events.push(FileEvent::RenameFinished {
+            request,
+            from,
+            to,
+            result,
+        });
+    }
+
+    fn opened(&mut self, generation: u64, target: OpenTarget, result: StepResult) {
+        if generation != self.generation {
+            return;
+        }
+        self.pending_open = None;
+        let content = match result {
+            Ok(StepOutput::Text(content)) => content,
+            Ok(StepOutput::Done) => String::new(),
+            Err(error) => {
+                self.events.push(FileEvent::OpenFailed {
+                    path: target.path,
+                    error,
+                });
+                return;
+            }
+        };
+        // Typed into the previous file while this one was read.
+        self.flush_timer();
+        self.file_path = Some(target.path.clone());
+        self.active_key = Some(target.key());
+        self.data_entry = target
+            .file
+            .as_ref()
+            .and_then(|file| file.data_entry.clone());
+        self.content = content.clone();
+        self.saved_content = content.clone();
+        self.invalid = false;
+        self.save_failed = false;
+        self.edits += 1;
+        self.events.push(FileEvent::Opened {
+            path: target.path,
+            content,
+            file: target.file,
+        });
+    }
+
+    fn reloaded(&mut self, path: String, edits: u64, result: StepResult) {
+        let Ok(StepOutput::Text(content)) = result else {
+            // Deleted outside the app; the refreshed sidebar shows it.
+            return;
+        };
+        let current = self.file_path.as_deref() == Some(path.as_str());
+        if current && edits == self.edits && !self.reload_blocked() && content != self.content {
+            self.set_content_from_disk(content.clone());
+            self.events.push(FileEvent::Reloaded { path, content });
+        }
+    }
+
+    fn deleted(&mut self, request: RequestId, file: FileEntry, open: bool, result: StepResult) {
+        let result = result.map(|_| ());
+        let still_open = open && self.active_key.as_deref() == Some(file.key());
+        match &result {
+            Ok(()) if still_open => {
+                // Edits typed while the delete ran belong to the deleted
+                // entry; writing them would bring it back.
+                self.queue
+                    .retain(|(_, op)| !matches!(op, Op::Save { path, .. } if *path == file.path));
+                self.close_file();
+            }
+            Ok(()) => {
+                if self.file_path.as_deref() == Some(file.path.as_str()) {
+                    // Another entry of the same data document is open.
+                    self.reload_from_disk();
+                }
+            }
+            Err(_) if still_open && !self.invalid && self.content != self.saved_content => {
+                // The delete dropped the pending edit; the file is still
+                // here, so save it after all.
+                if let Some(path) = self.file_path.clone() {
+                    let content = self.content.clone();
+                    self.enqueue(Op::Save { path, content });
+                }
+            }
+            Err(_) => {}
+        }
+        self.events.push(FileEvent::DeleteFinished {
+            request,
+            file,
+            result,
+        });
+    }
+}
