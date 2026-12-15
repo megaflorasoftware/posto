@@ -2,6 +2,7 @@
 
 mod app;
 mod preview;
+mod rich_text;
 mod sidebar;
 mod theme;
 mod ui;

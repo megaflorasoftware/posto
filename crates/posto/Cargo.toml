@@ -17,6 +17,8 @@ serde_json.workspace = true
 posto-core.workspace = true
 posto-engine.workspace = true
 posto-richtext.workspace = true
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -28,3 +30,6 @@ gpui-webview = "1.0.0"
 [features]
 # In-process UI driver for checking the running app: `GPUI_KIT_DRIVER=stdin`.
 driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+gpui-kit = { version = "1.0.0", features = ["test-support"] }

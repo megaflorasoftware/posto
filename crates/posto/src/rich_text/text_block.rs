@@ -1,0 +1,356 @@
+//! The element that draws one textblock, and the record of where each ended up.
+
+use super::text_layout::{Inline, Paragraph, TextLayout};
+use gpui_kit::{prelude::*, *};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+/// Inline content in document order.
+pub enum InlineContent {
+    Text(SharedString, TextRun, Pixels),
+    Element(AnyElement),
+    Break,
+}
+
+#[derive(Clone, Copy)]
+pub struct TextMetrics {
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+}
+
+/// What to draw around the text. Ranges are offsets from the block's start.
+#[derive(Default)]
+pub struct Decorations {
+    pub selection: Option<Range<usize>>,
+    pub selection_color: Hsla,
+    pub caret: Option<usize>,
+    pub caret_color: Hsla,
+    /// Inline code.
+    pub code: Vec<Range<usize>>,
+    pub code_color: Hsla,
+    /// Search matches.
+    pub matches: Vec<(Range<usize>, Hsla)>,
+    pub placeholder: Option<(SharedString, TextRun)>,
+}
+
+pub struct TextBlock {
+    start: usize,
+    metrics: TextMetrics,
+    content: Vec<InlineContent>,
+    decorations: Decorations,
+    boxes: TextBoxes,
+}
+
+impl TextBlock {
+    /// `start` is the document position where the block's content begins.
+    pub fn new(
+        start: usize,
+        metrics: TextMetrics,
+        content: Vec<InlineContent>,
+        decorations: Decorations,
+        boxes: &TextBoxes,
+    ) -> Self {
+        Self {
+            start,
+            metrics,
+            content,
+            decorations,
+            boxes: boxes.clone(),
+        }
+    }
+}
+
+/// Shapes once, then wraps at whatever width layout settles on.
+struct Wrapped {
+    paragraph: Paragraph,
+    last: RefCell<Option<(Option<Pixels>, Rc<TextLayout>)>>,
+}
+
+impl Wrapped {
+    fn at(&self, width: Option<Pixels>) -> Rc<TextLayout> {
+        let mut last = self.last.borrow_mut();
+        if let Some((_, layout)) = last.as_ref().filter(|(at, _)| *at == width) {
+            return layout.clone();
+        }
+        let layout = Rc::new(self.paragraph.wrap(width));
+        *last = Some((width, layout.clone()));
+        layout
+    }
+}
+
+pub struct TextBlockLayout {
+    wrapped: Rc<Wrapped>,
+    atoms: Vec<AnyElement>,
+}
+
+impl Element for TextBlock {
+    type RequestLayoutState = TextBlockLayout;
+    type PrepaintState = Rc<TextLayout>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut atoms = Vec::new();
+        let content: Vec<Inline> = std::mem::take(&mut self.content)
+            .into_iter()
+            .map(|content| match content {
+                InlineContent::Text(text, run, font_size) => Inline::Text(text, run, font_size),
+                InlineContent::Break => Inline::Break,
+                InlineContent::Element(mut element) => {
+                    let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
+                    atoms.push(element);
+                    Inline::Atom(size)
+                }
+            })
+            .collect();
+        let TextMetrics {
+            font_size,
+            line_height,
+        } = self.metrics;
+        let tab_width = font_size * 2.4;
+        let paragraph = Paragraph::shape(content, line_height, tab_width, window);
+        let wrapped = Rc::new(Wrapped {
+            paragraph,
+            last: RefCell::default(),
+        });
+        let id = window.request_measured_layout(Style::default(), {
+            let wrapped = wrapped.clone();
+            move |known, available, _, _| {
+                let width = known.width.or(match available.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    AvailableSpace::MinContent => Some(px(0.)),
+                    AvailableSpace::MaxContent => None,
+                });
+                let natural = wrapped.paragraph.natural_width().ceil();
+                let layout = wrapped.at(width);
+                let width = width.map_or(natural, |width| width.min(natural));
+                size(known.width.unwrap_or(width), layout.size.height)
+            }
+        });
+        (id, TextBlockLayout { wrapped, atoms })
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let layout = state.wrapped.at(Some(bounds.size.width));
+        for (index, position) in layout.atoms() {
+            state.atoms[index].prepaint_at(bounds.origin + position, window, cx);
+        }
+        self.boxes.push(TextBox {
+            start: self.start,
+            bounds,
+            layout: layout.clone(),
+        });
+        layout
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        layout: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let origin = bounds.origin;
+        let decorations = &self.decorations;
+        for range in &decorations.code {
+            for mut rect in layout.rects(range.clone(), px(0.)) {
+                rect.origin += origin + point(px(-2.), px(2.));
+                rect.size = rect.size + size(px(4.), px(-4.));
+                window.paint_quad(fill(rect, decorations.code_color).corner_radii(px(4.)));
+            }
+        }
+        for (range, color) in &decorations.matches {
+            for rect in layout.rects(range.clone(), px(0.)) {
+                window.paint_quad(fill(rect + origin, *color).corner_radii(px(2.)));
+            }
+        }
+        if let Some(range) = &decorations.selection {
+            // Past a line's end, show that the break itself is selected.
+            let tail = self.metrics.font_size * 0.35;
+            for rect in layout.rects(range.clone(), tail) {
+                window.paint_quad(fill(rect + origin, decorations.selection_color));
+            }
+        }
+        if let Some((text, run)) = &decorations.placeholder {
+            let TextMetrics {
+                font_size,
+                line_height,
+            } = self.metrics;
+            let line = window.text_system().shape_line(
+                text.clone(),
+                font_size,
+                std::slice::from_ref(run),
+                None,
+            );
+            line.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                .ok();
+        }
+        layout.paint(origin, window, cx);
+        for atom in &mut state.atoms {
+            atom.paint(window, cx);
+        }
+        if let Some(offset) = decorations.caret {
+            let caret = caret_rect(layout.caret(offset) + origin, self.metrics.font_size);
+            window.paint_quad(fill(caret, decorations.caret_color));
+        }
+    }
+}
+
+/// The caret is a little taller than the text, not the full line height.
+fn caret_rect(line: Bounds<Pixels>, font_size: Pixels) -> Bounds<Pixels> {
+    let height = (font_size * 1.3).min(line.size.height);
+    let top = line.top() + (line.size.height - height) / 2.;
+    Bounds::new(point(line.left() - px(0.5), top), size(px(1.5), height))
+}
+
+/// A textblock's place on screen in the last frame.
+pub struct TextBox {
+    pub start: usize,
+    pub bounds: Bounds<Pixels>,
+    pub layout: Rc<TextLayout>,
+}
+
+impl TextBox {
+    fn range(&self) -> Range<usize> {
+        self.start..self.start + self.layout.len()
+    }
+
+    fn position_at(&self, point: Point<Pixels>) -> usize {
+        self.start + self.layout.closest(point - self.bounds.origin)
+    }
+}
+
+/// Every textblock drawn in the last frame, in document order.
+#[derive(Clone, Default)]
+pub struct TextBoxes(Rc<RefCell<Vec<TextBox>>>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vertical {
+    Up,
+    Down,
+}
+
+impl TextBoxes {
+    /// Call before drawing a new frame.
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
+    fn push(&self, text_box: TextBox) {
+        self.0.borrow_mut().push(text_box);
+    }
+
+    fn with_box<R>(&self, position: usize, f: impl FnOnce(&TextBox) -> R) -> Option<R> {
+        let boxes = self.0.borrow();
+        boxes
+            .iter()
+            .find(|text_box| {
+                let range = text_box.range();
+                range.start <= position && position <= range.end
+            })
+            .map(f)
+    }
+
+    /// Where the caret is drawn for a position inside a textblock.
+    pub fn caret(&self, position: usize) -> Option<Bounds<Pixels>> {
+        self.with_box(position, |text_box| {
+            text_box.layout.caret(position - text_box.start) + text_box.bounds.origin
+        })
+    }
+
+    /// The document position nearest to a point, favoring the block level with it.
+    pub fn position_at(&self, point: Point<Pixels>) -> Option<usize> {
+        let boxes = self.0.borrow();
+        let distance = |text_box: &TextBox| {
+            let Bounds { origin, .. } = text_box.bounds;
+            let corner = text_box.bounds.bottom_right();
+            let gap = |value: Pixels, low: Pixels, high: Pixels| {
+                (low - value).max(value - high).max(px(0.)).as_f32()
+            };
+            (
+                gap(point.y, origin.y, corner.y),
+                gap(point.x, origin.x, corner.x),
+            )
+        };
+        boxes
+            .iter()
+            .min_by(|a, b| {
+                distance(a)
+                    .partial_cmp(&distance(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|text_box| text_box.position_at(point))
+    }
+
+    /// Moves one visual row within the same textblock, keeping to `x`.
+    /// `None` when the row is the block's first or last.
+    pub fn move_within_block(
+        &self,
+        position: usize,
+        x: Pixels,
+        direction: Vertical,
+    ) -> Option<usize> {
+        self.with_box(position, |text_box| {
+            let row = text_box.layout.row_of(position - text_box.start);
+            let row = match direction {
+                Vertical::Up => row.checked_sub(1)?,
+                Vertical::Down => Some(row + 1).filter(|row| *row < text_box.layout.rows.len())?,
+            };
+            let x = x - text_box.bounds.left();
+            Some(text_box.start + text_box.layout.closest_on_row(row, x))
+        })?
+    }
+
+    /// Enters the textblock starting at `start` from above or below, keeping to `x`.
+    pub fn enter_block(&self, start: usize, x: Pixels, direction: Vertical) -> Option<usize> {
+        self.with_box(start, |text_box| {
+            let row = match direction {
+                Vertical::Up => text_box.layout.rows.len() - 1,
+                Vertical::Down => 0,
+            };
+            text_box.start
+                + text_box
+                    .layout
+                    .closest_on_row(row, x - text_box.bounds.left())
+        })
+    }
+
+    /// Both ends of the visual row holding a position.
+    pub fn row_ends(&self, position: usize) -> Option<Range<usize>> {
+        self.with_box(position, |text_box| {
+            let ends = text_box.layout.row_ends(position - text_box.start);
+            text_box.start + ends.start..text_box.start + ends.end
+        })
+    }
+
+    /// The area a range covers, for placing menus and the input method's window.
+    pub fn range_bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
+        let from = self.caret(range.start)?;
+        let to = self.caret(range.end)?;
+        Some(from.union(&to))
+    }
+}
