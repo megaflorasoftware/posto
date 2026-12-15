@@ -8,9 +8,22 @@ description = "Posto, a desktop editor for static, markdown-based websites."
 
 [dependencies]
 gpui-kit = "1.0.0"
+wry = "0.57"
+anyhow = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+serde.workspace = true
+serde_json.workspace = true
 posto-core.workspace = true
 posto-engine.workspace = true
 posto-richtext.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui-webview = "1.0.0"
 
 [features]
 # In-process UI driver for checking the running app: `GPUI_KIT_DRIVER=stdin`.
