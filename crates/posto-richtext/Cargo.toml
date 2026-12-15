@@ -1,0 +1,13 @@
+[package]
+name = "posto-richtext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The body editor's document model: markdown and MDX round-tripping, transactions and commands. No UI."
+
+[dependencies]
+posto-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true

@@ -1,0 +1,431 @@
+//! Types shared by every module, matching the TypeScript `@posto/core` shapes.
+//! They serialize to the same JSON, so golden fixtures generated from the
+//! TypeScript compare directly and the iOS app can adopt this crate later.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// One step into a frontmatter or data document.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PathSegment {
+    Index(usize),
+    Key(String),
+}
+
+pub type ValuePath = Vec<PathSegment>;
+
+impl From<&str> for PathSegment {
+    fn from(key: &str) -> Self {
+        Self::Key(key.to_string())
+    }
+}
+
+impl From<String> for PathSegment {
+    fn from(key: String) -> Self {
+        Self::Key(key)
+    }
+}
+
+impl From<usize> for PathSegment {
+    fn from(index: usize) -> Self {
+        Self::Index(index)
+    }
+}
+
+/// `label: "Text"`, or `label: false` to show no label.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Label {
+    Text(String),
+    /// Always `false` in configuration.
+    Hidden(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ListOption {
+    Enabled(bool),
+    Limits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Pattern {
+    Regex(String),
+    WithMessage {
+        regex: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Field {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<Label>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// `None` is an absent default; a YAML `null` is `Some(Value::Null)`.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub default: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Pattern>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<Field>>,
+}
+
+/// Keeps an explicit `null` apart from a missing key.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+impl Field {
+    /// Whether the field repeats (`list: true` or `list: { min, max }`).
+    pub fn is_list(&self) -> bool {
+        match &self.list {
+            None | Some(ListOption::Enabled(false)) => false,
+            Some(_) => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TemplateEditBehavior {
+    Controlled,
+    Manual,
+}
+
+/// Collection-level behavior for one string field. `filename` uses the same
+/// schema even though it lives on disk rather than in frontmatter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldTemplateSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    pub edit_behavior: TemplateEditBehavior,
+    /// Visible rows for this string input. One renders a single-line input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetadataExtension {
+    Yaml,
+    Yml,
+    Json,
+}
+
+/// A metadata-backed collection of paired media and metadata files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaLibrary {
+    pub collection: String,
+    pub base: String,
+    pub patterns: Vec<String>,
+    pub metadata_extensions: Vec<MetadataExtension>,
+    pub image_field_path: Vec<String>,
+    pub fields: Vec<Field>,
+    /// CDN source that receives this library's images at publish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_source: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub feature: String,
+    /// `null` (project-wide) and absent are both `None`.
+    #[serde(default)]
+    pub collection: Option<String>,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub input: String,
+    pub output: String,
+    /// Stores paths relative to the edited document instead of a public URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryType {
+    #[default]
+    Collection,
+    File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollectionSort {
+    pub by: String,
+    pub direction: SortDirection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DataFormat {
+    Json,
+    Yaml,
+    Toml,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DataFile {
+    pub format: DataFormat,
+    /// Repo-root-relative backing file.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContentEntry {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: EntryType,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subfolders: Option<bool>,
+    /// Filename template for new entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Adapter default used only when `filename` is not configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename_fallback: Option<String>,
+    /// Explicit extension for the collection's entries (no leading dot).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
+    /// Field named by `view.primary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_primary: Option<String>,
+    pub fields: Vec<Field>,
+    // `.posto` overlay settings, filled by `posto::config::merge_posto_config`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<CollectionSort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Vec<String>>,
+    /// Template controls by field path; `filename` is the synthetic file name.
+    /// Order matters (controlled templates run in it), so this is a list.
+    #[serde(skip_serializing_if = "Option::is_none", with = "ordered_map")]
+    pub field_schemas: Option<Vec<(String, FieldTemplateSchema)>>,
+    /// Collection-scoped media source, preferred over the global list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaEntry>,
+    /// The glob loader has a custom `generateId`, so ids can't be derived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opaque_entry_ids: Option<bool>,
+    /// One physical data document stores many logical entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_file: Option<DataFile>,
+}
+
+/// A JSON object kept in source order.
+mod ordered_map {
+    use super::FieldTemplateSchema;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::{Map, Value};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Vec<(String, FieldTemplateSchema)>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = Map::new();
+        for (key, schema) in value.iter().flatten() {
+            let schema = serde_json::to_value(schema).map_err(serde::ser::Error::custom)?;
+            map.insert(key.clone(), schema);
+        }
+        map.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<(String, FieldTemplateSchema)>>, D::Error> {
+        let Some(map) = Option::<Map<String, Value>>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+        map.into_iter()
+            .map(|(key, value)| Ok((key, serde_json::from_value(value)?)))
+            .collect::<Result<Vec<_>, serde_json::Error>>()
+            .map(Some)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// A named derived schema, including collections whose source is read-only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollectionSchema {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CdnProvider {
+    Bunny,
+    S3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Webp,
+    Jpeg,
+}
+
+/// Smaller copies Publish makes of each image it uploads, for `srcset`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CdnImageSizes {
+    /// Widths in pixels, smallest first. Wider than the photo are skipped.
+    pub widths: Vec<u32>,
+    pub format: ImageFormat,
+    /// 1 to 100.
+    pub quality: u32,
+}
+
+/// Connection details for a CDN source. Secrets are never part of this model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CdnSource {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub provider: CdnProvider,
+    /// Bunny storage zone name or S3 bucket.
+    pub bucket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Public base URL stored in content, without a trailing slash.
+    pub public_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_style: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<CdnImageSizes>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PagesConfig {
+    pub media: Vec<MediaEntry>,
+    pub content: Vec<ContentEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection_schemas: Option<Vec<CollectionSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_libraries: Option<Vec<MediaLibrary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdn_sources: Option<Vec<CdnSource>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Vec<Diagnostic>>,
+}
+
+/// A logical entry inside an Astro file-loader data document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DataEntryRef {
+    pub collection: String,
+    pub id: String,
+    pub path: ValuePath,
+    pub format: DataFormat,
+}
+
+/// A file in the sidebar. The backend returns these; `.posto` settings and
+/// data documents add to them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    /// Frontmatter `title:` (else `name:`); the filename when absent.
+    pub title: Option<String>,
+    /// Top-level scalar frontmatter, for entry names and sorting.
+    pub frontmatter: Option<BTreeMap<String, String>>,
+    /// Stable identity when several logical entries share one physical file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_entry: Option<DataEntryRef>,
+}
+
+impl FileEntry {
+    pub fn key(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.path)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileGroup {
+    pub label: String,
+    pub path: String,
+    /// Synthetic-group marker (`"styles"` for the tree-wide CSS section).
+    pub kind: Option<String>,
+    pub files: Vec<FileEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_collection: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirFile {
+    pub name: String,
+    pub path: String,
+}
+
+/// The file access project detection and adapters need. Calls block; run them
+/// on a background thread. Errors are user-readable messages.
+pub trait ProjectIo: Send + Sync {
+    fn path_exists(&self, path: &str, kind: Option<PathKind>) -> Result<bool, String>;
+    /// `None` when the file doesn't exist.
+    fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String>;
+    /// `None` when the directory doesn't exist. `extensions` have no dot.
+    fn list_dir_files_optional(
+        &self,
+        dir: &str,
+        extensions: &[&str],
+    ) -> Result<Option<Vec<DirFile>>, String>;
+}

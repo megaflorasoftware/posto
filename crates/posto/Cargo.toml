@@ -1,0 +1,17 @@
+[package]
+name = "posto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Posto, a desktop editor for static, markdown-based websites."
+
+[dependencies]
+gpui-kit = "1.0.0"
+posto-core.workspace = true
+posto-engine.workspace = true
+posto-richtext.workspace = true
+
+[features]
+# In-process UI driver for checking the running app: `GPUI_KIT_DRIVER=stdin`.
+driver = ["gpui-kit/driver"]

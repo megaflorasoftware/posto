@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# The Android wrapper and the iOS bridge are their own workspaces (own lockfiles
+# and toolchains); they use the crates here by path.
+exclude = ["src-tauri", "apps/ios/native"]
+
+[workspace.package]
+version = "0.10.2"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+posto-core = { path = "crates/posto-core" }
+posto-engine = { path = "crates/posto-engine" }
+posto-richtext = { path = "crates/posto-richtext" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
