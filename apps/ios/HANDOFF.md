@@ -1,10 +1,10 @@
-# Handoff: finishing the native iOS app
+# Setup and bring-up notes for the iOS app
 
-This branch (`explore-native-ios-app`) holds an exploratory SwiftUI version of
-the Posto mobile app. All of it was written on a Mac that couldn't run Xcode:
-an Intel Mac on macOS 15 with only the Command Line Tools. Everything that
-works without Xcode was run there; the steps below were then finished on a
-Mac with Xcode 27 (see "Where things stand").
+How the iOS app was first built and checked on a Mac with Xcode, kept for its
+troubleshooting notes and debug launch arguments. The app was first written on
+a Mac that couldn't run Xcode: an Intel Mac on macOS 15 with only the Command
+Line Tools. Everything that works without Xcode was run there; the steps below
+were then finished on a Mac with Xcode 27 (see "Where things stand").
 
 Read [README.md](README.md) first: it covers the architecture and the scripts.
 
@@ -63,11 +63,10 @@ Steps 0–6 are kept below for reference. Step 7 is still open.
 - XcodeGen: `brew install xcodegen`.
 - Possibly cmake (`brew install cmake`). See the notes under step 2.
 
-## 1. Get the branch
+## 1. Get the code
 
 ```sh
-git fetch origin
-git switch explore-native-ios-app
+git clone git@github.com:megaflorasoftware/posto.git
 ```
 
 ## 2. Bootstrap

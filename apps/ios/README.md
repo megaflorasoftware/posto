@@ -1,6 +1,6 @@
 # Posto for iOS
 
-> Picking this up on a Mac with Xcode? Start with [HANDOFF.md](HANDOFF.md).
+> Trouble building it? [HANDOFF.md](HANDOFF.md) has setup and troubleshooting notes.
 
 The iOS app, in SwiftUI. It replaced the Tauri mobile app on iOS (that app,
 `apps/mobile`, stays for Android). Every screen is native; the logic

@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "posto-native"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.22.1",

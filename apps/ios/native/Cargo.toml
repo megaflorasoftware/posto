@@ -11,7 +11,7 @@ default-members = [".", "tauri-shim"]
 
 [package]
 name = "posto-native"
-version = "0.10.1"
+version = "0.10.2"
 description = "Posto's backend, callable from Swift."
 edition = "2021"
 publish = false
