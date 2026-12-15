@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the hardened runtime. Empty on purpose: the Tauri builds
+  shipped with none, and nothing in the GPUI app needs one. WKWebView runs its
+  JIT in Apple's own processes, Metal needs no entitlement, and the app is not
+  sandboxed (it runs git, node and the site's dev server). Add exceptions here
+  only with a reason next to them: each one weakens the runtime's protection.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

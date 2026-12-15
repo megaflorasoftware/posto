@@ -1,0 +1,36 @@
+[package]
+name = "posto-bundler"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Packages the Posto desktop app, signs its updates and writes latest.json."
+
+# Its own workspace and lockfile: tauri-bundler's dependencies are only needed
+# when packaging, so the app's workspace and `cargo test` never build them.
+[workspace]
+
+[dependencies]
+# The exact bundler tauri-cli 2.12.6 used for Posto 0.10.x. Installers from
+# the same templates (NSIS registry keys, MSI upgrade code, deb/rpm package
+# names, the .app.tar.gz layout) are what lets the Tauri installs upgrade in
+# place. Bump it deliberately, reading its changelog for installer changes.
+tauri-bundler = "=2.10.6"
+# The signing code tauri-cli 2.12.6 uses, for byte-for-byte the same
+# signature files.
+minisign = "=0.10.0"
+posto-updater = { path = "../../crates/posto-updater" }
+anyhow = "1"
+base64 = "0.22"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+humantime = "2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+# A build tool: compile it fast rather than make it fast.
+opt-level = 1

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged over the Info.plist tauri-bundler writes (identifier, version,
+  executable, icon, LSMinimumSystemVersion and the rest, the same keys the
+  Tauri builds had). The Tauri app registered no document types or URL schemes,
+  so there are none here either.
+-->
+<plist version="1.0">
+<dict>
+  <!-- GPUI draws with Metal. Without this, dual-GPU Macs switch to the
+       discrete GPU for as long as Posto is open. -->
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+</dict>
+</plist>

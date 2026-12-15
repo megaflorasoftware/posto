@@ -1,0 +1,29 @@
+[package]
+name = "posto-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Checks Posto's release feed, verifies and installs updates."
+
+[dependencies]
+base64 = "0.22"
+flate2 = "1"
+log = "0.4"
+minisign-verify = "0.2"
+reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+
+# The Windows installers are started through the shell, as the old updater
+# did, so an installer that needs elevation gets its UAC prompt.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# Pinned to the version tauri-cli 2.12.6 signs with, as posto-bundler is.
+minisign = "=0.10.0"
