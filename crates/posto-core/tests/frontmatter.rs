@@ -162,3 +162,14 @@ fn files_match_the_typescript() {
         }
     }
 }
+
+#[test]
+fn editing_one_line_of_crlf_frontmatter_keeps_its_line_ending() {
+    let mut parsed = parse_file("---\r\nhero: x\r\n---\r\nBody\r\n");
+    let path = [PathSegment::Key("hero".to_string())];
+    set_value(&mut parsed.doc, &path, &json!("y"), SetOptions::default());
+    assert_eq!(
+        serialize_file(&parsed),
+        "---\r\nhero: \"y\"\r\n---\r\nBody\r\n"
+    );
+}

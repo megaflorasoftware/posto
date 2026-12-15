@@ -54,14 +54,19 @@ pub fn parse_file(content: &str) -> ParsedFile {
     };
     let whole = captures.get(0).map_or(0, |m| m.end());
     let yaml = captures.get(1).map_or("", |m| m.as_str());
-    let doc = YamlDoc::parse(yaml);
+    let crlf = content.starts_with("---\r\n");
+    let doc = if crlf {
+        YamlDoc::parse(yaml).in_crlf_file()
+    } else {
+        YamlDoc::parse(yaml)
+    };
     let error = doc.error().map(str::to_string);
     ParsedFile {
         doc,
         body: content[whole..].to_string(),
         had_frontmatter: true,
         error,
-        crlf: content.starts_with("---\r\n"),
+        crlf,
     }
 }
 
