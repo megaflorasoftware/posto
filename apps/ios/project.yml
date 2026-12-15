@@ -1,0 +1,110 @@
+# XcodeGen spec for the iOS app. Generate the project with
+# scripts/bootstrap.sh (or `xcodegen generate` once the Rust xcframework
+# exists); `pnpm build:ios` at the repository root builds it for a device.
+name: Posto
+options:
+  bundleIdPrefix: net.megaflora
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.10.2"
+    CURRENT_PROJECT_VERSION: "1"
+    # The "Bundle engine" phase writes into the source tree.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEAD_CODE_STRIPPING: YES
+targets:
+  Posto:
+    type: application
+    platform: iOS
+    sources:
+      - path: Posto
+        excludes:
+          - Resources/engine.js
+      # Built by the "Bundle engine" phase; listed even before it exists so
+      # the project never has to be regenerated to pick it up.
+      - path: Posto/Resources/engine.js
+        optional: true
+        buildPhase: resources
+    dependencies:
+      - framework: native/build/PostoNative.xcframework
+        embed: false
+      - sdk: JavaScriptCore.framework
+      - sdk: SafariServices.framework
+      # SVG thumbnails are drawn by a web view (Views/Common/SVGRasterizer).
+      - sdk: WebKit.framework
+    info:
+      path: Posto/Info.plist
+      properties:
+        CFBundleDisplayName: Posto
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        # The iOS 27 SDK requires the scene lifecycle to be declared. One
+        # window: the app model (and its engine) is shared app-wide.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIApplicationSupportsIndirectInputEvents: true
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        # The Tauri app's identifier: this app replaces it on iOS, and keeps
+        # its sign-in (the Keychain item) and downloaded repositories (both
+        # read the same Application Support folder). The Tauri iOS build
+        # moved to net.megaflora.posto.tauri (src-tauri/tauri.ios.conf.json).
+        PRODUCT_BUNDLE_IDENTIFIER: net.megaflora.posto
+        PRODUCT_NAME: Posto
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        # The team the Tauri app signs with (src-tauri/tauri.conf.json).
+        DEVELOPMENT_TEAM: K56D2LK4DS
+        # The Rust static library has no Catalyst slice.
+        SUPPORTS_MACCATALYST: NO
+        OTHER_LDFLAGS: ["-ObjC"]
+    preBuildScripts:
+      - name: Bundle engine
+        basedOnDependencyAnalysis: false
+        script: |
+          # Xcode runs phases with a minimal PATH; look where node usually lives.
+          export PATH="$HOME/.local/share/vite-plus/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          for nvm in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$nvm" ] && PATH="$nvm:$PATH"; done
+          if ! command -v node >/dev/null 2>&1; then
+            if [ -f "$SRCROOT/Posto/Resources/engine.js" ]; then
+              echo "warning: node not found; keeping the existing engine.js"
+              exit 0
+            fi
+            echo "error: node not found and engine.js is missing; run scripts/bootstrap.sh"
+            exit 1
+          fi
+          node "$SRCROOT/engine/build.mjs" "$SRCROOT/Posto/Resources/engine.js"
+schemes:
+  Posto:
+    build:
+      targets:
+        Posto: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  Posto Demo:
+    build:
+      targets:
+        Posto: all
+    run:
+      config: Debug
+      commandLineArguments:
+        "-PostoDemo": true

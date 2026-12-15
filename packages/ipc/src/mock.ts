@@ -616,6 +616,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     case "write_text_file":
       mockFiles[args?.path as string] = args?.content as string;
       rememberMockPath(args?.path as string);
+      // Writing recreates a file that was deleted earlier.
+      mockDeleted.delete(args?.path as string);
       return null;
     case "create_text_file": {
       const path = args?.path as string;
@@ -834,6 +836,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       await new Promise((resolve) => window.setTimeout(resolve, 1_000));
       mockSignedIn = true;
       return { ...mockUser };
+    case "cancel_sign_in":
+      return null;
     case "sign_out":
       mockSignedIn = false;
       return null;
