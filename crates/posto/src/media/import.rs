@@ -246,10 +246,21 @@ impl ImportDialog {
     fn choose_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let paths = choose_files(true, cx).await;
-            this.update_in(cx, |this, window, cx| this.set_sources(paths, window, cx))
+            this.update_in(cx, |this, window, cx| this.take_sources(&paths, window, cx))
                 .ok();
         })
         .detach();
+    }
+
+    /// Goes on with the images among files chosen or dropped.
+    fn take_sources(&mut self, paths: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        match usable_images(paths) {
+            Ok(images) => self.set_sources(images, window, cx),
+            Err(error) => {
+                self.import.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
     }
 
     /// Fills in what the schema takes from each photo, such as its size.
@@ -461,12 +472,7 @@ impl ImportDialog {
             })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 cx.stop_propagation();
-                let images = dropped_image_paths(&path_strings(files.paths()));
-                if images.is_empty() {
-                    this.import.error = Some("Choose supported image files.".to_string());
-                    cx.notify();
-                }
-                this.set_sources(images, window, cx);
+                this.take_sources(&path_strings(files.paths()), window, cx);
             }))
             .child(Icon::new(IconName::Upload).with_size(px(42.)))
             .child(
@@ -653,6 +659,16 @@ impl ImportDialog {
     }
 }
 
+/// The images among files chosen or dropped, or why there are none to use.
+/// The file chooser can't be limited to images, so this does it after.
+fn usable_images(paths: &[String]) -> Result<Vec<String>, &'static str> {
+    let images = dropped_image_paths(paths);
+    match images.is_empty() && !paths.is_empty() {
+        true => Err("Choose supported image files."),
+        false => Ok(images),
+    }
+}
+
 fn extension_name(extension: MetadataExtension) -> &'static str {
     match extension {
         MetadataExtension::Json => ".json",
@@ -673,5 +689,31 @@ impl Render for ImportDialog {
             .gap_3()
             .children(error.map(|error| problem("import-error", error)))
             .child(step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usable_images;
+
+    fn paths(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn keeps_only_the_images_chosen() {
+        let chosen = paths(&["/a/notes.txt", "/a/photo.HEIC", "/a/b.webp", "/a/c.pdf"]);
+        assert_eq!(
+            usable_images(&chosen),
+            Ok(paths(&["/a/photo.HEIC", "/a/b.webp"]))
+        );
+    }
+
+    #[test]
+    fn says_so_when_nothing_chosen_is_an_image() {
+        let chosen = paths(&["/a/notes.txt", "/a/c.pdf"]);
+        assert_eq!(usable_images(&chosen), Err("Choose supported image files."));
+        // Cancelling chooses nothing, which isn't a problem.
+        assert_eq!(usable_images(&[]), Ok(Vec::new()));
     }
 }
