@@ -20,6 +20,7 @@ mod seo;
 mod settings_dialog;
 mod sidebar;
 mod site;
+mod spelling;
 mod theme;
 mod ui;
 mod updater;

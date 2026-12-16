@@ -6743,6 +6743,7 @@ dependencies = [
  "tempfile",
  "unicode-linebreak",
  "unicode-segmentation",
+ "windows 0.62.2",
  "wry",
 ]
 
