@@ -175,6 +175,9 @@ impl<T: 'static> Render for Palette<T> {
                     .clone()
                     .unwrap_or_else(|| self.placeholder.clone()),
             )
+            // Its background would show past the dialog's corners. They are
+            // rounder than this by the width of the dialog's border.
+            .rounded(cx.theme().radius_lg - px(1.))
             .max_h(px(420.))
             .empty(move |_, _, cx| {
                 let empty = div()
