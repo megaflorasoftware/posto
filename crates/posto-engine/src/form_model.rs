@@ -137,7 +137,10 @@ pub fn new_item_value(field: &Field) -> Value {
         // Built as a JavaScript object, so index-like keys come first.
         return js_value(&Value::Object(item));
     }
+    // Differs from the TypeScript on purpose: a list's default is the whole
+    // list, and adding an item put that list inside itself.
     present(field.default.as_ref())
+        .filter(|default| !default.is_array())
         .cloned()
         .unwrap_or_else(|| Value::String(String::new()))
 }
@@ -345,6 +348,8 @@ mod tests {
             new_item_value(&field(json!({"name": "tags", "type": "string"}))),
             json!("")
         );
+        let empty = json!({"name": "tags", "type": "string", "list": true, "default": []});
+        assert_eq!(new_item_value(&field(empty)), json!(""));
     }
 
     #[test]
