@@ -52,7 +52,7 @@ impl Render for MediaDrag {
     }
 }
 
-pub fn drag_label(icon: IconName, label: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+fn drag_label(icon: IconName, label: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
         .max_w(px(240.))

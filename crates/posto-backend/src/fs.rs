@@ -319,6 +319,8 @@ fn cached_image_thumbnail(
     source.hash(&mut hasher);
     max_width.hash(&mut hasher);
     max_height.hash(&mut hasher);
+    // Goes up when previews are made differently, so old ones aren't reused.
+    2u32.hash(&mut hasher);
     let source_key = format!("{:016x}", hasher.finish());
     let mut revision_hasher = DefaultHasher::new();
     metadata.len().hash(&mut revision_hasher);
@@ -333,8 +335,13 @@ fn cached_image_thumbnail(
     std::fs::create_dir_all(&cache_directory)
         .map_err(|error| format!("Could not create thumbnail cache: {error}"))?;
     let (image, _) = decode_oriented_image(source)?;
-    image
-        .thumbnail(max_width, max_height)
+    // Small images stay as they are rather than being blown up.
+    let preview = if image.width() <= max_width && image.height() <= max_height {
+        image
+    } else {
+        image.thumbnail(max_width, max_height)
+    };
+    preview
         .save_with_format(&destination, image::ImageFormat::Png)
         .map_err(|error| {
             format!(
@@ -1447,6 +1454,12 @@ mod tests {
         assert_ne!(first, revised);
         assert_eq!(image::image_dimensions(&revised).unwrap(), (120, 240));
         assert!(!first.exists(), "superseded revisions should be removed");
+
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([0, 0, 0, 255]))
+            .save(&source)
+            .unwrap();
+        let small = cached_image_thumbnail(cache_dir.path(), &source, 320, 240).unwrap();
+        assert_eq!(image::image_dimensions(&small).unwrap(), (40, 30));
     }
 
     #[test]

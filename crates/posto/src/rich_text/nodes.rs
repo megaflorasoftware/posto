@@ -78,6 +78,7 @@ impl Render for DraggedNode {
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
+            .text_color(theme.popover_foreground)
             .shadow_md()
             .text_sm()
             .child(Icon::new(IconName::Blocks).small())
@@ -287,6 +288,8 @@ impl Frame<'_> {
             .selectable(("image", target.id.0), position, cx)
             .group(group.clone())
             .cursor_grab()
+            .child(self.nodes.record(position, false))
+            .when(self.dragged == Some(target.id), faded)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .map(|frame| match (source, natural) {
                 (Some(source), Some(natural)) => frame
@@ -367,6 +370,9 @@ impl Frame<'_> {
         let node = node.clone();
         div()
             .id(("chip", target.id.0))
+            .relative()
+            .child(self.nodes.record(position, false))
+            .when(self.dragged == Some(target.id), faded)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .child(
@@ -435,6 +441,8 @@ impl Frame<'_> {
             .child(Icon::new(IconName::Component).small().text_color(muted))
             .child(component_name(name, cx));
         let header = h_flex()
+            .relative()
+            .child(self.nodes.record(position, true))
             .px_1p5()
             .py_1()
             .child(title)
@@ -503,6 +511,9 @@ impl Frame<'_> {
             .border_color(if selected { cx.theme().ring } else { border })
             .rounded(radius)
             .bg(cx.theme().group_box)
+            .relative()
+            .child(self.nodes.record(position, false))
+            .when(self.dragged == Some(id), faded)
             .child(
                 // Clicks on the card's own controls leave the caret alone.
                 div()
@@ -560,6 +571,11 @@ impl Frame<'_> {
                 }),
         )
     }
+}
+
+/// How a node looks where it was while it is dragged.
+fn faded<E: Styled>(element: E) -> E {
+    element.opacity(0.45)
 }
 
 fn component_name(name: String, cx: &App) -> Div {

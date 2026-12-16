@@ -2,16 +2,19 @@
 //! [`EditorState`].
 
 use super::document::{render_document, Frame};
+use super::drop::{locate, DropLocation, NodeBoxes};
 use super::input_context::InputContext;
 use super::keys::{self, Press, TextFieldKey};
 use super::movement::{moved, Motion};
 use super::node_ids::{NodeId, NodeIds};
-use super::nodes::NodeHost;
+use super::nodes::{DraggedNode, NodeHost};
 use super::rich_clipboard;
 use super::text_block::{TextBoxes, Vertical};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use posto_richtext::clipboard;
 use posto_richtext::commands::keymap::{self, Direction, KeyView};
+use posto_richtext::commands::media::body_node_move_transaction;
 use posto_richtext::commands::{self, Command};
 use posto_richtext::input_rules::handle_text_input;
 use posto_richtext::model::{text, Node};
@@ -24,6 +27,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const BLINK: Duration = Duration::from_millis(530);
+/// How close to the top or bottom of the page a drag starts to scroll it.
+const EDGE: Pixels = px(48.);
+/// Covered by the toolbar, which stays over the top of the page.
+const COVERED: Pixels = px(40.);
 
 pub enum RichTextEvent {
     /// The document changed, by the user's hand or a command.
@@ -43,10 +50,21 @@ enum Granularity {
     Block,
 }
 
+/// A node or file being dragged over the document.
+struct DragOver {
+    pointer: Point<Pixels>,
+    /// The node, when it comes from this document.
+    source: Option<NodeId>,
+    location: Option<DropLocation>,
+}
+
 pub struct RichText {
     state: EditorState,
     focus: FocusHandle,
     boxes: TextBoxes,
+    nodes: NodeBoxes,
+    /// Where the document was drawn.
+    bounds: Bounds<Pixels>,
     /// The page around the editor, scrolled to keep the caret in sight.
     scroll: ScrollHandle,
     reveal_caret: bool,
@@ -54,6 +72,11 @@ pub struct RichText {
     column: Option<Pixels>,
     /// The drag in progress, with the range its first click selected.
     dragging: Option<(Granularity, Range<usize>)>,
+    /// Where the pointer is while selecting.
+    pointer: Point<Pixels>,
+    drag_over: Option<DragOver>,
+    /// Scrolls for as long as a drag stays near an edge.
+    edge_scroll: Option<Task<()>>,
     /// What an input method is still composing.
     composing: Option<Range<usize>>,
     composition: u64,
@@ -90,10 +113,15 @@ impl RichText {
             state: EditorState::new(doc, config),
             focus,
             boxes: TextBoxes::default(),
+            nodes: NodeBoxes::default(),
+            bounds: Bounds::default(),
             scroll,
             reveal_caret: false,
             column: None,
             dragging: None,
+            pointer: Point::default(),
+            drag_over: None,
+            edge_scroll: None,
             composing: None,
             composition: 0,
             caret_shown: true,
@@ -390,15 +418,22 @@ impl RichText {
         self.select_range(selected, cx);
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Follows the pointer, which may have left the editor.
+    fn drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.dragging = None;
             return;
         }
+        self.pointer = event.position;
+        self.select_to_pointer(cx);
+        self.scroll_near_edge(cx);
+    }
+
+    fn select_to_pointer(&mut self, cx: &mut Context<Self>) {
         let Some((granularity, anchor)) = self.dragging.clone() else {
             return;
         };
-        let Some(position) = self.boxes.position_at(event.position) else {
+        let Some(position) = self.boxes.position_at(self.pointer) else {
             return;
         };
         // Grow from the far side of what the first click selected.
@@ -409,6 +444,136 @@ impl RichText {
             anchor.start..unit.end.max(anchor.end)
         };
         self.select_range(selected, cx);
+    }
+
+    /// Shows where something dragged to `pointer` would land. `source` is the
+    /// node, when it comes from this document.
+    pub fn drag_over(
+        &mut self,
+        pointer: Point<Pixels>,
+        source: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.scroll.bounds().intersect(&self.bounds);
+        if !page.contains(&pointer) {
+            if self.drag_over.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let location = self.locate(pointer, source);
+        self.drag_over = Some(DragOver {
+            pointer,
+            source,
+            location,
+        });
+        self.scroll_near_edge(cx);
+        cx.notify();
+    }
+
+    fn locate(&self, pointer: Point<Pixels>, source: Option<NodeId>) -> Option<DropLocation> {
+        let source = source.and_then(|source| self.ids.position(source));
+        let doc = &self.state.doc;
+        locate(doc, &self.nodes, &self.boxes, self.bounds, pointer, source)
+    }
+
+    /// Ends a drag over the document, returning where it was dropped.
+    pub fn take_drop(&mut self, cx: &mut Context<Self>) -> Option<DropLocation> {
+        cx.notify();
+        self.drag_over.take()?.location
+    }
+
+    fn move_node(&mut self, dragged: &DraggedNode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(location) = self.take_drop(cx) else {
+            return;
+        };
+        let Some(source) = self.ids.position(dragged.source.id) else {
+            return;
+        };
+        let DropLocation {
+            position,
+            block_boundary,
+            ..
+        } = location;
+        let moved = body_node_move_transaction(&self.state, source, position, block_boundary);
+        if let Some(transaction) = moved {
+            self.dispatch(transaction, cx);
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// How far to scroll per frame for a drag at `pointer`, which starts within
+    /// `margin` of the page's edge; negative is up.
+    fn edge_speed(&self, pointer: Point<Pixels>, margin: Pixels) -> Pixels {
+        let page = self.scroll.bounds();
+        let above = page.top() + COVERED + margin - pointer.y;
+        let below = pointer.y - (page.bottom() - margin);
+        let speed = |past: Pixels| (past / 4.).min(px(24.));
+        if above > px(0.) {
+            -speed(above)
+        } else if below > px(0.) {
+            speed(below)
+        } else {
+            px(0.)
+        }
+    }
+
+    fn scroll_near_edge(&mut self, cx: &mut Context<Self>) {
+        if self.edge_scroll.is_some() {
+            return;
+        }
+        self.edge_scroll = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let scrolled = this.update(cx, |this, cx| {
+                let scrolled = this.edge_scroll_step(cx);
+                if !scrolled {
+                    this.edge_scroll = None;
+                }
+                scrolled
+            });
+            if !scrolled.unwrap_or(false) {
+                return;
+            }
+        }));
+    }
+
+    /// Scrolls a little, returning whether to go on.
+    fn edge_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let over = self.drag_over.as_ref().filter(|_| cx.has_active_drag());
+        let (pointer, margin) = match over {
+            Some(over) => (over.pointer, EDGE),
+            // Text can be selected right up to the edge.
+            None if self.dragging.is_some() => (self.pointer, px(0.)),
+            None => return false,
+        };
+        let offset = self.scroll.offset();
+        let lowest = -self.scroll.max_offset().y;
+        let y = (offset.y - self.edge_speed(pointer, margin))
+            .max(lowest)
+            .min(px(0.));
+        if y == offset.y {
+            return false;
+        }
+        self.scroll.set_offset(point(offset.x, y));
+        let source = over.and_then(|over| over.source);
+        if over.is_some() {
+            let location = self.locate(pointer, source);
+            if let Some(over) = &mut self.drag_over {
+                over.location = location;
+            }
+        } else {
+            self.select_to_pointer(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Replaces the state with what `edit` makes of it, as one change.
+    pub fn edit(&mut self, edit: impl FnOnce(&EditorState) -> EditorState, cx: &mut Context<Self>) {
+        let state = edit(&self.state);
+        self.set_state(state, cx);
     }
 
     /// Selects from `start` to `end`, which may come before it.
@@ -598,11 +763,19 @@ impl Focusable for RichText {
 impl Render for RichText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.boxes.clear();
+        self.nodes.clear();
+        if !cx.has_active_drag() {
+            self.drag_over = None;
+        }
+        let over = self.drag_over.as_ref();
+        let drop_caret = over.and_then(|over| over.location).map(|at| at.caret);
         let focused = self.focus.is_focused(window);
         let selection = self.state.selection;
         let frame = Frame {
             doc: &self.state.doc,
             boxes: &self.boxes,
+            nodes: &self.nodes,
+            dragged: over.and_then(|over| over.source),
             selection,
             caret_visible: focused && self.caret_shown,
             composing: self.composing.clone(),
@@ -618,11 +791,24 @@ impl Render for RichText {
         let after_layout = canvas(
             {
                 let editor = editor.clone();
-                move |_, _, cx| editor.update(cx, |editor, cx| editor.scroll_to_caret(cx))
+                move |bounds, _, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.bounds = bounds;
+                        editor.scroll_to_caret(cx)
+                    })
+                }
             },
             {
                 let focus = self.focus.clone();
+                let selecting = self.dragging.is_some();
+                let primary = cx.theme().primary;
                 move |bounds, _, window, cx| {
+                    if let Some(caret) = drop_caret {
+                        window.paint_quad(fill(caret, primary).corner_radii(px(1.5)));
+                    }
+                    if selecting {
+                        follow_selection(&editor, window);
+                    }
                     window.handle_input(&focus, ElementInputHandler::new(bounds, editor), cx)
                 }
             },
@@ -638,13 +824,36 @@ impl Render for RichText {
             .p_4()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-            .on_mouse_move(cx.listener(Self::drag))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.dragging = None),
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedNode>, _, cx| {
+                    let source = event.drag(cx).source.id;
+                    this.drag_over(event.event.position, Some(source), cx);
+                }),
             )
+            .on_drop(cx.listener(Self::move_node))
             .child(document)
             // Last, so it runs after every textblock has its place.
             .child(after_layout)
     }
+}
+
+/// Keeps a selection following the pointer outside the editor too.
+fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
+    let moving = editor.downgrade();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            moving.update(cx, |editor, cx| editor.drag(event, cx)).ok();
+        }
+    });
+    let released = editor.downgrade();
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            released
+                .update(cx, |editor, cx| {
+                    editor.dragging = None;
+                    cx.notify();
+                })
+                .ok();
+        }
+    });
 }

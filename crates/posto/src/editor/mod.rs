@@ -11,6 +11,7 @@ use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout};
 use crate::media::{self, MediaContext, MediaTarget};
 use crate::preferences::developer_mode;
+use crate::rich_text::DropLocation;
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{header, header_title, icon_button};
 use body::{BodyEditor, BodyEvent};
@@ -410,7 +411,13 @@ impl EditorPane {
         let Some(context) = self.media() else { return };
         match event {
             BodyEvent::Changed(_) => {}
-            BodyEvent::PickMedia => self.pick_media(editor, &context, window, cx),
+            BodyEvent::PickMedia => {
+                self.pick_media(editor, &context, Vec::new(), None, window, cx);
+            }
+            BodyEvent::ImportImages(images, location) => {
+                let (images, location) = (images.clone(), Some(*location));
+                self.pick_media(editor, &context, images, location, window, cx);
+            }
             BodyEvent::PickFieldImage(request) => {
                 media::pick_field_image(&context, request, window, cx)
             }
@@ -421,10 +428,14 @@ impl EditorPane {
         }
     }
 
+    /// Picks media, or imports `sources`, for the body: at `location`, or at
+    /// the caret.
     fn pick_media(
         &self,
         editor: &Entity<BodyEditor>,
         context: &MediaContext,
+        sources: Vec<String>,
+        location: Option<DropLocation>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -437,10 +448,13 @@ impl EditorPane {
         let editor = editor.downgrade();
         let insert = move |picks: Vec<_>, window: &mut Window, cx: &mut App| {
             editor
-                .update(cx, |editor, cx| editor.insert_media(&picks, window, cx))
+                .update(cx, |editor, cx| match location {
+                    Some(location) => editor.insert_media_at(&picks, location, window, cx),
+                    None => editor.insert_media(&picks, window, cx),
+                })
                 .ok();
         };
-        media::pick_media(context, target, Vec::new(), insert, window, cx);
+        media::pick_media(context, target, sources, insert, window, cx);
     }
 
     fn edit_body(&mut self, body: &str, cx: &mut Context<Self>) {

@@ -5,21 +5,25 @@ use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
 use crate::form::ImageRequest;
-use crate::rich_text::{NodeRef, RichText, RichTextEvent};
+use crate::media::{path_strings, MediaDrag};
+use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentSchemaSource;
-use posto_engine::media::media_browser::MarkdownMediaPick;
+use posto_engine::media::dropped_images::dropped_image_paths;
+use posto_engine::media::media_browser::{
+    accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
+};
 use posto_richtext::commands::active::active_state;
-use posto_richtext::commands::media::{media_editor_content, MediaPick};
+use posto_richtext::commands::media::{insert_media_at_location, media_editor_content, MediaPick};
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::media::media_output_path;
 use posto_richtext::markdown::{serialize, MarkdownOptions};
 use posto_richtext::model::{Attrs, MarkKind};
-use posto_richtext::state::{ComponentSlots, EditorConfig};
+use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
 use std::rc::Rc;
 
 pub enum BodyEvent {
@@ -27,6 +31,8 @@ pub enum BodyEvent {
     Changed(String),
     /// Put an image or another file at the caret.
     PickMedia,
+    /// Import images dropped from outside the app, and put them here.
+    ImportImages(Vec<String>, DropLocation),
     /// A component's prop wants an image.
     PickFieldImage(Box<ImageRequest>),
     /// Edit the image behind this node.
@@ -217,6 +223,86 @@ impl BodyEditor {
         }
     }
 
+    /// Puts media where it was dropped, in order.
+    pub fn insert_media_at(
+        &mut self,
+        picks: &[MarkdownMediaPick],
+        location: DropLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.site.read(cx).root();
+        let picks: Vec<_> = picks.iter().map(|pick| self.resolve(pick, &root)).collect();
+        self.rich.update(cx, |rich, cx| {
+            rich.focus_handle(cx).focus(window, cx);
+            let insert = |state: &EditorState| {
+                let start = (state.clone(), location.position);
+                let (state, _) = picks.iter().fold(start, |(state, position), pick| {
+                    insert_media_at_location(&state, pick, position, location.block_boundary)
+                });
+                state
+            };
+            rich.edit(insert, cx);
+        });
+    }
+
+    fn takes(drag: &MediaDrag) -> bool {
+        accepts_media_drop(&drag.selection, MediaDropCategory::ImageList)
+    }
+
+    /// Images from outside the app go into a library first, so there has to be
+    /// one.
+    fn dropped_images(&self, files: &ExternalPaths, cx: &App) -> Vec<String> {
+        let config = &self.site.read(cx).data.schemas.config;
+        if config.media_libraries.iter().flatten().next().is_none() {
+            return Vec::new();
+        }
+        dropped_image_paths(&path_strings(files.paths()))
+    }
+
+    fn drop_targets(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        let this = cx.weak_entity();
+        body.on_drag_move(
+            cx.listener(|this, event: &DragMoveEvent<MediaDrag>, _, cx| {
+                if Self::takes(event.drag(cx)) {
+                    let pointer = event.event.position;
+                    this.rich
+                        .update(cx, |rich, cx| rich.drag_over(pointer, None, cx));
+                }
+            }),
+        )
+        .on_drag_move(
+            cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.dropped_images(event.drag(cx), cx).is_empty() {
+                    let pointer = event.event.position;
+                    this.rich
+                        .update(cx, |rich, cx| rich.drag_over(pointer, None, cx));
+                }
+            }),
+        )
+        .can_drop(move |dragged, _, cx| {
+            if let Some(drag) = dragged.downcast_ref::<MediaDrag>() {
+                return Self::takes(drag);
+            }
+            let files = dragged.downcast_ref::<ExternalPaths>();
+            files.zip(this.upgrade()).is_some_and(|(files, this)| {
+                let this = this.read(cx);
+                !this.dropped_images(files, cx).is_empty()
+            })
+        })
+        .on_drop(cx.listener(|this, drag: &MediaDrag, window, cx| {
+            if let Some(location) = this.rich.update(cx, |rich, cx| rich.take_drop(cx)) {
+                this.insert_media_at(&drag.selection.media, location, window, cx);
+            }
+        }))
+        .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+            let images = this.dropped_images(files, cx);
+            if let Some(location) = this.rich.update(cx, |rich, cx| rich.take_drop(cx)) {
+                cx.emit(BodyEvent::ImportImages(images, location));
+            }
+        }))
+    }
+
     /// The pick as this document refers to it.
     fn resolve(&self, pick: &MarkdownMediaPick, root: &str) -> MediaPick {
         let mut resolved = pick.to_media_pick();
@@ -280,7 +366,10 @@ impl Render for BodyEditor {
             .flex()
             .flex_col()
             .pt(TOOLBAR_HEIGHT)
-            .child(div().flex_1().flex().flex_col().child(self.rich.clone()))
+            .child(self.drop_targets(
+                div().flex_1().flex().flex_col().child(self.rich.clone()),
+                cx,
+            ))
             .child(sticky(self.render_toolbar(cx)))
     }
 }

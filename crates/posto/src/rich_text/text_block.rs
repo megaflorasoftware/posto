@@ -287,6 +287,17 @@ impl TextBoxes {
             .map(f)
     }
 
+    /// The area of the textblocks that start in a range.
+    pub fn area(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+        let boxes = self.0.borrow();
+        let inside = boxes
+            .iter()
+            .filter(|text_box| range.contains(&text_box.start));
+        inside
+            .map(|text_box| text_box.bounds)
+            .reduce(|a, b| a.union(&b))
+    }
+
     /// Where the caret is drawn for a position inside a textblock.
     pub fn caret(&self, position: usize) -> Option<Bounds<Pixels>> {
         self.with_box(position, |text_box| {

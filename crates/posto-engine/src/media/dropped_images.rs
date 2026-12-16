@@ -6,7 +6,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static DROPPED_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\.(?:avif|gif|jpe?g|png|svg|tiff?|webp)$").expect("image pattern")
+    Regex::new(r"(?i)\.(?:avif|gif|hei[cf]|jpe?g|png|svg|tiff?|webp)$").expect("image pattern")
 });
 
 pub fn dropped_image_paths(paths: &[String]) -> Vec<String> {

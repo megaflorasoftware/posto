@@ -1,5 +1,6 @@
 //! Turning the document tree into elements.
 
+use super::drop::NodeBoxes;
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
@@ -26,6 +27,9 @@ const LIST_INDENT: Pixels = px(26.);
 pub struct Frame<'a> {
     pub doc: &'a Arc<Node>,
     pub boxes: &'a TextBoxes,
+    pub nodes: &'a NodeBoxes,
+    /// The node being dragged elsewhere.
+    pub dragged: Option<NodeId>,
     pub selection: Selection,
     /// The caret shows only in the focused editor, and blinks.
     pub caret_visible: bool,

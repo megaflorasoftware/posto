@@ -11,6 +11,7 @@ use crate::form::{FieldForm, FormEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
@@ -20,6 +21,7 @@ use gpui_kit::{prelude::*, *};
 use posto_backend::heif::prepare_image_source;
 use posto_core::{MediaLibrary, MetadataExtension};
 use posto_engine::form::Form;
+use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_import::{
     details_for, ImageLibraryImport, ImageLibraryImportDraft,
 };
@@ -28,6 +30,7 @@ use posto_engine::media::media_browser::{media_library_tabs, CardModes, PUBLIC_M
 use posto_engine::media::media_io::BackendMediaIo;
 use posto_engine::media::public_media_files::import_public_media;
 use serde_json::{Map, Value};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// An image that was imported.
@@ -76,6 +79,34 @@ struct ImportDialog {
     fields: Entity<FieldForm>,
     on_imported: OnImported,
     busy: bool,
+}
+
+/// Imports images dropped on a part of the window that has no use for them.
+pub fn import_dropped(
+    context: &MediaContext,
+    paths: &[PathBuf],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let sources = dropped_image_paths(&path_strings(paths));
+    if sources.is_empty() {
+        return;
+    }
+    let libraries = context.config(cx).media_libraries.clone();
+    let Some(library) = libraries.unwrap_or_default().into_iter().next() else {
+        let message = "This project has no editable media library.";
+        window.push_notification(Notification::error(message), cx);
+        return;
+    };
+    let request = ImportRequest {
+        library,
+        anywhere: true,
+        sources,
+        folder: String::new(),
+        folder_chosen: false,
+        on_imported: Rc::new(|_, _, _| {}),
+    };
+    import_images(context, request, window, cx);
 }
 
 pub fn import_images(
@@ -430,7 +461,6 @@ impl ImportDialog {
             })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 cx.stop_propagation();
-                use posto_engine::media::dropped_images::dropped_image_paths;
                 let images = dropped_image_paths(&path_strings(files.paths()));
                 if images.is_empty() {
                     this.import.error = Some("Choose supported image files.".to_string());

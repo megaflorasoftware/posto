@@ -48,10 +48,6 @@ impl InputContext {
         })
     }
 
-    pub fn utf16_len(&self) -> usize {
-        self.text.encode_utf16().count()
-    }
-
     /// `range` cut to what exists, with the text it covers.
     pub fn text_in(&self, range: Range<usize>) -> (Range<usize>, String) {
         let from = self.byte_at(range.start);

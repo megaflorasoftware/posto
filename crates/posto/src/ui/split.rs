@@ -22,10 +22,6 @@ impl Split {
         }
     }
 
-    pub fn is_dragging(&self) -> bool {
-        self.dragging
-    }
-
     pub fn width(&self) -> DefiniteLength {
         relative(self.percent / 100.)
     }

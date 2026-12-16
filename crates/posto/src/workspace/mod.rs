@@ -7,7 +7,7 @@ use crate::app::{self, *};
 use crate::backend::run;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
-use crate::media::{MediaContext, MediaSidebar};
+use crate::media::{import_dropped, MediaContext, MediaSidebar};
 use crate::preview::{PreviewEvent, PreviewPane};
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
@@ -373,7 +373,7 @@ impl Workspace {
         &mut self,
         _: &Entity<PreviewPane>,
         event: &PreviewEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -718,6 +718,15 @@ impl Render for Workspace {
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(site) = &this.site {
+                    let context = MediaContext {
+                        site: site.clone(),
+                        session: this.session.clone(),
+                    };
+                    import_dropped(&context, files.paths(), window, cx);
+                }
+            }))
             .child(content)
     }
 }
