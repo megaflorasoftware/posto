@@ -45,6 +45,8 @@ impl WebPreview {
     #[cfg(not(target_os = "macos"))]
     pub fn new(window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let view = gpui_webview::WebView::build(Self::builder(), window, cx)?;
+        #[cfg(target_os = "linux")]
+        x_errors::outlive_closed_windows();
         let view = cx.new(|_| view);
         Ok(cx.new(|_| Self { view }))
     }
@@ -92,5 +94,42 @@ impl Render for WebPreview {
         return div().size_full().child(self.native.clone());
         #[cfg(not(target_os = "macos"))]
         return div().size_full().child(self.view.clone());
+    }
+}
+
+/// GTK ends the program at any X error it didn't expect.
+#[cfg(target_os = "linux")]
+mod x_errors {
+    use std::ffi::c_int;
+    use std::sync::OnceLock;
+    use x11::xlib::{BadDrawable, BadWindow, Display, XErrorEvent, XSetErrorHandler};
+
+    type Handler = unsafe extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int;
+
+    static GTK: OnceLock<Option<Handler>> = OnceLock::new();
+
+    /// Closing a window closes the page's window inside it, through another
+    /// connection than GTK's. What GTK still asks of the page's window then
+    /// fails, which must not take the other windows and their edits along.
+    /// Call once GTK runs, as it sets its own handler then.
+    pub fn outlive_closed_windows() {
+        GTK.get_or_init(|| {
+            // SAFETY: `handle` may be called at any time from here on.
+            unsafe { XSetErrorHandler(Some(handle)) }
+        });
+    }
+
+    unsafe extern "C" fn handle(display: *mut Display, event: *mut XErrorEvent) -> c_int {
+        // SAFETY: Xlib passes a valid event.
+        let code = unsafe { (*event).error_code };
+        if code == BadWindow || code == BadDrawable {
+            log::debug!("ignored an X error ({code}) about a window that has closed");
+            return 0;
+        }
+        match GTK.get().copied().flatten() {
+            // SAFETY: the handler this one replaced, with what it was to get.
+            Some(gtk) => unsafe { gtk(display, event) },
+            None => 0,
+        }
     }
 }
