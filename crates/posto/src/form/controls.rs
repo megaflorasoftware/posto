@@ -275,8 +275,6 @@ impl FieldForm {
         slot: Slot,
         value: &str,
         time: bool,
-        label: SharedString,
-        disabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<DateField> {
@@ -299,9 +297,7 @@ impl FieldForm {
                 field
             }
         };
-        field.update(cx, |field, cx| {
-            field.show(value, label, disabled, window, cx)
-        });
+        field.update(cx, |field, cx| field.show(value, window, cx));
         self.keep(
             slot,
             Kind::Date {

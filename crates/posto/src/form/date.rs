@@ -68,16 +68,7 @@ impl DateField {
     }
 
     /// Follows the form. What's being typed stays until the field is left.
-    pub fn show(
-        &mut self,
-        value: &str,
-        label: SharedString,
-        disabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.label = label;
-        self.disabled = disabled;
+    pub fn show(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.value != value {
             self.value = value.to_string();
             self.show_in_picker(value, window, cx);
@@ -87,6 +78,15 @@ impl DateField {
         // background doesn't hear of.
         if !self.input.focus_handle(cx).is_focused(window) {
             self.restore_text(window, cx);
+        }
+    }
+
+    /// What VoiceOver calls it, and whether it can be changed.
+    pub fn set_look(&mut self, label: SharedString, disabled: bool, cx: &mut Context<Self>) {
+        if self.label != label || self.disabled != disabled {
+            self.label = label;
+            self.disabled = disabled;
+            cx.notify();
         }
     }
 

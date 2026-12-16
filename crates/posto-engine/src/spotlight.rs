@@ -179,10 +179,16 @@ mod tests {
 
     #[test]
     fn highlights_every_match_of_the_trimmed_query_ignoring_case() {
-        assert_eq!(highlight_ranges("Hello hello", " HELLO "), [0..5, 6..11]);
-        assert_eq!(highlight_ranges("a.b (c)", ".b ("), [1..5]);
+        let found = |label, query| -> Vec<(usize, usize)> {
+            highlight_ranges(label, query)
+                .into_iter()
+                .map(|range| (range.start, range.end))
+                .collect()
+        };
+        assert_eq!(found("Hello hello", " HELLO "), [(0, 5), (6, 11)]);
+        assert_eq!(found("a.b (c)", ".b ("), [(1, 5)]);
         assert!(highlight_ranges("Getting started", "x").is_empty());
         assert!(highlight_ranges("Anything", "  ").is_empty());
-        assert_eq!(highlight_ranges("Über uns", "über"), [0..5]);
+        assert_eq!(found("Über uns", "über"), [(0, 5)]);
     }
 }

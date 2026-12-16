@@ -414,7 +414,7 @@ impl FieldForm {
                     max: *max,
                 };
                 let input = self.number(slot, text, range, window, cx);
-                number_field(&input, label.into(), *disabled, window, cx).into_any_element()
+                number_field(&input, label, *disabled, window, cx).into_any_element()
             }
             Control::Date {
                 value,
@@ -434,9 +434,9 @@ impl FieldForm {
                 disabled,
             } => {
                 let time = *granularity == DateGranularity::DateTime;
-                let label = SharedString::from(label);
-                self.date(slot, value, time, label, *disabled, window, cx)
-                    .into_any_element()
+                let field = self.date(slot, value, time, window, cx);
+                field.update(cx, |field, cx| field.set_look(label, *disabled, cx));
+                field.into_any_element()
             }
             Control::Boolean { checked } => {
                 let path = row.path.clone();
