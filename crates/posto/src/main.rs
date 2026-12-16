@@ -27,6 +27,7 @@ mod web_images;
 mod workspace;
 
 use gpui_kit::assets::AllAssets;
+use gpui_kit::TaskExt as _;
 use std::path::PathBuf;
 use workspace::Open;
 
@@ -67,7 +68,7 @@ fn main() {
         web_images::init(cx);
         app::init(cx);
         let open = folder_argument().map_or(Open::LastSite, Open::Repository);
-        app::open_window(open, cx);
+        app::open_window(open, cx).detach_and_log_err(cx);
         cx.activate(true);
         updater::init(cx);
     });

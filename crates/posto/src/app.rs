@@ -2,6 +2,8 @@
 
 use crate::workspace::{Open, Workspace};
 use crate::{rich_text, theme};
+use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::GlobalState;
 use gpui_kit::{prelude::*, *};
 
 actions!(
@@ -87,7 +89,13 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     // Deferred, because the window the shortcut came from is busy until then.
-    cx.on_action(|_: &NewWindow, cx| cx.defer(|cx| open_window(Open::Nothing, cx)));
+    cx.on_action(|_: &NewWindow, cx| {
+        cx.defer(|cx| open_window(Open::Nothing, cx).detach_and_log_err(cx))
+    });
+
+    with_a_window::<OpenRepository>(cx);
+    with_a_window::<OpenRecent>(cx);
+    with_a_window::<OpenSettings>(cx);
 
     // A Mac app stays open without windows; elsewhere the last one closing quits.
     if cfg!(not(target_os = "macos")) {
@@ -105,8 +113,29 @@ pub fn init(cx: &mut App) {
 /// The Dock icon was clicked, which brings back a window when none is open.
 pub fn reopen(cx: &mut App) {
     if cx.windows().is_empty() {
-        open_window(Open::LastSite, cx);
+        open_window(Open::LastSite, cx).detach_and_log_err(cx);
     }
+}
+
+/// Workspaces handle these. A Mac app can have no window open, and then one
+/// has to open first.
+fn with_a_window<A: Action + Clone>(cx: &mut App) {
+    cx.on_action(|action: &A, cx| {
+        let action = action.clone();
+        cx.defer(move |cx| {
+            if !cx.windows().is_empty() {
+                return;
+            }
+            let opened = open_window(Open::Nothing, cx);
+            cx.spawn(async move |cx| {
+                let window = opened.await?;
+                window.update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(action), cx)
+                })
+            })
+            .detach_and_log_err(cx);
+        });
+    });
 }
 
 /// A little down and right of the window in front, or in the middle.
@@ -118,19 +147,32 @@ fn new_window_bounds(cx: &mut App) -> Bounds<Pixels> {
     });
     match front {
         Some(WindowBounds::Windowed(bounds)) => bounds + point(px(24.), px(24.)),
-        _ => Bounds::centered(None, size(px(1440.), px(900.)), cx),
+        _ => {
+            // As large as the screen allows, up to a generous size.
+            let screen = cx
+                .primary_display()
+                .map_or(size(px(1440.), px(900.)), |display| {
+                    display.visible_bounds().size
+                });
+            let size = size(screen.width.min(px(2400.)), screen.height.min(px(1350.)));
+            Bounds::centered(None, size, cx)
+        }
     }
 }
 
-pub fn open_window(open: Open, cx: &mut App) {
+/// Whether the pane headers are the window's title bar. Elsewhere the system
+/// draws one, with the buttons people know.
+pub const OWN_TITLE_BAR: bool = cfg!(target_os = "macos");
+
+pub fn open_window(open: Open, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
     let bounds = new_window_bounds(cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Posto".into()),
-            appears_transparent: true,
+            appears_transparent: OWN_TITLE_BAR,
             traffic_light_position: Some(point(px(14.), px(15.))),
         }),
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: OWN_TITLE_BAR,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(720.), px(480.))),
         // Linux desktop files and icons are named after the package.
@@ -144,15 +186,37 @@ pub fn open_window(open: Open, cx: &mut App) {
         ),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         theme::follow_system(window, cx);
         cx.new(|cx| {
             let mut workspace = Workspace::new(window, cx);
             workspace.open(open, window, cx);
             workspace
         })
+    });
+    cx.spawn(async move |_| opened.await.map(|(window, _)| window))
+}
+
+/// Windows and Linux have no system menu bar, so each window draws one.
+pub fn draws_menu_bar() -> bool {
+    let wanted = cfg!(feature = "driver") && std::env::var_os("POSTO_MENU_BAR").is_some();
+    cfg!(not(target_os = "macos")) || wanted
+}
+
+/// Changed whenever the menus are, so that windows draw the new ones.
+struct MenusChanged;
+
+impl Global for MenusChanged {}
+
+/// A window's own menu bar.
+pub fn menu_bar<T: 'static>(cx: &mut Context<T>) -> Entity<AppMenuBar> {
+    let bar = AppMenuBar::new(cx);
+    let weak = bar.downgrade();
+    cx.observe_global::<MenusChanged>(move |_, cx| {
+        weak.update(cx, |bar, cx| bar.reload(cx)).ok();
     })
-    .detach_and_log_err(cx);
+    .detach();
+    bar
 }
 
 pub fn set_menus(state: MenuState, cx: &mut App) {
@@ -230,4 +294,9 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
         menus.push(Menu::new("Help").items([MenuItem::action("About Posto", About)]));
     }
     cx.set_menus(menus);
+    if draws_menu_bar() {
+        let menus = cx.get_menus().unwrap_or_default();
+        GlobalState::global_mut(cx).set_app_menus(menus);
+        cx.set_global(MenusChanged);
+    }
 }

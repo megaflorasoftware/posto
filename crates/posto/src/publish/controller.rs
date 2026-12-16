@@ -338,6 +338,11 @@ impl SiteGit {
         let request = self.session.update(cx, |session, cx| {
             session.update_file(cx, |file| file.flush_pending_save())
         });
+        // Details typed into a library image wait to be saved too.
+        if let Some(site) = &self.site {
+            let media = site.read(cx).media.clone();
+            media.update(cx, |media, cx| media.save_entries(cx));
+        }
         self.flushes.push((request, done));
         async move {
             flushed.recv().await.ok();

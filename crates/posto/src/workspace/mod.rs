@@ -20,6 +20,7 @@ use crate::ui::notify_error;
 use crate::ui::{divider, drag_layer, header, icon_button, icon_toggle, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
@@ -45,6 +46,8 @@ struct ProjectChoice {
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// Where the system has no menu bar of its own.
+    menu_bar: Option<Entity<AppMenuBar>>,
     site: Option<Entity<SiteSession>>,
     choice: Option<ProjectChoice>,
     /// Reading a repository or site that will replace this one.
@@ -121,6 +124,7 @@ impl Workspace {
 
         Self {
             focus,
+            menu_bar: app::draws_menu_bar().then(|| app::menu_bar(cx)),
             site: None,
             choice: None,
             opening: None,
@@ -950,7 +954,19 @@ impl Render for Workspace {
                     import_dropped(&context, files.paths(), window, cx);
                 }
             }))
-            .child(content)
+            .flex()
+            .flex_col()
+            .children(self.menu_bar.clone().map(|menu_bar| {
+                div()
+                    .flex_none()
+                    .h(px(30.))
+                    .w_full()
+                    .px_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(menu_bar)
+            }))
+            .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }
 

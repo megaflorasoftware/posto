@@ -97,10 +97,12 @@ pub fn init(cx: &mut App) {
     theme.dark_theme = Rc::new(dark);
     Theme::sync_system_appearance(None, cx);
     Theme::sync_scrollbar_appearance(cx);
-    if WebPreview::ALWAYS_ON_TOP {
-        // At the top right, the default, the preview would cover them.
-        Theme::global_mut(cx).notification.placement = Anchor::BottomLeft;
-    }
+    Theme::global_mut(cx).notification.placement = if WebPreview::ALWAYS_ON_TOP {
+        // On the right the preview would cover them.
+        Anchor::BottomLeft
+    } else {
+        Anchor::BottomRight
+    };
 }
 
 /// Colors code in the raw editor like `code`, on Posto's own background.
