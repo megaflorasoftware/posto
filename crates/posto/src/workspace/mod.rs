@@ -8,7 +8,7 @@ use crate::app::{self, *};
 use crate::backend::run;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
-use crate::media::{import_dropped, MediaContext, MediaSidebar};
+use crate::media::{import_dropped, MediaContext, MediaDrag, MediaSidebar};
 use crate::preferences::{self, Preferences};
 use crate::preview::{PreviewEvent, PreviewPane};
 use crate::publish::{GitAction, GitEvent, GitStatus, SiteGit};
@@ -64,11 +64,10 @@ pub struct Workspace {
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
     fullscreen_editor: bool,
-    /// Fullscreen, whether the files sidebar floats over the editor.
+    /// Fullscreen, whether the sidebars float over the editor.
     fullscreen_sidebar_open: bool,
-    /// Fullscreen, whether the pointer is at the left edge, which shows the
-    /// files sidebar while it stays there.
-    fullscreen_rail_hovered: bool,
+    files_rail: Rail,
+    media_rail: Rail,
 }
 
 impl Workspace {
@@ -138,7 +137,8 @@ impl Workspace {
             git,
             fullscreen_editor: false,
             fullscreen_sidebar_open: false,
-            fullscreen_rail_hovered: false,
+            files_rail: Rail::new(cx),
+            media_rail: Rail::new(cx),
         }
     }
 
@@ -482,7 +482,7 @@ impl Workspace {
         });
     }
 
-    /// Fullscreen, this floats the files sidebar over the editor instead.
+    /// Fullscreen, this floats the sidebars over the editor instead.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.site.is_none() {
             return;
@@ -498,7 +498,8 @@ impl Workspace {
     fn toggle_fullscreen_editor(&mut self, cx: &mut Context<Self>) {
         if self.site.is_some() {
             self.fullscreen_editor = !self.fullscreen_editor;
-            self.fullscreen_rail_hovered = false;
+            self.files_rail.hovered = false;
+            self.media_rail.hovered = false;
             cx.notify();
         }
     }
@@ -761,42 +762,73 @@ impl Workspace {
                             )
                     })
                     .when(fullscreen, |panes| {
-                        panes.child(self.render_floating_files(window, cx))
+                        panes
+                            .child(self.render_rail(SidebarView::Files, window, cx))
+                            .when(self.media.is_some(), |panes| {
+                                panes.child(self.render_rail(SidebarView::Media, window, cx))
+                            })
                     })
                     .child(drag_layer(&self.editor_split, cx)),
             )
             .child(drag_layer(&self.sidebar_split, cx))
     }
 
-    /// Fullscreen, the files sidebar floats over the editor's left edge: shown
-    /// while toggled on, while the pointer is at that edge, or while no file
-    /// is open, when it's the way to one.
-    fn render_floating_files(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Fullscreen, files float over the editor's left edge and media over its
+    /// right: shown while toggled on, and while the pointer or the keyboard is
+    /// there. With no file open, files stay, since they're the way to one.
+    fn render_rail(
+        &self,
+        view: SidebarView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
-        let no_file = self.editor.read(cx).path().is_none();
-        let shown = self.fullscreen_sidebar_open || self.fullscreen_rail_hovered || no_file;
+        let files = view == SidebarView::Files;
+        let rail = self.rail(view);
+        let no_file = files && self.editor.read(cx).path().is_none();
+        let focused = rail.focus.contains_focused(window, cx) && !rail.focus.is_focused(window);
+        let shown = self.fullscreen_sidebar_open || rail.hovered || focused || no_file;
         // Beside the editor's 760px column, within 236–320px.
         let beside = (window.viewport_size().width - px(760.)) / 2. - px(24.);
         let width = beside.clamp(px(236.), px(320.));
-        let rail = if shown { width + px(24.) } else { px(100.) };
+        let (id, icon, label) = match view {
+            SidebarView::Files => ("fullscreen-files", IconName::Files, "Files"),
+            SidebarView::Media => ("fullscreen-media", IconName::Image, "Media"),
+        };
+        let content = match (&self.media, view) {
+            (Some(media), SidebarView::Media) => media.clone().into_any_element(),
+            _ => self.files.clone().into_any_element(),
+        };
         div()
-            .id("fullscreen-files-rail")
+            .id(id)
+            .track_focus(&rail.focus)
             .absolute()
-            .left_0()
+            .map(|rail| if files { rail.left_0() } else { rail.right_0() })
             .top(HEADER_HEIGHT)
             .bottom_0()
-            .w(rail)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.fullscreen_rail_hovered != *hovered {
-                    this.fullscreen_rail_hovered = *hovered;
-                    cx.notify();
+            .w(if shown { width + px(24.) } else { px(100.) })
+            // Typing in the panel doesn't take the pointer away from it.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                // A drag counts as leaving. `on_drag_move` follows it instead.
+                if !cx.has_active_drag() {
+                    this.set_rail_hovered(view, *hovered, cx);
                 }
             }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<MediaDrag>, _, cx| {
+                    if this.rail(view).hovered {
+                        let inside = event.bounds.contains(&event.event.position);
+                        this.set_rail_hovered(view, inside, cx);
+                    }
+                }),
+            )
             .when(shown, |rail| {
-                rail.child(
+                rail.occlude().child(
                     v_flex()
-                        .id("fullscreen-files")
-                        .occlude()
+                        .id("panel")
+                        .role(Role::Group)
+                        .aria_label(format!("{label} sidebar"))
                         .absolute()
                         .top(px(12.))
                         .bottom(px(12.))
@@ -818,12 +850,30 @@ impl Workspace {
                                 .border_color(theme.border)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(Icon::new(IconName::Files).with_size(px(16.)))
-                                .child("Files"),
+                                .child(Icon::new(icon).with_size(px(16.)))
+                                .child(label),
                         )
-                        .child(div().flex_1().min_h_0().child(self.files.clone())),
+                        .child(div().flex_1().min_h_0().child(content)),
                 )
             })
+    }
+
+    fn rail(&self, view: SidebarView) -> &Rail {
+        match view {
+            SidebarView::Files => &self.files_rail,
+            SidebarView::Media => &self.media_rail,
+        }
+    }
+
+    fn set_rail_hovered(&mut self, view: SidebarView, hovered: bool, cx: &mut Context<Self>) {
+        let rail = match view {
+            SidebarView::Files => &mut self.files_rail,
+            SidebarView::Media => &mut self.media_rail,
+        };
+        if rail.hovered != hovered {
+            rail.hovered = hovered;
+            cx.notify();
+        }
     }
 }
 
@@ -882,6 +932,22 @@ impl Render for Workspace {
                 }
             }))
             .child(content)
+    }
+}
+
+/// An edge of the fullscreen editor where a sidebar appears.
+struct Rail {
+    hovered: bool,
+    /// Holds the panel's focus, so it stays while something in it is used.
+    focus: FocusHandle,
+}
+
+impl Rail {
+    fn new(cx: &App) -> Self {
+        Self {
+            hovered: false,
+            focus: cx.focus_handle(),
+        }
     }
 }
 

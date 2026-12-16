@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_engine::media::media_browser::MediaDragSelection;
+use posto_engine::media::media_browser::{MarkdownMediaPick, MediaDragItem, MediaDragSelection};
 use posto_richtext::markdown::media::MediaKind;
 use std::rc::Rc;
 
@@ -20,6 +20,28 @@ pub struct DragContents {
 impl MediaDrag {
     pub fn new(contents: DragContents) -> Self {
         Self(Rc::new(contents))
+    }
+
+    /// An image dragged out of the body, which a field can also show.
+    pub fn body_image(src: &str, alt: &str, label: &str) -> Self {
+        Self::new(DragContents {
+            selection: MediaDragSelection {
+                media: vec![MarkdownMediaPick {
+                    output_path: src.to_string(),
+                    source_path: None,
+                    label: label.to_string(),
+                    kind: MediaKind::Image,
+                    alt: Some(alt.to_string()),
+                }],
+                items: vec![MediaDragItem {
+                    id: src.to_string(),
+                    kind: Some(MediaKind::Image),
+                }],
+                from_sidebar: false,
+            },
+            scope: String::new(),
+            entry: None,
+        })
     }
 }
 

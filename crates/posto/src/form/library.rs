@@ -170,7 +170,7 @@ impl Render for LibraryField {
         let collection = self.library.collection.clone();
         let thumbnail = super::image::image_button(
             SharedString::from(format!("library-image-{}", self.value)),
-            Thumbnail::new(preview, 320),
+            Thumbnail::new(preview, 320).contain(),
             self.value.is_empty(),
             cx,
         )

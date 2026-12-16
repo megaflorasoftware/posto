@@ -591,7 +591,7 @@ impl FieldForm {
         let id = SharedString::from(format!("image-{id}"));
         let button = image_button(
             id,
-            Thumbnail::new(image.preview_path.clone(), 320),
+            Thumbnail::new(image.preview_path.clone(), 320).contain(),
             empty,
             cx,
         )

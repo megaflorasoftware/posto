@@ -16,5 +16,5 @@ mod wrap;
 pub use drop::DropLocation;
 pub use keys::init;
 pub use node_ids::NodeId;
-pub use nodes::{NodeHost, NodeRef};
+pub use nodes::{DraggedNode, NodeHost, NodeRef};
 pub use view::{RichText, RichTextEvent};

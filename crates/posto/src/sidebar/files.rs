@@ -1,7 +1,9 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, FileEntry, FileGroup, PagesConfig};
+use posto_core::{ContentEntry, Diagnostic, FileEntry, FileGroup, PagesConfig};
 use posto_engine::sidebar_tree::{
     can_create_file_in_group, orderable_collections, sidebar_display_tree, visible_rows,
     DisplayGroup, DisplayGroupNode, OpenFolders, TreeRow, TreeRowContent,
@@ -35,6 +37,8 @@ pub struct FilesSidebar {
     developer_mode: bool,
     /// How many collections the order dialog would list.
     orderable: usize,
+    /// What reading the site's schemas had to say.
+    notices: Rc<Vec<Diagnostic>>,
     scroll: UniformListScrollHandle,
 }
 
@@ -51,6 +55,7 @@ impl FilesSidebar {
             confirming_delete: None,
             developer_mode: false,
             orderable: 0,
+            notices: Rc::default(),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -68,6 +73,11 @@ impl FilesSidebar {
         }
         self.tree = sidebar_display_tree(groups, config, root);
         self.orderable = orderable_collections(config).len();
+        self.notices = Rc::new(
+            config
+                .and_then(|config| config.diagnostics.clone())
+                .unwrap_or_default(),
+        );
         self.refresh_rows(cx);
     }
 
@@ -254,6 +264,47 @@ impl FilesSidebar {
     }
 }
 
+/// What to know about the site's schemas, in a popover.
+fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
+    let count = notices.len();
+    let noun = if count == 1 { "notice" } else { "notices" };
+    let label = SharedString::from(format!("{count} schema {noun}"));
+    let trigger = Button::new("schema-notices-button")
+        .ghost()
+        .small()
+        .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
+        .label(label.clone())
+        .accessibility_label(label.clone());
+    h_flex().flex_none().mx_2().mb_2().child(
+        Popover::new("schema-notices")
+            .anchor(Anchor::BottomLeft)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let warning = cx.theme().warning;
+                v_flex()
+                    .id("schema-notices-list")
+                    .role(Role::Group)
+                    .aria_label(label.clone())
+                    .w(px(340.))
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(notices.iter().map(|notice| {
+                        let subject = notice.collection.clone();
+                        v_flex()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(warning)
+                                    .child(subject.unwrap_or_else(|| "Project".to_string())),
+                            )
+                            .child(div().text_sm().child(notice.message.clone()))
+                    }))
+            }),
+    )
+}
+
 /// A row's frame: its indentation, with a guide line per level above it.
 fn row_base(row: &TreeRow, cx: &App) -> Stateful<Div> {
     let border = cx.theme().border;
@@ -333,6 +384,9 @@ impl Render for FilesSidebar {
             )
             .when(self.developer_mode && self.orderable > 1, |sidebar| {
                 sidebar.child(self.render_footer(cx))
+            })
+            .when(self.developer_mode && !self.notices.is_empty(), |sidebar| {
+                sidebar.child(schema_notices(self.notices.clone(), cx))
             })
     }
 }

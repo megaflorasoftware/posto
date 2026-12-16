@@ -4,6 +4,7 @@ use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
 use super::view::{RichText, RichTextEvent};
+use crate::media::MediaDrag;
 use crate::ui::ImagePreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -65,6 +66,8 @@ impl NodeRef {
 pub struct DraggedNode {
     pub source: NodeRef,
     pub label: SharedString,
+    /// An image can also be dropped on a field that takes one.
+    pub image: Option<MediaDrag>,
 }
 
 /// The label that follows the pointer.
@@ -292,6 +295,7 @@ impl Frame<'_> {
         let (edit, remove) = (target.clone(), target.clone());
         let dragged = DraggedNode {
             source: target.clone(),
+            image: Some(MediaDrag::body_image(src, alt, &label)),
             label,
         };
         let element = self
@@ -366,6 +370,7 @@ impl Frame<'_> {
         let dragged = DraggedNode {
             source: target.clone(),
             label: label.clone().into(),
+            image: None,
         };
         let trigger = Button::new(("chip-button", target.id.0))
             .outline()
@@ -425,6 +430,7 @@ impl Frame<'_> {
         let dragged = DraggedNode {
             source: target,
             label: name.clone().into(),
+            image: None,
         };
         let has_form = form.is_some();
         let title = h_flex()

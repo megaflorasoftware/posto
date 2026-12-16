@@ -1,11 +1,13 @@
 //! The square that shows a field's image and changes it.
 
 use crate::media::MediaDrag;
+use crate::rich_text::DraggedNode;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{prelude::*, *};
 use posto_engine::media::media_browser::{accepts_media_drop, MediaDropCategory};
+use std::rc::Rc;
 
 pub fn image_button(
     id: SharedString,
@@ -50,7 +52,7 @@ pub fn image_button(
         )
 }
 
-/// Lets a single image be dropped here from the media sidebar.
+/// Lets a single image be dropped here, from the media sidebar or the body.
 pub fn takes_image(
     button: Stateful<Div>,
     accepts: impl Fn(&MediaDrag) -> bool + 'static,
@@ -58,17 +60,32 @@ pub fn takes_image(
     cx: &App,
 ) -> Stateful<Div> {
     let primary = cx.theme().primary;
+    let highlight =
+        move |button: StyleRefinement| button.border_color(primary).bg(primary.opacity(0.18));
+    let on_drop = Rc::new(on_drop);
     button
         .can_drop(move |dragged, _, _| {
-            dragged.downcast_ref::<MediaDrag>().is_some_and(|drag| {
+            let image = match dragged.downcast_ref::<DraggedNode>() {
+                Some(node) => node.image.as_ref(),
+                None => dragged.downcast_ref::<MediaDrag>(),
+            };
+            image.is_some_and(|drag| {
                 accepts_media_drop(&drag.selection, MediaDropCategory::SingleImage) && accepts(drag)
             })
         })
-        .drag_over::<MediaDrag>(move |button, _, _, _| {
-            button.border_color(primary).bg(primary.opacity(0.18))
+        .drag_over::<MediaDrag>(move |button, _, _, _| highlight(button))
+        .drag_over::<DraggedNode>(move |button, _, _, _| highlight(button))
+        .on_drop({
+            let on_drop = on_drop.clone();
+            move |drag: &MediaDrag, window, cx| {
+                cx.stop_propagation();
+                on_drop(drag, window, cx);
+            }
         })
-        .on_drop(move |drag: &MediaDrag, window, cx| {
-            cx.stop_propagation();
-            on_drop(drag, window, cx);
+        .on_drop(move |node: &DraggedNode, window, cx| {
+            if let Some(image) = &node.image {
+                cx.stop_propagation();
+                on_drop(image, window, cx);
+            }
         })
 }
