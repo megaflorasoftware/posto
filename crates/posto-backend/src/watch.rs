@@ -231,10 +231,13 @@ mod tests {
         }
 
         drop(session);
-        // The callback (and its sender) go with the watcher.
-        assert!(matches!(
-            receiver.recv_timeout(Duration::from_secs(5)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
+        // The callback (and its sender) go with the watcher. One write can be
+        // reported twice, so a change may still be waiting.
+        let end = loop {
+            if let Err(end) = receiver.recv_timeout(Duration::from_secs(5)) {
+                break end;
+            }
+        };
+        assert_eq!(end, mpsc::RecvTimeoutError::Disconnected);
     }
 }
