@@ -2,9 +2,12 @@
 
 use crate::backend::run;
 use gpui_kit::{Context, EventEmitter, Task};
+use posto_backend::fs::write_text_file;
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_backend::Backend;
 use posto_engine::current_file::{
-    AutosaveToken, CurrentFile, FileEvent, RequestId, Step, StepKind, StepOutput, AUTOSAVE_DELAY,
+    AutosaveToken, CurrentFile, FileEvent, RequestId, Step, StepKind, StepOutput, Unwritten,
+    AUTOSAVE_DELAY,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,6 +18,8 @@ pub struct FileSession {
     autosave: Option<Task<()>>,
     /// Work that waits for its turn between saves.
     exclusive: Vec<(RequestId, Work)>,
+    /// Told when everything queued before a request is done.
+    flushes: Vec<(RequestId, async_channel::Sender<()>)>,
     /// Held while a step runs. False once the session has written its last,
     /// so a step that starts late can't put back something older.
     disk: Arc<Mutex<bool>>,
@@ -34,6 +39,7 @@ impl FileSession {
             file: CurrentFile::new(),
             autosave: None,
             exclusive: Vec::new(),
+            flushes: Vec::new(),
             disk: Arc::new(Mutex::new(true)),
         }
     }
@@ -91,9 +97,39 @@ impl FileSession {
             .spawn(async move { receiver.recv().await.ok() })
     }
 
+    /// Runs work that may rewrite the open file. Edits are saved before it,
+    /// and the editor shows what it left before the result arrives.
+    pub fn change_files<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Backend) -> T + Send + 'static,
+    ) -> Task<Option<T>> {
+        self.update_file(cx, |file| file.flush_pending_save());
+        let work = self.run_exclusive(cx, work);
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let (sender, reloaded) = async_channel::bounded(1);
+            this.update(cx, |this, cx| {
+                this.file.reload_from_disk();
+                let request = this.file.flush_pending_save();
+                this.flushes.push((request, sender));
+                this.advance(cx);
+                cx.notify();
+            })
+            .ok();
+            reloaded.recv().await.ok();
+            result
+        })
+    }
+
     fn advance(&mut self, cx: &mut Context<Self>) {
         let (events, step) = self.file.poll();
         for event in events {
+            if let FileEvent::Flushed { request } = event {
+                if let Some(index) = self.flushes.iter().position(|(id, _)| *id == request) {
+                    self.flushes.swap_remove(index).1.try_send(()).ok();
+                }
+            }
             cx.emit(event);
         }
         let Some(step) = step else { return };
@@ -138,8 +174,24 @@ impl FileSession {
         if !std::mem::replace(&mut *open, false) {
             return;
         }
-        for (path, content) in self.file.unwritten() {
-            if let Err(error) = posto_backend::fs::write_text_file(path.clone(), content) {
+        for write in self.file.unwritten() {
+            let Unwritten {
+                path,
+                content,
+                base,
+            } = write;
+            let saved = match &base {
+                Some(base) => save_text_file(&path, base, &content),
+                None => Ok(SaveOutcome::Conflict(String::new())),
+            };
+            let saved = match saved {
+                // There is no one left to ask, and what was typed here exists
+                // nowhere else.
+                Ok(SaveOutcome::Conflict(_)) => write_text_file(path.clone(), content),
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = saved {
                 log::error!("could not save {path}: {error}");
             }
         }

@@ -88,7 +88,9 @@ impl ReferenceDraft {
         let site = self.site.read(cx);
         let (root, data) = (site.root(), site.data.clone());
         let (collection, field) = (self.collection.clone(), self.field.clone());
-        let created = cx.background_executor().spawn(async move {
+        // The new entry can go into the document that's open.
+        let session = site.session.clone();
+        let create = move |_| {
             let context = FormContext {
                 config: &data.schemas.config,
                 root: &root,
@@ -98,9 +100,12 @@ impl ReferenceDraft {
                 reference_files: &HashMap::new(),
             };
             create_reference_entry(&collection, &field, &values, &context)
-        });
+        };
+        let created = session.update(cx, |session, cx| session.change_files(cx, create));
         cx.spawn_in(window, async move |this, cx| {
-            let created = created.await;
+            let created = created
+                .await
+                .unwrap_or_else(|| Err("The window closed.".to_string()));
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match created {

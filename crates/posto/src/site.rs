@@ -1,5 +1,6 @@
 //! The open site: its project type, schemas and files, kept in step with disk.
 
+use crate::file_session::FileSession;
 use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
 use posto_backend::watch::{self, WatchSession};
@@ -190,6 +191,8 @@ pub struct SiteSession {
     pub site: Site,
     pub data: SiteData,
     pub media: Entity<MediaIndex>,
+    /// The file open in this window.
+    pub session: Entity<FileSession>,
     watch: WatchSession,
     /// Changed paths the running refresh doesn't cover.
     pending: Option<BTreeSet<String>>,
@@ -201,7 +204,12 @@ pub struct SiteSession {
 impl EventEmitter<SiteEvent> for SiteSession {}
 
 impl SiteSession {
-    pub fn new(site: Site, data: SiteData, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        site: Site,
+        data: SiteData,
+        session: Entity<FileSession>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (changes, incoming) = async_channel::unbounded();
         let watch = WatchSession::new();
         if let Err(error) = start_watching(&watch, &site, data.adapter(), changes) {
@@ -220,6 +228,7 @@ impl SiteSession {
             media: cx.new(|cx| MediaIndex::new(root, cx)),
             site,
             data,
+            session,
             watch,
             pending: None,
             refreshing: None,

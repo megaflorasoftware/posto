@@ -484,8 +484,6 @@ impl SiteGit {
                         session.update_file(cx, |open| match content {
                             Some(Ok(content)) => {
                                 open.set_content_from_disk(content);
-                                // Shows it in the editor too.
-                                open.reload_from_disk();
                             }
                             // Deleted, or gone missing: nothing left to show.
                             _ => open.close_file(),

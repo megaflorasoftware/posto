@@ -1,6 +1,7 @@
 //! The open file's state machine: the `useCurrentFile` tests, more
 //! interleavings, and a randomized run against an in-memory disk.
 
+use posto_backend::save::merge;
 use posto_core::{DataEntryRef, DataFormat, FileEntry};
 use posto_engine::current_file::{
     CloseOutcome, CurrentFile, FileEvent, RequestId, SaveState, Step, StepKind, StepOutput,
@@ -32,9 +33,23 @@ impl Disk {
     fn run(&mut self, step: &Step) -> StepResult {
         self.log.push(step.kind.clone());
         match &step.kind {
-            StepKind::Write { path, content } => {
-                if !self.files.contains_key(path) {
-                    self.resurrections.push(path.clone());
+            StepKind::Write {
+                path,
+                content,
+                base,
+            } => {
+                match (self.files.get(path), base) {
+                    (None, _) => self.resurrections.push(path.clone()),
+                    (Some(disk), Some(base)) if disk != base && disk != content => {
+                        return Ok(match merge(base, content, disk) {
+                            Some(merged) => {
+                                self.files.insert(path.clone(), merged.clone());
+                                StepOutput::Merged(merged)
+                            }
+                            None => StepOutput::Conflict(disk.clone()),
+                        });
+                    }
+                    _ => {}
                 }
                 self.files.insert(path.clone(), content.clone());
                 Ok(StepOutput::Done)
@@ -66,7 +81,7 @@ impl Disk {
         self.log
             .iter()
             .filter_map(|kind| match kind {
-                StepKind::Write { path, content } => Some((path.clone(), content.clone())),
+                StepKind::Write { path, content, .. } => Some((path.clone(), content.clone())),
                 _ => None,
             })
             .collect()
@@ -155,7 +170,8 @@ fn queues_a_rename_behind_an_in_flight_save() {
         write.kind,
         StepKind::Write {
             path: "/site/old.md".into(),
-            content: "changed".into()
+            content: "changed".into(),
+            base: Some("disk:old".into())
         }
     );
 
@@ -189,7 +205,8 @@ fn flushes_pending_edits_to_the_old_file_before_opening_another() {
         [
             StepKind::Write {
                 path: "/site/old.md".into(),
-                content: "changed".into()
+                content: "changed".into(),
+                base: Some("disk:old".into())
             },
             StepKind::Read {
                 path: "/site/next.md".into()
@@ -341,9 +358,13 @@ fn a_reload_is_dropped_when_typing_happens_while_it_reads() {
     let result = disk.run(&read);
     file.finish(read.id, result);
     file.autosave_elapsed(token);
-    settle(&mut file, &mut disk);
+    let events = settle(&mut file, &mut disk);
     assert_eq!(file.content(), "typed");
-    assert_eq!(disk.files["/site/post.md"], "typed");
+    // The same line changed on both sides, so the user is asked.
+    assert_eq!(disk.files["/site/post.md"], "theirs");
+    assert!(events.contains(&FileEvent::SaveConflict {
+        path: "/site/post.md".into()
+    }));
 }
 
 #[test]
@@ -752,6 +773,139 @@ fn runs_steps_on_real_files() {
     let close = file.close_file_after_save();
     let events = file.run_until_idle();
     assert_eq!(close_outcome(&events, close), Some(CloseOutcome::Closed));
+}
+
+const POST: &str = "title: One\ndate: today\n\nFirst.\n\nSecond.\n\nThird.\n";
+
+fn edit_after_pause(file: &mut CurrentFile, content: String) {
+    let token = file.on_edit(content);
+    file.autosave_elapsed(token);
+}
+
+#[test]
+fn a_pull_during_typing_is_kept_and_shown() {
+    let mut disk = Disk::with(&[("/s/post.md", POST)]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    let token = file.on_edit(POST.replace("One", "Two"));
+    let pulled = POST.replace("Third.", "Pulled.");
+    disk.files.insert("/s/post.md".into(), pulled.clone());
+    // Refused, because of the edit.
+    file.reload_from_disk();
+    file.autosave_elapsed(token);
+    let events = settle(&mut file, &mut disk);
+
+    let both = pulled.replace("One", "Two");
+    assert_eq!(disk.files["/s/post.md"], both);
+    assert_eq!(file.content(), both);
+    assert_eq!(file.save_state(), SaveState::Saved);
+    assert!(events.contains(&FileEvent::Reloaded {
+        path: "/s/post.md".into(),
+        content: both
+    }));
+}
+
+#[test]
+fn typing_on_while_a_save_merges_loses_neither_side() {
+    let mut disk = Disk::with(&[("/s/post.md", POST)]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    disk.files
+        .insert("/s/post.md".into(), POST.replace("Third.", "Pulled."));
+    edit_after_pause(&mut file, POST.replace("One", "Two"));
+    let write = hold(&mut file);
+    let result = disk.run(&write);
+    let token = file.on_edit(POST.replace("One", "Two and more"));
+    file.finish(write.id, result);
+    assert_eq!(file.content(), POST.replace("One", "Two and more"));
+    file.autosave_elapsed(token);
+    settle(&mut file, &mut disk);
+
+    let both = POST
+        .replace("One", "Two and more")
+        .replace("Third.", "Pulled.");
+    assert_eq!(disk.files["/s/post.md"], both);
+    assert_eq!(file.content(), both);
+    assert_eq!(file.save_state(), SaveState::Saved);
+}
+
+#[test]
+fn changes_to_the_same_line_wait_for_an_answer() {
+    for keep_ours in [true, false] {
+        let mut disk = Disk::with(&[("/s/post.md", POST)]);
+        let mut file = CurrentFile::new();
+        open(&mut file, &mut disk, "/s/post.md");
+        let theirs = POST.replace("One", "Theirs");
+        disk.files.insert("/s/post.md".into(), theirs.clone());
+        edit_after_pause(&mut file, POST.replace("One", "Ours"));
+        let asked = FileEvent::SaveConflict {
+            path: "/s/post.md".into(),
+        };
+        assert!(settle(&mut file, &mut disk).contains(&asked));
+        assert_eq!(disk.files["/s/post.md"], theirs);
+        assert_eq!(file.save_state(), SaveState::Error);
+
+        // Typing on tries again without asking again.
+        let ours = POST.replace("One", "Ours, longer");
+        edit_after_pause(&mut file, ours.clone());
+        assert!(!settle(&mut file, &mut disk).contains(&asked));
+        assert_eq!(disk.files["/s/post.md"], theirs);
+
+        file.resolve_conflict("/s/post.md", keep_ours);
+        settle(&mut file, &mut disk);
+        let chosen = if keep_ours { ours } else { theirs };
+        assert_eq!(disk.files["/s/post.md"], chosen);
+        assert_eq!(file.content(), chosen);
+        assert_eq!(file.save_state(), SaveState::Saved);
+    }
+}
+
+#[test]
+fn a_conflict_in_a_file_already_left_can_still_be_settled() {
+    let mut disk = Disk::with(&[("/s/post.md", POST), ("/s/other.md", "other")]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    disk.files
+        .insert("/s/post.md".into(), POST.replace("One", "Theirs"));
+    let ours = POST.replace("One", "Ours");
+    file.on_edit(ours.clone());
+    open(&mut file, &mut disk, "/s/other.md");
+    assert_eq!(file.file_path(), Some("/s/other.md"));
+    file.resolve_conflict("/s/post.md", true);
+    settle(&mut file, &mut disk);
+    assert_eq!(disk.files["/s/post.md"], ours);
+    assert_eq!(file.content(), "other");
+}
+
+#[test]
+fn taking_a_revert_shows_it() {
+    let mut disk = Disk::with(&[("/s/post.md", POST)]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    edit_after_pause(&mut file, POST.replace("One", "Two"));
+    settle(&mut file, &mut disk);
+    disk.files.insert("/s/post.md".into(), POST.into());
+    file.set_content_from_disk(POST.into());
+    assert!(settle(&mut file, &mut disk).contains(&FileEvent::Reloaded {
+        path: "/s/post.md".into(),
+        content: POST.into()
+    }));
+}
+
+#[test]
+fn quitting_saves_over_the_text_each_edit_was_made_from() {
+    let mut disk = Disk::with(&[("/s/post.md", "0")]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    edit_after_pause(&mut file, "1".into());
+    hold(&mut file);
+    file.on_edit("2".into());
+    let writes = file.unwritten();
+    let bases: Vec<_> = writes
+        .iter()
+        .map(|write| (write.base.as_deref(), write.content.as_str()))
+        .collect();
+    assert_eq!(bases, [(Some("0"), "1"), (Some("1"), "2")]);
 }
 
 /// A small deterministic generator, so failures reproduce.

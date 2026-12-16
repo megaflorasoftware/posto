@@ -842,13 +842,11 @@ impl Form {
     /// The file's content changed. Content this form produced is ignored;
     /// anything else (Raw edits, a reload, a schema default) is re-read.
     pub fn sync(&mut self, content: &str) {
-        if content == self.processed {
+        let shown = self.last_emitted.as_deref().unwrap_or(&self.processed);
+        if content == shown {
             return;
         }
         self.processed = content.to_string();
-        if self.last_emitted.as_deref() == Some(content) {
-            return;
-        }
         self.last_emitted = None;
         self.defaults_applied = false;
         match &mut self.document {
@@ -2082,6 +2080,10 @@ mod tests {
         form.sync(&change.content);
         let change = form.edit_body("New").expect("editable");
         assert!(change.content.ends_with("---\n\nNew"));
+        // Undone outside the app, back to how it was opened.
+        form.sync(content);
+        assert_eq!(form.body(), Some("Body\n"));
+        assert_eq!(form.content(), content);
         form.sync("---\ndate: 2020-01-01\n---\nOutside");
         assert_eq!(form.body(), Some("Outside"));
         assert_eq!(form.value(&[key("date")]), Some(json!("2020-01-01")));

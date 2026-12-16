@@ -61,6 +61,7 @@ impl Workspace {
             FileEvent::OpenFailed { error, .. } | FileEvent::SaveFailed { error, .. } => {
                 notify_error(error.clone(), window, cx)
             }
+            FileEvent::SaveConflict { path } => self.settle_conflict(path, window, cx),
             FileEvent::Saved { path, content } => {
                 if let Some(site) = &self.site {
                     site.update(cx, |site, cx| site.refresh([path.clone()], cx));
@@ -240,10 +241,9 @@ impl Workspace {
             let site = site.read(cx);
             (site.root(), site.data.schemas.config.clone())
         };
-        // A new entry can go into the document that's open, so it takes its
-        // turn between saves.
+        // A new entry can go into the document that's open.
         let created = self.session.update(cx, |session, cx| {
-            session.run_exclusive(cx, move |_| create_new_file(&root, &group, &config))
+            session.change_files(cx, move |_| create_new_file(&root, &group, &config))
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(created) = created.await else { return };
@@ -321,6 +321,42 @@ impl Workspace {
                     });
                     true
                 })
+        });
+    }
+
+    /// The file changed on disk in the lines being edited, so only one version
+    /// of them can stay.
+    fn settle_conflict(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let title = format!("{name} changed on disk");
+        let path = path.to_string();
+        let session = self.session.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let settle = |keep_ours: bool| {
+                let (session, path) = (session.clone(), path.clone());
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    session.update(cx, |session, cx| {
+                        session.update_file(cx, |file| file.resolve_conflict(&path, keep_ours));
+                    });
+                    true
+                }
+            };
+            dialog
+                .title(title.clone())
+                .description(
+                    "The lines you edited were also changed outside this window. Keep your \
+                     version, or use the one on disk and lose your unsaved edits.",
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text("Use version on disk")
+                        .ok_text("Keep my version"),
+                )
+                // Escape would have to choose one of them.
+                .keyboard(false)
+                .on_ok(settle(true))
+                .on_cancel(settle(false))
         });
     }
 

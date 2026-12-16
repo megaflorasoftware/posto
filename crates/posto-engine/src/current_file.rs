@@ -15,6 +15,9 @@
 //!   file to its new name;
 //! - a reload after an outside change is read after our own saves, and is
 //!   dropped if anything was typed since it was asked for;
+//! - a save never overwrites an outside change: both are kept when they touch
+//!   different lines, and otherwise the user chooses
+//!   ([`FileEvent::SaveConflict`]);
 //! - an open that a later open or close replaced never shows.
 //!
 //! ```ignore
@@ -35,7 +38,7 @@
 use crate::data_entries::delete_data_document_entry;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 /// How long typing has to pause before an edit is saved.
@@ -105,6 +108,8 @@ pub enum StepKind {
     Write {
         path: String,
         content: String,
+        /// The text on disk that `content` was made from.
+        base: Option<String>,
     },
     Read {
         path: String,
@@ -134,6 +139,12 @@ pub enum StepOutput {
     Done,
     /// What a read returned.
     Text(String),
+    /// The file had changed elsewhere; a write kept that change too, and this
+    /// is what the file holds.
+    Merged(String),
+    /// The file had changed elsewhere in the same lines, to this. Nothing was
+    /// written.
+    Conflict(String),
 }
 
 pub type StepResult = Result<StepOutput, String>;
@@ -143,8 +154,18 @@ impl Step {
     /// does nothing here: the caller runs its own work instead.
     pub fn run(&self) -> StepResult {
         use posto_backend::fs;
+        use posto_backend::save::{save_text_file, SaveOutcome};
         match &self.kind {
-            StepKind::Write { path, content } => {
+            StepKind::Write {
+                path,
+                content,
+                base: Some(base),
+            } => save_text_file(path, base, content).map(|outcome| match outcome {
+                SaveOutcome::Saved => StepOutput::Done,
+                SaveOutcome::Merged(merged) => StepOutput::Merged(merged),
+                SaveOutcome::Conflict(disk) => StepOutput::Conflict(disk),
+            }),
+            StepKind::Write { path, content, .. } => {
                 fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
             }
             StepKind::Read { path } => fs::read_text_file(path.clone()).map(StepOutput::Text),
@@ -194,6 +215,11 @@ pub enum FileEvent {
     SaveFailed {
         path: String,
         error: String,
+    },
+    /// A write was held back because the same lines changed elsewhere. Ask,
+    /// then call [`CurrentFile::resolve_conflict`].
+    SaveConflict {
+        path: String,
     },
     RenameFinished {
         request: RequestId,
@@ -251,6 +277,21 @@ enum Op {
     Exclusive,
 }
 
+/// A save waiting for the user to choose between two versions.
+#[derive(Clone, Debug)]
+struct Conflict {
+    ours: String,
+    disk: String,
+}
+
+/// A write for an app that is quitting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unwritten {
+    pub path: String,
+    pub content: String,
+    pub base: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct CurrentFile {
     file_path: Option<String>,
@@ -260,6 +301,10 @@ pub struct CurrentFile {
     /// The open file's content as last read from or written to disk. Content
     /// still differing after a flush couldn't be saved.
     saved_content: String,
+    /// By path, the text on disk that the latest content was made from, for
+    /// the open file and any still being saved.
+    bases: BTreeMap<String, String>,
+    conflicts: BTreeMap<String, Conflict>,
     invalid: bool,
     save_failed: bool,
     autosave: Option<AutosaveToken>,
@@ -415,9 +460,9 @@ impl CurrentFile {
 
     /// The writes that may not have reached disk, in order, for an app that is
     /// quitting. An invalid form's edits are left out, as ever.
-    pub fn unwritten(&mut self) -> Vec<(String, String)> {
+    pub fn unwritten(&mut self) -> Vec<Unwritten> {
         self.flush_timer();
-        let mut writes: Vec<_> = self
+        let writes: Vec<_> = self
             .in_flight
             .iter()
             .chain(self.queue.iter())
@@ -426,11 +471,24 @@ impl CurrentFile {
                 _ => None,
             })
             .collect();
+        let mut bases = self.bases.clone();
+        let mut writes: Vec<_> = writes
+            .into_iter()
+            .map(|(path, content)| Unwritten {
+                base: bases.insert(path.clone(), content.clone()),
+                path,
+                content,
+            })
+            .collect();
         // A save that failed earlier gets one more try.
         if let Some(path) = self.file_path.clone() {
-            let written = writes.iter().any(|(saved, _)| *saved == path);
+            let written = writes.iter().any(|write| write.path == path);
             if self.has_unsaved_changes() && !self.invalid && !written {
-                writes.push((path, self.content.clone()));
+                writes.push(Unwritten {
+                    base: bases.remove(&path),
+                    path,
+                    content: self.content.clone(),
+                });
             }
         }
         writes
@@ -471,6 +529,56 @@ impl CurrentFile {
         self.invalid = false;
         self.save_failed = false;
         self.autosave = None;
+        self.forget_bases();
+    }
+
+    /// Keeps only what a save to come may need.
+    fn forget_bases(&mut self) {
+        let mut bases = std::mem::take(&mut self.bases);
+        bases.retain(|path, _| {
+            self.file_path.as_ref() == Some(path)
+                || self.conflicts.contains_key(path)
+                || self.has_queued_save(path)
+        });
+        self.bases = bases;
+    }
+
+    fn has_queued_save(&self, path: &str) -> bool {
+        self.queue
+            .iter()
+            .any(|(_, op)| matches!(op, Op::Save { path: saved, .. } if saved == path))
+    }
+
+    /// Settles a [`FileEvent::SaveConflict`]: writes the user's version over
+    /// the other one, or gives it up for what's on disk.
+    pub fn resolve_conflict(&mut self, path: &str, keep_ours: bool) {
+        let Some(Conflict { ours, disk }) = self.conflicts.remove(path) else {
+            return;
+        };
+        let current = self.file_path.as_deref() == Some(path);
+        match (keep_ours, current) {
+            (true, _) => {
+                self.bases.insert(path.to_string(), disk);
+                let content = match current {
+                    // Edits may have gone on while the question was open.
+                    true if self.invalid => return,
+                    true => {
+                        self.autosave = None;
+                        self.content.clone()
+                    }
+                    false => ours,
+                };
+                self.enqueue(Op::Save {
+                    path: path.to_string(),
+                    content,
+                });
+            }
+            (false, true) => {
+                self.autosave = None;
+                self.set_content_from_disk(disk);
+            }
+            (false, false) => self.forget_bases(),
+        }
     }
 
     /// Saves pending edits, then closes the file;
@@ -494,11 +602,19 @@ impl CurrentFile {
     /// Replaces the content with what's on disk (already read), as after a
     /// revert.
     pub fn set_content_from_disk(&mut self, content: String) {
-        self.content = content.clone();
-        self.saved_content = content;
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        self.conflicts.remove(&path);
+        self.bases.insert(path.clone(), content.clone());
+        self.saved_content = content.clone();
         self.invalid = false;
         self.save_failed = false;
         self.edits += 1;
+        if self.content != content {
+            self.content = content.clone();
+            self.events.push(FileEvent::Reloaded { path, content });
+        }
     }
 
     /// Re-reads the open file after an outside change (a pull, another
@@ -605,6 +721,7 @@ impl CurrentFile {
             Op::Save { path, content } => Some(StepKind::Write {
                 path: path.clone(),
                 content: content.clone(),
+                base: self.bases.get(path).cloned(),
             }),
             Op::Rename { from, to } => Some(StepKind::Rename {
                 from: from.clone(),
@@ -672,12 +789,48 @@ impl CurrentFile {
     fn saved(&mut self, path: String, content: String, result: StepResult) {
         let current = self.file_path.as_deref() == Some(path.as_str());
         match result {
+            Ok(StepOutput::Conflict(disk)) => {
+                if current {
+                    self.save_failed = true;
+                }
+                let conflict = Conflict {
+                    ours: content,
+                    disk,
+                };
+                // Asked once, however often the save is tried meanwhile.
+                if self.conflicts.insert(path.clone(), conflict).is_none() {
+                    self.events.push(FileEvent::SaveConflict { path });
+                }
+            }
+            Ok(StepOutput::Merged(merged)) => {
+                self.conflicts.remove(&path);
+                let edited = current && self.content != content;
+                if edited || self.has_queued_save(&path) {
+                    // Those edits don't include the outside change yet, so
+                    // their save merges it again.
+                    if current {
+                        self.saved_content = content.clone();
+                        self.save_failed = false;
+                    }
+                    self.bases.insert(path.clone(), content);
+                } else if current {
+                    self.set_content_from_disk(merged.clone());
+                }
+                self.events.push(FileEvent::Saved {
+                    path,
+                    content: merged,
+                });
+                self.forget_bases();
+            }
             Ok(_) => {
+                self.conflicts.remove(&path);
+                self.bases.insert(path.clone(), content.clone());
                 if current {
                     self.saved_content = content.clone();
                     self.save_failed = false;
                 }
                 self.events.push(FileEvent::Saved { path, content });
+                self.forget_bases();
             }
             Err(error) => {
                 if current {
@@ -700,6 +853,12 @@ impl CurrentFile {
                     }
                 }
             }
+            if let Some(base) = self.bases.remove(&from) {
+                self.bases.insert(to.clone(), base);
+            }
+            if let Some(conflict) = self.conflicts.remove(&from) {
+                self.conflicts.insert(to.clone(), conflict);
+            }
             // The user may have switched files while the rename waited.
             if self.file_path.as_deref() == Some(from.as_str()) {
                 self.file_path = Some(to.clone());
@@ -721,7 +880,7 @@ impl CurrentFile {
         self.pending_open = None;
         let content = match result {
             Ok(StepOutput::Text(content)) => content,
-            Ok(StepOutput::Done) => String::new(),
+            Ok(_) => String::new(),
             Err(error) => {
                 self.events.push(FileEvent::OpenFailed {
                     path: target.path,
@@ -738,6 +897,8 @@ impl CurrentFile {
             .file
             .as_ref()
             .and_then(|file| file.data_entry.clone());
+        self.bases.insert(target.path.clone(), content.clone());
+        self.forget_bases();
         self.content = content.clone();
         self.saved_content = content.clone();
         self.invalid = false;
@@ -757,8 +918,7 @@ impl CurrentFile {
         };
         let current = self.file_path.as_deref() == Some(path.as_str());
         if current && edits == self.edits && !self.reload_blocked() && content != self.content {
-            self.set_content_from_disk(content.clone());
-            self.events.push(FileEvent::Reloaded { path, content });
+            self.set_content_from_disk(content);
         }
     }
 

@@ -68,19 +68,13 @@ impl MediaContext {
     ) -> Task<Option<T>> {
         let index = self.index(cx);
         index.update(cx, |index, cx| index.save_entries(cx));
-        let work = self.session.update(cx, |session, cx| {
-            session.update_file(cx, |file| file.flush_pending_save());
-            session.run_exclusive(cx, work)
-        });
+        let work = self
+            .session
+            .update(cx, |session, cx| session.change_files(cx, work));
         let context = self.clone();
         cx.spawn(async move |cx| {
             let result = work.await;
-            cx.update(|cx| {
-                context.refresh(cx);
-                context.session.update(cx, |session, cx| {
-                    session.update_file(cx, |file| file.reload_from_disk())
-                });
-            });
+            cx.update(|cx| context.refresh(cx));
             result
         })
     }

@@ -298,7 +298,8 @@ impl Workspace {
         })
         .detach();
 
-        let session = cx.new(|cx| SiteSession::new(site, data, cx));
+        let files = self.session.clone();
+        let session = cx.new(|cx| SiteSession::new(site, data, files, cx));
         cx.subscribe_in(&session, window, Self::on_site_event)
             .detach();
         let root = session.read(cx).root();

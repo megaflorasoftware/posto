@@ -84,6 +84,7 @@ pub mod heif;
 pub mod media;
 mod native_io;
 pub mod runtime;
+pub mod save;
 pub mod secrets;
 pub mod settings;
 pub mod workspace;

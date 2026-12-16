@@ -36,6 +36,10 @@ Use the body toolbar to insert images and, in MDX files, components discovered f
 
 Media can be dragged from the sidebar into the body. Dropping several items inserts them in order. You can also drop image files from your computer at a specific position; Posto imports them into the site before inserting them. See [Managing site media](/features/managing-site-media/) for the available libraries and file actions.
 
+## Files that change elsewhere
+
+A file you have open can also be changed by a pull, a branch switch, another window, or another editor. On desktop, Posto shows the new version. If you were editing at the time, it keeps both sets of changes, or asks which version to keep when they touch the same lines.
+
 ## Typed frontmatter
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
