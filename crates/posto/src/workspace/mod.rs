@@ -118,6 +118,20 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // What had the keyboard is gone, as when the open file closes. Without
+        // it anywhere in the window, the window's shortcuts wouldn't work.
+        cx.on_focus_lost(window, |this, window, cx| {
+            // These look after the keyboard themselves.
+            if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                return;
+            }
+            let nearest = window.focus_lost_restore_target(cx);
+            nearest
+                .unwrap_or_else(|| this.focus.clone())
+                .focus(window, cx);
+            window.defer(cx, |window, _| window.refresh());
+        })
+        .detach();
         // Menus are shared by every window, so they follow the focused one.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
