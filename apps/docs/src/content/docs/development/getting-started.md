@@ -112,4 +112,6 @@ The root `vite.config.ts` defines repository-wide formatting, ignore patterns, a
 
 The Rust jobs always report a result, but their expensive steps run only when the Rust sources they build or the workflow change. A documentation-only or frontend-only pull request therefore skips the Rust compile. The Rust version and components are pinned in each workspace's `rust-toolchain.toml` for both CI and local commands.
 
+`packaging.yml` builds the installers and tries the updates, and `screens.yml` runs the desktop app on macOS, Linux, and Windows and keeps pictures of the screen.
+
 A separate `release.yml` builds and publishes the desktop app on tagged releases; `docs/releasing.md` describes it.

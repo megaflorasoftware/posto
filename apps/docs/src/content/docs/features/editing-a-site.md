@@ -17,6 +17,8 @@ The mobile app fills the screen with one view at a time. Switch between the file
 
 On desktop, **File → Open File** (`Cmd/Ctrl + O`) opens a searchable list of the files currently shown in the sidebar. **File → Open Recent** (`Cmd/Ctrl + Shift + O`) switches repositories.
 
+To work on two sites at once, or two files of one site, open another window with **File → New Window** (`Cmd/Ctrl + Shift + N`). Each window has its own site, file, and preview.
+
 ## The content editor
 
 For a Markdown or MDX file, the visual editor places frontmatter controls above the body:
@@ -25,6 +27,8 @@ For a Markdown or MDX file, the visual editor places frontmatter controls above 
 - **Body content** uses a rich-text editor with headings, emphasis, lists, links, blockquotes, code, horizontal rules, images, and supported embedded media.
 
 Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If Markdown frontmatter has a YAML syntax error, Posto also opens the raw source so you can repair it.
+
+On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return for the next match and Shift + Return for the previous one.
 
 ## Working with rich content
 
