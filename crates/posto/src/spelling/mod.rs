@@ -1,7 +1,7 @@
 //! The system's spell checker: NSSpellChecker on macOS, ISpellChecker on
 //! Windows. Linux has none, as the old app's web view had none there.
 //!
-//! Every check runs on the UI thread, a block or a field at a time.
+//! The UI thread waits for every check, a block or a field at a time.
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]

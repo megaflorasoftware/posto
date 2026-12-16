@@ -15,6 +15,10 @@ fn main() {
     // without a redistributable. The universal CRT ships with Windows 10+.
     static_vcruntime::metabuild();
 
+    // Windows gives a program's main thread 1 MB of stack; macOS and Linux give
+    // 8, and GPUI's nested layouts use more than one.
+    println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let icon = manifest_dir.join("../../packaging/icons/icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
