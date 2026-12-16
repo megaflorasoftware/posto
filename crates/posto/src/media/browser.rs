@@ -4,7 +4,7 @@ use super::drag::DragContents;
 use super::grid::{file_cards, library_cards, CardGrid, CardState, GridEvent};
 use super::index::{FolderListing, MediaFolder, MediaIndex};
 use super::{problem, MediaContext, MediaDrag};
-use gpui_kit::component::{v_flex, ActiveTheme as _};
+use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{FileEntry, MediaLibrary};
@@ -112,6 +112,13 @@ pub struct MediaBrowser {
     scroll: ScrollHandle,
     focus: FocusHandle,
     cached: Option<Cached>,
+    /// What is being dragged out of it, until the drag ends.
+    dragging: Option<MediaDrag>,
+    /// Why moving things by dragging them failed.
+    move_error: Option<String>,
+    /// Why importing files failed.
+    import_error: Option<String>,
+    escape: Option<Subscription>,
 }
 
 impl EventEmitter<BrowserEvent> for MediaBrowser {}
@@ -135,7 +142,48 @@ impl MediaBrowser {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             cached: None,
+            dragging: None,
+            move_error: None,
+            import_error: None,
+            escape: None,
         }
+    }
+
+    /// Lets Escape anywhere in the window clear the selection, unless a
+    /// dialog is open: Escape closes that first.
+    pub fn clear_on_escape(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        // Before the key reaches anything, so a dialog it closes still counts.
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key != "escape"
+                || window.window_handle() != handle
+                || window.has_active_dialog(cx)
+            {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                if !this.selection.is_empty() {
+                    this.clear_selection(cx);
+                }
+            })
+            .ok();
+        });
+        self.escape = Some(escape);
+    }
+
+    /// Whether files dropped on it from outside the app go into it.
+    pub fn takes_files(&self) -> bool {
+        self.in_sidebar && self.modes.inline_selection
+    }
+
+    pub fn set_move_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.move_error = error;
+        cx.notify();
+    }
+
+    pub fn set_import_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.import_error = error;
+        cx.notify();
     }
 
     pub fn in_sidebar(mut self) -> Self {
@@ -330,6 +378,10 @@ impl MediaBrowser {
                 }
             }
             GridEvent::Drop(drag, path) => cx.emit(BrowserEvent::Move(drag, path)),
+            GridEvent::DragStart(drag) => {
+                self.dragging = Some(drag);
+                cx.notify();
+            }
         }
     }
 
@@ -408,8 +460,14 @@ impl MediaBrowser {
                 self.drag(&items.iter().collect::<Vec<_>>(), folders, cx)
             })
             .flatten();
-        let state = |selected: bool, single: &dyn Fn() -> Option<MediaDrag>| CardState {
+        let dragged = |id: &str| {
+            self.dragging
+                .as_ref()
+                .is_some_and(|drag| drag.selection.items.iter().any(|item| item.id == id))
+        };
+        let state = |id: &str, selected: bool, single: &dyn Fn() -> Option<MediaDrag>| CardState {
             selected,
+            faded: dragged(id),
             drag: match (self.in_sidebar, selected) {
                 (false, _) => None,
                 (true, true) => group.clone(),
@@ -417,7 +475,7 @@ impl MediaBrowser {
             },
         };
         let folder = |path: &str| {
-            state(selection.selected_directories.contains(path), &|| {
+            state(path, selection.selected_directories.contains(path), &|| {
                 movable
                     .then(|| self.drag(&[], vec![path.to_string()], cx))
                     .flatten()
@@ -429,7 +487,8 @@ impl MediaBrowser {
                 |card| folder(&card.path),
                 |card| {
                     let asset = &card.asset;
-                    state(selection.selected.contains(&asset.metadata_path), &|| {
+                    let id = &asset.metadata_path;
+                    state(id, selection.selected.contains(id), &|| {
                         self.drag(&[&MediaItem::Asset(asset.clone())], Vec::new(), cx)
                     })
                 },
@@ -438,7 +497,7 @@ impl MediaBrowser {
                 view,
                 |card| folder(&card.path),
                 |file| {
-                    state(selection.selected.contains(&file.path), &|| {
+                    state(&file.path, selection.selected.contains(&file.path), &|| {
                         self.drag(&[&MediaItem::File(file.clone())], Vec::new(), cx)
                     })
                 },
@@ -501,6 +560,9 @@ impl Focusable for MediaBrowser {
 
 impl Render for MediaBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.dragging = None;
+        }
         self.update_view(cx);
         let empty = self.cached.as_ref().and_then(|cached| {
             let loading = match &cached.listing {
@@ -514,10 +576,6 @@ impl Render for MediaBrowser {
             }
         });
         let this = cx.weak_entity();
-        let mut modes = self.modes;
-        // Once something is selected, clicks go on selecting.
-        modes.can_edit &= self.selection.is_empty();
-        modes.can_delete &= self.selection.is_empty();
         let grid = CardGrid::new("media-grid", self.cards(cx), &self.scroll, {
             let this = this.clone();
             move |event, window, cx| {
@@ -526,9 +584,11 @@ impl Render for MediaBrowser {
             }
         })
         .min_width(if self.in_sidebar { 104. } else { 160. })
-        .modes(modes);
-        let takes_files = self.in_sidebar && self.modes.inline_selection;
-        let grid = if takes_files {
+        .modes(self.modes)
+        // Clicks still edit, and Shift-clicks select, but the buttons go.
+        .hide_actions(!self.selection.is_empty())
+        .dragging(self.dragging.clone());
+        let grid = if self.takes_files() {
             let onto = this.clone();
             grid.accepts(self.place.scope())
                 .on_files(move |paths, folder, _, cx| {
@@ -538,30 +598,20 @@ impl Render for MediaBrowser {
         } else {
             grid
         };
-        let highlight = cx.theme().primary.opacity(0.08);
+        // An import's failure stands in for a failure to read, as it did.
+        let error = self.import_error.clone().or_else(|| self.error());
         v_flex()
             .id("media-browser")
             .track_focus(&self.focus)
             .size_full()
             .min_h_0()
             .gap_2()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.selection.is_empty() {
-                    cx.stop_propagation();
-                    this.clear_selection(cx);
-                }
-            }))
-            .when(takes_files, |browser| {
-                browser
-                    .drag_over::<ExternalPaths>(move |browser, _, _, _| browser.bg(highlight))
-                    .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
-                        cx.stop_propagation();
-                        let folder = this.open_directory(cx);
-                        let files = super::path_strings(files.paths());
-                        cx.emit(BrowserEvent::Files(files, folder));
-                    }))
-            })
-            .children(self.error().map(|error| problem("media-error", error)))
+            .children(error.map(|error| problem("media-error", error)))
+            .children(
+                self.move_error
+                    .clone()
+                    .map(|error| problem("media-move-error", error)),
+            )
             .children(empty.map(|empty| {
                 div()
                     .py_4()

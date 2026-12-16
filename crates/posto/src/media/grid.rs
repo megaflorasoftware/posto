@@ -19,6 +19,10 @@ const NAME_HEIGHT: f32 = 20.;
 const DETAIL_HEIGHT: f32 = 16.;
 /// How far past the edges cards are drawn, so scrolling doesn't outrun them.
 const OVERSCAN: f32 = 300.;
+/// How close to the top or bottom a drag has to come to scroll the grid.
+const EDGE: f32 = 48.;
+/// The fastest a drag scrolls, in pixels a frame.
+const EDGE_SPEED: f32 = 14.;
 
 /// What the user did to a card.
 pub enum GridEvent {
@@ -31,6 +35,8 @@ pub enum GridEvent {
     SelectFolder(String),
     /// Move what was dragged into this folder.
     Drop(MediaDrag, String),
+    /// Dragging this began.
+    DragStart(MediaDrag),
 }
 
 type OnEvent = Rc<dyn Fn(GridEvent, &mut Window, &mut App)>;
@@ -62,6 +68,8 @@ pub struct Card {
     detail: Option<String>,
     enabled: bool,
     selected: bool,
+    /// Part of what is being dragged.
+    faded: bool,
     drag: Option<MediaDrag>,
 }
 
@@ -75,6 +83,7 @@ impl Card {
             detail,
             enabled: true,
             selected: false,
+            faded: false,
             drag: None,
         }
     }
@@ -87,6 +96,7 @@ impl Card {
             detail: Some("Go up a directory".to_string()),
             enabled: true,
             selected: false,
+            faded: false,
             drag: None,
         }
     }
@@ -99,6 +109,7 @@ impl Card {
             detail: Some("Directory".to_string()),
             enabled: true,
             selected: false,
+            faded: false,
             drag: None,
         }
     }
@@ -148,6 +159,8 @@ pub fn file_icon(path: &str) -> IconName {
 #[derive(Default)]
 pub struct CardState {
     pub selected: bool,
+    /// Part of what is being dragged.
+    pub faded: bool,
     pub drag: Option<MediaDrag>,
 }
 
@@ -170,6 +183,7 @@ pub fn file_cards(
             detail: None,
             enabled: true,
             selected: state.selected,
+            faded: state.faded,
             drag: state.drag,
         }
     }));
@@ -192,6 +206,7 @@ pub fn library_cards(
             detail: entry.problems.clone(),
             enabled: entry.valid,
             selected: state.selected,
+            faded: state.faded,
             drag: state.drag.filter(|_| entry.valid),
         }
     }));
@@ -208,6 +223,7 @@ fn style_folders(
     for (card, folder) in cards[first..].iter_mut().zip(folders) {
         let state = state(folder);
         card.selected = state.selected;
+        card.faded = state.faded;
         card.drag = state.drag;
     }
 }
@@ -221,8 +237,12 @@ pub struct CardGrid {
     scroll: ScrollHandle,
     min_width: f32,
     modes: CardModes,
+    /// Hides the edit and delete buttons, as while things are selected.
+    hide_actions: bool,
     /// Which dragged media folders take.
     scope: Option<String>,
+    /// What is being dragged, so the folders that take it can say so.
+    dragging: Option<MediaDrag>,
     /// Where files dropped from outside the app go.
     on_files: Option<OnFiles>,
     on_event: OnEvent,
@@ -241,7 +261,9 @@ impl CardGrid {
             scroll: scroll.clone(),
             min_width: 150.,
             modes: CardModes::default(),
+            hide_actions: false,
             scope: None,
+            dragging: None,
             on_files: None,
             on_event: Rc::new(on_event),
         }
@@ -257,9 +279,27 @@ impl CardGrid {
         self
     }
 
+    pub fn hide_actions(mut self, hide: bool) -> Self {
+        self.hide_actions = hide;
+        self
+    }
+
     pub fn accepts(mut self, scope: String) -> Self {
         self.scope = Some(scope);
         self
+    }
+
+    pub fn dragging(mut self, drag: Option<MediaDrag>) -> Self {
+        self.dragging = drag;
+        self
+    }
+
+    /// Whether a folder takes what is being dragged.
+    fn takes(&self, path: &str) -> bool {
+        let (Some(scope), Some(drag)) = (&self.scope, &self.dragging) else {
+            return false;
+        };
+        accepts_drag(scope, path, drag)
     }
 
     pub fn on_files(
@@ -280,9 +320,17 @@ impl CardGrid {
             && match card.target {
                 Target::Folder { .. } => true,
                 Target::Item(_) => {
-                    modes.can_pick || modes.can_edit || modes.can_delete || modes.selection_mode
+                    modes.can_pick
+                        || modes.can_edit
+                        || modes.can_delete
+                        || modes.selection_mode
+                        || modes.inline_selection
                 }
             };
+        let takes = match &card.target {
+            Target::Folder { path, .. } => self.takes(path),
+            Target::Item(_) => false,
+        };
         let preview = div()
             .relative()
             .w_full()
@@ -295,6 +343,10 @@ impl CardGrid {
             .rounded(theme.radius)
             .border_1()
             .border_color(if card.selected { primary } else { border })
+            .when(takes && !card.selected, |preview| {
+                preview.border_dashed().border_color(primary.opacity(0.6))
+            })
+            .when(card.faded, |preview| preview.opacity(0.45))
             .bg(theme.muted)
             .text_color(muted)
             .when(interactive, |preview| {
@@ -377,8 +429,10 @@ impl CardGrid {
                     .on_click(click)
             })
             .when_some(card.drag.clone(), |element, drag| {
-                element.on_drag(drag, |drag, _, _, cx| {
+                let on_event = self.on_event.clone();
+                element.on_drag(drag, move |drag, _, window, cx| {
                     cx.stop_propagation();
+                    on_event(GridEvent::DragStart(drag.clone()), window, cx);
                     let drag = drag.clone();
                     cx.new(|_| drag)
                 })
@@ -568,11 +622,9 @@ impl CardGrid {
                 let into = path.clone();
                 element
                     .can_drop(move |dragged, _, _| {
-                        dragged.downcast_ref::<MediaDrag>().is_none_or(|drag| {
-                            // A folder can't go into itself.
-                            drag.scope == scope
-                                && drag.selection.items.iter().all(|item| item.id != into)
-                        })
+                        dragged
+                            .downcast_ref::<MediaDrag>()
+                            .is_none_or(|drag| accepts_drag(&scope, &into, drag))
                     })
                     .drag_over::<MediaDrag>(move |element, _, _, _| element.bg(highlight))
                     .on_drop(move |drag: &MediaDrag, window, cx| {
@@ -589,6 +641,29 @@ impl CardGrid {
                         on_files(path_strings(files.paths()), path.clone(), window, cx);
                     })
             })
+    }
+}
+
+/// Whether a folder at `path`, in a browser of `scope`, takes a drag. A
+/// folder can't go into itself.
+fn accepts_drag(scope: &str, path: &str, drag: &MediaDrag) -> bool {
+    drag.scope == scope && drag.selection.items.iter().all(|item| item.id != path)
+}
+
+/// How fast, and which way, a drag at `y` scrolls a grid from `top` to
+/// `bottom`: faster the closer it is to an edge, and not at all away from them.
+fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+    let zone = EDGE.min((bottom - top) / 4.);
+    if zone <= 0. || y < top - EDGE || y > bottom + EDGE {
+        return 0.;
+    }
+    let speed = |depth: f32| EDGE_SPEED * (depth / zone).clamp(0., 1.);
+    if y < top + zone {
+        -speed(top + zone - y)
+    } else if y > bottom - zone {
+        speed(y - (bottom - zone))
+    } else {
+        0.
     }
 }
 
@@ -631,7 +706,7 @@ impl RenderOnce for CardGrid {
             top - OVERSCAN,
             top + f32::from(bounds.size.height) + OVERSCAN,
         );
-        let actions = show_card_actions(self.modes, window.modifiers().shift);
+        let actions = show_card_actions(self.modes, window.modifiers().shift) && !self.hide_actions;
         // Nothing is known about the space until it has been laid out once.
         let rows: Vec<_> = if available > 0. {
             rows.map(|row| {
@@ -648,6 +723,13 @@ impl RenderOnce for CardGrid {
             Vec::new()
         };
         let scroll = self.scroll.clone();
+        // How fast a drag near an edge is scrolling the grid, in a grid that
+        // takes drags.
+        let edge = self.scope.is_some().then(|| {
+            let key = SharedString::from(format!("{}-edge-scroll", self.id));
+            window.use_keyed_state(key, cx, |_, _| 0f32)
+        });
+        let scrolling = edge.clone();
         div()
             .id(self.id.clone())
             .relative()
@@ -657,12 +739,43 @@ impl RenderOnce for CardGrid {
             .track_scroll(&self.scroll)
             // Holding Shift turns clicks into selecting.
             .on_modifiers_changed(|_, window, _| window.refresh())
+            .when_some(edge, |grid, edge| {
+                grid.on_drag_move(move |event: &DragMoveEvent<MediaDrag>, _, cx| {
+                    let (position, bounds) = (event.event.position, event.bounds);
+                    let across = position.x >= bounds.left() && position.x <= bounds.right();
+                    let speed = match across {
+                        true => edge_scroll(
+                            f32::from(position.y),
+                            f32::from(bounds.top()),
+                            f32::from(bounds.bottom()),
+                        ),
+                        false => 0.,
+                    };
+                    edge.update(cx, |edge, _| *edge = speed);
+                })
+            })
             .child(
                 canvas(
-                    move |_, window, _| {
+                    move |_, window, cx| {
                         if scroll.bounds().size != bounds.size {
                             window.request_animation_frame();
                         }
+                        let Some(edge) = &scrolling else { return };
+                        let speed = *edge.read(cx);
+                        if speed == 0. {
+                            return;
+                        }
+                        if !cx.has_active_drag() {
+                            edge.update(cx, |edge, _| *edge = 0.);
+                            return;
+                        }
+                        // The pointer may rest by the edge, so this goes on
+                        // frame by frame rather than as it moves.
+                        let offset = scroll.offset();
+                        let lowest = -f32::from(scroll.max_offset().y);
+                        let y = (f32::from(offset.y) - speed).clamp(lowest.min(0.), 0.);
+                        scroll.set_offset(point(offset.x, px(y)));
+                        window.request_animation_frame();
                     },
                     |_, _, _, _| {},
                 )
@@ -675,12 +788,25 @@ impl RenderOnce for CardGrid {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns, visible_rows};
+    use super::{columns, edge_scroll, visible_rows, EDGE_SPEED};
 
     #[test]
     fn cards_fill_the_width() {
         assert_eq!(columns(320., 100.), (3, 100.));
         assert_eq!(columns(90., 100.), (1, 90.));
+    }
+
+    #[test]
+    fn drags_near_an_edge_scroll_toward_it() {
+        assert_eq!(edge_scroll(300., 0., 600.), 0.);
+        assert_eq!(edge_scroll(0., 0., 600.), -EDGE_SPEED);
+        assert_eq!(edge_scroll(600., 0., 600.), EDGE_SPEED);
+        assert!(edge_scroll(24., 0., 600.) < 0. && edge_scroll(24., 0., 600.) > -EDGE_SPEED);
+        assert!(edge_scroll(580., 0., 600.) > 0.);
+        // Just past an edge still scrolls; far from the grid doesn't.
+        assert_eq!(edge_scroll(-10., 0., 600.), -EDGE_SPEED);
+        assert_eq!(edge_scroll(-200., 0., 600.), 0.);
+        assert_eq!(edge_scroll(50., 40., 40.), 0.);
     }
 
     #[test]

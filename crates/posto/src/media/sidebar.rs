@@ -9,7 +9,6 @@ use super::manage::{
 use super::tabs::tabs;
 use super::{choose_files, media_changed, MediaContext};
 use crate::backend::run;
-use crate::ui::notify_error;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
@@ -102,7 +101,11 @@ impl MediaSidebar {
             ..CardModes::default()
         };
         let context = self.context.clone();
-        let browser = cx.new(|cx| MediaBrowser::new(&context, place, modes, cx).in_sidebar());
+        let browser = cx.new(|cx| {
+            let mut browser = MediaBrowser::new(&context, place, modes, cx).in_sidebar();
+            browser.clear_on_escape(window, cx);
+            browser
+        });
         cx.observe(&browser, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&browser, window, Self::on_browser_event)
             .detach();
@@ -141,55 +144,74 @@ impl MediaSidebar {
                     items: ids(items),
                     folders: ids(folders),
                 };
+                browser.update(cx, |browser, cx| browser.set_move_error(None, cx));
                 let moved = move_media(&self.context, &place, moving, destination.clone(), cx);
                 let browser = browser.downgrade();
                 window
                     .spawn(cx, async move |cx| {
                         let moved = moved.await;
-                        cx.update(|window, cx| match moved {
-                            Ok(()) => {
-                                browser
-                                    .update(cx, |browser, cx| browser.clear_selection(cx))
-                                    .ok();
-                                media_changed(window, cx);
-                            }
-                            Err(error) => notify_error(error, window, cx),
+                        cx.update(|window, cx| {
+                            browser
+                                .update(cx, |browser, cx| match moved {
+                                    Ok(()) => {
+                                        browser.clear_selection(cx);
+                                        media_changed(window, cx);
+                                    }
+                                    // It stays above the grid, as it did.
+                                    Err(error) => browser.set_move_error(Some(error), cx),
+                                })
+                                .ok();
                         })
                         .ok();
                     })
                     .detach();
             }
             BrowserEvent::Files(paths, folder) => {
-                let images = dropped_image_paths(paths);
-                if images.is_empty() {
-                    return;
-                }
-                let root = place.root(&self.context.root(cx));
-                let folder = folder.strip_prefix(&root).unwrap_or_default();
-                let folder = folder.trim_matches('/').to_string();
-                match place {
-                    Place::Library { library, .. } => import_images(
-                        &self.context,
-                        ImportRequest {
-                            library,
-                            anywhere: true,
-                            sources: images,
-                            folder,
-                            folder_chosen: true,
-                            on_imported: Rc::new(|_, _, _| {}),
-                        },
-                        window,
-                        cx,
-                    ),
-                    Place::Folder(_) => self.import_files(images, folder, window, cx),
-                }
+                self.take_files(browser, paths, folder, window, cx);
             }
+        }
+    }
+
+    /// Imports images dropped from outside the app into `folder`, an
+    /// absolute path inside what the browser shows.
+    fn take_files(
+        &mut self,
+        browser: &Entity<MediaBrowser>,
+        paths: &[String],
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let images = dropped_image_paths(paths);
+        if images.is_empty() {
+            return;
+        }
+        let place = browser.read(cx).place.clone();
+        let root = place.root(&self.context.root(cx));
+        let folder = folder.strip_prefix(&root).unwrap_or_default();
+        let folder = folder.trim_matches('/').to_string();
+        match place {
+            Place::Library { library, .. } => import_images(
+                &self.context,
+                ImportRequest {
+                    library,
+                    anywhere: true,
+                    sources: images,
+                    folder,
+                    folder_chosen: true,
+                    on_imported: Rc::new(|_, _, _| {}),
+                },
+                window,
+                cx,
+            ),
+            Place::Folder(_) => self.import_files(browser, images, folder, window, cx),
         }
     }
 
     /// Copies files into a folder of `public`.
     fn import_files(
         &mut self,
+        browser: &Entity<MediaBrowser>,
         paths: Vec<String>,
         folder: String,
         window: &mut Window,
@@ -199,6 +221,8 @@ impl MediaSidebar {
             return;
         }
         self.importing = true;
+        browser.update(cx, |browser, cx| browser.set_import_error(None, cx));
+        let browser = browser.downgrade();
         let root = self.context.root(cx);
         let imported = run(cx, move |backend| {
             let mut count = 0;
@@ -214,7 +238,10 @@ impl MediaSidebar {
                     media_changed(window, cx);
                 }
                 if let Some(error) = error {
-                    notify_error(error, window, cx);
+                    // It stays above the grid, as it did.
+                    browser
+                        .update(cx, |browser, cx| browser.set_import_error(Some(error), cx))
+                        .ok();
                 }
                 cx.notify();
             })
@@ -231,10 +258,11 @@ impl MediaSidebar {
         cx: &mut Context<Self>,
     ) {
         let folder = browser.read(cx).directory().to_string();
+        let browser = browser.clone();
         cx.spawn_in(window, async move |this, cx| {
             let paths = choose_files(true, cx).await;
             this.update_in(cx, |this, window, cx| {
-                this.import_files(paths, folder, window, cx)
+                this.import_files(&browser, paths, folder, window, cx)
             })
             .ok();
         })
@@ -389,8 +417,23 @@ impl Render for MediaSidebar {
         let browser = self.browser(&selected, window, cx);
         let this = cx.weak_entity();
         let footer = self.render_footer(&browser, cx);
+        let takes_files = browser.read(cx).takes_files();
+        let highlight = cx.theme().primary.opacity(0.08);
         v_flex()
+            .id("media-pane")
             .size_full()
+            // Files dropped anywhere in the pane but on a folder go into the
+            // folder shown, the tabs and buttons included.
+            .when(takes_files, |pane| {
+                let browser = browser.clone();
+                pane.drag_over::<ExternalPaths>(move |pane, _, _, _| pane.bg(highlight))
+                    .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        let folder = browser.read(cx).open_directory(cx);
+                        let files = super::path_strings(files.paths());
+                        this.take_files(&browser, &files, &folder, window, cx);
+                    }))
+            })
             .child(div().flex_none().px_2().pb_2().child(tabs(
                 known,
                 &selected,
