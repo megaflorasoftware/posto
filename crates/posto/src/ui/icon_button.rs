@@ -13,7 +13,10 @@ pub fn icon_button(
     Button::new(id)
         .ghost()
         .with_size(px(26.))
-        .icon(Icon::new(icon).with_size(px(16.)))
+        .size(px(26.))
+        .p_0()
+        // Not as its `icon`, which the button would draw at its own size.
+        .child(Icon::new(icon).with_size(px(16.)))
         .accessibility_label(label.clone())
         .tooltip(label)
 }
