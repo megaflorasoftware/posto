@@ -6769,6 +6769,7 @@ dependencies = [
  "posto-core",
  "posto-images",
  "reqwest 0.13.5",
+ "rustix",
  "rusty-s3",
  "serde",
  "serde_json",

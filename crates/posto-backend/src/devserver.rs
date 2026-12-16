@@ -273,11 +273,12 @@ fn own_process_group(cmd: &mut Command) {
 /// Terminates `pid` and everything it started: the process group it leads
 /// on Unix, the process tree on Windows.
 fn kill_process_tree(pid: u32) {
+    // Not with the `kill` program: the one in Ubuntu 22.04 (procps 3.3.17)
+    // misreads a negative pid, and signals the app's own group instead.
     #[cfg(unix)]
-    let _ = Command::new("kill")
-        .args(["-TERM", &format!("-{pid}")])
-        .stderr(Stdio::null())
-        .status();
+    if let Some(group) = unix_pid(pid) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::TERM);
+    }
     #[cfg(windows)]
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -286,14 +287,19 @@ fn kill_process_tree(pid: u32) {
         .status();
 }
 
+/// A process that can be signalled. 0 and 1 stand for more than one process
+/// (the app's group, and as a group every process there is), so a damaged pid
+/// file can't name them.
+#[cfg(unix)]
+fn unix_pid(pid: u32) -> Option<rustix::process::Pid> {
+    let pid = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
+    rustix::process::Pid::from_raw(pid)
+}
+
 fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        unix_pid(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
     }
     #[cfg(windows)]
     {

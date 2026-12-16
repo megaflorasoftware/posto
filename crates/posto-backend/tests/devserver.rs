@@ -166,3 +166,19 @@ fn stale_servers_of_dead_apps_are_reaped() {
     let _ = owned.kill();
     let _ = owned.wait();
 }
+
+#[test]
+fn a_damaged_pid_file_kills_nothing() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let config = backend.dirs().config_dir().unwrap();
+    std::fs::create_dir_all(pid_dir(&backend)).unwrap();
+    // As groups, these are this test's own and every process there is.
+    std::fs::write(config.join("dev-server.pid"), "0").unwrap();
+    std::fs::write(pid_dir(&backend).join("0.pid"), "").unwrap();
+    std::fs::write(pid_dir(&backend).join("4294967295.pid"), "").unwrap();
+
+    kill_stale_servers(&backend);
+    assert!(pid_files(&backend).is_empty());
+}

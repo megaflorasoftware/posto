@@ -15,7 +15,7 @@ description = "Posto's platform work: files, git, GitHub, media storage, setting
 # The desktop app's extras: the dev server and preview proxy, environment
 # setup (managed Node, package managers), file watching and the login
 # shell's PATH. Git authenticates with the user's own git setup.
-desktop = ["dep:notify", "dep:notify-debouncer-mini", "dep:fix-path-env"]
+desktop = ["dep:notify", "dep:notify-debouncer-mini", "dep:fix-path-env", "dep:rustix"]
 # The mobile apps' extras: repositories cloned into app data. Git
 # authenticates and signs commits with the stored GitHub session instead of
 # the user's git configuration, and the thumbnail cache is smaller.
@@ -44,6 +44,10 @@ dirs = "7"
 notify = { version = "8", optional = true }
 notify-debouncer-mini = { version = "0.6", optional = true }
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", version = "0.0.0", optional = true }
+
+# Signals for the dev server's processes.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"], optional = true }
 
 # The credential store is picked by target OS, not by feature: the `keyring`
 # crate covers macOS, Windows and Linux (Secret Service); iOS and Android
