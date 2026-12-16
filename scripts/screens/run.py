@@ -125,7 +125,8 @@ class App:
             os.environ,
             GPUI_KIT_DRIVER="stdin",
             GPUI_KIT_DRIVER_FOREGROUND="1",
-            GPUI_KIT_DRIVER_SIZE="1200x760",
+            # The screen of a Windows runner is 1024x768.
+            GPUI_KIT_DRIVER_SIZE="980x640" if sys.platform == "win32" else "1200x760",
             POSTO_DATA_DIR=str(data / "app"),
             POSTO_FAKE_GITHUB="signed-in",
             POSTO_FAKE_DEPLOYMENT=str(deployment),
@@ -207,13 +208,26 @@ def main():
     app.picture("09-settings")
     app.do("key escape", f"key {MOD}-shift-f", pause=1.5)
     app.picture("10-fullscreen-editor")
-    app.do(f"key {MOD}-shift-f", f"key {MOD}-shift-n", pause=2)
+    app.do(f"key {MOD}-shift-f", pause=2)
+    app.picture("10b-page-is-back")
+    if sys.platform != "darwin":
+        # Where the window draws its own menus, the page makes way for them.
+        app.do('click "label:Close editor"', 'click "label:Hide sidebar"', "click 60 15", pause=1.5)
+        app.picture("10c-menu-over-the-page")
+        app.do("key escape", pause=1.5)
+        app.picture("10d-menu-closed")
+    app.do(f"key {MOD}-shift-n", pause=2)
     app.picture("11-second-window")
+    # Closes the site's window, with the page in it. The other one stays.
     app.do("windows", f"key {MOD}-w", pause=1.5)
+    time.sleep(3)
     app.picture("12-window-closed")
-    app.do("quit")
+    stayed = app.process.poll() is None
+    check("closing a window leaves the others open", stayed)
+    if stayed:
+        app.do("windows", "quit")
     try:
-        app.process.wait(20)
+        check("the app quits cleanly", app.process.wait(20) == 0)
     except subprocess.TimeoutExpired:
         app.process.kill()
         check("the app quits", False)
