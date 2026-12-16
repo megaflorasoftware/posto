@@ -11,6 +11,9 @@ pub struct Filename {
     current: String,
     /// What the field was last given, so typing isn't overwritten.
     stale: bool,
+    /// The name last asked for, so leaving the field after Enter doesn't ask
+    /// again while the file is being renamed.
+    asked: Option<String>,
     input: Entity<InputState>,
 }
 
@@ -20,14 +23,18 @@ impl Filename {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => window.blur(cx),
+            InputEvent::PressEnter { .. } => {
+                this.commit(cx);
+                window.blur(cx);
+            }
             InputEvent::Blur => this.commit(cx),
-            _ => {}
+            InputEvent::Change | InputEvent::Focus => this.asked = None,
         })
         .detach();
         Self {
             current: String::new(),
             stale: false,
+            asked: None,
             input,
         }
     }
@@ -53,7 +60,11 @@ impl Filename {
         match filename_commit(&self.input.read(cx).value(), &self.current) {
             FilenameCommit::Unchanged => {}
             FilenameCommit::Reset => self.reset(cx),
-            FilenameCommit::Rename(name) => cx.emit(Renamed(name)),
+            FilenameCommit::Rename(name) if self.asked.as_ref() == Some(&name) => {}
+            FilenameCommit::Rename(name) => {
+                self.asked = Some(name.clone());
+                cx.emit(Renamed(name));
+            }
         }
     }
 }
