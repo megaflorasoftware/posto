@@ -42,6 +42,27 @@ const KEPT: &[&str] = &[
     // What's nested under a number was indented too little.
     "ordered-nested",
     "ordered-nested-bullets",
+    // Tasks lost their checkbox.
+    "task-unchecked",
+    "task-checked",
+    "task-mixed",
+    "task-nested",
+    "task-ordered",
+    // Footnotes and entities were escaped.
+    "doc-footnote-syntax",
+    "entity-copy",
+    "entity-decimal",
+    "entity-hex",
+    "entity-nbsp",
+    "entity-mixed",
+    // Escapes were dropped, which made headings and lists of text.
+    "atx-escaped-hash",
+    "special-hash-space-escaped",
+    "special-ordered-escaped",
+    "special-ordered-paren-escaped",
+    "special-dash-escaped",
+    "special-plus-escaped",
+    "special-equals-line",
     // A tag or brace after a paragraph's first letter broke it in two.
     "code-inline-with-html",
     "sub-sup-html",
@@ -52,8 +73,9 @@ const KEPT: &[&str] = &[
 /// escaped differently from how they went in.
 ///
 /// `fence-indented` is code here, where TypeScript flattens it into text.
-/// Task items are text in a paragraph here, as the schema asks, where
-/// TypeScript has them bare; neither keeps the checkbox.
+/// `task-checked-upper` and `task-loose` keep their checkboxes, written as `x`
+/// and without the blank line. `special-amp-entity-like` has one entity and one
+/// that lacks its `;`.
 /// `ordered-with-code` is indented properly here, without the blank line it
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
@@ -61,11 +83,9 @@ const INTENTIONAL: &[&str] = &[
     "mdx-braces-escaped",
     "fence-indented",
     "ordered-with-code",
-    "task-unchecked",
-    "task-checked",
     "task-checked-upper",
-    "task-mixed",
-    "task-nested",
+    "task-loose",
+    "special-amp-entity-like",
 ];
 
 fn read_records(path: &str) -> Vec<Value> {

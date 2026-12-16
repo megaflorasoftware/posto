@@ -150,7 +150,10 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
             }
             el
         }
-        NodeKind::ListItem => Element::new("li"),
+        NodeKind::ListItem => match attrs.get("checked") {
+            Some(Value::Bool(checked)) => element("li", &[("data-checked", &json!(checked))]),
+            _ => Element::new("li"),
+        },
         NodeKind::CodeBlock => {
             content_into_code = true;
             Element::new("pre")
@@ -169,7 +172,7 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
         ),
         NodeKind::HtmlInline => element("span", &[("data-html-inline", &json!(""))]),
         NodeKind::HtmlBlock => element("div", &[("data-html-block", &json!(""))]),
-        NodeKind::Table => element("div", &[("data-markdown-table", get(attrs, "source"))]),
+        NodeKind::MarkdownBlock => element("div", &[("data-markdown-block", get(attrs, "source"))]),
         NodeKind::MdxImport => element("div", &[("data-mdx-import", get(attrs, "statement"))]),
         NodeKind::MdxComponent => element("div", &[("data-mdx-component", get(attrs, "name"))]),
         NodeKind::MdxSlot => {
@@ -440,7 +443,13 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             node_match(NodeKind::Heading, read_attrs(el, &["level"], attrs))
         }
         "hr" => node_match(NodeKind::HorizontalRule, Attrs::new()),
-        "li" => node_match(NodeKind::ListItem, Attrs::new()),
+        "li" => {
+            let mut attrs = Attrs::new();
+            if let Some(checked) = el.attr("data-checked") {
+                attrs.insert("checked".into(), json!(checked == "true"));
+            }
+            node_match(NodeKind::ListItem, attrs)
+        }
         "ol" => {
             let mut attrs = Attrs::new();
             attrs.insert("start".into(), el.attr("start").map_or(json!(1), parse_int));
@@ -480,11 +489,11 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             NodeKind::HtmlBlock,
             read_attrs(el, &["source"], Attrs::new()),
         ),
-        "div" if el.has_attr("data-markdown-table") => {
-            let source = el.attr("data-markdown-table").unwrap_or_default();
+        "div" if el.has_attr("data-markdown-block") => {
+            let source = el.attr("data-markdown-block").unwrap_or_default();
             let mut attrs = Attrs::new();
             attrs.insert("source".into(), json!(source));
-            node_match(NodeKind::Table, attrs)
+            node_match(NodeKind::MarkdownBlock, attrs)
         }
         "span" if el.has_attr("data-html-inline") => node_match(
             NodeKind::HtmlInline,

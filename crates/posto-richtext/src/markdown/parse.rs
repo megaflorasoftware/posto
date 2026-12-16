@@ -2,6 +2,7 @@
 //! `@tiptap/markdown` with the `parseMarkdown` hooks of the extensions the
 //! desktop editor registers.
 
+use super::entities::decode_text;
 use super::extensions::{MdxComponentData, OrderedListData, SlotPart};
 use super::html::parse_html_token;
 use super::js::{js_re, js_trim_end};
@@ -129,7 +130,7 @@ impl Parser<'_> {
                 let content = self.parse_inline(token.tokens.as_deref().unwrap_or(&[]));
                 Some(vec![JNode::create("heading", Some(attrs), Some(content))])
             }
-            "text" => Some(vec![JNode::text(decode_html_entities(
+            "text" => Some(vec![JNode::text(decode_text(
                 token.text.as_deref().unwrap_or(""),
             ))]),
             "html" => parse_html(token),
@@ -149,7 +150,7 @@ impl Parser<'_> {
         while i < tokens.len() {
             let token = &tokens[i];
             match token.kind.as_str() {
-                "text" => result.push(JNode::text(decode_html_entities(
+                "text" => result.push(JNode::text(decode_text(
                     token.text.as_deref().unwrap_or(""),
                 ))),
                 "escape" => result.push(JNode::text(token.text.clone().unwrap_or_default())),
@@ -404,7 +405,7 @@ impl Parser<'_> {
         if content.is_empty() {
             content.push(JNode::create("paragraph", None, Some(Vec::new())));
         }
-        single(JNode::create("listItem", None, Some(content)))
+        single(JNode::create("listItem", task_attrs(token), Some(content)))
     }
 
     /// `parseListItems` from the ordered-list extension, which bypasses the
@@ -425,11 +426,11 @@ impl Parser<'_> {
                 for child in item.tokens.as_deref().unwrap_or(&[]) {
                     content.extend(self.parse_tokens(std::slice::from_ref(child), false));
                 }
-                if content.first().is_some_and(|node| node.kind == "codeBlock") {
+                if content.first().is_some_and(|node| node.kind != "paragraph") {
                     // An item starts with text, if only an empty line.
                     content.insert(0, JNode::create("paragraph", None, None));
                 }
-                Some(JNode::create("listItem", None, Some(content)))
+                Some(JNode::create("listItem", task_attrs(item), Some(content)))
             })
             .collect()
     }
@@ -476,6 +477,14 @@ impl Parser<'_> {
         attrs.insert("raw".into(), Value::from(block.raw.as_str()));
         single(JNode::create("mdxComponent", Some(attrs), Some(slots)))
     }
+}
+
+/// The checkbox of a task. TypeScript leaves it out, and saving removed it.
+fn task_attrs(item: &Token) -> Option<Map<String, Value>> {
+    (item.task == Some(true)).then(|| {
+        let checked = Value::from(item.checked == Some(true));
+        Map::from_iter([("checked".to_string(), checked)])
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -528,7 +537,7 @@ fn handlers_for(kind: &str) -> &'static [Handler] {
         "htmlInline" => &[Source("htmlInline", "source", false)],
         // Differs from the TypeScript, which has no handler for tables and so
         // dropped them.
-        "table" => &[Source("table", "source", true)],
+        "table" | "footnote" => &[Source("markdownBlock", "source", true)],
         "mdxImport" => &[Source("mdxImport", "statement", true)],
         "mdxRawBlock" => &[Source("mdxRawBlock", "source", true)],
         "mdxRawInline" => &[Source("mdxRawInline", "source", false)],
@@ -655,12 +664,4 @@ pub(crate) fn attrs_equal(a: Option<&Map<String, Value>>, b: Option<&Map<String,
         (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v)),
         _ => false,
     }
-}
-
-/// `decodeHtmlEntities` from `@tiptap/core`: only these four.
-pub(crate) fn decode_html_entities(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
 }

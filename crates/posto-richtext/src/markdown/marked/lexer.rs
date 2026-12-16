@@ -242,6 +242,22 @@ impl Lexer {
         }
     }
 
+    /// Adds a line of text, to the text before it if there is any.
+    fn push_text(&mut self, token: Token, tokens: &mut Vec<Token>) {
+        match tokens.last_mut() {
+            Some(last) if last.kind == "text" => {
+                append_line(&mut last.raw, &token.raw);
+                let text = last.text.get_or_insert_with(String::new);
+                text.push('\n');
+                text.push_str(token.text.as_deref().unwrap_or(""));
+                let text = text.clone();
+                self.pop_queued();
+                self.set_last_queued_src(&text);
+            }
+            _ => tokens.push(token),
+        }
+    }
+
     pub(super) fn block_tokens_into(
         &mut self,
         src: &str,
@@ -250,6 +266,14 @@ impl Lexer {
     ) {
         let mut src = src;
         while !src.is_empty() {
+            if !self.block_exts.is_empty() && continues_text(tokens, src) {
+                if let Some(token) = self.tok_text(src) {
+                    src = advance(src, token.raw.len());
+                    self.push_text(token, tokens);
+                    continue;
+                }
+            }
+
             if let Some(token) = self.try_extensions(src, Level::Block) {
                 src = advance(src, token.raw.len());
                 tokens.push(token);
@@ -355,18 +379,7 @@ impl Lexer {
 
             if let Some(token) = self.tok_text(src) {
                 src = advance(src, token.raw.len());
-                match tokens.last_mut() {
-                    Some(last) if last.kind == "text" => {
-                        append_line(&mut last.raw, &token.raw);
-                        let text = last.text.get_or_insert_with(String::new);
-                        text.push('\n');
-                        text.push_str(token.text.as_deref().unwrap_or(""));
-                        let text = text.clone();
-                        self.pop_queued();
-                        self.set_last_queued_src(&text);
-                    }
-                    _ => tokens.push(token),
-                }
+                self.push_text(token, tokens);
                 continue;
             }
 
@@ -584,4 +597,17 @@ fn resolve_cells(cells: &mut [TableCell], done: &mut HashMap<usize, Vec<Token>>)
     for cell in cells {
         resolve_list(&mut cell.tokens, done);
     }
+}
+
+/// Whether `src` is a line like "1986. A year" right below an item's text.
+/// Only a list starting at 1 can interrupt text, which marked forgets inside
+/// of items. The TypeScript editor makes a list of it.
+fn continues_text(tokens: &[Token], src: &str) -> bool {
+    let below_text = tokens
+        .last()
+        .is_some_and(|last| last.kind == "text" && last.raw.ends_with('\n'));
+    let line = src.trim_start_matches(' ');
+    let number = line.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    let digits = &line[..line.len() - number.len()];
+    below_text && !digits.is_empty() && digits != "1" && number.starts_with(['.', ')'])
 }

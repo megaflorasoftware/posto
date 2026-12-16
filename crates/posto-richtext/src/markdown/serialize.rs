@@ -3,6 +3,7 @@
 //! desktop editor registers. It renders what `editor.getJSON()` holds, so
 //! empty content and empty mark lists count as absent, as in that JSON.
 
+use super::entities::{self, Entities};
 use super::extensions::list_marker;
 use super::js::{js_re, js_trim};
 use super::parse::attrs_equal;
@@ -13,8 +14,9 @@ use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node) -> String {
-    let result = render_node(doc, None, 0, 0);
+pub(crate) fn serialize_doc(doc: &Node, entities: &Entities) -> String {
+    let masked = entities.mask(doc);
+    let result = entities.unmask(render_node(masked.as_ref().unwrap_or(doc), None, 0, 0));
     if is_empty_output(&result) {
         String::new()
     } else {
@@ -42,23 +44,100 @@ fn in_code(node: &Node, parent: Option<&Node>) -> bool {
         || node.marks.iter().any(|m| m.kind == MarkKind::Code)
 }
 
-fn encode_text(node: &Node, parent: Option<&Node>) -> String {
+fn encode_text(node: &Node, parent: Option<&Node>, line_start: Option<LineStart>) -> String {
+    let mut line_start = line_start;
     let text = node.text.as_deref().unwrap_or("");
     if in_code(node, parent) {
         return text.to_string();
     }
-    let encoded = text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let mut out = String::with_capacity(encoded.len());
-    for ch in encoded.chars() {
-        if matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '~') {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(escape) = line_start.take().and_then(|at| line_start_escape(rest, at)) {
+            out.push_str(&rest[..escape]);
             out.push('\\');
+            out.push_str(&rest[escape..escape + 1]);
+            rest = &rest[escape + 1..];
+            continue;
         }
-        out.push(ch);
+        // These are markdown the document holds as text.
+        let source = match ch {
+            '&' => entities::source_length(rest),
+            '[' => footnote_length(rest),
+            _ => None,
+        };
+        if let Some(length) = source {
+            out.push_str(&rest[..length]);
+            rest = &rest[length..];
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '~' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' => {
+                line_start = Some(LineStart::Line);
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+        rest = &rest[ch.len_utf8()..];
     }
     out
+}
+
+/// The length of the `[^label]` that `text` starts with. TypeScript escapes
+/// its brackets, and the footnote no longer works.
+fn footnote_length(text: &str) -> Option<usize> {
+    let end = js_re!(r"^\[\^[^\s\[\]&<>\\`]+\]").find(text)?.end();
+    (!text[end..].starts_with('(')).then_some(end)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LineStart {
+    /// The first line of a paragraph.
+    Block,
+    /// A later one, where less can interrupt it.
+    Line,
+}
+
+/// Whether the text at `index` starts a line, with nothing before it there.
+fn line_start(nodes: &[Arc<Node>], index: usize, parent: Option<&Node>) -> Option<LineStart> {
+    let node = &nodes[index];
+    if !node.marks.is_empty() {
+        return None;
+    }
+    let Some(before) = index.checked_sub(1).map(|index| &nodes[index]) else {
+        // `nodes` can be the part of the paragraph after a link.
+        let first = parent.and_then(|parent| parent.content.first())?;
+        return (Arc::ptr_eq(first, node) && parent?.kind == NodeKind::Paragraph)
+            .then_some(LineStart::Block);
+    };
+    let breaks = before.kind == NodeKind::HardBreak
+        || before
+            .text
+            .as_deref()
+            .is_some_and(|text| text.ends_with('\n'));
+    breaks.then_some(LineStart::Line)
+}
+
+/// Where a backslash goes in the line `text` starts, if it would otherwise
+/// start a heading or list. TypeScript drops it.
+fn line_start_escape(text: &str, at: LineStart) -> Option<usize> {
+    let line = text.split('\n').next().unwrap_or("");
+    let pattern = match at {
+        LineStart::Block => {
+            js_re!(r"^ {0,3}(?:(#{1,6}|[-+])(?:\s|$)|(-)[- ]*$|\d{1,9}([.)])(?:\s|$))")
+        }
+        LineStart::Line => js_re!(r"^ {0,3}(?:(#{1,6}|[-+])(?:\s|$)|([-=])[-= ]*$|1([.)])\s)"),
+    };
+    let caps = pattern.captures(line)?;
+    let found = caps.get(1).or(caps.get(2)).or(caps.get(3))?;
+    Some(found.start())
 }
 
 /// `String(value)` for attribute values.
@@ -129,7 +208,7 @@ pub(crate) fn js_number_string(n: f64) -> String {
 /// `renderNodeToMarkdown(node, parentNode, index, level)`.
 fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -> String {
     if node.kind == NodeKind::Text {
-        return encode_text(node, parent);
+        return encode_text(node, parent, None);
     }
     let previous = parent
         .filter(|_| index > 0)
@@ -200,13 +279,13 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
             children(&node.content, "\n")
         }
         NodeKind::ListItem => {
-            let code_first = parent.is_some_and(|list| list.kind == NodeKind::OrderedList)
-                && matches!(&node.content[..], [text, code, ..]
+            let block_first = parent.is_some_and(|list| list.kind == NodeKind::OrderedList)
+                && matches!(&node.content[..], [text, block, ..]
                     if text.kind == NodeKind::Paragraph
                         && text.content.is_empty()
-                        && code.kind == NodeKind::CodeBlock);
+                        && goes_beside_marker(block.kind));
             // The text an item needs in the editor isn't there in the file.
-            let content = &node.content[usize::from(code_first)..];
+            let content = &node.content[usize::from(block_first)..];
             let Some((first, rest)) = content.split_first() else {
                 return String::new();
             };
@@ -228,7 +307,14 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
                     .replace('\n', &format!("\n{indent}"))
                     .replace(&format!("\n{indent}\n"), "\n\n");
             }
-            let mut output = format!("{prefix}{main}");
+            // Without text, the brackets would read as text.
+            let checkbox = match node.attrs.get("checked") {
+                Some(Value::Bool(_)) if main.is_empty() || block_first => "",
+                Some(Value::Bool(true)) => "[x] ",
+                Some(Value::Bool(false)) => "[ ] ",
+                _ => "",
+            };
+            let mut output = format!("{prefix}{checkbox}{main}");
             let mut previous = first;
             for (i, item) in rest.iter().enumerate() {
                 let indented = child(item, i + 1)
@@ -274,7 +360,7 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
         }
         NodeKind::HtmlBlock
         | NodeKind::HtmlInline
-        | NodeKind::Table
+        | NodeKind::MarkdownBlock
         | NodeKind::MdxRawBlock
         | NodeKind::MdxRawInline => attr_string(attrs, "source"),
         NodeKind::MdxImport => attr_string(attrs, "statement"),
@@ -284,13 +370,24 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
     }
 }
 
+fn goes_beside_marker(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::CodeBlock
+            | NodeKind::Heading
+            | NodeKind::Blockquote
+            | NodeKind::BulletList
+            | NodeKind::OrderedList
+    )
+}
+
 /// Whether `node` would read as part of `previous` on the line below it in a
 /// list item. The TypeScript only puts a blank line before paragraphs.
 fn needs_blank_line(previous: &Node, node: &Node) -> bool {
     match node.kind {
         NodeKind::Paragraph
         | NodeKind::HorizontalRule
-        | NodeKind::Table
+        | NodeKind::MarkdownBlock
         | NodeKind::BlockImage
         | NodeKind::HtmlBlock
         | NodeKind::MdxComponent
@@ -672,7 +769,7 @@ fn render_nodes(
             continue;
         }
 
-        let mut text = encode_text(node, parent);
+        let mut text = encode_text(node, parent, line_start(nodes, i, parent));
         let current = MarkMap::from_marks(&node.marks);
         let opening = marks_to_open(&active, &current, next);
         let closing = marks_to_close(&current, next);

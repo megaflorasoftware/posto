@@ -37,7 +37,7 @@ pub const SCHEMA_ORDER: [NodeKind; 21] = [
     NodeKind::MdxSlot,
     NodeKind::MdxRawBlock,
     NodeKind::MdxRawInline,
-    NodeKind::Table,
+    NodeKind::MarkdownBlock,
 ];
 
 /// Mark kinds by rank, which is also the order marks are kept in on a node.
@@ -93,7 +93,7 @@ pub const BLOCK_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::MdxImport)
     .with(NodeKind::MdxComponent)
     .with(NodeKind::MdxRawBlock)
-    .with(NodeKind::Table);
+    .with(NodeKind::MarkdownBlock);
 
 pub const INLINE_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HardBreak)
@@ -153,7 +153,7 @@ impl NodeKind {
             Self::MdxRawInline => "mdxRawInline",
             Self::HtmlBlock => "htmlBlock",
             Self::HtmlInline => "htmlInline",
-            Self::Table => "table",
+            Self::MarkdownBlock => "markdownBlock",
         }
     }
 
@@ -272,7 +272,7 @@ impl NodeKind {
             | Self::MdxRawInline
             | Self::HtmlBlock
             | Self::HtmlInline
-            | Self::Table => vec![("source", json!(""))],
+            | Self::MarkdownBlock => vec![("source", json!(""))],
             _ => Vec::new(),
         }
     }
@@ -284,6 +284,10 @@ impl NodeKind {
         for (name, default) in self.attr_defaults() {
             let value = given.get(name).cloned().unwrap_or(default);
             attrs.insert(name.to_string(), value);
+        }
+        // Only tasks have this, so other items stay as TipTap has them.
+        if let (Self::ListItem, Some(Value::Bool(checked))) = (self, given.get("checked")) {
+            attrs.insert("checked".into(), json!(checked));
         }
         attrs
     }
@@ -381,7 +385,8 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
     }
     let defaults = kind.attr_defaults();
     for name in node.attrs.keys() {
-        if !defaults.iter().any(|(known, _)| known == name) {
+        let task = kind == NodeKind::ListItem && name == "checked";
+        if !task && !defaults.iter().any(|(known, _)| known == name) {
             return Err(SchemaError(format!(
                 "unknown attribute {name} on {}",
                 kind.name()

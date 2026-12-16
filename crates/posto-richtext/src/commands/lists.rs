@@ -558,8 +558,11 @@ pub(super) fn split_list_item(cx: &mut Cx, override_attrs: &Attrs) -> bool {
             };
             let next_attrs = with_override(&from.parent().attrs);
             let next = create_and_fill(NodeKind::Paragraph, &next_attrs, Vec::new());
-            if let Some(item) =
-                create_and_fill(item_kind, &Attrs::new(), next.into_iter().collect())
+            let mut item_attrs = Attrs::new();
+            if from.node(depth - 3).attrs.contains_key("checked") {
+                item_attrs.insert("checked".into(), Value::Bool(false));
+            }
+            if let Some(item) = create_and_fill(item_kind, &item_attrs, next.into_iter().collect())
             {
                 wrap.push(item);
             }
@@ -599,7 +602,14 @@ pub(super) fn split_list_item(cx: &mut Cx, override_attrs: &Attrs) -> bool {
     } else {
         None
     };
-    let new_type_attrs = with_override(&grand_parent.attrs);
+    let mut new_type_attrs = with_override(&grand_parent.attrs);
+    // A new task is still to do. At the start of one, the text moves on with
+    // its checkbox and leaves the new task behind it.
+    let at_start = to.parent_offset == 0 && from.index(depth - 1) == 0;
+    let leaves_task = new_type_attrs.contains_key("checked") && at_start;
+    if let Some(checked) = new_type_attrs.get_mut("checked").filter(|_| !at_start) {
+        *checked = Value::Bool(false);
+    }
     let new_next_attrs = with_override(&from.parent().attrs);
     if cx.tr.delete(from.pos, to.pos).is_err() {
         return cx.fail();
@@ -622,6 +632,16 @@ pub(super) fn split_list_item(cx: &mut Cx, override_attrs: &Attrs) -> bool {
         };
         if cx.tr.split(from.pos, 2, &types).is_err() {
             return cx.fail();
+        }
+        if leaves_task {
+            let item = from.before(depth - 1);
+            if cx
+                .tr
+                .set_node_attribute(item, "checked", Value::Bool(false))
+                .is_err()
+            {
+                return cx.fail();
+            }
         }
         cx.tr.scroll_into_view();
         if let Some(marks) = marks {

@@ -186,11 +186,6 @@ fn round_trip_report() {
     assert!(!rewritten.unchanged);
     assert!(!rewritten.loses_content, "{:?}", rewritten.reasons);
 
-    // Entities and task lists don't survive.
-    assert!(would_lose_content("&copy; 2024", options));
-    assert!(would_lose_content("- [ ] todo", options));
-    // An escape that the editor drops turns text into a heading.
-    assert!(would_lose_content("\\# not a heading", options));
     // A document the schema rejects.
     assert!(would_lose_content("**`code` in bold**", options));
 

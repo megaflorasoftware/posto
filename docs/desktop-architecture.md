@@ -43,8 +43,10 @@ checked against recorded output from the originals.
 and write JSON to `crates/<crate>/tests/golden/`. The fixtures are committed,
 so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
 
-The TypeScript editor loses some content on save: tables, comments, links around
-images, and what's nested under numbered items. The desktop app keeps it, so
+The TypeScript editor, which Android uses, loses some content on save: tables,
+comments, links around images, what's nested under numbered items, task list
+checkboxes, footnotes, entities such as `&copy;`, and escapes such as `1986\.`.
+The desktop app keeps it, so
 those records are listed as `KEPT` in `posto-richtext/tests/markdown_golden.rs`
 and must save unchanged.
 

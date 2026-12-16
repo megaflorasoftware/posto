@@ -23,7 +23,7 @@ use posto_richtext::commands::media::{insert_media_at_location, media_editor_con
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::media::media_output_path;
-use posto_richtext::markdown::{serialize, MarkdownOptions};
+use posto_richtext::markdown::{serialize_with, Entities, MarkdownOptions};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
 use std::rc::Rc;
@@ -48,6 +48,7 @@ pub struct BodyEditor {
     options: MarkdownOptions,
     /// Component imports, which the document itself doesn't show.
     pub(super) imports: ManagedImports,
+    entities: Entities,
     /// The last markdown sent out, to tell it from an outside change when it
     /// comes back.
     emitted: Option<String>,
@@ -110,6 +111,7 @@ impl BodyEditor {
             host,
             options,
             imports: loaded.imports,
+            entities: loaded.entities,
             emitted: None,
             components_read: None,
             components: Task::ready(()),
@@ -187,14 +189,21 @@ impl BodyEditor {
         let loaded = LoadedBody::load(body, self.options);
         self.imports = loaded.imports;
         self.emitted = None;
-        if loaded.body != serialize(&self.rich.read(cx).state().doc, self.options) {
+        let unchanged = loaded.body == self.serialize(cx);
+        self.entities = loaded.entities;
+        if !unchanged {
             self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
         }
         self.read_components(cx);
     }
 
+    fn serialize(&self, cx: &App) -> String {
+        let doc = &self.rich.read(cx).state().doc;
+        serialize_with(doc, self.options, &self.entities)
+    }
+
     fn emit_change(&mut self, cx: &mut Context<Self>) {
-        let body = serialize(&self.rich.read(cx).state().doc, self.options);
+        let body = self.serialize(cx);
         let body = self.imports.compose(&body);
         self.emitted = Some(body.clone());
         cx.emit(BodyEvent::Changed(body));

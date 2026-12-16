@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub(crate) fn registered(mdx: bool) -> Vec<Arc<dyn TokenizerExtension>> {
     let mut list: Vec<Arc<dyn TokenizerExtension>> = vec![
         Arc::new(OrderedList),
+        Arc::new(Footnote),
         Arc::new(BlockImage),
         Arc::new(HtmlBlock),
         Arc::new(HtmlInline),
@@ -377,9 +378,20 @@ impl TokenizerExtension for OrderedList {
         while let Some(marker) = lines.get(at).copied().and_then(OrderedMarker::read) {
             let end = at + 1 + item_body_length(&marker, &lines[at + 1..]);
             let raw = lines[at..end].join("\n");
+            let checkbox = js_re!(r"^\[([ xX])\] +(\S.*)$").captures(marker.text);
+            let (checked, text) = match &checkbox {
+                Some(caps) => (
+                    Some(&caps[1] != " "),
+                    caps.get(2).map_or("", |m| m.as_str()),
+                ),
+                None => (None, marker.text),
+            };
+            let marker = OrderedMarker { text, ..marker };
             items.push(Token {
                 kind: "list_item".into(),
                 raw,
+                task: Some(checked.is_some()),
+                checked,
                 tokens: Some(item_tokens(&marker, &lines[at + 1..end], lexer)),
                 ..Token::default()
             });
@@ -400,6 +412,59 @@ impl TokenizerExtension for OrderedList {
                 start,
                 type_marker: first.kind,
             })),
+            ..Token::default()
+        })
+    }
+}
+
+/// Footnotes, `[^1]: Like this.`, which marked takes for a link's address when
+/// they're one word long. One that is a paragraph can be edited like any other.
+/// One that holds more than that keeps its source.
+pub(crate) struct Footnote;
+
+impl TokenizerExtension for Footnote {
+    fn name(&self) -> &str {
+        "footnote"
+    }
+    fn level(&self) -> Level {
+        Level::Block
+    }
+    fn start(&self, _src: &str) -> Option<usize> {
+        None
+    }
+    fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
+        let starts = |line: &str| js_re!(r"^ {0,3}\[\^[^\s\[\]]+\]:").is_match(line);
+        if !starts(src) {
+            return None;
+        }
+        let lines: Vec<&str> = src.split('\n').collect();
+        let blank = |line: &&str| js_trim(line).is_empty();
+        // Several in a row are one paragraph here.
+        let text = lines
+            .iter()
+            .position(|line| blank(line) || (is_block_content_line(line) && indentation(line) < 4))
+            .unwrap_or(lines.len());
+        let mut end = text;
+        let mut nested = lines[1..text]
+            .iter()
+            .any(|line| is_block_content_line(line));
+        while let Some(more) = lines[end..].iter().position(|line| !blank(line)) {
+            if indentation(lines[end + more]) < 4 {
+                break;
+            }
+            nested = true;
+            end += more + 1;
+        }
+        let raw = lines[..end].join("\n");
+        if nested {
+            return Some(custom_token("footnote", &raw));
+        }
+        let inline = lexer.inline_tokens(&raw);
+        Some(Token {
+            kind: "paragraph".into(),
+            text: Some(raw.clone()),
+            tokens: Some(inline),
+            raw,
             ..Token::default()
         })
     }
@@ -503,7 +568,7 @@ fn item_body_length(marker: &OrderedMarker, lines: &[&str]) -> usize {
     let mut fences = Fences::default();
     fences.advance(marker.text);
     // Whether a line further out could continue the text above it.
-    let mut text = !fences.open();
+    let mut text = !fences.open() && !is_heading_or_rule(marker.text);
     for (index, line) in lines.iter().enumerate() {
         if js_trim(line).is_empty() {
             text = false;
@@ -552,7 +617,7 @@ fn item_tokens(marker: &OrderedMarker, body: &[&str], lexer: &mut Lexer) -> Vec<
     let mut tokens = Vec::new();
     let mut blocks = 0;
     let mut first = vec![marker.text];
-    if fence(marker.text).is_none() {
+    if !is_block_content_line(marker.text) {
         blocks = body
             .iter()
             .position(|line| js_trim(line).is_empty() || is_block_content_line(line))

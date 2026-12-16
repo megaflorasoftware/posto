@@ -95,7 +95,7 @@ pub(crate) fn node_defaults(kind: NodeKind) -> Attrs {
         | NodeKind::HtmlInline
         | NodeKind::MdxRawBlock
         | NodeKind::MdxRawInline
-        | NodeKind::Table => attrs(&[("source", Value::from(""))]),
+        | NodeKind::MarkdownBlock => attrs(&[("source", Value::from(""))]),
         NodeKind::MdxImport => attrs(&[("statement", Value::from(""))]),
         NodeKind::MdxComponent => attrs(&[
             ("name", Value::from("")),
@@ -159,7 +159,11 @@ pub(crate) fn to_model(node: &JNode) -> Result<Arc<Node>, InvalidContent> {
         .flatten()
         .map(to_model)
         .collect::<Result<Vec<_>, _>>()?;
-    let attrs = compute_attrs(node_defaults(kind), node.attrs.as_ref());
+    let mut attrs = compute_attrs(node_defaults(kind), node.attrs.as_ref());
+    let checked = node.attrs.as_ref().and_then(|given| given.get("checked"));
+    if let (NodeKind::ListItem, Some(checked)) = (kind, checked) {
+        attrs.insert("checked".into(), checked.clone());
+    }
     let mut node = Node::new(kind, attrs, content);
     node.marks = marks;
     Ok(Arc::new(node))

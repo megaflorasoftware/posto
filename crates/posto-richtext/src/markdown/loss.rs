@@ -3,17 +3,19 @@
 //! The editor rewrites markdown in many harmless ways (`*` bullets become
 //! `-`, reference links become inline links, blank-line runs change). To
 //! tell those from real losses, both the original and the saved markdown are
-//! lexed with plain `marked` and reduced to what a reader sees: block
+//! lexed with `marked`, plus footnotes, and reduced to what a reader sees: block
 //! structure, text after entity decoding with white space collapsed, link
 //! and image targets, formatting, code and raw HTML. If the two differ, or
 //! the editor's document breaks the schema (TipTap then fails on the first
 //! edit nearby), the body would lose content.
 
+use super::extensions::Footnote;
 use super::js::is_js_space;
 use super::marked::{Lexer, TableCell, Token};
-use super::{ensure_trailing_paragraph, parse, serialize, MarkdownOptions};
+use super::{ensure_trailing_paragraph, parse, serialize_with, Entities, MarkdownOptions};
 use crate::model::check;
 use posto_core::seo::head::decode_html;
+use std::sync::Arc;
 
 /// The outcome of loading a body and saving it unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +38,8 @@ pub fn round_trip(markdown: &str, options: MarkdownOptions) -> RoundTrip {
     if let Err(error) = check(&doc) {
         reasons.push(format!("the editor's document is invalid: {}", error.0));
     }
-    let output = serialize(&ensure_trailing_paragraph(&doc), options);
+    let entities = Entities::of(markdown);
+    let output = serialize_with(&ensure_trailing_paragraph(&doc), options, &entities);
     let unchanged = output.trim_end() == markdown.trim_end();
     if !unchanged {
         let before = outline(markdown);
@@ -71,7 +74,7 @@ pub fn would_lose_content(markdown: &str, options: MarkdownOptions) -> bool {
 
 /// What a reader sees, one line per block or inline element.
 fn outline(markdown: &str) -> Vec<String> {
-    let mut lexer = Lexer::new(Vec::new());
+    let mut lexer = Lexer::new(vec![Arc::new(Footnote)]);
     let tokens = lexer.lex(markdown);
     let mut out = Vec::new();
     blocks(&tokens, 0, &mut out);
@@ -112,7 +115,8 @@ fn blocks(tokens: &[Token], depth: usize, out: &mut Vec<String>) {
     for token in tokens {
         let children = token.tokens.as_deref().unwrap_or(&[]);
         match token.kind.as_str() {
-            "space" | "def" => {}
+            // A task's checkbox is shown with its item.
+            "space" | "def" | "checkbox" => {}
             "paragraph" | "text" => {
                 let inline = if token.tokens.is_some() {
                     inlines(children, depth + 1)
@@ -179,7 +183,7 @@ fn blocks(tokens: &[Token], depth: usize, out: &mut Vec<String>) {
                 }
             }
             other => {
-                out.push(format!("{}{other} {:?}", pad(depth), token.raw));
+                out.push(format!("{}{other} {:?}", pad(depth), token.raw.trim_end()));
             }
         }
     }
@@ -220,6 +224,7 @@ fn inlines(tokens: &[Token], depth: usize) -> Vec<String> {
             }
             "text" | "escape" => text.push_str(token.text.as_deref().unwrap_or(&token.raw)),
             "br" => text.push('\n'),
+            "checkbox" => {}
             _ => {
                 flush(&mut text, &mut out);
                 let line = |label: String| format!("{}{label}", pad(depth));

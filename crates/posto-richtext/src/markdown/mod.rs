@@ -3,13 +3,14 @@
 //! extensions `BodyEditor.tsx` registers. A file saved here comes out byte for
 //! byte as the TypeScript editor writes it, except where that loses content:
 //! tables, comments, links around images and what's nested under numbers are
-//! kept here (`tests/markdown_kept.rs`). [`round_trip`] finds what's still
-//! lost, such as task list checkboxes.
+//! kept here, as are checkboxes, footnotes, entities and escapes
+//! (`tests/markdown_kept.rs`). [`round_trip`] finds what's still lost.
 //!
 //! Another difference: TipTap registers tokenizers on the global `marked`, so in
 //! the app `.md` editors also run the MDX tokenizers once an `.mdx` file has
 //! been opened. Here each mode always gets its own tokenizers.
 
+mod entities;
 mod extensions;
 mod html;
 pub(crate) mod js;
@@ -25,6 +26,7 @@ mod table;
 use crate::model::Node;
 use std::sync::Arc;
 
+pub use entities::Entities;
 pub use loss::{round_trip, would_lose_content, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
@@ -76,12 +78,17 @@ pub fn parse(markdown: &str, options: MarkdownOptions) -> Arc<Node> {
 
 /// The markdown `editor.getMarkdown()` returns for `doc`.
 pub fn serialize(doc: &Node, _options: MarkdownOptions) -> String {
-    serialize::serialize_doc(doc)
+    serialize::serialize_doc(doc, &Entities::default())
+}
+
+/// [`serialize`], with the entities the file was using.
+pub fn serialize_with(doc: &Node, _options: MarkdownOptions, entities: &Entities) -> String {
+    serialize::serialize_doc(doc, entities)
 }
 
 /// What the app saves after loading `markdown` and making its first
 /// transaction (which adds the trailing paragraph): parse, then serialize.
 pub fn normalize(markdown: &str, options: MarkdownOptions) -> String {
     let doc = ensure_trailing_paragraph(&parse(markdown, options));
-    serialize(&doc, options)
+    serialize_with(&doc, options, &Entities::of(markdown))
 }

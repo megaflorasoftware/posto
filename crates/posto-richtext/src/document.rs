@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{parse, serialize, MarkdownOptions};
+use crate::markdown::{parse, serialize_with, Entities, MarkdownOptions};
 use crate::model::Node;
 use posto_core::mdx::{import_info, split_leading_imports};
 use std::collections::BTreeSet;
@@ -119,6 +119,8 @@ pub struct LoadedBody {
     /// leading imports in MDX mode).
     pub body: String,
     pub imports: ManagedImports,
+    /// The entities to write characters as.
+    pub entities: Entities,
     pub options: MarkdownOptions,
 }
 
@@ -134,6 +136,7 @@ impl LoadedBody {
         LoadedBody {
             doc: parse(&body, options),
             imports: ManagedImports::new(&statements, &body, options),
+            entities: Entities::of(&body),
             body,
             options,
         }
@@ -141,7 +144,7 @@ impl LoadedBody {
 
     /// The markdown to save for `doc`, imports included.
     pub fn compose(&mut self, doc: &Node) -> String {
-        let markdown = serialize(doc, self.options);
+        let markdown = serialize_with(doc, self.options, &self.entities);
         self.imports.compose(&markdown)
     }
 }

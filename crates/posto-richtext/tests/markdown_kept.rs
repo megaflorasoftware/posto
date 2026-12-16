@@ -29,7 +29,7 @@ fn tables() {
     keeps("- item\n\n  | a |\n  | - |\n  | 1 |\n\n  after\n- next");
     keeps("1. item\n\n   | a |\n   | - |\n   | 1 |\n2. next");
     let doc = LoadedBody::load("| a |\n| - |\n| 1 |", MARKDOWN).doc;
-    assert_eq!(doc.content[0].kind, NodeKind::Table);
+    assert_eq!(doc.content[0].kind, NodeKind::MarkdownBlock);
     check(&doc).unwrap();
 }
 
@@ -117,4 +117,59 @@ fn tags_after_the_first_letter() {
         serialize(&LoadedBody::load("a<b", MARKDOWN).doc, MARKDOWN),
         "a&lt;b"
     );
+}
+
+#[test]
+fn tasks() {
+    keeps("- [ ] a\n  - [x] b\n- [x] **c**\n- d");
+    keeps("1. [ ] a\n   - [x] b\n2. [x] c");
+    keeps("- [x] a\n\n  ---\n\n  b");
+    becomes("* [X] a\n\n* [ ] b", "- [x] a\n- [ ] b");
+    let doc = LoadedBody::load("- [x] a\n- b", MARKDOWN).doc;
+    check(&doc).unwrap();
+    let items = &doc.content[0].content;
+    assert_eq!(items[0].attrs["checked"], true);
+    assert!(items[1].attrs.is_empty());
+}
+
+#[test]
+fn footnotes() {
+    keeps("Text[^1] and **more**[^long_name*].\n\n[^1]: One\n[^long_name*]: Two *words*.");
+    keeps("Text[^1].\n\n[^1]: https\n\nAfter");
+    // More than a paragraph.
+    keeps("Text[^1].\n\n[^1]: One\n\n    Two\n\n        code\n\n[^2]: Three\n\nAfter");
+    keeps("Text[^1].\n\n[^1]: One\n    - a\n    - b\n\nAfter");
+    // Files where the TypeScript editor escaped them work again.
+    becomes("Text\\[^1\\].\n\n\\[^1\\]: One", "Text[^1].\n\n[^1]: One");
+    // Other brackets stay escaped.
+    keeps("\\[a\\] and \\[^\\] and \\[^a\\](/b)");
+}
+
+#[test]
+fn entities() {
+    let markdown = "&copy; 2024&nbsp;Me &mdash; **a&nbsp;b** &#8364;5 `&copy;`";
+    keeps(markdown);
+    let doc = LoadedBody::load(markdown, MARKDOWN).doc;
+    let text = doc.text_between(0, doc.content_size(), None, None);
+    assert_eq!(text, "© 2024\u{a0}Me — a\u{a0}b €5 &copy;");
+    // Characters the file also has as themselves are written that way.
+    becomes("&copy; and ©", "© and ©");
+    // Braces are code in MDX.
+    keeps("&#123;a&#125; &lbrace;");
+    keeps("&amp;copy; is how to write &copy;");
+    becomes("&quot;a&quot; &#39;b&#39;", "\"a\" 'b'");
+    becomes("&#42;a&#42; &notit;", "\\*a\\* &amp;notit;");
+}
+
+#[test]
+fn text_that_looks_like_other_blocks() {
+    keeps("\\# a\n\\- b\n1\\. c\n\\+ d");
+    keeps("1986\\. A year\n1986. Another");
+    keeps("a\n\\---");
+    keeps("1. a\n   - b\n\n     c\n     1986. d");
+    keeps("- \\# a\n- \\- b");
+    becomes("&#35; a", "\\# a");
+    // Nothing else is escaped.
+    keeps("#a -b 1.c +d\n-e 2) f\n\n[![i](i.png)](/a) - b");
+    keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
 }
