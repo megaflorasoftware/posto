@@ -125,7 +125,7 @@ fn collect(dir: &Path, root: &str, files: &mut BTreeMap<String, String>) {
         if path.is_dir() {
             collect(&path, root, files);
         } else {
-            let relative = path.to_string_lossy()[root.len() + 1..].to_string();
+            let relative = path.to_text()[root.len() + 1..].to_string();
             files.insert(
                 relative,
                 std::fs::read_to_string(&path).unwrap_or_else(|_| "<binary>".to_string()),

@@ -21,6 +21,7 @@ use posto_backend::media::publish::{
     execute, recover, Hooks, PlannedDelete, PlannedUpload, PlannedWrite, PublishProgress,
     PublishRequest, PublishSource, RecoveryOutcome,
 };
+use posto_backend::paths::PathExt as _;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -166,7 +167,7 @@ fn clone(origin: &Path, destination: &Path) {
 
 async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.path().canonical().unwrap();
     let origin = root.join("origin.git");
     let mut options = git2::RepositoryInitOptions::new();
     options.bare(true).initial_head("main");

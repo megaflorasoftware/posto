@@ -132,6 +132,7 @@ class App:
             POSTO_FAKE_DEPLOYMENT=str(deployment),
         )
         self.out = out
+        self.window_count = None
         self.process = subprocess.Popen(
             [binary, str(site)], env=env, text=True, encoding="utf-8",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -140,6 +141,8 @@ class App:
 
     def log(self):
         for line in self.process.stdout:
+            if '"windows":[' in line:
+                self.window_count = len(json.loads(line)["windows"])
             print("   ", line.rstrip()[:400], flush=True)
 
     def do(self, *commands: str, pause: float = 0.6):
@@ -225,7 +228,9 @@ def main():
     stayed = app.process.poll() is None
     check("closing a window leaves the others open", stayed)
     if stayed:
-        app.do("windows", "quit")
+        app.do("windows", pause=1)
+        check("the shortcut closes the window", app.window_count == 1)
+        app.do("quit")
     try:
         check("the app quits cleanly", app.process.wait(20) == 0)
     except subprocess.TimeoutExpired:

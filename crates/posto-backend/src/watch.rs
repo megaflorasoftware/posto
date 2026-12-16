@@ -221,9 +221,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         std::fs::write(root.join("node_modules/ignored.js"), "").unwrap();
         std::fs::write(root.join("post.md"), "# Hi").unwrap();
-        let event = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(event.paths.iter().any(|path| path.ends_with("post.md")));
-        assert!(!event.paths.iter().any(|path| path.contains("node_modules")));
+        // Changes made before the watch started may come first.
+        loop {
+            let event = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(!event.paths.iter().any(|path| path.contains("node_modules")));
+            if event.paths.iter().any(|path| path.ends_with("post.md")) {
+                break;
+            }
+        }
 
         drop(session);
         // The callback (and its sender) go with the watcher.
