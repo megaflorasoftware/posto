@@ -82,7 +82,7 @@ impl Workspace {
         for split in [&sidebar_split, &editor_split] {
             cx.observe(split, |_, _, cx| cx.notify()).detach();
         }
-        let files = cx.new(FilesSidebar::new);
+        let files = cx.new(|cx| FilesSidebar::new(window, cx));
         cx.subscribe_in(&files, window, Self::on_files_event)
             .detach();
         let developer_mode = preferences::developer_mode(cx);

@@ -397,6 +397,78 @@ fn push_files(display: &DisplayGroup, depth: usize, rows: &mut Vec<TreeRow>) {
     }));
 }
 
+/// A key that moves through the tree, as Mantine's `Tree` handles them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeKey {
+    Up,
+    Down,
+    /// Opens a closed folder, else goes into an open one.
+    Right,
+    /// Closes an open folder, else goes to the folder above.
+    Left,
+    Home,
+    End,
+}
+
+/// What a [`TreeKey`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeStep {
+    /// The row with the keyboard.
+    Focus(usize),
+    /// Opens or closes the folder on this row.
+    SetOpen(usize, bool),
+    Stay,
+}
+
+/// The row the keyboard is on: the one it was on while it is still shown,
+/// else the open file's, else the first.
+pub fn tree_cursor(rows: &[TreeRow], cursor: Option<&str>, active: Option<&str>) -> Option<usize> {
+    let find = |key: &str| rows.iter().position(|row| row.key == key);
+    cursor
+        .and_then(find)
+        .or_else(|| active.and_then(|active| find(&format!("file:{active}"))))
+        .or((!rows.is_empty()).then_some(0))
+}
+
+/// Where `key` takes the keyboard from the row at `cursor`.
+pub fn tree_step(rows: &[TreeRow], cursor: usize, key: TreeKey) -> TreeStep {
+    let Some(row) = rows.get(cursor) else {
+        return TreeStep::Stay;
+    };
+    let open = match row.content {
+        TreeRowContent::Directory { open, .. } => Some(open),
+        TreeRowContent::File { .. } => None,
+    };
+    // The rows right below a folder's are inside it while they're deeper.
+    let has_children = rows
+        .get(cursor + 1)
+        .is_some_and(|next| next.depth > row.depth);
+    let parent = || {
+        rows[..cursor]
+            .iter()
+            .rposition(|above| above.depth < row.depth)
+            .map_or(TreeStep::Stay, TreeStep::Focus)
+    };
+    match key {
+        TreeKey::Up => cursor
+            .checked_sub(1)
+            .map_or(TreeStep::Stay, TreeStep::Focus),
+        TreeKey::Down if cursor + 1 < rows.len() => TreeStep::Focus(cursor + 1),
+        TreeKey::Down => TreeStep::Stay,
+        TreeKey::Home => TreeStep::Focus(0),
+        TreeKey::End => TreeStep::Focus(rows.len() - 1),
+        TreeKey::Right => match open {
+            Some(false) => TreeStep::SetOpen(cursor, true),
+            Some(true) if has_children => TreeStep::Focus(cursor + 1),
+            _ => TreeStep::Stay,
+        },
+        TreeKey::Left => match open {
+            Some(true) if has_children => TreeStep::SetOpen(cursor, false),
+            _ => parent(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +686,70 @@ mod tests {
             .map(|file| file.name)
             .collect();
         assert_eq!(names, ["a.md", "c.md", "b.md"]);
+    }
+
+    fn tree_rows() -> Vec<TreeRow> {
+        let groups = [
+            group("", "/site", &["README.md"]),
+            group("src/pages", "/site/src/pages", &["index.mdx"]),
+            group("src/pages/blog", "/site/src/pages/blog", &["first.mdx"]),
+            group("notes", "/site/notes", &["a.md"]),
+        ];
+        let tree = sidebar_display_tree(&groups, None, "/site");
+        let mut open = OpenFolders::default();
+        open.set("directory::/site/src/pages", true);
+        visible_rows(&tree, &open)
+    }
+
+    #[test]
+    fn arrow_keys_move_through_the_tree_as_mantine_does() {
+        let rows = tree_rows();
+        let keys: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "README.md",
+                "src",
+                "pages",
+                "index.mdx",
+                "blog",
+                "notes",
+                "a.md"
+            ]
+        );
+        assert_eq!(tree_step(&rows, 0, TreeKey::Up), TreeStep::Stay);
+        assert_eq!(tree_step(&rows, 0, TreeKey::Down), TreeStep::Focus(1));
+        assert_eq!(tree_step(&rows, 6, TreeKey::Down), TreeStep::Stay);
+        assert_eq!(tree_step(&rows, 3, TreeKey::Home), TreeStep::Focus(0));
+        assert_eq!(tree_step(&rows, 3, TreeKey::End), TreeStep::Focus(6));
+        // Into an open folder, and open a closed one.
+        assert_eq!(tree_step(&rows, 1, TreeKey::Right), TreeStep::Focus(2));
+        assert_eq!(
+            tree_step(&rows, 4, TreeKey::Right),
+            TreeStep::SetOpen(4, true)
+        );
+        assert_eq!(tree_step(&rows, 3, TreeKey::Right), TreeStep::Stay);
+        // Close an open folder; from a file or a closed folder, go up a level.
+        assert_eq!(
+            tree_step(&rows, 2, TreeKey::Left),
+            TreeStep::SetOpen(2, false)
+        );
+        assert_eq!(tree_step(&rows, 3, TreeKey::Left), TreeStep::Focus(2));
+        assert_eq!(tree_step(&rows, 4, TreeKey::Left), TreeStep::Focus(2));
+        assert_eq!(tree_step(&rows, 0, TreeKey::Left), TreeStep::Stay);
+        assert_eq!(tree_step(&rows, 9, TreeKey::Down), TreeStep::Stay);
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_row_or_starts_at_the_open_file() {
+        let rows = tree_rows();
+        let a = "/site/notes/a.md";
+        assert_eq!(
+            tree_cursor(&rows, Some("directory::/site/notes"), Some(a)),
+            Some(5)
+        );
+        assert_eq!(tree_cursor(&rows, Some("gone"), Some(a)), Some(6));
+        assert_eq!(tree_cursor(&rows, None, None), Some(0));
+        assert_eq!(tree_cursor(&[], None, Some(a)), None);
     }
 }

@@ -2,12 +2,14 @@ use crate::preview::WebPreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{ContentEntry, Diagnostic, FileEntry, FileGroup, PagesConfig};
 use posto_engine::sidebar_tree::{
-    can_create_file_in_group, orderable_collections, sidebar_display_tree, visible_rows,
-    DisplayGroup, DisplayGroupNode, OpenFolders, TreeRow, TreeRowContent,
+    can_create_file_in_group, orderable_collections, sidebar_display_tree, tree_cursor, tree_step,
+    visible_rows, DisplayGroup, DisplayGroupNode, OpenFolders, TreeKey, TreeRow, TreeRowContent,
+    TreeStep,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -41,12 +43,26 @@ pub struct FilesSidebar {
     /// What reading the site's schemas had to say.
     notices: Rc<Vec<Diagnostic>>,
     scroll: UniformListScrollHandle,
+    /// The tree takes one stop of Tab; arrow keys move between its rows.
+    focus: FocusHandle,
+    /// Key of the row the keyboard is on.
+    cursor: Option<String>,
+    /// The "Delete?" button, which a keyboard user lands on.
+    confirm_focus: FocusHandle,
 }
 
 impl EventEmitter<FilesEvent> for FilesSidebar {}
 
 impl FilesSidebar {
-    pub fn new(_: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let confirm_focus = cx.focus_handle();
+        // As the old one reset on blur: leaving "Delete?" for anything else
+        // cancels it.
+        cx.on_blur(&confirm_focus, window, |this, _, cx| {
+            this.confirming_delete = None;
+            cx.notify();
+        })
+        .detach();
         Self {
             root: String::new(),
             tree: Vec::new(),
@@ -58,6 +74,9 @@ impl FilesSidebar {
             orderable: 0,
             notices: Rc::default(),
             scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            cursor: None,
+            confirm_focus,
         }
     }
 
@@ -83,6 +102,10 @@ impl FilesSidebar {
     }
 
     pub fn set_active(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if self.active != key {
+            // The keyboard starts again from the file now open.
+            self.cursor = None;
+        }
         self.active = key;
         cx.notify();
     }
@@ -99,28 +122,111 @@ impl FilesSidebar {
         cx.notify();
     }
 
-    fn render_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn cursor_index(&self) -> Option<usize> {
+        tree_cursor(&self.rows, self.cursor.as_deref(), self.active.as_deref())
+    }
+
+    fn render_rows(
+        &self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let rows = self.rows.clone();
+        let focused = self.focus.contains_focused(window, cx);
+        // Marked only for the keyboard, as `:focus-visible` would.
+        let cursor = self
+            .cursor_index()
+            .filter(|_| focused && window.last_input_was_keyboard());
+        let start = range.start;
         rows[range]
             .iter()
-            .map(|row| match &row.content {
-                TreeRowContent::Directory { display, open } => {
-                    self.directory(row, display, *open, cx).into_any_element()
-                }
-                TreeRowContent::File { file, pinned, .. } => {
-                    self.file(row, file, *pinned, cx).into_any_element()
+            .enumerate()
+            .map(|(offset, row)| {
+                let line = Line {
+                    row,
+                    at_cursor: Some(start + offset) == cursor,
+                    // Its buttons take Tab after the tree while it has the keyboard.
+                    tabbable: focused && Some(start + offset) == self.cursor_index(),
+                };
+                match &row.content {
+                    TreeRowContent::Directory { display, open } => {
+                        self.directory(line, display, *open, cx).into_any_element()
+                    }
+                    TreeRowContent::File { file, pinned, .. } => {
+                        self.file(line, file, *pinned, cx).into_any_element()
+                    }
                 }
             })
             .collect()
     }
 
+    /// Arrow keys, Home and End move between rows; Enter and Space open a
+    /// file or a folder.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.modified() {
+            return;
+        }
+        let Some(cursor) = self.cursor_index() else {
+            return;
+        };
+        let key = match event.keystroke.key.as_str() {
+            "up" => TreeKey::Up,
+            "down" => TreeKey::Down,
+            "left" => TreeKey::Left,
+            "right" => TreeKey::Right,
+            "home" => TreeKey::Home,
+            "end" => TreeKey::End,
+            "enter" | "space" if self.focus.is_focused(window) => {
+                cx.stop_propagation();
+                return self.activate(cursor, cx);
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        // From one of a row's buttons, the keyboard goes back to the rows,
+        // which leaves a "Delete?" unanswered.
+        self.focus.focus(window, cx);
+        self.confirming_delete = None;
+        match tree_step(&self.rows, cursor, key) {
+            TreeStep::Focus(index) => {
+                self.cursor = self.rows.get(index).map(|row| row.key.clone());
+                self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            TreeStep::SetOpen(index, open) => self.set_open(index, open, cx),
+            TreeStep::Stay => cx.notify(),
+        }
+    }
+
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        match &row.content {
+            TreeRowContent::Directory { open, .. } => self.set_open(index, !open, cx),
+            TreeRowContent::File { file, .. } => cx.emit(FilesEvent::Open(file.clone())),
+        }
+    }
+
+    fn set_open(&mut self, index: usize, open: bool, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(index) {
+            let key = row.key.clone();
+            self.open.set(&key, open);
+            self.cursor = Some(key);
+            self.refresh_rows(cx);
+        }
+    }
+
     fn directory(
         &self,
-        row: &TreeRow,
+        line: Line,
         display: &Arc<DisplayGroup>,
         open: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let row = line.row;
         let group = &display.group;
         let icon = if open {
             IconName::FolderOpen
@@ -131,7 +237,7 @@ impl FilesSidebar {
             .collection
             .clone()
             .filter(|_| self.developer_mode && display.exact);
-        row_base(row, cx)
+        row_base(&line, cx)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
             .aria_expanded(open)
@@ -139,27 +245,37 @@ impl FilesSidebar {
                 let key = row.key.clone();
                 move |this, _, _, cx| {
                     this.open.set(&key, !open);
+                    this.cursor = Some(key.clone());
                     this.refresh_rows(cx);
                 }
             }))
             .child(row_icon(icon, cx))
-            .child(row_label(row))
-            .when(can_create_file_in_group(&self.root, group), |line| {
+            .child(row_label(row, group.label.clone()))
+            .when(can_create_file_in_group(&self.root, group), |row| {
                 let label = format!("New file in {}", group.label);
-                line.child(
-                    row_action("new", IconName::Plus, label, cx).on_click(cx.listener({
-                        let display = display.clone();
-                        move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(FilesEvent::NewFile(display.group.clone()));
-                        }
-                    })),
+                row.child(
+                    row_action("new", IconName::Plus, label, "New file", &line, cx).on_click(
+                        cx.listener({
+                            let display = display.clone();
+                            move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(FilesEvent::NewFile(display.group.clone()));
+                            }
+                        }),
+                    ),
                 )
             })
-            .when_some(settings, |line, collection| {
+            .when_some(settings, |row, collection| {
                 let label = format!("Settings for {}", group.label);
-                let action = row_action("settings", IconName::SlidersHorizontal, label, cx);
-                line.child(action.on_click(cx.listener({
+                let action = row_action(
+                    "settings",
+                    IconName::SlidersHorizontal,
+                    label,
+                    "Collection settings",
+                    &line,
+                    cx,
+                );
+                row.child(action.on_click(cx.listener({
                     let display = display.clone();
                     move |_, _, _, cx| {
                         cx.stop_propagation();
@@ -172,11 +288,12 @@ impl FilesSidebar {
 
     fn file(
         &self,
-        row: &TreeRow,
+        line: Line,
         file: &Arc<FileEntry>,
         pinned: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let row = line.row;
         let active = self.active.as_deref() == Some(file.key());
         let confirming = self.confirming_delete.as_ref() == Some(&row.key);
         let theme = cx.theme();
@@ -184,6 +301,7 @@ impl FilesSidebar {
         let delete = if confirming {
             div()
                 .id("confirm-delete")
+                .track_focus(&self.confirm_focus)
                 .role(Role::Button)
                 .aria_label(format!("Confirm deleting {}", file.name))
                 .flex_none()
@@ -196,8 +314,11 @@ impl FilesSidebar {
                 .child("Delete?")
                 // The pointer is already here, since this replaces the ×.
                 // Leaving without clicking cancels.
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                     if !hovered {
+                        if this.confirm_focus.is_focused(window) {
+                            this.focus.focus(window, cx);
+                        }
                         this.confirming_delete = None;
                         cx.notify();
                     }
@@ -211,28 +332,39 @@ impl FilesSidebar {
                     }
                 }))
         } else {
-            row_action("delete", IconName::X, format!("Delete {}", file.name), cx)
-                .invisible()
-                .group_hover("row", |style| style.visible())
+            let label = format!("Delete {}", file.name);
+            row_action("delete", IconName::X, label.clone(), label, &line, cx)
+                .when(!line.at_cursor && !line.tabbable, |action| {
+                    action
+                        .invisible()
+                        .group_hover("row", |style| style.visible())
+                })
                 .on_click(cx.listener({
                     let key = row.key.clone();
-                    move |this, _, _, cx| {
+                    move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.confirming_delete = Some(key.clone());
+                        // A keyboard user lands on it, to press it again.
+                        if window.last_input_was_keyboard() {
+                            this.confirm_focus.focus(window, cx);
+                        }
                         cx.notify();
                     }
                 }))
         };
-        row_base(row, cx)
+        row_base(&line, cx)
             .when(active, |line| line.bg(selected))
             .when(!active, |line| line.hover(move |style| style.bg(hover)))
             .aria_selected(active)
             .on_click(cx.listener({
-                let file = file.clone();
-                move |_, _, _, cx| cx.emit(FilesEvent::Open(file.clone()))
+                let (file, key) = (file.clone(), row.key.clone());
+                move |this, _, _, cx| {
+                    this.cursor = Some(key.clone());
+                    cx.emit(FilesEvent::Open(file.clone()))
+                }
             }))
             .child(row_icon(IconName::FileText, cx))
-            .child(row_label(row))
+            .child(row_label(row, file.name.clone()))
             .when(pinned, |line| line.child(row_icon(IconName::Pin, cx)))
             .child(delete)
     }
@@ -247,6 +379,8 @@ impl FilesSidebar {
             .id("collection-order")
             .role(Role::Button)
             .aria_label("Collection settings")
+            .focusable()
+            .tab_index(0)
             .flex_none()
             .mx_2()
             .mb_2()
@@ -311,13 +445,28 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
     )
 }
 
+/// One row as drawn: whether the keyboard is on it.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    row: &'a TreeRow,
+    /// The keyboard is on it, so it's marked.
+    at_cursor: bool,
+    /// Its buttons are in the Tab order.
+    tabbable: bool,
+}
+
 /// A row's frame: its indentation, with a guide line per level above it.
-fn row_base(row: &TreeRow, cx: &App) -> Stateful<Div> {
-    let border = cx.theme().border;
+fn row_base(line: &Line, cx: &App) -> Stateful<Div> {
+    let row = line.row;
+    let (border, ring) = (cx.theme().border, cx.theme().ring);
     h_flex()
         .id(SharedString::from(row.key.clone()))
         .role(Role::TreeItem)
         .aria_label(row.label.clone())
+        // The tree keeps the keyboard; VoiceOver follows this row.
+        .when(line.at_cursor, |row| {
+            row.aria_active_descendant().border_1().border_color(ring)
+        })
         .group("row")
         .relative()
         .w_full()
@@ -345,23 +494,52 @@ fn row_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-fn row_label(row: &TreeRow) -> Div {
-    div().flex_1().min_w_0().truncate().child(row.label.clone())
+/// The row's name, with what it stands for in full on hover: a file's real
+/// name, a folder's whole label.
+fn row_label(row: &TreeRow, title: String) -> Stateful<Div> {
+    let title = SharedString::from(title);
+    div()
+        .id("label")
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+        .child(row.label.clone())
 }
 
-fn row_action(id: &'static str, icon: IconName, label: String, cx: &App) -> Stateful<Div> {
+/// A button on a row. Only the row the keyboard is on puts its buttons in
+/// the Tab order, so the tree stays one stop.
+fn row_action(
+    id: &'static str,
+    icon: IconName,
+    label: String,
+    tooltip: impl Into<SharedString>,
+    line: &Line,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let (foreground, hover) = (theme.foreground, theme.foreground.opacity(0.08));
+    let ring = theme.ring;
+    let tooltip = tooltip.into();
     h_flex()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
+        .when(line.tabbable, |action| action.focusable().tab_index(0))
         .flex_none()
         .size_5()
         .justify_center()
         .rounded(px(4.))
         .text_color(theme.muted_foreground)
         .hover(move |style| style.bg(hover).text_color(foreground))
+        .focus_visible(move |style| {
+            style
+                .bg(hover)
+                .text_color(foreground)
+                .border_1()
+                .border_color(ring)
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(Icon::new(icon).size(px(13.)))
 }
 
@@ -374,13 +552,17 @@ impl Render for FilesSidebar {
                     .id("files")
                     .role(Role::Tree)
                     .aria_label("Files")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
                     .flex_1()
                     .min_h_0()
                     .child(
                         uniform_list(
                             "file-rows",
                             self.rows.len(),
-                            cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                            cx.processor(|this, range, window, cx| {
+                                this.render_rows(range, window, cx)
+                            }),
                         )
                         .track_scroll(&self.scroll)
                         .flex_1()
