@@ -5,6 +5,8 @@
 use crate::date_values::js_trim;
 use crate::sidebar_tree::sidebar_display_groups;
 use posto_core::{FileEntry, FileGroup, PagesConfig};
+use regex::RegexBuilder;
+use std::ops::Range;
 
 /// One palette row.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +111,26 @@ pub fn recent_project_items(
         .collect()
 }
 
+/// Where a row's label matches the query, to highlight, as Mantine's
+/// `Highlight` finds them: every place the trimmed query appears, ignoring
+/// case. Byte ranges into `label`.
+pub fn highlight_ranges(label: &str, query: &str) -> Vec<Range<usize>> {
+    let query = js_trim(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let Ok(pattern) = RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+    else {
+        return Vec::new();
+    };
+    pattern
+        .find_iter(label)
+        .map(|found| found.range())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +175,14 @@ mod tests {
         assert_eq!(items.len(), 10);
         assert_eq!(items[0].label, "site-1");
         assert_eq!(favicon_paths("/w")[0], "/w/public/favicon.svg");
+    }
+
+    #[test]
+    fn highlights_every_match_of_the_trimmed_query_ignoring_case() {
+        assert_eq!(highlight_ranges("Hello hello", " HELLO "), [0..5, 6..11]);
+        assert_eq!(highlight_ranges("a.b (c)", ".b ("), [1..5]);
+        assert!(highlight_ranges("Getting started", "x").is_empty());
+        assert!(highlight_ranges("Anything", "  ").is_empty());
+        assert_eq!(highlight_ranges("Über uns", "über"), [0..5]);
     }
 }

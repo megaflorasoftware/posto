@@ -1,8 +1,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
-use posto_engine::spotlight::{spotlight_filter, SpotlightItem};
+use posto_engine::spotlight::{highlight_ranges, spotlight_filter, SpotlightItem};
 use std::rc::Rc;
 
 type OnPick<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
@@ -21,10 +22,11 @@ pub struct Palette<T: 'static> {
     on_pick: OnPick<T>,
     command: Entity<CommandState>,
     query: String,
+    /// Its items are still being read: a spinner stands in for "nothing found".
+    loading: bool,
 }
 
-/// A [`Palette`] about to open, for the settings [`Palette::open`] doesn't
-/// take.
+/// A [`Palette`] about to open, from [`Palette::build`].
 pub struct PaletteBuilder<T: 'static> {
     items: Vec<SpotlightItem<T>>,
     placeholder: SharedString,
@@ -32,24 +34,10 @@ pub struct PaletteBuilder<T: 'static> {
     nothing_found: SharedString,
     leading: Leading<T>,
     on_pick: OnPick<T>,
+    loading: bool,
 }
 
 impl<T: 'static> Palette<T> {
-    /// Opens a palette whose rows start with a small icon.
-    pub fn open(
-        placeholder: impl Into<SharedString>,
-        nothing_found: impl Into<SharedString>,
-        items: Vec<SpotlightItem<T>>,
-        icon: fn(&T) -> IconName,
-        on_pick: impl Fn(&T, &mut Window, &mut App) + 'static,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        Self::build(placeholder, nothing_found, items, on_pick)
-            .icon(icon)
-            .open(window, cx);
-    }
-
     pub fn build(
         placeholder: impl Into<SharedString>,
         nothing_found: impl Into<SharedString>,
@@ -63,7 +51,15 @@ impl<T: 'static> Palette<T> {
             nothing_found: nothing_found.into(),
             leading: Rc::new(|_| Rc::new(|_, _| div().into_any_element())),
             on_pick: Rc::new(on_pick),
+            loading: false,
         }
+    }
+
+    /// Replaces what it lists, as when they have been read.
+    pub fn set_items(&mut self, items: Vec<SpotlightItem<T>>, cx: &mut Context<Self>) {
+        self.items = items;
+        self.loading = false;
+        cx.notify();
     }
 }
 
@@ -71,6 +67,13 @@ impl<T: 'static> PaletteBuilder<T> {
     /// What VoiceOver calls the search field, when the placeholder isn't it.
     pub fn search_label(mut self, label: impl Into<SharedString>) -> Self {
         self.search_label = Some(label.into());
+        self
+    }
+
+    /// Opens before all its items are read, showing a spinner while nothing
+    /// it has matches; [`Palette::set_items`] brings the rest.
+    pub fn loading(mut self) -> Self {
+        self.loading = true;
         self
     }
 
@@ -104,6 +107,7 @@ impl<T: 'static> PaletteBuilder<T> {
             on_pick: self.on_pick,
             command: command.clone(),
             query: String::new(),
+            loading: self.loading,
         });
         window.open_dialog(cx, {
             let palette = palette.clone();
@@ -126,10 +130,19 @@ impl<T: 'static> Render for Palette<T> {
         let rows = found.iter().map(|item| {
             let leading = (self.leading)(&item.target);
             let (label, description) = (item.label.clone(), item.description.clone());
+            // The query's place in the label is marked, as Mantine's
+            // `highlightQuery` marked it.
+            let matches = highlight_ranges(&label, &self.query);
             CommandItem::new()
                 .label(item.label.clone())
                 .child(move |window, cx| {
                     let muted = cx.theme().muted_foreground;
+                    let mark = HighlightStyle {
+                        background_color: Some(cx.theme().yellow.opacity(0.35)),
+                        ..HighlightStyle::default()
+                    };
+                    let label = StyledText::new(label.clone())
+                        .with_highlights(matches.iter().map(|range| (range.clone(), mark)));
                     h_flex()
                         .gap_2p5()
                         .w_full()
@@ -138,7 +151,7 @@ impl<T: 'static> Render for Palette<T> {
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().child(label.clone()))
+                                .child(div().truncate().child(label))
                                 .child(
                                     div()
                                         .truncate()
@@ -150,6 +163,7 @@ impl<T: 'static> Render for Palette<T> {
                 })
         });
         let nothing_found = self.nothing_found.clone();
+        let loading = self.loading;
         Command::new(&self.command)
             .items(rows)
             // The list is already filtered, best matches first.
@@ -163,11 +177,14 @@ impl<T: 'static> Render for Palette<T> {
             )
             .max_h(px(420.))
             .empty(move |_, _, cx| {
-                div()
+                let empty = div()
                     .p_4()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(nothing_found.clone())
+                    .text_color(cx.theme().muted_foreground);
+                match loading {
+                    true => empty.child(Spinner::new().small()),
+                    false => empty.child(nothing_found.clone()),
+                }
             })
             .on_query({
                 let this = cx.weak_entity();

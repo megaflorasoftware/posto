@@ -133,48 +133,48 @@ impl BodyEditor {
             "No components found in {}",
             source.component_dirs(&root).join(", ")
         );
-        cx.spawn_in(window, async move |this, cx| {
+        let html = || SpotlightItem {
+            id: "html".to_string(),
+            label: "HTML".to_string(),
+            description: "Custom HTML element".to_string(),
+            target: None,
+        };
+        let this = cx.weak_entity();
+        // It opens at once, with a spinner until the components are listed.
+        let palette = Palette::build("Search components…", nothing, vec![html()], {
+            move |component: &Option<ComponentRef>, window, cx| {
+                this.update(cx, |this, cx| match component {
+                    Some(component) => this.insert_component(component, window, cx),
+                    None => this.insert_html(window, cx),
+                })
+                .ok();
+            }
+        })
+        .icon(|component| match component {
+            Some(_) => IconName::Blocks,
+            None => IconName::CodeXml,
+        })
+        .loading()
+        .open(window, cx);
+        let palette = palette.downgrade();
+        cx.spawn(async move |_, cx| {
             let components = listed.await;
-            this.update_in(cx, |_, window, cx| {
-                let html = SpotlightItem {
-                    id: "html".to_string(),
-                    label: "HTML".to_string(),
-                    description: "Custom HTML element".to_string(),
-                    target: None,
-                };
-                let items = components.into_iter().map(|component| {
-                    let path = component
-                        .path
-                        .strip_prefix(&root)
-                        .unwrap_or(&component.path);
-                    SpotlightItem {
-                        id: component.path.clone(),
-                        label: component.name.clone(),
-                        description: path.trim_start_matches('/').to_string(),
-                        target: Some(component),
-                    }
-                });
-                let this = cx.weak_entity();
-                Palette::open(
-                    "Search components…",
-                    nothing,
-                    std::iter::once(html).chain(items).collect(),
-                    |component| match component {
-                        Some(_) => IconName::Blocks,
-                        None => IconName::CodeXml,
-                    },
-                    move |component, window, cx| {
-                        this.update(cx, |this, cx| match component {
-                            Some(component) => this.insert_component(component, window, cx),
-                            None => this.insert_html(window, cx),
-                        })
-                        .ok();
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .ok();
+            let items = components.into_iter().map(|component| {
+                let path = component
+                    .path
+                    .strip_prefix(&root)
+                    .unwrap_or(&component.path);
+                SpotlightItem {
+                    id: component.path.clone(),
+                    label: component.name.clone(),
+                    description: path.trim_start_matches('/').to_string(),
+                    target: Some(component),
+                }
+            });
+            let items = std::iter::once(html()).chain(items).collect();
+            palette
+                .update(cx, |palette, cx| palette.set_items(items, cx))
+                .ok();
         })
         .detach();
     }
