@@ -169,6 +169,7 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
         ),
         NodeKind::HtmlInline => element("span", &[("data-html-inline", &json!(""))]),
         NodeKind::HtmlBlock => element("div", &[("data-html-block", &json!(""))]),
+        NodeKind::Table => element("div", &[("data-markdown-table", get(attrs, "source"))]),
         NodeKind::MdxImport => element("div", &[("data-mdx-import", get(attrs, "statement"))]),
         NodeKind::MdxComponent => element("div", &[("data-mdx-component", get(attrs, "name"))]),
         NodeKind::MdxSlot => {
@@ -479,6 +480,12 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             NodeKind::HtmlBlock,
             read_attrs(el, &["source"], Attrs::new()),
         ),
+        "div" if el.has_attr("data-markdown-table") => {
+            let source = el.attr("data-markdown-table").unwrap_or_default();
+            let mut attrs = Attrs::new();
+            attrs.insert("source".into(), json!(source));
+            node_match(NodeKind::Table, attrs)
+        }
         "span" if el.has_attr("data-html-inline") => node_match(
             NodeKind::HtmlInline,
             read_attrs(el, &["source"], Attrs::new()),

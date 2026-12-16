@@ -17,10 +17,56 @@ use std::sync::Arc;
 /// the card out of it; no transaction or plugin asks for that.
 const VIEW_ARTIFACTS: &[(&str, &str)] = &[("mdx", "mdx-component-in-quote")];
 
-/// Records this port reads differently on purpose. TypeScript takes two images
-/// with nothing between them for one image whose path runs through both;
-/// `images_side_by_side_stay_separate` covers what happens here.
-const INTENTIONAL: &[&str] = &["image-two-adjacent"];
+/// Records the TypeScript editor damages. This port saves them as they were,
+/// which is what's checked instead.
+const KEPT: &[&str] = &[
+    // Two images with nothing between them became one.
+    "image-two-adjacent",
+    // A linked image lost its link.
+    "image-linked",
+    // Tables disappeared.
+    "table-basic",
+    "table-aligned",
+    "table-no-outer-pipes",
+    "table-with-marks",
+    "table-escaped-pipe",
+    "table-header-only",
+    "table-between-paras",
+    // So did comments.
+    "html-comment",
+    "html-comment-multiline",
+    "html-comment-inline",
+    "html-comment-between-paras",
+    "html-comment-unclosed",
+    "mdx-html-comment",
+    // What's nested under a number was indented too little.
+    "ordered-nested",
+    "ordered-nested-bullets",
+    // A tag or brace after a paragraph's first letter broke it in two.
+    "code-inline-with-html",
+    "sub-sup-html",
+    "raw-intraword-lbrace",
+];
+
+/// Records that break in two in TypeScript for the same reason, but come out
+/// escaped differently from how they went in.
+///
+/// `fence-indented` is code here, where TypeScript flattens it into text.
+/// Task items are text in a paragraph here, as the schema asks, where
+/// TypeScript has them bare; neither keeps the checkbox.
+/// `ordered-with-code` is indented properly here, without the blank line it
+/// had before the code.
+const INTENTIONAL: &[&str] = &[
+    "raw-intraword-lt",
+    "mdx-braces-escaped",
+    "fence-indented",
+    "ordered-with-code",
+    "task-unchecked",
+    "task-checked",
+    "task-checked-upper",
+    "task-mixed",
+    "task-nested",
+];
 
 fn read_records(path: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(path).expect("golden file");
@@ -112,6 +158,22 @@ fn run(label: &str, records: &[Value]) {
             continue;
         }
         let input = record["input"].as_str().unwrap_or("");
+        if KEPT.contains(&name) {
+            let report = round_trip(input, options);
+            checker.expect(
+                name,
+                "kept",
+                &Value::from(report.output.trim_end()),
+                &Value::from(input),
+            );
+            checker.expect(
+                name,
+                "reasons",
+                &serde_json::json!(report.reasons),
+                &serde_json::json!([]),
+            );
+            continue;
+        }
         let mut loaded = LoadedBody::load(input, options);
         checker.expect(
             name,

@@ -12,7 +12,6 @@ use serde_json::{Map, Value};
 use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
-const INDENT: &str = "  ";
 
 pub(crate) fn serialize_doc(doc: &Node) -> String {
     let result = render_node(doc, None, 0, 0);
@@ -201,24 +200,52 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
             children(&node.content, "\n")
         }
         NodeKind::ListItem => {
-            let Some((first, rest)) = node.content.split_first() else {
+            let code_first = parent.is_some_and(|list| list.kind == NodeKind::OrderedList)
+                && matches!(&node.content[..], [text, code, ..]
+                    if text.kind == NodeKind::Paragraph
+                        && text.content.is_empty()
+                        && code.kind == NodeKind::CodeBlock);
+            // The text an item needs in the editor isn't there in the file.
+            let content = &node.content[usize::from(code_first)..];
+            let Some((first, rest)) = content.split_first() else {
                 return String::new();
             };
             let prefix = list_item_prefix(parent, index);
-            let main = children(std::slice::from_ref(first), "");
+            let mut main = children(std::slice::from_ref(first), "");
+            // Only what lines up with the item's text belongs to it. Differs
+            // from the TypeScript, which always used two spaces: too few
+            // under a number.
+            let indent = " ".repeat(prefix.len());
+            // Lines of text continue the item wherever they start. Lines of
+            // code or HTML would end it.
+            let only_text = first.kind == NodeKind::Paragraph
+                && !first
+                    .content
+                    .iter()
+                    .any(|node| matches!(node.kind, NodeKind::HtmlInline | NodeKind::MdxRawInline));
+            if !only_text {
+                main = main
+                    .replace('\n', &format!("\n{indent}"))
+                    .replace(&format!("\n{indent}\n"), "\n\n");
+            }
             let mut output = format!("{prefix}{main}");
+            let mut previous = first;
             for (i, item) in rest.iter().enumerate() {
                 let indented = child(item, i + 1)
                     .split('\n')
-                    .map(|line| format!("{INDENT}{line}"))
+                    .map(|line| match line {
+                        "" if item.kind != NodeKind::Paragraph => String::new(),
+                        _ => format!("{indent}{line}"),
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
-                output.push_str(if item.kind == NodeKind::Paragraph {
+                output.push_str(if needs_blank_line(previous, item) {
                     "\n\n"
                 } else {
                     "\n"
                 });
                 output.push_str(&indented);
+                previous = item;
             }
             output
         }
@@ -247,12 +274,31 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
         }
         NodeKind::HtmlBlock
         | NodeKind::HtmlInline
+        | NodeKind::Table
         | NodeKind::MdxRawBlock
         | NodeKind::MdxRawInline => attr_string(attrs, "source"),
         NodeKind::MdxImport => attr_string(attrs, "statement"),
         NodeKind::MdxSlot => children(&node.content, "\n\n"),
         NodeKind::MdxComponent => render_component(node, child_level),
         NodeKind::Text => String::new(),
+    }
+}
+
+/// Whether `node` would read as part of `previous` on the line below it in a
+/// list item. The TypeScript only puts a blank line before paragraphs.
+fn needs_blank_line(previous: &Node, node: &Node) -> bool {
+    match node.kind {
+        NodeKind::Paragraph
+        | NodeKind::HorizontalRule
+        | NodeKind::Table
+        | NodeKind::BlockImage
+        | NodeKind::HtmlBlock
+        | NodeKind::MdxComponent
+        | NodeKind::MdxRawBlock => true,
+        NodeKind::Blockquote if previous.kind == NodeKind::Blockquote => true,
+        // Only a list starting at 1 can follow text directly.
+        NodeKind::OrderedList => !list_item_prefix(Some(node), 0).starts_with("1."),
+        _ => previous.kind == NodeKind::HtmlBlock,
     }
 }
 
@@ -534,6 +580,53 @@ fn split_leading_space(text: &mut String) -> String {
     }
 }
 
+fn link(node: &Node) -> Option<&Mark> {
+    node.marks.iter().find(|mark| mark.kind == MarkKind::Link)
+}
+
+/// Links around images and other inline atoms. The TypeScript only writes
+/// links around text, so here the nodes that share a link are written
+/// without it and it goes around the result. Returns `None` when no link
+/// holds anything but text.
+fn render_linked_atoms(nodes: &[Arc<Node>], parent: Option<&Node>, level: usize) -> Option<String> {
+    let same_link = |a: &Arc<Node>, b: &Arc<Node>| match (link(a), link(b)) {
+        (Some(a), Some(b)) => same_mark(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let holds_atom = |run: &[Arc<Node>]| {
+        link(&run[0]).is_some() && run.iter().any(|node| node.kind != NodeKind::Text)
+    };
+    if !nodes.chunk_by(same_link).any(holds_atom) {
+        return None;
+    }
+    let mut result = String::new();
+    // Runs without such a link stay together, as marks can span them.
+    let mut plain = 0;
+    let mut at = 0;
+    for run in nodes.chunk_by(same_link) {
+        if holds_atom(run) {
+            result.push_str(&render_nodes(&nodes[plain..at], parent, "", level));
+            let inside: Vec<Arc<Node>> = run
+                .iter()
+                .map(|node| {
+                    let mut node = Node::clone(node);
+                    node.marks.retain(|mark| mark.kind != MarkKind::Link);
+                    Arc::new(node)
+                })
+                .collect();
+            let mark = link(&run[0])?;
+            result.push_str(&mark_opening(mark, Opening::Markdown));
+            result.push_str(&render_nodes(&inside, parent, "", level));
+            result.push_str(&mark_closing(mark, Opening::Markdown));
+            plain = at + run.len();
+        }
+        at += run.len();
+    }
+    result.push_str(&render_nodes(&nodes[plain..], parent, "", level));
+    Some(result)
+}
+
 /// `renderNodesWithMarkBoundaries`.
 fn render_nodes(
     nodes: &[Arc<Node>],
@@ -541,6 +634,9 @@ fn render_nodes(
     separator: &str,
     level: usize,
 ) -> String {
+    if let Some(linked) = render_linked_atoms(nodes, parent, level) {
+        return linked;
+    }
     let mut result: Vec<String> = Vec::with_capacity(nodes.len());
     let mut active = MarkMap::default();
     let mut reopen_with_html: Vec<MarkKind> = Vec::new();

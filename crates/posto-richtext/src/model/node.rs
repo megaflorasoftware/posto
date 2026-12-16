@@ -34,6 +34,8 @@ pub enum NodeKind {
     MdxRawInline,
     HtmlBlock,
     HtmlInline,
+    /// A Markdown table, kept as its source.
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -149,6 +151,7 @@ impl NodeKind {
                 | Self::MdxRawInline
                 | Self::HtmlBlock
                 | Self::HtmlInline
+                | Self::Table
         )
     }
 }

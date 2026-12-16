@@ -2,7 +2,7 @@
 //! `@tiptap/extension-list`, and the desktop editor's own ones from
 //! `EditableImage.tsx`, `HtmlNodes.tsx` and `MdxNodes.tsx`.
 
-use super::js::{is_js_space, js_re, js_trim, js_trim_start, slice_utf16_from, utf16_len};
+use super::js::{is_js_space, js_re, js_trim, js_trim_end, js_trim_start};
 use super::marked::{Level, Lexer, Token, TokenizerExtension};
 use posto_core::mdx::{
     dedent, is_block_html_tag, scan_html_element, scan_jsx_block, split_slots, JsxBlock,
@@ -38,11 +38,12 @@ fn custom_token(kind: &str, raw: &str) -> Token {
     }
 }
 
-/// `/(^|\n)PATTERN/.exec(src)` start: the index just past the newline.
+/// Where the next line that matches starts, so a paragraph ends before it.
+///
+/// `marked` leaves out the source's first character, so the start of `src` is
+/// never the start of a line. TypeScript takes it for one, which cut the link
+/// around an image in two after its `[`.
 fn line_start(src: &str, matches_at: impl Fn(&str) -> bool) -> Option<usize> {
-    if matches_at(src) {
-        return Some(0);
-    }
     src.match_indices('\n')
         .map(|(at, _)| at + 1)
         .find(|&at| matches_at(&src[at..]))
@@ -333,12 +334,6 @@ fn ordered_item_regex() -> &'static regex::Regex {
     &RE
 }
 
-fn ordered_start_regex() -> &'static regex::Regex {
-    static RE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| super::js::js_regex(&format!(r"^(\s*)({MARKER})([.)])\s+")));
-    &RE
-}
-
 /// TipTap's ordered list values travel on the token: the list's start
 /// (a JavaScript number) and its marker type (`a`, `A`, `i`, `I`).
 #[derive(Clone, Debug)]
@@ -347,17 +342,20 @@ pub(crate) struct OrderedListData {
     pub type_marker: Option<String>,
 }
 
-struct OrderedListItem {
-    indent: usize,
-    number: f64,
-    kind: Option<String>,
-    content_lines: Vec<String>,
-    raw: String,
-}
-
-/// TipTap's ordered-list tokenizer. It claims any run of lines that start
-/// with a number, a roman numeral or one or two letters followed by `.` or
-/// `)`, before marked's own list rule sees them.
+/// Ordered lists. Like TipTap's tokenizer it claims any run of lines that
+/// start with a number, a roman numeral or one or two letters followed by `.`
+/// or `)`, before marked's own list rule sees them.
+///
+/// It differs in how it finds what belongs to an item, where TipTap lost or
+/// moved content:
+/// - Numbered lines inside an item's code or bullets stay there.
+/// - Code keeps its own indentation, however far the item is indented.
+/// - A bullet, quote, heading or code at the start of a line ends the list,
+///   as it does on the published page.
+/// - Words like "Mr." don't start a list.
+///
+/// Files saved by the TypeScript editor have nested content two spaces in,
+/// which is too little for Markdown but still read as nested here.
 pub(crate) struct OrderedList;
 
 impl TokenizerExtension for OrderedList {
@@ -367,209 +365,227 @@ impl TokenizerExtension for OrderedList {
     fn level(&self) -> Level {
         Level::Block
     }
-    fn start(&self, src: &str) -> Option<usize> {
-        ordered_start_regex().find(src).map(|m| m.start())
+    /// Never cuts a paragraph short: `marked` ends one before a list itself.
+    fn start(&self, _src: &str) -> Option<usize> {
+        None
     }
     fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
         let lines: Vec<&str> = src.split('\n').collect();
-        let (items, consumed) = collect_ordered_list_items(&lines);
-        if items.is_empty() {
-            return None;
+        let first = OrderedMarker::read(lines[0])?;
+        let mut items = Vec::new();
+        let mut at = 0;
+        while let Some(marker) = lines.get(at).copied().and_then(OrderedMarker::read) {
+            let end = at + 1 + item_body_length(&marker, &lines[at + 1..]);
+            let raw = lines[at..end].join("\n");
+            items.push(Token {
+                kind: "list_item".into(),
+                raw,
+                tokens: Some(item_tokens(&marker, &lines[at + 1..end], lexer)),
+                ..Token::default()
+            });
+            at = end;
         }
-        let built = build_nested_structure(&items, 0, lexer);
-        if built.is_empty() {
-            return None;
-        }
-        let first = &items[0];
         let start = if first.number == 0.0 || first.number.is_nan() {
             1.0
         } else {
             first.number
         };
-        Some(ordered_list_token(
-            start,
-            first.kind.clone(),
-            built,
-            lines[..consumed].join("\n"),
-        ))
+        Some(Token {
+            kind: "list".into(),
+            raw: lines[..at].join("\n"),
+            ordered: Some(true),
+            items: Some(items),
+            tokens: Some(Vec::new()),
+            custom: Some(Arc::new(OrderedListData {
+                start,
+                type_marker: first.kind,
+            })),
+            ..Token::default()
+        })
     }
 }
 
-fn ordered_list_token(start: f64, kind: Option<String>, items: Vec<Token>, raw: String) -> Token {
-    Token {
-        kind: "list".into(),
-        raw,
-        ordered: Some(true),
-        items: Some(items),
-        tokens: Some(Vec::new()),
-        custom: Some(Arc::new(OrderedListData {
-            start,
-            type_marker: kind,
-        })),
-        ..Token::default()
-    }
+/// The first line of an item.
+struct OrderedMarker<'a> {
+    /// Columns before the marker.
+    indent: usize,
+    /// Columns from the marker to the text.
+    width: usize,
+    number: f64,
+    kind: Option<String>,
+    text: &'a str,
 }
 
-fn collect_ordered_list_items(lines: &[&str]) -> (Vec<OrderedListItem>, usize) {
-    let mut items = Vec::new();
-    let mut index = 0;
-    let mut consumed = 0;
-    while index < lines.len() {
-        let Some(caps) = ordered_item_regex().captures(lines[index]) else {
-            break;
-        };
-        let indent_text = caps.get(1).map_or("", |m| m.as_str());
-        let marker = caps.get(2).map_or("", |m| m.as_str());
-        let content = caps.get(4).map_or("", |m| m.as_str());
-        let indent = utf16_len(indent_text);
-        let digits = marker.bytes().all(|b| b.is_ascii_digit());
+impl<'a> OrderedMarker<'a> {
+    fn read(line: &'a str) -> Option<Self> {
+        let caps = ordered_item_regex().captures(line)?;
+        let marker = caps.get(2)?;
+        let text = caps.get(4)?;
+        let digits = marker.as_str().bytes().all(|b| b.is_ascii_digit());
         let (number, kind) = if digits {
-            (parse_int(marker), None)
+            (parse_int(marker.as_str()), None)
         } else {
-            (marker_to_start(marker), detect_marker_type(marker))
+            // "Mr.", "Dr." and the like start a sentence.
+            let kind = detect_marker_type(marker.as_str())?;
+            (marker_to_start(marker.as_str()), Some(kind))
         };
-
-        let mut content_lines = vec![content.to_string()];
-        let mut item_lines = vec![lines[index]];
-        let mut next = index + 1;
-        let mut saw_blank = false;
-        while next < lines.len() {
-            let line = lines[next];
-            if ordered_item_regex().is_match(line) {
-                break;
-            }
-            if js_trim(line).is_empty() {
-                item_lines.push(line);
-                content_lines.push(String::new());
-                saw_blank = true;
-            } else if line.chars().next().is_some_and(is_js_space) {
-                // Strip only the indentation that is present, so an
-                // under-indented line keeps its first character.
-                let leading = utf16_len(line) - utf16_len(js_trim_start(line));
-                let content_indent = indent + utf16_len(marker) + 1;
-                item_lines.push(line);
-                content_lines.push(slice_utf16_from(line, leading.min(content_indent)).to_string());
-            } else {
-                if saw_blank {
-                    break;
-                }
-                item_lines.push(line);
-                content_lines.push(line.to_string());
-            }
-            next += 1;
-        }
-        items.push(OrderedListItem {
-            indent,
+        Some(Self {
+            indent: columns(&line[..marker.start()]),
+            width: columns(&line[..text.start()]) - columns(&line[..marker.start()]),
             number,
             kind,
-            content_lines,
-            raw: item_lines.join("\n"),
-        });
-        consumed = next;
-        index = next;
+            text: text.as_str(),
+        })
     }
-    (items, consumed)
 }
 
-/// `parseInt(digits, 10)` as a JavaScript number.
-fn parse_int(digits: &str) -> f64 {
-    digits.parse::<f64>().unwrap_or(f64::NAN)
+/// The columns white space takes up, with tab stops every four.
+fn columns(text: &str) -> usize {
+    text.chars().fold(0, |at, ch| match ch {
+        '\t' => at + 4 - at % 4,
+        _ => at + 1,
+    })
 }
 
-fn is_ordered_marker_line(line: &str) -> bool {
-    ordered_item_regex().is_match(js_trim_start(line))
+fn indentation(line: &str) -> usize {
+    columns(&line[..line.len() - js_trim_start(line).len()])
+}
+
+/// `line` without its first `count` columns of white space.
+fn outdent(line: &str, count: usize) -> String {
+    let mut at = 0;
+    for (index, ch) in line.char_indices() {
+        if at >= count || !is_js_space(ch) {
+            return " ".repeat(at.saturating_sub(count)) + &line[index..];
+        }
+        at = columns(&line[..index + ch.len_utf8()]);
+    }
+    String::new()
+}
+
+/// The marker run of a code fence, when `line` starts with one.
+fn fence(line: &str) -> Option<&str> {
+    let line = js_trim_start(line);
+    ["`", "~"].into_iter().find_map(|mark| {
+        let rest = line.trim_start_matches(mark);
+        let run = &line[..line.len() - rest.len()];
+        (run.len() >= 3 && !(mark == "`" && rest.contains('`'))).then_some(run)
+    })
+}
+
+/// Keeps track of whether the lines given to it are inside fenced code.
+#[derive(Default)]
+struct Fences<'a>(Option<&'a str>);
+
+impl<'a> Fences<'a> {
+    fn advance(&mut self, line: &'a str) {
+        match self.0 {
+            Some(open) => {
+                let line = js_trim(line);
+                if line.starts_with(open) && line.trim_start_matches(&open[..1]).is_empty() {
+                    self.0 = None;
+                }
+            }
+            None => self.0 = fence(line),
+        }
+    }
+    fn open(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// How far in a line must be to belong to an item. Markdown asks for the
+/// width of the marker; the TypeScript editor wrote two spaces.
+const NESTED: usize = 2;
+
+/// How many of the lines after an item's first one belong to it.
+fn item_body_length(marker: &OrderedMarker, lines: &[&str]) -> usize {
+    let mut fences = Fences::default();
+    fences.advance(marker.text);
+    // Whether a line further out could continue the text above it.
+    let mut text = !fences.open();
+    for (index, line) in lines.iter().enumerate() {
+        if js_trim(line).is_empty() {
+            text = false;
+        } else if indentation(line) >= marker.indent + NESTED {
+            let code = fences.open();
+            fences.advance(line);
+            text = !code && !fences.open() && !is_heading_or_rule(line);
+        } else if !text || is_block_content_line(line) {
+            // The next item, or the end of the list.
+            return index;
+        }
+    }
+    lines.len()
+}
+
+fn is_heading_or_rule(line: &str) -> bool {
+    js_re!(r"^\s*(#{1,6}(\s|$)|([-*_])(\s*[-*_]){2,}\s*$)").is_match(line)
 }
 
 fn is_block_content_line(line: &str) -> bool {
     let trimmed = js_trim_start(line);
     let bullet = trimmed
         .strip_prefix(['-', '+', '*'])
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(is_js_space);
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(is_js_space));
     bullet
-        || is_ordered_marker_line(trimmed)
+        || is_heading_or_rule(trimmed)
+        || OrderedMarker::read(trimmed).is_some()
         || trimmed.starts_with('>')
-        || trimmed.starts_with("```")
-        || trimmed.starts_with("~~~")
+        || fence(trimmed).is_some()
 }
 
-fn split_item_content(content_lines: &[String]) -> (Vec<&str>, Vec<&str>) {
-    let mut paragraph = Vec::new();
-    let mut block = Vec::new();
-    let mut boundary = false;
-    for line in content_lines {
-        if boundary {
-            block.push(line.as_str());
-        } else if js_trim(line).is_empty() || (!paragraph.is_empty() && is_block_content_line(line))
-        {
-            boundary = true;
-            block.push(line.as_str());
-        } else {
-            paragraph.push(line.as_str());
-        }
-    }
-    (paragraph, block)
-}
+/// An item's blocks: the first paragraph, which starts beside the marker,
+/// then whatever follows.
+fn item_tokens(marker: &OrderedMarker, body: &[&str], lexer: &mut Lexer) -> Vec<Token> {
+    let nested =
+        |line: &&&str| !js_trim(line).is_empty() && indentation(line) >= marker.indent + NESTED;
+    let indent = body
+        .iter()
+        .filter(nested)
+        .map(|line| indentation(line))
+        .min()
+        .unwrap_or(0)
+        .min(marker.indent + marker.width);
+    let body: Vec<String> = body.iter().map(|line| outdent(line, indent)).collect();
 
-fn build_nested_structure(
-    items: &[OrderedListItem],
-    base_indent: usize,
-    lexer: &mut Lexer,
-) -> Vec<Token> {
-    let mut result = Vec::new();
-    let mut index = 0;
-    while index < items.len() {
-        let item = &items[index];
-        if item.indent != base_indent {
-            // Deeper items are handled by a recursive call; one that is
-            // shallower than its siblings' level is skipped, as in TipTap.
-            index += 1;
-            continue;
-        }
-        let (paragraph_lines, block_lines) = split_item_content(&item.content_lines);
-        let main_text = js_trim(&paragraph_lines.join("\n")).to_string();
-        let mut tokens = Vec::new();
-        if !main_text.is_empty() {
-            let inline = lexer.inline_tokens(&main_text);
+    let mut tokens = Vec::new();
+    let mut blocks = 0;
+    let mut first = vec![marker.text];
+    if fence(marker.text).is_none() {
+        blocks = body
+            .iter()
+            .position(|line| js_trim(line).is_empty() || is_block_content_line(line))
+            .unwrap_or(body.len());
+        first.extend(body[..blocks].iter().map(String::as_str));
+        let text = js_trim(&first.join("\n")).to_string();
+        if !text.is_empty() {
+            let inline = lexer.inline_tokens(&text);
             tokens.push(Token {
                 kind: "paragraph".into(),
-                raw: main_text,
+                raw: text,
                 tokens: Some(inline),
                 ..Token::default()
             });
         }
-        let additional = js_trim(&block_lines.join("\n")).to_string();
-        if !additional.is_empty() {
-            tokens.extend(lexer.block_tokens(&additional));
-        }
-        let mut look = index + 1;
-        while look < items.len() && items[look].indent > base_indent {
-            look += 1;
-        }
-        let nested_items = &items[index + 1..look];
-        if let Some(next_indent) = nested_items.iter().map(|i| i.indent).min() {
-            let nested = build_nested_structure(nested_items, next_indent, lexer);
-            let raw = nested_items
-                .iter()
-                .map(|i| i.raw.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            tokens.push(ordered_list_token(
-                nested_items[0].number,
-                nested_items[0].kind.clone(),
-                nested,
-                raw,
-            ));
-        }
-        result.push(Token {
-            kind: "list_item".into(),
-            raw: item.raw.clone(),
-            tokens: Some(tokens),
-            ..Token::default()
-        });
-        index = look;
+        first.clear();
     }
-    result
+    let rest: Vec<&str> = first
+        .into_iter()
+        .chain(body[blocks..].iter().map(String::as_str))
+        .skip_while(|line| js_trim(line).is_empty())
+        .collect();
+    let rest = rest.join("\n");
+    let rest = js_trim_end(&rest);
+    if !rest.is_empty() {
+        tokens.extend(lexer.block_tokens(rest));
+    }
+    tokens
+}
+
+/// `parseInt(digits, 10)` as a JavaScript number.
+fn parse_int(digits: &str) -> f64 {
+    digits.parse::<f64>().unwrap_or(f64::NAN)
 }
 
 const ROMAN: &[(u32, &str)] = &[

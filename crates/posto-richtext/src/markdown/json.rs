@@ -94,7 +94,8 @@ pub(crate) fn node_defaults(kind: NodeKind) -> Attrs {
         NodeKind::HtmlBlock
         | NodeKind::HtmlInline
         | NodeKind::MdxRawBlock
-        | NodeKind::MdxRawInline => attrs(&[("source", Value::from(""))]),
+        | NodeKind::MdxRawInline
+        | NodeKind::Table => attrs(&[("source", Value::from(""))]),
         NodeKind::MdxImport => attrs(&[("statement", Value::from(""))]),
         NodeKind::MdxComponent => attrs(&[
             ("name", Value::from("")),
@@ -134,22 +135,22 @@ fn compute_attrs(defaults: Attrs, given: Option<&Map<String, Value>>) -> Attrs {
 pub(crate) fn to_model(node: &JNode) -> Result<Arc<Node>, InvalidContent> {
     let kind = node_kind(&node.kind)
         .ok_or_else(|| InvalidContent(format!("Unknown node type: {}", node.kind)))?;
+    let mut marks = Vec::with_capacity(node.marks.len());
+    for mark in &node.marks {
+        let kind = mark_kind(&mark.kind)
+            .ok_or_else(|| InvalidContent(format!("There is no mark type {}", mark.kind)))?;
+        marks.push(Mark {
+            kind,
+            attrs: compute_attrs(mark_defaults(kind), mark.attrs.as_ref()),
+        });
+    }
+    // `Mark.setFrom` sorts by rank, stably.
+    marks.sort_by_key(|mark| mark.kind);
     if kind == NodeKind::Text {
         let text = node.text.as_deref().unwrap_or("");
         if text.is_empty() {
             return Err(InvalidContent("Empty text nodes are not allowed".into()));
         }
-        let mut marks = Vec::with_capacity(node.marks.len());
-        for mark in &node.marks {
-            let kind = mark_kind(&mark.kind)
-                .ok_or_else(|| InvalidContent(format!("There is no mark type {}", mark.kind)))?;
-            marks.push(Mark {
-                kind,
-                attrs: compute_attrs(mark_defaults(kind), mark.attrs.as_ref()),
-            });
-        }
-        // `Mark.setFrom` sorts by rank, stably.
-        marks.sort_by_key(|mark| mark.kind);
         return Ok(Arc::new(Node::text(text, marks)));
     }
     let content = node
@@ -159,7 +160,9 @@ pub(crate) fn to_model(node: &JNode) -> Result<Arc<Node>, InvalidContent> {
         .map(to_model)
         .collect::<Result<Vec<_>, _>>()?;
     let attrs = compute_attrs(node_defaults(kind), node.attrs.as_ref());
-    Ok(Arc::new(Node::new(kind, attrs, content)))
+    let mut node = Node::new(kind, attrs, content);
+    node.marks = marks;
+    Ok(Arc::new(node))
 }
 
 /// What TipTap shows when content fails to load: one empty paragraph.

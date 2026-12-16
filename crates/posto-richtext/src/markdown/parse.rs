@@ -85,6 +85,12 @@ impl Parser<'_> {
         if token.kind.is_empty() {
             return None;
         }
+        // Text between an item's other blocks. TypeScript takes its markdown
+        // for plain text, so its formatting got escaped.
+        if let ("text", Some(inline)) = (token.kind.as_str(), &token.tokens) {
+            let content = self.parse_inline(inline);
+            return Some(vec![JNode::create("paragraph", None, Some(content))]);
+        }
         // `parseListToken` only differs from the handlers when a task-list
         // extension is registered, which the desktop editor doesn't do.
         if let Some(nodes) = self.run_handlers(token) {
@@ -126,7 +132,7 @@ impl Parser<'_> {
             "text" => Some(vec![JNode::text(decode_html_entities(
                 token.text.as_deref().unwrap_or(""),
             ))]),
-            "html" => parse_html_token(token),
+            "html" => parse_html(token),
             "escape" => Some(vec![JNode::text(token.text.clone().unwrap_or_default())]),
             "space" => None,
             _ => token
@@ -156,11 +162,11 @@ impl Parser<'_> {
                             block: Some(false),
                             ..Token::default()
                         };
-                        result.extend(parse_html_token(&merged_token).unwrap_or_default());
+                        result.extend(parse_html(&merged_token).unwrap_or_default());
                         i = last + 1;
                         continue;
                     }
-                    result.extend(parse_html_token(token).unwrap_or_default());
+                    result.extend(parse_html(token).unwrap_or_default());
                 }
                 "" => {}
                 kind => {
@@ -277,7 +283,9 @@ impl Parser<'_> {
             }
             Handler::ListItem => self.list_item(token),
             Handler::CodeBlock => {
-                let fenced = token.raw.starts_with("```") || token.raw.starts_with("~~~");
+                // Fences can be up to three spaces in. TypeScript drops those.
+                let fenced = token.raw.trim_start().starts_with("```")
+                    || token.raw.trim_start().starts_with("~~~");
                 let indented = token.code_block_style.as_deref() == Some("indented");
                 if !fenced && !indented {
                     return Some(Parsed::Nodes(Vec::new()));
@@ -415,13 +423,11 @@ impl Parser<'_> {
                 }
                 let mut content = Vec::new();
                 for child in item.tokens.as_deref().unwrap_or(&[]) {
-                    let parsed = self.parse_tokens(std::slice::from_ref(child), false);
-                    let wrap = child.kind == "text" && child.tokens.is_some();
-                    if wrap {
-                        content.push(JNode::create("paragraph", None, Some(parsed)));
-                    } else {
-                        content.extend(parsed);
-                    }
+                    content.extend(self.parse_tokens(std::slice::from_ref(child), false));
+                }
+                if content.first().is_some_and(|node| node.kind == "codeBlock") {
+                    // An item starts with text, if only an empty line.
+                    content.insert(0, JNode::create("paragraph", None, None));
                 }
                 Some(JNode::create("listItem", None, Some(content)))
             })
@@ -520,6 +526,9 @@ fn handlers_for(kind: &str) -> &'static [Handler] {
         "blockImage" => &[BlockImage],
         "htmlBlock" => &[Source("htmlBlock", "source", true)],
         "htmlInline" => &[Source("htmlInline", "source", false)],
+        // Differs from the TypeScript, which has no handler for tables and so
+        // dropped them.
+        "table" => &[Source("table", "source", true)],
         "mdxImport" => &[Source("mdxImport", "statement", true)],
         "mdxRawBlock" => &[Source("mdxRawBlock", "source", true)],
         "mdxRawInline" => &[Source("mdxRawInline", "source", false)],
@@ -581,13 +590,31 @@ fn closes_tag(raw: &str, name: &str) -> bool {
     last_is_word != next_is_word
 }
 
+/// Comments read as nothing, so they keep their source. TypeScript drops
+/// them.
+fn parse_html(token: &Token) -> Option<Vec<JNode>> {
+    if !token.raw.trim_start().starts_with("<!--") {
+        return parse_html_token(token);
+    }
+    let (kind, source) = match token.block {
+        Some(true) => ("htmlBlock", js_trim_end(&token.raw)),
+        _ => ("htmlInline", token.raw.as_str()),
+    };
+    let mut attrs = Map::new();
+    attrs.insert("source".into(), Value::from(source));
+    Some(vec![JNode::create(kind, Some(attrs), None)])
+}
+
 /// `applyMarkToContent`: the mark goes on text nodes, and recursively into
-/// other nodes' content (inline atoms like images don't get it).
+/// other nodes' content. Links also go on images and other inline atoms,
+/// which TypeScript leaves out, so a linked image lost its link there.
 fn apply_mark(kind: &str, content: Vec<JNode>, attrs: Option<&Map<String, Value>>) -> Vec<JNode> {
     content
         .into_iter()
         .map(|mut node| {
-            if node.is_text() {
+            let linked = kind == "link"
+                && matches!(node.kind.as_str(), "image" | "htmlInline" | "mdxRawInline");
+            if node.is_text() || linked {
                 node.marks.push(JMark {
                     kind: kind.to_string(),
                     attrs: attrs.cloned(),

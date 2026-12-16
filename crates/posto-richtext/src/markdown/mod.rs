@@ -1,10 +1,12 @@
 //! Markdown and MDX to the document model and back, the way the desktop
 //! editor does it today: `@tiptap/markdown` over `marked`, with the
-//! extensions `BodyEditor.tsx` registers. Its quirks are kept on purpose, so
-//! a file saved here comes out byte for byte as the TypeScript editor writes
-//! it; [`round_trip`] says when that would lose content.
+//! extensions `BodyEditor.tsx` registers. A file saved here comes out byte for
+//! byte as the TypeScript editor writes it, except where that loses content:
+//! tables, comments, links around images and what's nested under numbers are
+//! kept here (`tests/markdown_kept.rs`). [`round_trip`] finds what's still
+//! lost, such as task list checkboxes.
 //!
-//! One difference: TipTap registers tokenizers on the global `marked`, so in
+//! Another difference: TipTap registers tokenizers on the global `marked`, so in
 //! the app `.md` editors also run the MDX tokenizers once an `.mdx` file has
 //! been opened. Here each mode always gets its own tokenizers.
 
@@ -18,6 +20,7 @@ pub mod media;
 mod normalize;
 mod parse;
 mod serialize;
+mod table;
 
 use crate::model::Node;
 use std::sync::Arc;
@@ -26,6 +29,7 @@ pub use loss::{round_trip, would_lose_content, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
 };
+pub use table::{read_table, ColumnAlign, Table};
 
 /// Which file type the body belongs to. MDX adds imports, exports,
 /// expressions and component cards.

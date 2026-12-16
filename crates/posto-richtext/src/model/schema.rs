@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// Node kinds in TipTap's schema order. Order matters: it decides which type
 /// fills a gap (`paragraph` for blocks) and which wrapper `find_wrapping`
 /// tries first.
-pub const SCHEMA_ORDER: [NodeKind; 20] = [
+pub const SCHEMA_ORDER: [NodeKind; 21] = [
     NodeKind::Paragraph,
     NodeKind::Blockquote,
     NodeKind::BulletList,
@@ -37,6 +37,7 @@ pub const SCHEMA_ORDER: [NodeKind; 20] = [
     NodeKind::MdxSlot,
     NodeKind::MdxRawBlock,
     NodeKind::MdxRawInline,
+    NodeKind::Table,
 ];
 
 /// Mark kinds by rank, which is also the order marks are kept in on a node.
@@ -91,7 +92,8 @@ pub const BLOCK_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HtmlBlock)
     .with(NodeKind::MdxImport)
     .with(NodeKind::MdxComponent)
-    .with(NodeKind::MdxRawBlock);
+    .with(NodeKind::MdxRawBlock)
+    .with(NodeKind::Table);
 
 pub const INLINE_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HardBreak)
@@ -151,6 +153,7 @@ impl NodeKind {
             Self::MdxRawInline => "mdxRawInline",
             Self::HtmlBlock => "htmlBlock",
             Self::HtmlInline => "htmlInline",
+            Self::Table => "table",
         }
     }
 
@@ -265,9 +268,11 @@ impl NodeKind {
                 ("raw", Value::Null),
             ],
             Self::MdxSlot => vec![("slot", Value::Null)],
-            Self::MdxRawBlock | Self::MdxRawInline | Self::HtmlBlock | Self::HtmlInline => {
-                vec![("source", json!(""))]
-            }
+            Self::MdxRawBlock
+            | Self::MdxRawInline
+            | Self::HtmlBlock
+            | Self::HtmlInline
+            | Self::Table => vec![("source", json!(""))],
             _ => Vec::new(),
         }
     }
