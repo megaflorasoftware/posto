@@ -36,6 +36,8 @@ pub struct PreviewPane {
     /// The route the page is really on, once the dev server has served one.
     served_route: Option<SharedString>,
     page: Option<Entity<WebPreview>>,
+    #[cfg(target_os = "windows")]
+    creating_page: Option<Task<()>>,
     seo: Entity<SeoPreview>,
     page_error: Option<SharedString>,
     /// Something is drawn where the page is, or nothing is: this pane is
@@ -66,6 +68,8 @@ impl PreviewPane {
             route: "/".into(),
             served_route: None,
             page: None,
+            #[cfg(target_os = "windows")]
+            creating_page: None,
             seo,
             page_error: None,
             covered: false,
@@ -169,16 +173,12 @@ impl PreviewPane {
         cx.notify();
         let Some(port) = self.port else { return };
         if self.page.is_none() {
-            match WebPreview::new(window, cx) {
-                Ok(page) => {
-                    let shown = self.page_shown();
-                    page.update(cx, |page, cx| page.set_shown(shown, cx));
-                    self.page = Some(page);
-                }
-                Err(error) => {
-                    self.page_error = Some(format!("Could not create the preview: {error}").into());
-                    return;
-                }
+            #[cfg(target_os = "windows")]
+            return self.create_page(window, cx);
+            #[cfg(not(target_os = "windows"))]
+            {
+                let page = WebPreview::new(window, cx);
+                self.page_created(page, cx);
             }
         }
         if let Some(page) = &self.page {
@@ -190,6 +190,39 @@ impl PreviewPane {
             let url = format!("http://localhost:{port}{route}");
             page.update(cx, |page, cx| page.load(&url, cx));
         }
+    }
+
+    fn page_created(&mut self, page: anyhow::Result<Entity<WebPreview>>, cx: &mut Context<Self>) {
+        match page {
+            Ok(page) => {
+                let shown = self.page_shown();
+                page.update(cx, |page, cx| page.set_shown(shown, cx));
+                self.page = Some(page);
+            }
+            Err(error) => {
+                self.page_error = Some(format!("Could not create the preview: {error}").into());
+            }
+        }
+    }
+
+    /// Creates the page, then goes to what is the current route by then.
+    #[cfg(target_os = "windows")]
+    fn create_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating_page.is_some() || self.page_error.is_some() {
+            return;
+        }
+        self.creating_page = Some(cx.spawn_in(window, async move |this, cx| {
+            let page = WebPreview::create(cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.creating_page = None;
+                this.page_created(page, cx);
+                if this.page.is_some() {
+                    this.navigate(this.route.clone(), window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Shows the page an opened file implies, but only when it's sure to

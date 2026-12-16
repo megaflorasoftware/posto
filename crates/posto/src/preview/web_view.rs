@@ -42,10 +42,37 @@ impl WebPreview {
         Ok(cx.new(|_| Self { page, native }))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// Starting a page takes a while, in which Windows hands the window's
+    /// messages to GPUI. That must be outside of any update, or GPUI couldn't
+    /// handle them, and what's typed meanwhile would be lost.
+    #[cfg(target_os = "windows")]
+    pub async fn create(cx: &mut AsyncWindowContext) -> anyhow::Result<Entity<Self>> {
+        use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+
+        struct Parent(RawWindowHandle);
+
+        impl HasWindowHandle for Parent {
+            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+                // SAFETY: the handle is only looked up, which fails should the
+                // window have closed.
+                Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+            }
+        }
+
+        let parent = cx.update(|window, _| {
+            HasWindowHandle::window_handle(window).map(|handle| Parent(handle.as_raw()))
+        })??;
+        let page = Self::builder().build_as_child(&parent)?;
+        cx.update(|window, cx| {
+            let view = gpui_webview::WebView::new(page, window, cx);
+            let view = cx.new(|_| view);
+            cx.new(|_| Self { view })
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn new(window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let view = gpui_webview::WebView::build(Self::builder(), window, cx)?;
-        #[cfg(target_os = "linux")]
         x_errors::outlive_closed_windows();
         let view = cx.new(|_| view);
         Ok(cx.new(|_| Self { view }))
