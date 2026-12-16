@@ -9,6 +9,7 @@ mod movement;
 mod node_ids;
 mod nodes;
 mod rich_clipboard;
+mod spelling;
 mod text_block;
 mod text_layout;
 mod view;

@@ -10,7 +10,12 @@ use super::movement::{moved, Motion};
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::{DraggedNode, NodeHost};
 use super::rich_clipboard;
+use super::spelling::{self, IgnoreSpelling, Misspellings};
 use super::text_block::{TextBoxes, Vertical};
+use crate::preview::WebPreview;
+use crate::spelling::Spelling;
+use gpui_kit::base::input::{self, CorrectSpelling, LearnSpelling};
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use posto_richtext::clipboard;
@@ -25,7 +30,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BLINK: Duration = Duration::from_millis(530);
 /// How close to the top or bottom of the page a drag starts to scroll it.
@@ -34,6 +39,12 @@ const EDGE: Pixels = px(48.);
 const TOOLBAR: Pixels = px(40.);
 /// Covered by the find bar below it.
 const FIND_BAR: Pixels = px(40.);
+/// How long spell checking may hold up a frame. A long document is checked
+/// over several.
+const SPELLING_BUDGET: Duration = Duration::from_millis(6);
+/// About as wide as the context menu, which must stay clear of the preview
+/// where the preview covers it.
+const MENU_WIDTH: Pixels = px(220.);
 
 pub enum RichTextEvent {
     /// The document changed, by the user's hand or a command.
@@ -90,6 +101,16 @@ pub struct RichText {
     host: Rc<dyn NodeHost>,
     ids: NodeIds,
     folded: HashSet<NodeId>,
+    /// `None` where the system has no spell checker, and in tests.
+    spelling: Option<Rc<Spelling>>,
+    misspellings: Misspellings,
+    /// Checks the blocks one frame had no time for.
+    spelling_task: Option<Task<()>>,
+    /// The last change was made at the caret, which hasn't moved since: the
+    /// word there is still being typed.
+    typing: bool,
+    /// The misspelled word the context menu was opened on, and what it read.
+    menu_word: Option<(Range<usize>, String)>,
 }
 
 impl EventEmitter<RichTextEvent> for RichText {}
@@ -109,12 +130,13 @@ impl RichText {
         cx.on_blur(&focus, window, |this, _, cx| {
             this.blink = None;
             this.composing = None;
+            this.typing = false;
             cx.notify();
         })
         .detach();
         let mut ids = NodeIds::default();
         ids.update(&doc);
-        Self {
+        let mut editor = Self {
             state: EditorState::new(doc, config),
             focus,
             boxes: TextBoxes::default(),
@@ -136,7 +158,14 @@ impl RichText {
             host,
             ids,
             folded: HashSet::new(),
-        }
+            spelling: Spelling::new(),
+            misspellings: Misspellings::default(),
+            spelling_task: None,
+            typing: false,
+            menu_word: None,
+        };
+        editor.check_spelling(cx);
+        editor
     }
 
     pub fn state(&self) -> &EditorState {
@@ -146,8 +175,9 @@ impl RichText {
     /// Shows a document that was changed outside the editor. Undo starts over.
     pub fn reset(&mut self, doc: Arc<Node>, cx: &mut Context<Self>) {
         self.state = self.state.reset_doc(doc);
-        self.document_changed();
+        self.document_changed(cx);
         self.composing = None;
+        self.typing = false;
         self.column = None;
         cx.emit(RichTextEvent::SelectionChanged);
         cx.notify();
@@ -165,15 +195,53 @@ impl RichText {
         let mut transaction = self.state.tr();
         transaction.meta.mdx_schemas = Some(Arc::new(schemas));
         self.state = self.state.apply(transaction);
-        self.document_changed();
+        self.document_changed(cx);
         cx.notify();
     }
 
-    fn document_changed(&mut self) {
+    fn document_changed(&mut self, cx: &mut Context<Self>) {
         self.ids.update(&self.state.doc);
         if let Some(find) = &mut self.find {
             find.refresh(&self.state.doc);
         }
+        self.check_spelling(cx);
+    }
+
+    /// Finds the misspelled words, checking the blocks that changed now and,
+    /// when there are too many for one frame, the rest over the next few.
+    fn check_spelling(&mut self, cx: &mut Context<Self>) {
+        if !self.check_spelling_for_a_while() || self.spelling_task.is_some() {
+            return;
+        }
+        self.spelling_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(4))
+                .await;
+            let waiting = this.update(cx, |this, cx| {
+                let waiting = this.check_spelling_for_a_while();
+                if !waiting {
+                    this.spelling_task = None;
+                }
+                cx.notify();
+                waiting
+            });
+            if !waiting.unwrap_or(false) {
+                return;
+            }
+        }));
+    }
+
+    /// Returns whether blocks are still waiting to be checked.
+    fn check_spelling_for_a_while(&mut self) -> bool {
+        let Some(spelling) = self.spelling.clone() else {
+            return false;
+        };
+        let until = Instant::now() + SPELLING_BUDGET;
+        self.misspellings.update(
+            &self.state.doc,
+            |text| spelling.misspelled(text),
+            || Instant::now() < until,
+        )
     }
 
     /// Marks every match of `query` and shows the first from the caret on.
@@ -212,7 +280,10 @@ impl RichText {
         let moved = state.selection != self.state.selection;
         self.state = state;
         if changed {
-            self.document_changed();
+            self.typing = self.state.selection.empty();
+            self.document_changed(cx);
+        } else if moved {
+            self.typing = false;
         }
         if changed || moved {
             self.column = None;
@@ -461,6 +532,122 @@ impl RichText {
         };
         self.dragging = Some((granularity, anchor));
         self.select_range(selected, cx);
+    }
+
+    /// A right click: the caret goes there, unless it is inside the selection,
+    /// and a misspelled word there is selected. Then the menu opens.
+    fn context_click(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        self.dragging = None;
+        let Some(position) = self.boxes.position_at(event.position) else {
+            return;
+        };
+        let selection = self.state.selection;
+        let inside =
+            !selection.empty() && selection.from() <= position && position <= selection.to();
+        let misspelled = self.misspellings.at(position);
+        if !inside {
+            let range = misspelled.clone().unwrap_or(position..position);
+            self.select_range(range, cx);
+        }
+        let selection = self.state.selection;
+        let doc = &self.state.doc;
+        let misspelled = misspelled
+            .filter(|range| (selection.from(), selection.to()) == (range.start, range.end))
+            .and_then(|range| {
+                let spelling = self.spelling.as_ref()?;
+                let (text, within) = spelling::word_in_block(doc, &range)?;
+                let guesses = spelling.guesses(&text, within.clone());
+                Some((range, text[within].to_string(), guesses))
+            });
+        self.menu_word = None;
+        let guesses = misspelled.map(|(range, word, guesses)| {
+            self.menu_word = Some((range, word));
+            guesses
+        });
+        let lines = context_menu(guesses, !selection.empty(), doc.content_size() <= 2);
+        let menu = lines
+            .into_iter()
+            .fold(NativeMenu::new(), |menu, line| match line {
+                Some((label, enabled, action)) => menu.menu_with_disabled(label, !enabled, action),
+                None => menu.separator(),
+            });
+        menu.show(self.menu_position(event.position), window, cx);
+    }
+
+    /// Where the context menu opens. Where the preview covers anything drawn
+    /// under it, the menu opens far enough left to stay over the editor.
+    fn menu_position(&self, pointer: Point<Pixels>) -> Point<Pixels> {
+        if !WebPreview::ALWAYS_ON_TOP {
+            return pointer;
+        }
+        let editor = self.scroll.bounds().intersect(&self.bounds);
+        let x = pointer
+            .x
+            .min(editor.right() - MENU_WIDTH)
+            .max(editor.left());
+        point(x, pointer.y)
+    }
+
+    /// The word the menu was opened on, if the document still has it there.
+    fn menu_word(&self) -> Option<(Range<usize>, String)> {
+        let (range, word) = self.menu_word.clone()?;
+        let doc = &self.state.doc;
+        let now = (range.end <= doc.content_size())
+            .then(|| doc.text_between(range.start, range.end, None, None))?;
+        (now == word).then_some((range, word))
+    }
+
+    fn correct_spelling(
+        &mut self,
+        action: &CorrectSpelling,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let Some((range, word)) = self.menu_word() else {
+            return;
+        };
+        if let Some(transaction) =
+            spelling::replace_word(&self.state, range, &word, &action.replacement)
+        {
+            self.dispatch(transaction, cx);
+        }
+    }
+
+    fn learn_spelling(&mut self, _: &LearnSpelling, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_word(Spelling::learn, window, cx);
+    }
+
+    fn ignore_spelling(&mut self, _: &IgnoreSpelling, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_word(Spelling::ignore, window, cx);
+    }
+
+    /// Learns or ignores the menu's word, then checks again where it was wrong.
+    fn accept_word(
+        &mut self,
+        accept: fn(&Spelling, &str),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let (Some((_, word)), Some(spelling)) = (self.menu_word(), self.spelling.clone()) else {
+            return;
+        };
+        accept(&spelling, &word);
+        self.menu_word = None;
+        self.misspellings.forget(&word);
+        self.check_spelling(cx);
+        cx.notify();
     }
 
     /// Follows the pointer, which may have left the editor.
@@ -841,6 +1028,8 @@ impl Render for RichText {
             composing: self.composing.clone(),
             matches: self.find.as_ref().map_or(&[], |find| &find.matches),
             current_match: self.find.as_ref().and_then(|find| find.current),
+            misspellings: &self.misspellings,
+            typing_at: (self.typing && selection.empty()).then_some(selection.head),
             editor: cx.weak_entity(),
             host: self.host.clone(),
             ids: &self.ids,
@@ -884,6 +1073,10 @@ impl Render for RichText {
             .p_4()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::context_click))
+            .on_action(cx.listener(Self::correct_spelling))
+            .on_action(cx.listener(Self::learn_spelling))
+            .on_action(cx.listener(Self::ignore_spelling))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedNode>, _, cx| {
                     let source = event.drag(cx).source.id;
@@ -895,6 +1088,45 @@ impl Render for RichText {
             // Last, so it runs after every textblock has its place.
             .child(after_layout)
     }
+}
+
+/// A line of the context menu: what it says, whether it can be chosen, and
+/// what it does. `None` is a separator.
+type MenuLine = Option<(SharedString, bool, Box<dyn Action>)>;
+
+/// The body's context menu: what can be done about the misspelled word it
+/// was opened on, given the checker's guesses for it, then the clipboard.
+fn context_menu(guesses: Option<Vec<String>>, selected: bool, empty: bool) -> Vec<MenuLine> {
+    let line = |label: &str, enabled: bool, action: Box<dyn Action>| {
+        Some((SharedString::from(label.to_string()), enabled, action))
+    };
+    let mut lines = Vec::new();
+    if let Some(guesses) = guesses {
+        if guesses.is_empty() {
+            lines.push(line("No Guesses Found", false, Box::new(LearnSpelling)));
+        }
+        lines.extend(guesses.into_iter().take(10).map(|guess| {
+            let replacement = SharedString::from(guess);
+            let correct = CorrectSpelling {
+                replacement: replacement.clone(),
+            };
+            Some((replacement, true, Box::new(correct) as Box<dyn Action>))
+        }));
+        lines.extend([
+            None,
+            line("Ignore Spelling", true, Box::new(IgnoreSpelling)),
+            line("Learn Spelling", true, Box::new(LearnSpelling)),
+            None,
+        ]);
+    }
+    lines.extend([
+        line("Cut", selected, Box::new(input::Cut)),
+        line("Copy", selected, Box::new(input::Copy)),
+        line("Paste", true, Box::new(input::Paste)),
+        None,
+        line("Select All", !empty, Box::new(input::SelectAll)),
+    ]);
+    lines
 }
 
 /// Keeps a selection following the pointer outside the editor too.
@@ -916,4 +1148,202 @@ fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
                 .ok();
         }
     });
+}
+
+#[cfg(test)]
+// Single ranges are what the tests expect, not typos for arrays.
+#[allow(clippy::single_range_in_vec_init)]
+mod spelling_tests {
+    use super::RichText;
+    use crate::rich_text::nodes::{NodeHost, NodeRef};
+    use crate::rich_text::spelling::IgnoreSpelling;
+    use crate::spelling::Spelling;
+    use crate::ui::ImagePreview;
+    use gpui_kit::base::input::{CorrectSpelling, Undo};
+    use gpui_kit::{
+        AnyElement, App, Entity, Modifiers, MouseButton, ScrollHandle, TestAppContext,
+        VisualTestContext, Window,
+    };
+    use posto_richtext::document::LoadedBody;
+    use posto_richtext::markdown::MarkdownOptions;
+    use posto_richtext::model::Node;
+    use posto_richtext::state::EditorConfig;
+    use std::cell::RefCell;
+    use std::ops::Range;
+    use std::rc::Rc;
+
+    /// The documents here have no images or components.
+    struct NoNodes;
+
+    impl NodeHost for NoNodes {
+        fn image(&self, _: &str, _: &mut Window, _: &mut App) -> ImagePreview {
+            unreachable!()
+        }
+
+        fn knows_fields(&self, _: &str, _: &App) -> bool {
+            unreachable!()
+        }
+
+        fn card_form(
+            &self,
+            _: NodeRef,
+            _: &Node,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<AnyElement> {
+            unreachable!()
+        }
+
+        fn chip_form(&self, _: NodeRef, _: &Node, _: &mut Window, _: &mut App) -> AnyElement {
+            unreachable!()
+        }
+    }
+
+    type Accepted = Rc<RefCell<Vec<String>>>;
+
+    fn editor<'a>(
+        markdown: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<RichText>, &'a mut VisualTestContext, Accepted) {
+        cx.update(gpui_kit::init);
+        let doc = LoadedBody::load(markdown, MarkdownOptions::for_path("a.md")).doc;
+        let accepted = Accepted::default();
+        let spelling = Spelling::fake(&["wrod", "teh"], accepted.clone());
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let host = Rc::new(NoNodes);
+            let config = EditorConfig::default();
+            let mut editor = RichText::new(doc, config, host, ScrollHandle::new(), window, cx);
+            editor.spelling = Some(spelling);
+            editor.check_spelling(cx);
+            editor
+        });
+        cx.run_until_parked();
+        (editor, cx, accepted)
+    }
+
+    fn text(editor: &Entity<RichText>, cx: &mut VisualTestContext) -> String {
+        editor.read_with(cx, |editor, _| {
+            let doc = &editor.state.doc;
+            doc.text_between(0, doc.content_size(), Some("\n"), None)
+        })
+    }
+
+    fn found(editor: &Entity<RichText>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
+        editor.read_with(cx, |editor, _| {
+            editor.misspellings.within(0, usize::MAX).to_vec()
+        })
+    }
+
+    fn right_click(editor: &Entity<RichText>, position: usize, cx: &mut VisualTestContext) {
+        let caret = editor.read_with(cx, |editor, _| editor.boxes.caret(position).unwrap());
+        cx.simulate_mouse_down(caret.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn selection(editor: &Entity<RichText>, cx: &mut VisualTestContext) -> Range<usize> {
+        editor.read_with(cx, |editor, _| {
+            let selection = editor.state.selection;
+            selection.from()..selection.to()
+        })
+    }
+
+    /// Each line's label, with "(off)" after one that can't be chosen.
+    fn labels(guesses: Option<Vec<String>>, selected: bool, empty: bool) -> Vec<String> {
+        let lines = super::context_menu(guesses, selected, empty);
+        let label = |line: super::MenuLine| match line {
+            Some((label, true, _)) => label.to_string(),
+            Some((label, false, _)) => format!("{label} (off)"),
+            None => "-".to_string(),
+        };
+        lines.into_iter().map(label).collect()
+    }
+
+    #[test]
+    fn menu_offers_guesses_then_the_clipboard() {
+        let guesses = Some(vec!["word".to_string(), "ward".to_string()]);
+        assert_eq!(
+            labels(guesses, true, false),
+            [
+                "word",
+                "ward",
+                "-",
+                "Ignore Spelling",
+                "Learn Spelling",
+                "-",
+                "Cut",
+                "Copy",
+                "Paste",
+                "-",
+                "Select All"
+            ]
+        );
+        assert_eq!(
+            labels(Some(Vec::new()), false, false)[..3],
+            ["No Guesses Found (off)", "-", "Ignore Spelling"]
+        );
+        assert_eq!(
+            labels(None, false, true),
+            ["Cut (off)", "Copy (off)", "Paste", "-", "Select All (off)"]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn right_click_selects_the_word_and_corrects_it(cx: &mut TestAppContext) {
+        let (editor, cx, _) = editor("A **wrod** and teh end", cx);
+        let wrod = found(&editor, cx)[0].clone();
+        assert_eq!(found(&editor, cx).len(), 2);
+        right_click(&editor, wrod.start + 2, cx);
+        assert_eq!(selection(&editor, cx), wrod);
+        cx.dispatch_action(CorrectSpelling {
+            replacement: "word".into(),
+        });
+        assert_eq!(text(&editor, cx), "A word and teh end");
+        assert_eq!(selection(&editor, cx), wrod.end..wrod.end);
+        assert_eq!(found(&editor, cx).len(), 1);
+        cx.dispatch_action(Undo);
+        assert_eq!(text(&editor, cx), "A wrod and teh end");
+    }
+
+    #[gpui_kit::test]
+    fn right_click_keeps_a_selection_it_lands_in(cx: &mut TestAppContext) {
+        let (editor, cx, _) = editor("One wrod two", cx);
+        editor.update(cx, |editor, cx| editor.select_range(1..9, cx));
+        // On the misspelled word, but inside the selection.
+        right_click(&editor, 6, cx);
+        assert_eq!(selection(&editor, cx), 1..9);
+        // Outside it, the caret goes where the click was.
+        right_click(&editor, 11, cx);
+        assert_eq!(selection(&editor, cx), 11..11);
+    }
+
+    #[gpui_kit::test]
+    fn ignoring_a_word_clears_its_marks(cx: &mut TestAppContext) {
+        let (editor, cx, accepted) = editor("teh one\n\nand teh two\n\nwrod", cx);
+        assert_eq!(found(&editor, cx).len(), 3);
+        right_click(&editor, 2, cx);
+        cx.dispatch_action(IgnoreSpelling);
+        assert_eq!(*accepted.borrow(), ["teh"]);
+        let left = found(&editor, cx);
+        assert_eq!(left.len(), 1);
+        let word = editor.read_with(cx, |editor, _| {
+            editor
+                .state
+                .doc
+                .text_between(left[0].start, left[0].end, None, None)
+        });
+        assert_eq!(word, "wrod");
+    }
+
+    #[gpui_kit::test]
+    fn the_word_being_typed_is_not_marked_until_the_caret_leaves(cx: &mut TestAppContext) {
+        let (editor, cx, _) = editor("Start", cx);
+        editor.update(cx, |editor, cx| editor.select_range(6..6, cx));
+        editor.update_in(cx, |editor, window, cx| editor.focus.focus(window, cx));
+        cx.simulate_input(" wrod");
+        let typing = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.typing);
+        assert_eq!(found(&editor, cx), [7..11]);
+        assert!(typing(cx));
+        editor.update(cx, |editor, cx| editor.select_range(3..3, cx));
+        assert!(!typing(cx));
+    }
 }

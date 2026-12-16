@@ -3,6 +3,7 @@
 use super::drop::NodeBoxes;
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
+use super::spelling::Misspellings;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
 use super::view::RichText;
 use gpui_kit::assets::IconName;
@@ -37,6 +38,9 @@ pub struct Frame<'a> {
     pub composing: Option<Range<usize>>,
     pub matches: &'a [Range<usize>],
     pub current_match: Option<usize>,
+    pub misspellings: &'a Misspellings,
+    /// The caret, while a word is being typed there, which isn't marked yet.
+    pub typing_at: Option<usize>,
     pub editor: WeakEntity<RichText>,
     pub host: Rc<dyn NodeHost>,
     pub ids: &'a NodeIds,
@@ -278,6 +282,15 @@ impl Frame<'_> {
                     .push((range, theme.warning.opacity(strength)));
             }
         }
+        let typing = |range: &&Range<usize>| {
+            let at = self.typing_at;
+            at.is_some_and(|at| range.start <= at && at <= range.end)
+        };
+        decorations.misspelled = (self.misspellings.within(start, end).iter())
+            .filter(|range| !typing(range))
+            .map(|range| range.start - start..range.end - start)
+            .collect();
+        decorations.misspelled_color = misspelled_color(theme.is_dark());
         let mono = font(theme.mono_font_family.clone());
         let run = |font: Font, color: Hsla, len: usize| TextRun {
             len,
@@ -404,6 +417,11 @@ impl Frame<'_> {
         };
         (from < to).then_some(from..to)
     }
+}
+
+/// The system's red, which macOS marks misspelled words in.
+fn misspelled_color(dark: bool) -> Hsla {
+    rgb(if dark { 0xff453a } else { 0xff3b30 }).into()
 }
 
 fn heading_metrics(node: &Node) -> TextMetrics {

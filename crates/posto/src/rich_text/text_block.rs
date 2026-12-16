@@ -33,6 +33,9 @@ pub struct Decorations {
     pub code_color: Hsla,
     /// Search matches.
     pub matches: Vec<(Range<usize>, Hsla)>,
+    /// Words the spell checker doesn't know.
+    pub misspelled: Vec<Range<usize>>,
+    pub misspelled_color: Hsla,
     pub placeholder: Option<(SharedString, TextRun)>,
 }
 
@@ -222,6 +225,17 @@ impl Element for TextBlock {
                 .ok();
         }
         layout.paint(origin, window, cx);
+        for range in &decorations.misspelled {
+            for rect in layout.rects(range.clone(), px(0.)) {
+                let rect = rect + origin;
+                paint_dots(
+                    rect,
+                    self.metrics.font_size,
+                    decorations.misspelled_color,
+                    window,
+                );
+            }
+        }
         for (atom, _) in &mut state.atoms {
             atom.paint(window, cx);
         }
@@ -229,6 +243,20 @@ impl Element for TextBlock {
             let caret = caret_rect(layout.caret(offset) + origin, self.metrics.font_size);
             window.paint_quad(fill(caret, decorations.caret_color));
         }
+    }
+}
+
+/// A row of round dots under a word, as macOS marks one misspelled. The
+/// text sits in the middle of its row, so the dots go just below it.
+fn paint_dots(word: Bounds<Pixels>, font_size: Pixels, color: Hsla, window: &mut Window) {
+    const SIZE: Pixels = px(2.5);
+    const STEP: Pixels = px(4.);
+    let top = word.center().y + font_size * 0.5;
+    let mut left = word.left();
+    while left + SIZE <= word.right() {
+        let dot = Bounds::new(point(left, top), size(SIZE, SIZE));
+        window.paint_quad(fill(dot, color).corner_radii(SIZE / 2.));
+        left += STEP;
     }
 }
 
