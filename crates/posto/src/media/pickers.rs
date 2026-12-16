@@ -339,7 +339,7 @@ impl Render for StorageBrowser {
         let files = images
             .iter()
             .enumerate()
-            .map(|(index, image)| Card::image(index, image.name.clone(), image.url.clone(), None));
+            .map(|(index, image)| Card::stored(index, image.name.clone(), image.url.clone()));
         let cards = parent.into_iter().chain(folders).chain(files).collect();
         let this = cx.weak_entity();
         let grid = CardGrid::new(

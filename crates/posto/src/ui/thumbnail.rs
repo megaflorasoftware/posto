@@ -18,6 +18,8 @@ pub struct Thumbnail {
     /// The longest side to prepare, in image pixels.
     resolution: u32,
     fit: ObjectFit,
+    /// Said instead of the icon when there's no image to show.
+    missing: Option<SharedString>,
 }
 
 impl Thumbnail {
@@ -26,7 +28,15 @@ impl Thumbnail {
             path,
             resolution,
             fit: ObjectFit::Cover,
+            missing: None,
         }
+    }
+
+    /// Says this, rather than showing an icon, when there is no image or it
+    /// can't be shown.
+    pub fn missing_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.missing = Some(text.into());
+        self
     }
 
     /// Shows the whole image instead of filling the space.
@@ -77,26 +87,33 @@ pub fn preview_image(
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let source = self
+        let preview = self
             .path
-            .and_then(|path| preview_image(&path, self.resolution, window, cx).ready());
+            .map(|path| preview_image(&path, self.resolution, window, cx));
         let color = cx.theme().muted_foreground;
-        let placeholder = move || {
+        let (missing, missing_text) = (self.missing.clone(), self.missing);
+        let placeholder = move |gone: Option<SharedString>| {
+            let face = match gone {
+                Some(text) => div().text_xs().child(text).into_any_element(),
+                None => Icon::new(IconName::Image).into_any_element(),
+            };
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(IconName::Image).text_color(color))
+                .text_color(color)
+                .child(face)
                 .into_any_element()
         };
-        match source {
-            Some(source) => img(source)
+        match preview {
+            Some(ImagePreview::Ready(source)) => img(source)
                 .size_full()
                 .object_fit(self.fit)
-                .with_fallback(placeholder)
+                .with_fallback(move || placeholder(missing.clone()))
                 .into_any_element(),
-            None => placeholder(),
+            Some(ImagePreview::Loading) => placeholder(None),
+            Some(ImagePreview::Missing) | None => placeholder(missing_text),
         }
     }
 }

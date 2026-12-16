@@ -48,6 +48,8 @@ enum Face {
     /// With the images inside it.
     Folder(Vec<String>),
     Image(Option<String>),
+    /// A library image, or one on a CDN, which says so when it can't be shown.
+    Stored(Option<String>),
     File(IconName),
 }
 
@@ -74,6 +76,14 @@ pub struct Card {
 }
 
 impl Card {
+    /// An image on a CDN, to pick.
+    pub fn stored(index: usize, name: String, url: String) -> Self {
+        Self {
+            face: Face::Stored(Some(url)),
+            ..Self::image(index, name, String::new(), None)
+        }
+    }
+
     /// An image to pick that isn't part of a browser.
     pub fn image(index: usize, name: String, path: String, detail: Option<String>) -> Self {
         Self {
@@ -201,7 +211,7 @@ pub fn library_cards(
         let state = asset(entry);
         Card {
             target: Target::Item(index),
-            face: Face::Image(entry.preview.clone()),
+            face: Face::Stored(entry.preview.clone()),
             name: entry.name.clone(),
             detail: entry.problems.clone(),
             enabled: entry.valid,
@@ -464,6 +474,10 @@ impl CardGrid {
             Face::File(name) => icon(*name),
             Face::Image(path) => Thumbnail::new(path.clone(), 480)
                 .contain()
+                .into_any_element(),
+            Face::Stored(path) => Thumbnail::new(path.clone(), 480)
+                .contain()
+                .missing_text("No preview")
                 .into_any_element(),
             Face::Folder(previews) if previews.is_empty() => icon(IconName::Folder),
             Face::Folder(previews) => {
