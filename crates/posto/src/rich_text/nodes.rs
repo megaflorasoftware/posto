@@ -118,7 +118,7 @@ impl Frame<'_> {
                 .flex()
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
-            NodeKind::Table => self.table(node, position, cx),
+            NodeKind::MarkdownBlock => self.markdown_block(node, position, cx),
             NodeKind::MdxRawBlock => {
                 let source = attr(node, "source").to_string();
                 self.selectable(("raw", position), position, cx)
@@ -226,8 +226,9 @@ impl Frame<'_> {
             })
     }
 
-    /// A table to look at. It's edited as Markdown, in the Raw tab.
-    fn table(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
+    /// A table to look at, or other Markdown as it is. It's edited in the Raw
+    /// tab.
+    fn markdown_block(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let source = attr(node, "source");
         let border = cx.theme().border;
         let selectable = self
@@ -238,7 +239,14 @@ impl Frame<'_> {
             .border_color(border)
             .text_sm();
         let Some(table) = read_table(source) else {
-            return selectable.child(source.to_string()).into_any_element();
+            return selectable
+                .px_3()
+                .py_2()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(source.to_string())
+                .into_any_element();
         };
         let row = |cells: &[String]| {
             let cells = table.columns.iter().zip(cells).enumerate();

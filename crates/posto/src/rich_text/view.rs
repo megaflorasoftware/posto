@@ -409,6 +409,15 @@ impl RichText {
         }
     }
 
+    /// Ticks or unticks the task at `position`.
+    pub(super) fn check_task(&mut self, position: usize, checked: bool, cx: &mut Context<Self>) {
+        let mut transaction = self.state.tr();
+        let set = transaction.set_node_attribute(position, "checked", checked.into());
+        if set.is_ok() {
+            self.dispatch(transaction, cx);
+        }
+    }
+
     pub(super) fn delete_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
         let Some((position, node)) = self.node(id) else {
             return;

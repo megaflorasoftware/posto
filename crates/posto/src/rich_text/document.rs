@@ -7,10 +7,12 @@ use super::spelling::Misspellings;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
 use super::view::RichText;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
 use posto_richtext::state::{gap_valid, Selection};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -208,6 +210,14 @@ impl Frame<'_> {
                 NodeKind::OrderedList => format!("{number}."),
                 _ => "•".to_string(),
             };
+            let marker = match item.attrs.get("checked").and_then(Value::as_bool) {
+                Some(checked) => h_flex()
+                    .h(style.metrics.line_height)
+                    .justify_end()
+                    .child(self.checkbox(checked, position))
+                    .into_any_element(),
+                None => marker.into_any_element(),
+            };
             items.push(
                 h_flex()
                     .w_full()
@@ -236,6 +246,20 @@ impl Frame<'_> {
             position += item.node_size();
         }
         v_flex().w_full().gap_1().children(items)
+    }
+
+    /// A task's checkbox, in place of its bullet or number.
+    fn checkbox(&self, checked: bool, position: usize) -> Checkbox {
+        let editor = self.editor.clone();
+        Checkbox::new(("task", position))
+            .checked(checked)
+            .tab_stop(false)
+            .aria_label("Done")
+            .on_click(move |checked, _, cx| {
+                editor
+                    .update(cx, |editor, cx| editor.check_task(position, *checked, cx))
+                    .ok();
+            })
     }
 
     fn text(
