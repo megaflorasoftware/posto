@@ -7,16 +7,14 @@ use super::extensions::{MdxComponentData, OrderedListData, SlotPart};
 use super::html::parse_html_token;
 use super::js::{js_re, js_trim_end};
 use super::json::{JMark, JNode};
-use super::marked::{Lexer, Token};
+use super::marked::Token;
 use posto_core::mdx::parse_props;
 use serde_json::{Map, Value};
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 const NBSP: &str = "\u{a0}";
 
-pub(crate) struct Parser<'a> {
-    pub lexer: &'a mut Lexer,
-}
+pub(crate) struct Parser;
 
 /// A handler's answer: TipTap's `parseMarkdown` returns a node, an array, a
 /// mark to apply, or nothing.
@@ -45,7 +43,7 @@ fn opt_string(value: &Option<String>) -> Value {
     value.clone().map_or(Value::Null, Value::String)
 }
 
-impl Parser<'_> {
+impl Parser {
     pub fn parse_document(&mut self, tokens: &[Token]) -> JNode {
         JNode::create("doc", None, Some(self.parse_tokens(tokens, true)))
     }
@@ -134,7 +132,9 @@ impl Parser<'_> {
                 token.text.as_deref().unwrap_or(""),
             ))]),
             "html" => parse_html(token),
-            "escape" => Some(vec![JNode::text(token.text.clone().unwrap_or_default())]),
+            "escape" | "mdxBraces" => {
+                Some(vec![JNode::text(token.text.clone().unwrap_or_default())])
+            }
             "space" => None,
             _ => token
                 .tokens
@@ -153,7 +153,9 @@ impl Parser<'_> {
                 "text" => result.push(JNode::text(decode_text(
                     token.text.as_deref().unwrap_or(""),
                 ))),
-                "escape" => result.push(JNode::text(token.text.clone().unwrap_or_default())),
+                "escape" | "mdxBraces" => {
+                    result.push(JNode::text(token.text.clone().unwrap_or_default()))
+                }
                 "html" => {
                     if let Some((merged, last)) = merge_split_html(tokens, i) {
                         let merged_token = Token {
@@ -372,19 +374,6 @@ impl Parser<'_> {
         let tokens = token.tokens.as_deref().unwrap_or(&[]);
         let mut content: Vec<JNode> = Vec::new();
         if !tokens.is_empty() {
-            let same_line_ordered = token.text.as_deref().is_some_and(|text| {
-                !text.is_empty()
-                    && tokens.len() == 1
-                    && tokens[0].kind == "list"
-                    && tokens[0].ordered == Some(true)
-                    && tokens[0].raw == text
-            });
-            if same_line_ordered {
-                let text = token.text.clone().unwrap_or_default();
-                let inline = self.lexer.inline_tokens(&text);
-                let paragraph = JNode::create("paragraph", None, Some(self.parse_inline(&inline)));
-                return single(JNode::create("listItem", None, Some(vec![paragraph])));
-            }
             if tokens.iter().any(|t| t.kind == "paragraph") {
                 content = self.parse_tokens(tokens, true);
             } else {
@@ -402,8 +391,14 @@ impl Parser<'_> {
                 }
             }
         }
-        if content.is_empty() {
-            content.push(JNode::create("paragraph", None, Some(Vec::new())));
+        expression_to_text(&mut content);
+        // Something has to be there to type in. TypeScript makes text of a
+        // numbered list right after the bullet.
+        if content
+            .first()
+            .is_none_or(|first| first.kind == "orderedList")
+        {
+            content.insert(0, JNode::create("paragraph", None, Some(Vec::new())));
         }
         single(JNode::create("listItem", task_attrs(token), Some(content)))
     }
@@ -426,6 +421,7 @@ impl Parser<'_> {
                 for child in item.tokens.as_deref().unwrap_or(&[]) {
                     content.extend(self.parse_tokens(std::slice::from_ref(child), false));
                 }
+                expression_to_text(&mut content);
                 if content.first().is_some_and(|node| node.kind != "paragraph") {
                     // An item starts with text, if only an empty line.
                     content.insert(0, JNode::create("paragraph", None, None));
@@ -663,5 +659,24 @@ pub(crate) fn attrs_equal(a: Option<&Map<String, Value>>, b: Option<&Map<String,
         (None, None) => true,
         (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v)),
         _ => false,
+    }
+}
+
+/// Puts the expression a list item starts with in a paragraph, as an item
+/// can't start with a block.
+fn expression_to_text(content: &mut [JNode]) {
+    let Some(first) = content.first_mut().filter(|n| n.kind == "mdxRawBlock") else {
+        return;
+    };
+    let source = first.attrs.as_ref().and_then(|attrs| attrs.get("source"));
+    if let Some(source) = source
+        .and_then(Value::as_str)
+        .filter(|s| s.starts_with('{'))
+    {
+        *first = JNode::create(
+            "paragraph",
+            None,
+            Some(vec![JNode::text(source.to_string())]),
+        );
     }
 }

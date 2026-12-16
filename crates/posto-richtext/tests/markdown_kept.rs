@@ -168,8 +168,49 @@ fn text_that_looks_like_other_blocks() {
     keeps("a\n\\---");
     keeps("1. a\n   - b\n\n     c\n     1986. d");
     keeps("- \\# a\n- \\- b");
+    keeps("- a\n\n  > 9. b\n- c\n\n  - 9. d");
+    keeps("- 1. a\n  2. b\n- 1986\\. c");
     becomes("&#35; a", "\\# a");
     // Nothing else is escaped.
     keeps("#a -b 1.c +d\n-e 2) f\n\n[![i](i.png)](/a) - b");
     keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
+}
+
+#[track_caller]
+fn keeps_mdx(markdown: &str) {
+    let report = round_trip(markdown, MarkdownOptions::MDX);
+    assert_eq!(report.output.trim_end(), markdown);
+    assert!(!report.loses_content, "{:?}", report.reasons);
+}
+
+#[test]
+fn escaped_braces() {
+    keeps_mdx("\\{a\\} b \\{ c **\\{d\\}** [\\{e\\}](/u) `\\{`");
+    keeps_mdx("# \\{a\\}\n\n- \\{b\\}\n\n> \\{c\\}");
+    // An escaped backslash, and then an expression.
+    keeps_mdx("a \\\\{b_c} \\\\\\{d\\}");
+    // Only MDX has expressions.
+    becomes("\\{a\\}", "{a}");
+    becomes("\\\\{a}", "\\\\{a}");
+}
+
+#[test]
+fn expressions() {
+    keeps_mdx("A {/* note */} and {a_b}, {x < 3 && y > 2} and {a*b*c}.");
+    keeps_mdx("{name} is here\n\nHello\n{name} is here\n\n{a}{b_c}");
+    keeps_mdx("# {a_b}\n\n**{a_b}** *{c * d}* [{e_f}](/u) `{` *a}*");
+    keeps_mdx("- {a_b}\n- {c_d} e\n  - {/* f */}\n\n1. {g_h}\n2. [x] {i_j}");
+    keeps_mdx("{\"}\"} {'_}'} {`}_${`{_${a_b}`}_`} {/* don't_ } */} {a && <b>don't_x</b>}");
+    keeps_mdx("&copy; {\"&copy; _\"}");
+    // Lines of an expression have to be indented like their item.
+    keeps_mdx("- a {b +\n  c_d} e\n- f\n\n> {a +\n>   b_c} d");
+    keeps_mdx("[^1]: a\n\n    b {a +\n  c_d} e\n\nf");
+    keeps_mdx("{/* block */}\n\n{\n  a_b\n}\n\nafter");
+    // Markdown has text there.
+    becomes("{a_b} {c < d}", "{a\\_b} {c &lt; d}");
+    // Braces that don't close are text, for the page being typed in.
+    assert_eq!(normalize("a { b_c", MarkdownOptions::MDX), "a { b\\_c");
+
+    let doc = LoadedBody::load("- {a}\n\n1. {b}", MarkdownOptions::MDX).doc;
+    check(&doc).unwrap();
 }

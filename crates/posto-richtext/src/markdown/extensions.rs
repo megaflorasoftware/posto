@@ -2,6 +2,7 @@
 //! `@tiptap/extension-list`, and the desktop editor's own ones from
 //! `EditableImage.tsx`, `HtmlNodes.tsx` and `MdxNodes.tsx`.
 
+use super::braces::{block_expression_length, MdxBraces};
 use super::js::{is_js_space, js_re, js_trim, js_trim_end, js_trim_start};
 use super::marked::{Level, Lexer, Token, TokenizerExtension};
 use posto_core::mdx::{
@@ -25,6 +26,7 @@ pub(crate) fn registered(mdx: bool) -> Vec<Arc<dyn TokenizerExtension>> {
         list.push(Arc::new(MdxComponent));
         list.push(Arc::new(MdxRawBlock));
         list.push(Arc::new(MdxRawInline));
+        list.push(Arc::new(MdxBraces));
     }
     list
 }
@@ -205,25 +207,14 @@ impl TokenizerExtension for MdxRawBlock {
     }
     fn start(&self, src: &str) -> Option<usize> {
         line_start(src, |rest| {
-            rest.starts_with('{') || keyword_then_space(rest, "export")
+            block_expression_length(rest).is_some() || keyword_then_space(rest, "export")
         })
     }
     fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
         if src.starts_with('{') {
-            // Block-level expression: the balanced brace group, ignoring
-            // strings, as the TypeScript does.
-            let mut depth = 0i64;
-            for (i, b) in src.bytes().enumerate() {
-                if b == b'{' {
-                    depth += 1;
-                } else if b == b'}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(custom_token("mdxRawBlock", &src[..=i]));
-                    }
-                }
-            }
-            return None;
+            // TypeScript also takes the expression a paragraph starts with.
+            let length = block_expression_length(src)?;
+            return Some(custom_token("mdxRawBlock", &src[..length]));
         }
         let first = keyword_line(src, "export")?;
         let raw = extend_lines(src, first.len(), |raw| {
@@ -454,6 +445,11 @@ impl TokenizerExtension for Footnote {
             }
             nested = true;
             end += more + 1;
+            // Lines of text can start anywhere.
+            let ends_text =
+                |line: &&str| blank(line) || starts(line) || is_block_content_line(line);
+            let lines = &lines[end..];
+            end += lines.iter().position(ends_text).unwrap_or(lines.len());
         }
         let raw = lines[..end].join("\n");
         if nested {

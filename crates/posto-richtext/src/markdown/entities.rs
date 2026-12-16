@@ -84,30 +84,19 @@ impl Entities {
 
     /// `doc` with placeholders for these characters outside of code.
     pub(super) fn mask(&self, doc: &Node) -> Option<Node> {
-        if self.0.is_empty() || doc.kind == NodeKind::CodeBlock {
+        if self.0.is_empty() {
             return None;
         }
-        if let Some(text) = &doc.text {
-            let code = doc.marks.iter().any(|mark| mark.kind == MarkKind::Code);
-            if code || !self.0.iter().any(|(ch, _)| text.contains(*ch)) {
+        map_text(doc, &mut |text| {
+            if !self.0.iter().any(|(ch, _)| text.contains(*ch)) {
                 return None;
             }
-            let masked: String = text
-                .chars()
-                .map(|ch| {
-                    let index = self.0.iter().position(|(known, _)| *known == ch);
-                    index.and_then(placeholder).unwrap_or(ch)
-                })
-                .collect();
-            return Some(Node::text(masked, doc.marks.clone()));
-        }
-        let mut masked: Option<Node> = None;
-        for (index, child) in doc.content.iter().enumerate() {
-            if let Some(child) = self.mask(child) {
-                masked.get_or_insert_with(|| doc.clone()).content[index] = Arc::new(child);
-            }
-        }
-        masked
+            let stand_in = |ch| {
+                let index = self.0.iter().position(|(known, _)| *known == ch);
+                index.and_then(placeholder).unwrap_or(ch)
+            };
+            Some(text.chars().map(stand_in).collect())
+        })
     }
 
     pub(super) fn unmask(&self, markdown: String) -> String {
@@ -119,4 +108,24 @@ impl Entities {
         }
         markdown
     }
+}
+
+/// `node` with its text outside of code replaced by what `map` returns, or
+/// `None` if that changes nothing.
+pub(super) fn map_text(node: &Node, map: &mut impl FnMut(&str) -> Option<String>) -> Option<Node> {
+    if node.kind == NodeKind::CodeBlock {
+        return None;
+    }
+    if let Some(text) = &node.text {
+        let code = node.marks.iter().any(|mark| mark.kind == MarkKind::Code);
+        let mapped = if code { None } else { map(text) };
+        return mapped.map(|text| Node::text(text, node.marks.clone()));
+    }
+    let mut mapped: Option<Node> = None;
+    for (index, child) in node.content.iter().enumerate() {
+        if let Some(child) = map_text(child, map) {
+            mapped.get_or_insert_with(|| node.clone()).content[index] = Arc::new(child);
+        }
+    }
+    mapped
 }

@@ -3,6 +3,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::helpers::{advance, byte16, len16};
@@ -27,6 +28,11 @@ pub trait TokenizerExtension: Send + Sync {
     /// marked's `tokenizer(src, tokens)` with `this.lexer`. Returning a token
     /// consumes `token.raw.len()` bytes of `src`.
     fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token>;
+    /// The parts of `src` in which `*`, `_` and `~` don't format text, in
+    /// order. marked only knows its own, such as code.
+    fn verbatim(&self, _src: &str) -> Vec<Range<usize>> {
+        Vec::new()
+    }
 }
 
 /// marked's `lexer.state`.
@@ -498,6 +504,13 @@ impl Lexer {
     fn mask(&self, src: &str) -> String {
         let inline = &RULES.inline;
         let mut masked = src.to_string();
+
+        for ext in &self.inline_exts {
+            for range in ext.verbatim(src).into_iter().rev() {
+                let fill = len16(&src[range.clone()]).saturating_sub(2);
+                masked.replace_range(range, &format!("[{}]", "a".repeat(fill)));
+            }
+        }
 
         if !self.links.is_empty() {
             let mut pos = 0;

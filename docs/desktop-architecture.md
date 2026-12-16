@@ -45,7 +45,8 @@ so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
 
 The TypeScript editor, which Android uses, loses some content on save: tables,
 comments, links around images, what's nested under numbered items, task list
-checkboxes, footnotes, entities such as `&copy;`, and escapes such as `1986\.`.
+checkboxes, footnotes, entities such as `&copy;`, escapes such as `1986\.`, and
+in MDX escaped braces and expressions inside of text.
 The desktop app keeps it, so
 those records are listed as `KEPT` in `posto-richtext/tests/markdown_golden.rs`
 and must save unchanged.

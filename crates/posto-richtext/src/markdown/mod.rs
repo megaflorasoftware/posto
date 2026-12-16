@@ -3,13 +3,14 @@
 //! extensions `BodyEditor.tsx` registers. A file saved here comes out byte for
 //! byte as the TypeScript editor writes it, except where that loses content:
 //! tables, comments, links around images and what's nested under numbers are
-//! kept here, as are checkboxes, footnotes, entities and escapes
-//! (`tests/markdown_kept.rs`). [`round_trip`] finds what's still lost.
+//! kept here, as are checkboxes, footnotes, entities, escapes and MDX
+//! expressions (`tests/markdown_kept.rs`). [`round_trip`] finds what's still lost.
 //!
 //! Another difference: TipTap registers tokenizers on the global `marked`, so in
 //! the app `.md` editors also run the MDX tokenizers once an `.mdx` file has
 //! been opened. Here each mode always gets its own tokenizers.
 
+mod braces;
 mod entities;
 mod extensions;
 mod html;
@@ -63,7 +64,7 @@ impl MarkdownOptions {
 pub fn parse(markdown: &str, options: MarkdownOptions) -> Arc<Node> {
     let mut lexer = marked::Lexer::new(extensions::registered(options.mdx));
     let tokens = lexer.lex(markdown);
-    let doc = parse::Parser { lexer: &mut lexer }.parse_document(&tokens);
+    let doc = parse::Parser.parse_document(&tokens);
     let doc = if doc.content.as_ref().is_some_and(|c| !c.is_empty()) {
         doc
     } else {
@@ -77,13 +78,13 @@ pub fn parse(markdown: &str, options: MarkdownOptions) -> Arc<Node> {
 }
 
 /// The markdown `editor.getMarkdown()` returns for `doc`.
-pub fn serialize(doc: &Node, _options: MarkdownOptions) -> String {
-    serialize::serialize_doc(doc, &Entities::default())
+pub fn serialize(doc: &Node, options: MarkdownOptions) -> String {
+    serialize_with(doc, options, &Entities::default())
 }
 
 /// [`serialize`], with the entities the file was using.
-pub fn serialize_with(doc: &Node, _options: MarkdownOptions, entities: &Entities) -> String {
-    serialize::serialize_doc(doc, entities)
+pub fn serialize_with(doc: &Node, options: MarkdownOptions, entities: &Entities) -> String {
+    serialize::serialize_doc(doc, options, entities)
 }
 
 /// What the app saves after loading `markdown` and making its first

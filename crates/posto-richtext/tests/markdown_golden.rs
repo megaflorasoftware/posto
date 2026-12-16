@@ -80,13 +80,25 @@ const KEPT: &[&str] = &[
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
     "raw-intraword-lt",
-    "mdx-braces-escaped",
     "fence-indented",
     "ordered-with-code",
     "task-checked-upper",
     "task-loose",
     "special-amp-entity-like",
 ];
+
+/// The same for records that differ only in MDX, where braces are code:
+/// TypeScript drops the backslash before one, and takes the expression a
+/// paragraph starts with for a block.
+const KEPT_IN_MDX: &[&str] = &[
+    "escape-lbrace",
+    "escape-rbrace",
+    "special-braces",
+    "mdx-braces-escaped",
+];
+
+/// Has `\{` among escapes that aren't needed.
+const INTENTIONAL_IN_MDX: &[&str] = &["escape-all-punctuation"];
 
 fn read_records(path: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(path).expect("golden file");
@@ -174,11 +186,11 @@ fn run(label: &str, records: &[Value]) {
         let mode = record["mode"].as_str().unwrap_or("md");
         let options = MarkdownOptions { mdx: mode == "mdx" };
         let name = record["name"].as_str().unwrap_or("?");
-        if INTENTIONAL.contains(&name) {
+        if INTENTIONAL.contains(&name) || options.mdx && INTENTIONAL_IN_MDX.contains(&name) {
             continue;
         }
         let input = record["input"].as_str().unwrap_or("");
-        if KEPT.contains(&name) {
+        if KEPT.contains(&name) || options.mdx && KEPT_IN_MDX.contains(&name) {
             let report = round_trip(input, options);
             checker.expect(
                 name,

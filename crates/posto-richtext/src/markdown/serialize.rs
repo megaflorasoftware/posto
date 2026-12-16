@@ -3,10 +3,12 @@
 //! desktop editor registers. It renders what `editor.getJSON()` holds, so
 //! empty content and empty mark lists count as absent, as in that JSON.
 
+use super::braces::{has_wrapped_source, Sources};
 use super::entities::{self, Entities};
 use super::extensions::list_marker;
 use super::js::{js_re, js_trim};
 use super::parse::attrs_equal;
+use super::MarkdownOptions;
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
 use posto_core::mdx::{scan_any_element, serialize_jsx, slot_attr, MdxProp};
 use serde_json::{Map, Value};
@@ -14,9 +16,13 @@ use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node, entities: &Entities) -> String {
+pub(crate) fn serialize_doc(doc: &Node, options: MarkdownOptions, entities: &Entities) -> String {
+    let mut sources = Sources::default();
+    let without_braces = if options.mdx { sources.mask(doc) } else { None };
+    let doc = without_braces.as_ref().unwrap_or(doc);
     let masked = entities.mask(doc);
     let result = entities.unmask(render_node(masked.as_ref().unwrap_or(doc), None, 0, 0));
+    let result = sources.unmask(result);
     if is_empty_output(&result) {
         String::new()
     } else {
@@ -279,11 +285,12 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
             children(&node.content, "\n")
         }
         NodeKind::ListItem => {
-            let block_first = parent.is_some_and(|list| list.kind == NodeKind::OrderedList)
-                && matches!(&node.content[..], [text, block, ..]
-                    if text.kind == NodeKind::Paragraph
-                        && text.content.is_empty()
-                        && goes_beside_marker(block.kind));
+            let numbered = parent.is_some_and(|list| list.kind == NodeKind::OrderedList);
+            let block_first = matches!(&node.content[..], [text, block, ..]
+                if text.kind == NodeKind::Paragraph
+                    && text.content.is_empty()
+                    && (block.kind == NodeKind::OrderedList
+                        || numbered && goes_beside_marker(block.kind)));
             // The text an item needs in the editor isn't there in the file.
             let content = &node.content[usize::from(block_first)..];
             let Some((first, rest)) = content.split_first() else {
@@ -302,7 +309,7 @@ fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -
                     .content
                     .iter()
                     .any(|node| matches!(node.kind, NodeKind::HtmlInline | NodeKind::MdxRawInline));
-            if !only_text {
+            if !only_text || has_wrapped_source(&main) {
                 main = main
                     .replace('\n', &format!("\n{indent}"))
                     .replace(&format!("\n{indent}\n"), "\n\n");
@@ -393,9 +400,34 @@ fn needs_blank_line(previous: &Node, node: &Node) -> bool {
         | NodeKind::MdxComponent
         | NodeKind::MdxRawBlock => true,
         NodeKind::Blockquote if previous.kind == NodeKind::Blockquote => true,
-        // Only a list starting at 1 can follow text directly.
-        NodeKind::OrderedList => !list_item_prefix(Some(node), 0).starts_with("1."),
+        NodeKind::Blockquote | NodeKind::BulletList | NodeKind::OrderedList
+            if starts_with_late_number(node) =>
+        {
+            true
+        }
         _ => previous.kind == NodeKind::HtmlBlock,
+    }
+}
+
+/// Whether the first line of `node` has a list that doesn't start at 1, which
+/// can't directly follow text. Astro's parser has this rule even for one
+/// inside of a quote or another list.
+fn starts_with_late_number(node: &Node) -> bool {
+    match node.kind {
+        NodeKind::OrderedList if !list_item_prefix(Some(node), 0).starts_with("1.") => true,
+        NodeKind::Blockquote | NodeKind::BulletList | NodeKind::OrderedList => {
+            let item = node
+                .content
+                .first()
+                .filter(|_| node.kind != NodeKind::Blockquote);
+            let content = item.map_or(&node.content, |item| &item.content);
+            // The empty text of an item isn't in the file.
+            let first = content
+                .iter()
+                .find(|node| node.kind != NodeKind::Paragraph || !node.content.is_empty());
+            first.is_some_and(|first| starts_with_late_number(first))
+        }
+        _ => false,
     }
 }
 

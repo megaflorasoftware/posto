@@ -38,7 +38,7 @@ pub fn read_table(source: &str) -> Option<Table> {
             _ => ColumnAlign::Left,
         })
         .collect();
-    let mut parser = Parser { lexer: &mut lexer };
+    let mut parser = Parser;
     let mut texts = |cells: &[TableCell]| -> Vec<String> {
         let text = |cell: &TableCell| parser.parse_inline(&cell.tokens).iter().map(text).collect();
         cells.iter().map(text).collect()

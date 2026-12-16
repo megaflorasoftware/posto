@@ -3,15 +3,16 @@
 //! The editor rewrites markdown in many harmless ways (`*` bullets become
 //! `-`, reference links become inline links, blank-line runs change). To
 //! tell those from real losses, both the original and the saved markdown are
-//! lexed with `marked`, plus footnotes, and reduced to what a reader sees: block
+//! lexed with `marked`, plus footnotes and MDX expressions, and reduced to what a reader sees: block
 //! structure, text after entity decoding with white space collapsed, link
 //! and image targets, formatting, code and raw HTML. If the two differ, or
 //! the editor's document breaks the schema (TipTap then fails on the first
 //! edit nearby), the body would lose content.
 
+use super::braces::MdxBraces;
 use super::extensions::Footnote;
 use super::js::is_js_space;
-use super::marked::{Lexer, TableCell, Token};
+use super::marked::{Lexer, TableCell, Token, TokenizerExtension};
 use super::{ensure_trailing_paragraph, parse, serialize_with, Entities, MarkdownOptions};
 use crate::model::check;
 use posto_core::seo::head::decode_html;
@@ -42,8 +43,8 @@ pub fn round_trip(markdown: &str, options: MarkdownOptions) -> RoundTrip {
     let output = serialize_with(&ensure_trailing_paragraph(&doc), options, &entities);
     let unchanged = output.trim_end() == markdown.trim_end();
     if !unchanged {
-        let before = outline(markdown);
-        let after = outline(&output);
+        let before = outline(markdown, options);
+        let after = outline(&output, options);
         if before != after {
             let at = before
                 .iter()
@@ -73,8 +74,12 @@ pub fn would_lose_content(markdown: &str, options: MarkdownOptions) -> bool {
 }
 
 /// What a reader sees, one line per block or inline element.
-fn outline(markdown: &str) -> Vec<String> {
-    let mut lexer = Lexer::new(vec![Arc::new(Footnote)]);
+fn outline(markdown: &str, options: MarkdownOptions) -> Vec<String> {
+    let mut extensions: Vec<Arc<dyn TokenizerExtension>> = vec![Arc::new(Footnote)];
+    if options.mdx {
+        extensions.push(Arc::new(MdxBraces));
+    }
+    let mut lexer = Lexer::new(extensions);
     let tokens = lexer.lex(markdown);
     let mut out = Vec::new();
     blocks(&tokens, 0, &mut out);
