@@ -18,16 +18,26 @@ impl SiteGit {
         let git = cx.entity();
         let dialog = cx.new(|cx| PublishDialog::new(git.clone(), window, cx));
         let id = window.open_dialog(cx, move |modal, _, cx| {
-            // Nothing dismisses it while a publish runs; the password form
-            // has its own Cancel.
-            let closable = dialog.read(cx).close_action(cx) == CloseAction::Close;
-            let git = git.clone();
+            // Nothing dismisses it while an upload or a push runs. While it
+            // asks for the storage password, dismissing it cancels that
+            // instead, and the dialog stays.
+            let dismissable = dialog.read(cx).close_action(cx) != CloseAction::Stay;
+            let (git, asking) = (git.clone(), git.clone());
+            let shown = dialog.clone();
             modal
                 .title(TITLE)
                 .w(px(460.))
-                .close_button(closable)
-                .keyboard(closable)
-                .overlay_closable(closable)
+                .close_button(dismissable)
+                .keyboard(dismissable)
+                .overlay_closable(dismissable)
+                .on_cancel(move |_, _, cx| match shown.read(cx).close_action(cx) {
+                    CloseAction::Close => true,
+                    CloseAction::Stay => false,
+                    CloseAction::CancelCredential => {
+                        asking.update(cx, |git, cx| git.submit_credential(None, cx));
+                        false
+                    }
+                })
                 .on_close(move |_, _, cx| {
                     git.update(cx, |git, _| git.publish_dialog = None);
                 })

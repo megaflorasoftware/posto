@@ -32,6 +32,9 @@ pub struct PublishDialog {
     list_open: bool,
     /// The new file whose delete waits for a second click.
     confirming: Option<String>,
+    /// Its "Delete file?" button, which takes the keyboard so that leaving
+    /// it cancels, as the old one did on blur.
+    confirm_focus: FocusHandle,
     form: Option<(CredentialRequest, Entity<CredentialForm>)>,
 }
 
@@ -49,11 +52,18 @@ impl PublishDialog {
             }
         })
         .detach();
+        let confirm_focus = cx.focus_handle();
+        cx.on_blur(&confirm_focus, window, |this, _, cx| {
+            this.confirming = None;
+            cx.notify();
+        })
+        .detach();
         Self {
             git,
             message,
             list_open: false,
             confirming: None,
+            confirm_focus,
             form: None,
         }
     }
@@ -74,6 +84,7 @@ impl PublishDialog {
     fn revert(&mut self, file: ChangedFile, window: &mut Window, cx: &mut Context<Self>) {
         if file.status == "??" && self.confirming.as_deref() != Some(file.path.as_str()) {
             self.confirming = Some(file.path.clone());
+            self.confirm_focus.focus(window, cx);
             cx.notify();
             return;
         }
@@ -96,6 +107,7 @@ impl PublishDialog {
                     div().flex_none().size(px(22.)).into_any_element()
                 } else if self.confirming.as_deref() == Some(file.path.as_str()) {
                     Button::new(("confirm-delete", index))
+                        .track_focus(&self.confirm_focus)
                         .danger()
                         .small()
                         .compact()
