@@ -32,6 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod page;
+
 const BLINK: Duration = Duration::from_millis(530);
 /// How close to the top or bottom of the page a drag starts to scroll it.
 const EDGE: Pixels = px(48.);
@@ -317,6 +319,7 @@ impl RichText {
             TextFieldKey::Move(motion) => self.move_caret(motion, false, cx),
             TextFieldKey::Extend(motion) => self.move_caret(motion, true, cx),
             TextFieldKey::Delete(motion) => self.delete_to(motion, cx),
+            TextFieldKey::Page(page) => self.page(page, cx),
         }
     }
 

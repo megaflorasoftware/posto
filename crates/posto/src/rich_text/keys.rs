@@ -16,6 +16,25 @@ pub enum TextFieldKey {
     Move(Motion),
     Extend(Motion),
     Delete(Motion),
+    Page(Page),
+}
+
+/// Page Up or Page Down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Page {
+    pub down: bool,
+    pub caret: PageCaret,
+}
+
+/// What paging does to the caret.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageCaret {
+    /// A Mac only scrolls.
+    Stays,
+    /// Elsewhere the caret keeps its place on the screen...
+    Moves,
+    /// ...and Shift selects as it goes.
+    Extends,
 }
 
 /// A key press, named the way ProseMirror names it ("Mod-Shift-7").
@@ -33,6 +52,7 @@ pub fn init(cx: &mut App) {
     use TextFieldKey::{Delete, Extend, Move, Nothing};
 
     let mac = cfg!(target_os = "macos");
+    let page = |down, caret| TextFieldKey::Page(Page { down, caret });
     let mut keys = vec![
         ("enter", "Enter", Nothing),
         ("shift-enter", "Shift-Enter", Nothing),
@@ -85,6 +105,9 @@ pub fn init(cx: &mut App) {
             ("ctrl-f", "Ctrl-f", Move(Right)),
             ("ctrl-p", "Ctrl-p", Move(Up)),
             ("ctrl-n", "Ctrl-n", Move(Down)),
+            ("cmd-y", "Mod-y", Nothing),
+            ("pageup", "PageUp", page(false, PageCaret::Stays)),
+            ("pagedown", "PageDown", page(true, PageCaret::Stays)),
         ]);
     } else {
         keys.extend([
@@ -107,6 +130,18 @@ pub fn init(cx: &mut App) {
             ("ctrl-backspace", "Mod-Backspace", Delete(WordLeft)),
             ("ctrl-delete", "Mod-Delete", Delete(WordRight)),
             ("ctrl-y", "Mod-y", Nothing),
+            ("pageup", "PageUp", page(false, PageCaret::Moves)),
+            ("pagedown", "PageDown", page(true, PageCaret::Moves)),
+            (
+                "shift-pageup",
+                "Shift-PageUp",
+                page(false, PageCaret::Extends),
+            ),
+            (
+                "shift-pagedown",
+                "Shift-PageDown",
+                page(true, PageCaret::Extends),
+            ),
         ]);
     }
     cx.bind_keys(keys.into_iter().map(|(keystroke, key, otherwise)| {
