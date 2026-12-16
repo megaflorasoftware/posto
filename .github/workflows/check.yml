@@ -141,7 +141,7 @@ jobs:
 
       - name: Clippy
         if: steps.changes.outputs.rust == 'true'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
 
       - name: Test
         if: steps.changes.outputs.rust == 'true'

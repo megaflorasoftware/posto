@@ -2,7 +2,9 @@ mod support;
 
 use std::{fs, path::Path};
 
-use posto_updater::{Error, Installation, Installed, Updater};
+#[cfg(unix)]
+use posto_updater::Installed;
+use posto_updater::{Error, Installation, Updater};
 use support::{app_archive, feed, info_plist, Key, Route, Server};
 
 const ARCHIVE: &str = "/Posto_0.11.0_aarch64.app.tar.gz";

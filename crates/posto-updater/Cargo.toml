@@ -8,16 +8,19 @@ description = "Checks Posto's release feed, verifies and installs updates."
 
 [dependencies]
 base64 = "0.22"
-flate2 = "1"
 log = "0.4"
 minisign-verify = "0.2"
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tar = "0.4"
 tempfile = "3"
 thiserror = "2"
+
+# Unpacks the new Posto.app.
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+tar = "0.4"
 
 # The Windows installers are started through the shell, as the old updater
 # did, so an installer that needs elevation gets its UAC prompt.
@@ -25,5 +28,8 @@ thiserror = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+# The tests pack archives on every system.
+flate2 = "1"
+tar = "0.4"
 # Pinned to the version tauri-cli 2.12.6 signs with, as posto-bundler is.
 minisign = "=0.10.0"

@@ -47,9 +47,10 @@ so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
 
 The preview is the system webview (through wry). On macOS GPUI composites it, so
 menus and dialogs draw over the page. Windows and Linux attach it as a child
-window that always covers GPUI content, so the app hides the page behind a still
-image while something overlaps it. Linux runs under X11 or XWayland, because
-the webview can't be embedded under Wayland.
+window that always covers GPUI content, so there the app hides the page while a
+dialog, drawer or the branch menu is open, and shows notifications at the bottom
+left. Linux runs under X11 or XWayland, because the webview can't be embedded
+under Wayland.
 
 ## Trying screens without real services
 
