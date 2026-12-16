@@ -206,3 +206,17 @@ fn round_trip_report() {
     );
     assert!(!mdx.loses_content, "{:?}", mdx.reasons);
 }
+
+#[test]
+fn images_side_by_side_stay_separate() {
+    let options = MarkdownOptions::for_path("post.mdx");
+    let markdown = "![b](b.png)![a](a.png)\n\nText";
+    let doc = LoadedBody::load(markdown, options).doc;
+    let kinds: Vec<_> = doc.content[0]
+        .content
+        .iter()
+        .map(|node| node.kind)
+        .collect();
+    assert_eq!(kinds, [NodeKind::Image, NodeKind::Image]);
+    assert_eq!(serialize(&doc, options), markdown);
+}

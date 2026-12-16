@@ -5,7 +5,7 @@ use super::body::{BodyEditor, BodyEvent};
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
-use crate::ui::preview_image;
+use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::js::decode_uri_component;
 use posto_core::mdx::MdxProp;
@@ -109,8 +109,11 @@ impl BodyHost {
 }
 
 impl NodeHost for BodyHost {
-    fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> Option<ImageSource> {
-        preview_image(&self.image_path(src, cx)?, IMAGE_RESOLUTION, window, cx)
+    fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview {
+        match self.image_path(src, cx) {
+            Some(path) => preview_image(&path, IMAGE_RESOLUTION, window, cx),
+            None => ImagePreview::Missing,
+        }
     }
 
     fn knows_fields(&self, component: &str, _: &App) -> bool {

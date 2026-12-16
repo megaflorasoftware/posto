@@ -81,10 +81,7 @@ fn decode(source: &Path, folder: &Path) -> Result<PathBuf, String> {
     // Colors are matched to sRGB, since the JPEG won't say what they're in.
     let output = std::process::Command::new("/usr/bin/sips")
         .args(["-s", "format", "jpeg", "-s", "formatOptions", "100"])
-        .args([
-            "-m",
-            "/System/Library/ColorSync/Profiles/sRGB Profile.icc",
-        ])
+        .args(["-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc"])
         .arg(source)
         .arg("--out")
         .arg(&decoded)

@@ -82,6 +82,11 @@ impl TokenizerExtension for BlockImage {
         );
         let caps = re.captures(src)?;
         let group = |i: usize| caps.get(i).map(|m| m.as_str().to_string());
+        // Differs from the TypeScript on purpose: two images with nothing
+        // between them matched there as one, with a path running through both.
+        if caps.get(2)?.as_str().contains("![") {
+            return None;
+        }
         let mut token = custom_token("blockImage", caps.get(0)?.as_str());
         token.text = group(1);
         token.href = group(2);

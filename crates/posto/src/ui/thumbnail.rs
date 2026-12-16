@@ -36,31 +36,50 @@ impl Thumbnail {
     }
 }
 
-/// An image file ready to draw, or an image on the web. `None` while the
-/// preview is being made, and when there is no such file.
+pub enum ImagePreview {
+    /// A file's preview, or an image on the web.
+    Ready(ImageSource),
+    /// The file's preview is being made.
+    Loading,
+    /// There is no such file.
+    Missing,
+}
+
+impl ImagePreview {
+    pub fn ready(self) -> Option<ImageSource> {
+        match self {
+            Self::Ready(source) => Some(source),
+            Self::Loading | Self::Missing => None,
+        }
+    }
+}
+
 pub fn preview_image(
     path: &str,
     resolution: u32,
     window: &mut Window,
     cx: &mut App,
-) -> Option<ImageSource> {
+) -> ImagePreview {
     if is_remote_media_url(path) {
-        return Some(ImageSource::from(SharedString::from(path.to_string())));
+        return ImagePreview::Ready(SharedString::from(path.to_string()).into());
     }
     // A changed file is a new source, so its preview is made again.
-    let modified = std::fs::metadata(path)
-        .and_then(|file| file.modified())
-        .ok()?;
+    let modified = std::fs::metadata(path).and_then(|file| file.modified());
+    let Ok(modified) = modified else {
+        return ImagePreview::Missing;
+    };
     window
         .use_asset::<Preview>(&(path.to_string(), resolution, modified), cx)
-        .map(ImageSource::from)
+        .map_or(ImagePreview::Loading, |preview| {
+            ImagePreview::Ready(preview.into())
+        })
 }
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let source = self
             .path
-            .and_then(|path| preview_image(&path, self.resolution, window, cx));
+            .and_then(|path| preview_image(&path, self.resolution, window, cx).ready());
         let color = cx.theme().muted_foreground;
         let placeholder = move || {
             div()

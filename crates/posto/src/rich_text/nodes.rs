@@ -4,6 +4,7 @@ use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
 use super::view::{RichText, RichTextEvent};
+use crate::ui::ImagePreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
@@ -23,7 +24,7 @@ const UNKNOWN_FIELDS: &str = "We're not sure what the fields for this component 
 /// What the page around the editor knows about the document's other nodes.
 pub trait NodeHost {
     /// Where to load an image from.
-    fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> Option<ImageSource>;
+    fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview;
     /// Whether the component's source says which props it takes.
     fn knows_fields(&self, component: &str, cx: &App) -> bool;
     /// A card's form for its component's props, when it has any.
@@ -244,9 +245,9 @@ impl Frame<'_> {
             ("", name) => name.to_string().into(),
             (alt, _) => alt.to_string().into(),
         };
-        let missing = {
+        let stand_in = {
             let label = label.clone();
-            move |cx: &App| {
+            move |icon: IconName, cx: &App| {
                 h_flex()
                     .gap_2()
                     .px_3()
@@ -257,18 +258,27 @@ impl Frame<'_> {
                     .border_color(cx.theme().border)
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::ImageOff).small())
+                    .child(Icon::new(icon).small())
                     .child(label.clone())
             }
         };
-        let source = self.host.image(src, window, cx);
-        let natural = match &source {
-            Some(ImageSource::Resource(resource)) => window
-                .use_asset::<ImgResourceLoader>(resource, cx)
-                .and_then(Result::ok)
-                .map(|image| image.size(0).map(|side| px(side.0 as f32))),
-            _ => None,
-        };
+        let mut icon = IconName::ImageOff;
+        let mut picture = None;
+        match self.host.image(src, window, cx) {
+            ImagePreview::Ready(ImageSource::Resource(resource)) => {
+                match window.use_asset::<ImgResourceLoader>(&resource, cx) {
+                    Some(Ok(image)) => {
+                        let natural = image.size(0).map(|side| px(side.0 as f32));
+                        picture = Some((ImageSource::Resource(resource), natural));
+                    }
+                    Some(Err(_)) => {}
+                    None => icon = IconName::Image,
+                }
+            }
+            ImagePreview::Loading => icon = IconName::Image,
+            ImagePreview::Ready(_) | ImagePreview::Missing => {}
+        }
+        let shrinks = picture.is_some();
         let group = SharedString::from(format!("image-{}", target.id.0));
         let action = |id: &'static str, icon, label: &'static str| {
             Button::new(SharedString::from(format!("{id}-{}", target.id.0)))
@@ -291,13 +301,13 @@ impl Frame<'_> {
             .child(self.nodes.record(position, false))
             .when(self.dragged == Some(target.id), faded)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .map(|frame| match (source, natural) {
-                (Some(source), Some(natural)) => frame
+            .map(|frame| match picture {
+                Some((source, natural)) => frame
                     .w(natural.width)
                     .max_w_full()
                     .aspect_ratio(natural.width / natural.height)
                     .child(img(source).size_full()),
-                _ => frame.child(missing(cx)),
+                None => frame.child(stand_in(icon, cx)),
             })
             .child(
                 h_flex()
@@ -335,7 +345,7 @@ impl Frame<'_> {
                     ),
             )
             .into_any_element();
-        (element, natural.is_some())
+        (element, shrinks)
     }
 
     /// A pill for source the document doesn't show, with a popover to edit it.

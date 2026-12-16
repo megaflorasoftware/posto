@@ -203,7 +203,7 @@ impl SeoPreview {
                     .gap_2p5()
                     .pb_0p5()
                     .children(loaded.favicon.as_deref().and_then(|favicon| {
-                        let source = preview_image(favicon, 64, window, cx)?;
+                        let source = preview_image(favicon, 64, window, cx).ready()?;
                         Some(
                             div()
                                 .flex_none()
@@ -422,7 +422,7 @@ fn card_image(
             true => frame.w_full().aspect_ratio(1.91).rounded_t(radius),
             false => frame.w(px(96.)).min_h(px(96.)).rounded_l(radius),
         });
-    let image = source.and_then(|source| preview_image(source, 640, window, cx));
+    let image = source.and_then(|source| preview_image(source, 640, window, cx).ready());
     match image {
         Some(image) => frame.child(
             img(image)
