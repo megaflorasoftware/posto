@@ -19,6 +19,8 @@ pub struct CredentialInput {
     source: CdnSource,
     purpose: CredentialPurpose,
     error: Option<String>,
+    /// Saving what was entered.
+    pending: bool,
     key_id: Entity<InputState>,
     secret: Entity<InputState>,
 }
@@ -42,13 +44,31 @@ impl CredentialInput {
             })
             .detach();
         }
+        let first = match credential_form(&source, purpose).needs_key_id {
+            true => &key_id,
+            false => &secret,
+        };
+        first.update(cx, |input, cx| input.focus(window, cx));
         Self {
             source,
             purpose,
             error,
+            pending: false,
             key_id,
             secret,
         }
+    }
+
+    /// Says why what was entered was refused, keeping it to correct.
+    pub fn refused(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.error = error;
+        self.pending = false;
+        cx.notify();
+    }
+
+    pub fn set_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
+        self.pending = pending;
+        cx.notify();
     }
 
     fn credential(&self, cx: &App) -> Option<MediaCredential> {
@@ -57,6 +77,9 @@ impl CredentialInput {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
         if let Some(credential) = self.credential(cx) {
             cx.emit(CredentialSubmitted(Some(credential)));
         }
@@ -76,12 +99,16 @@ impl Render for CredentialInput {
                     .map(|error| problem("credential-error", error)),
             )
             .when(form.needs_key_id, |fields| {
-                let input = Input::new(&self.key_id).small();
-                fields.child(labeled("Access key ID", input, None, cx))
+                let label = "Access key ID";
+                let input = Input::new(&self.key_id).small().aria_label(label);
+                fields.child(labeled(label, input, None, cx))
             })
             .child(labeled(
                 form.secret_label,
-                Input::new(&self.secret).small(),
+                Input::new(&self.secret)
+                    .small()
+                    .mask_toggle()
+                    .aria_label(form.secret_label),
                 None,
                 cx,
             ))
@@ -103,6 +130,7 @@ impl Render for CredentialInput {
                             .primary()
                             .small()
                             .label(form.submit_label)
+                            .loading(self.pending)
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),

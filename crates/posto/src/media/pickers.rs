@@ -274,6 +274,9 @@ impl StorageBrowser {
     /// Talks to the storage, then shows what came of it.
     fn update_state(&mut self, update: Request, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
+        if let Some(input) = &self.credential {
+            input.update(cx, |input, cx| input.set_pending(true, cx));
+        }
         let mut state = self.state.clone();
         let updated = run(cx, move |_| {
             update(&mut state, &BackendMediaIo);
@@ -283,7 +286,16 @@ impl StorageBrowser {
             let state = updated.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                this.credential = (state.needs_credential && !state.dismissed).then(|| {
+                let asking = state.needs_credential && !state.dismissed;
+                // A refused password stays as typed, to correct.
+                if let Some(input) = this.credential.as_ref().filter(|_| asking) {
+                    let error = state.credential_error.clone();
+                    input.update(cx, |input, cx| input.refused(error, cx));
+                    this.state = state;
+                    cx.notify();
+                    return;
+                }
+                this.credential = asking.then(|| {
                     let (source, error) = (state.source.clone(), state.credential_error.clone());
                     let purpose = CredentialPurpose::Browse;
                     let input =
@@ -310,6 +322,10 @@ impl StorageBrowser {
 
 impl Render for StorageBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The password form stays while what was typed is checked.
+        if let Some(credential) = &self.credential {
+            return credential.clone().into_any_element();
+        }
         if self.busy {
             return h_flex()
                 .justify_center()
@@ -317,8 +333,27 @@ impl Render for StorageBrowser {
                 .child(Spinner::new())
                 .into_any_element();
         }
-        if let Some(credential) = &self.credential {
-            return credential.clone().into_any_element();
+        let dismissed = self.state.needs_credential && self.state.dismissed;
+        if let Some(message) = self
+            .state
+            .message()
+            .filter(|_| self.state.error.is_some() && !dismissed)
+        {
+            return v_flex()
+                .items_start()
+                .gap_2()
+                .child(problem("cdn-error", message))
+                .child(
+                    Button::new("retry-listing")
+                        .ghost()
+                        .small()
+                        .label("Try again")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let load: Request = Box::new(|state, io| state.load(io));
+                            this.update_state(load, window, cx);
+                        })),
+                )
+                .into_any_element();
         }
         if let Some(message) = self.state.message() {
             return div()

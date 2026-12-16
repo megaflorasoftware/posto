@@ -385,7 +385,11 @@ impl CredentialForm {
             })
             .detach();
         }
-        secret.update(cx, |secret, cx| secret.focus(window, cx));
+        let first = match credential_form(&request.source, CredentialPurpose::Upload).needs_key_id {
+            true => &key_id,
+            false => &secret,
+        };
+        first.update(cx, |input, cx| input.focus(window, cx));
         Self {
             request,
             git,
@@ -414,11 +418,11 @@ impl Render for CredentialForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = credential_form(&self.request.source, CredentialPurpose::Upload);
         let ready = self.credential(cx).is_some();
-        let field = |label: &'static str, input: &Entity<InputState>| {
+        let field = |label: &'static str, input: Input| {
             v_flex()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                .child(Input::new(input).small().aria_label(label))
+                .child(input.small().aria_label(label))
         };
         v_flex()
             .gap_2()
@@ -430,9 +434,12 @@ impl Render for CredentialForm {
                     .map(|error| Alert::error("credential-error", error)),
             )
             .when(form.needs_key_id, |form| {
-                form.child(field("Access key ID", &self.key_id))
+                form.child(field("Access key ID", Input::new(&self.key_id)))
             })
-            .child(field(form.secret_label, &self.secret))
+            .child(field(
+                form.secret_label,
+                Input::new(&self.secret).mask_toggle(),
+            ))
             .child(
                 h_flex()
                     .mt_1()
