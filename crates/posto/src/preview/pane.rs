@@ -18,7 +18,6 @@ const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
 pub enum PreviewEvent {
     /// The user followed a link in the page.
     RouteOpened(String),
-    OpenPublish,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +41,8 @@ pub struct PreviewPane {
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
     header_leading: Option<AnyElement>,
+    /// Git controls: after the title, and the header's last button.
+    git_controls: Option<(AnyView, AnyView)>,
     route_check: Option<Task<()>>,
     following: Option<Task<()>>,
 }
@@ -66,6 +67,7 @@ impl PreviewPane {
             page_error: None,
             logs: None,
             header_leading: None,
+            git_controls: None,
             route_check: None,
             following: None,
         }
@@ -74,6 +76,16 @@ impl PreviewPane {
     /// Controls the window puts at the start of this header for the next frame.
     pub fn set_header_leading(&mut self, leading: Option<impl IntoElement>) {
         self.header_leading = leading.map(IntoElement::into_any_element);
+    }
+
+    /// The deployment and branch controls, and the Publish button.
+    pub fn set_git_controls(&mut self, status: AnyView, action: AnyView) {
+        self.git_controls = Some((status, action));
+    }
+
+    /// Restarts the dev server, as after switching branches.
+    pub fn restart_server(&mut self, cx: &mut Context<Self>) {
+        self.server.update(cx, |server, cx| server.restart(cx));
     }
 
     /// Starts over at the root of another site.
@@ -232,6 +244,7 @@ impl PreviewPane {
                     })),
             )
             .child(header_title(title))
+            .children(self.git_controls.as_ref().map(|(status, _)| status.clone()))
             .child(
                 header_button("restart-preview", "Restart Preview")
                     .outline()
@@ -240,11 +253,7 @@ impl PreviewPane {
                         this.server.update(cx, |server, cx| server.restart(cx))
                     })),
             )
-            .child(
-                header_button("publish", "Publish…")
-                    .primary()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::OpenPublish))),
-            )
+            .children(self.git_controls.as_ref().map(|(_, action)| action.clone()))
     }
 
     fn render_site(&self, cx: &mut Context<Self>) -> AnyElement {

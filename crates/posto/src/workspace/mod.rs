@@ -9,6 +9,7 @@ use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{import_dropped, MediaContext, MediaSidebar};
 use crate::preview::{PreviewEvent, PreviewPane};
+use crate::publish::{GitAction, GitEvent, GitStatus, SiteGit};
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
@@ -59,6 +60,7 @@ pub struct Workspace {
     /// Whether the file being opened takes the preview to its page.
     show_opened_page: bool,
     preview: Entity<PreviewPane>,
+    git: Entity<SiteGit>,
     fullscreen_editor: bool,
 }
 
@@ -84,6 +86,13 @@ impl Workspace {
         let preview = cx.new(|cx| PreviewPane::new(window, cx));
         cx.subscribe_in(&preview, window, Self::on_preview_event)
             .detach();
+        let git = cx.new(|cx| SiteGit::new(session.clone(), window, cx));
+        cx.subscribe_in(&git, window, Self::on_git_event).detach();
+        let status = cx.new(|cx| GitStatus::new(git.clone(), window, cx));
+        let action = cx.new(|cx| GitAction::new(git.clone(), cx));
+        preview.update(cx, |preview, _| {
+            preview.set_git_controls(status.into(), action.into())
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // Menus are shared by every window, so they follow the focused one.
@@ -111,6 +120,7 @@ impl Workspace {
             editor,
             show_opened_page: true,
             preview,
+            git,
             fullscreen_editor: false,
         }
     }
@@ -198,7 +208,7 @@ impl Workspace {
                     this.open_site(site, window, cx);
                 }
                 Ok(WorkspaceDecision::Choose { candidates }) => {
-                    this.close_site(cx);
+                    this.close_site(window, cx);
                     this.has_sibling_projects = candidates.len() > 1;
                     this.choice = Some(ProjectChoice {
                         repo_root,
@@ -278,6 +288,9 @@ impl Workspace {
             session: self.session.clone(),
         };
         self.media = Some(cx.new(|cx| MediaSidebar::new(context, cx)));
+        self.git.update(cx, |git, cx| {
+            git.open_site(Some(session.clone()), window, cx)
+        });
         self.site = Some(session);
         self.choice = None;
         self.opening = None;
@@ -287,8 +300,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn close_site(&mut self, cx: &mut Context<Self>) {
+    fn close_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.site.take().is_some() {
+            self.git
+                .update(cx, |git, cx| git.open_site(None, window, cx));
             self.leave_file(cx);
             self.preview
                 .update(cx, |preview, cx| preview.close_site(cx));
@@ -344,7 +359,7 @@ impl Workspace {
             SiteEvent::Reopen => self.open_site(site, window, cx),
             SiteEvent::Missing => {
                 self.choose_project(path_string(&site.repo_root), window, cx);
-                self.close_site(cx);
+                self.close_site(window, cx);
                 let message = "The selected project directory moved or was removed. \
                                Choose a project to continue.";
                 notify_error(message, window, cx);
@@ -382,7 +397,29 @@ impl Workspace {
                     self.open_file(file, false, cx);
                 }
             }
-            PreviewEvent::OpenPublish => {}
+        }
+    }
+
+    fn on_git_event(
+        &mut self,
+        _: &Entity<SiteGit>,
+        event: &GitEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            GitEvent::RestartPreview => self
+                .preview
+                .update(cx, |preview, cx| preview.restart_server(cx)),
+            // HOOK(github sign-in): the sign-in UI takes these, and reports
+            // back through SiteGit's sign-in methods.
+            GitEvent::SignIn | GitEvent::RetryCredentialAccess | GitEvent::SignOut => {}
+            GitEvent::WorkingTreeChanged => {
+                if let Some(site) = &self.site {
+                    let media = site.read(cx).media.clone();
+                    media.update(cx, |media, cx| media.refresh(cx));
+                }
+            }
         }
     }
 

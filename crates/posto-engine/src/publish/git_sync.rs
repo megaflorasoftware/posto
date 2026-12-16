@@ -516,6 +516,17 @@ pub struct MediaPublishState {
     pub publish_error: Option<String>,
 }
 
+/// The header's last button (`PreviewPane.tsx`): Fetch Changes while
+/// upstream is ahead, Publish… otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderAction {
+    FetchChanges { loading: bool },
+    Publish { loading: bool, enabled: bool },
+}
+
+pub const FETCH_LABEL: &str = "Fetch Changes";
+pub const PUBLISH_LABEL: &str = "Publish\u{2026}";
+
 /// Git state for the open site, as the header and Publish dialog read it.
 #[derive(Clone, Debug, Default)]
 pub struct GitSync {
@@ -563,6 +574,19 @@ impl GitSync {
     /// Publish is available for local changes or images waiting for a CDN.
     pub fn can_publish(&self) -> bool {
         self.has_local_changes || self.pending_media_count > 0
+    }
+
+    pub fn header_action(&self) -> HeaderAction {
+        if self.behind_upstream {
+            HeaderAction::FetchChanges {
+                loading: self.pulling,
+            }
+        } else {
+            HeaderAction::Publish {
+                loading: self.publishing,
+                enabled: self.can_publish(),
+            }
+        }
     }
 
     pub fn upstream_checked(&mut self, root: &str, behind: bool) {
@@ -705,5 +729,66 @@ impl GitSync {
         self.media.credential_request = None;
         self.media.stage = None;
         self.publishing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_offers_fetch_while_behind_and_publish_otherwise() {
+        let mut sync = GitSync::default();
+        sync.set_root(Some("/site"), None);
+        assert_eq!(
+            sync.header_action(),
+            HeaderAction::Publish {
+                loading: false,
+                enabled: false
+            }
+        );
+        sync.pending_media_count = 2;
+        assert_eq!(
+            sync.header_action(),
+            HeaderAction::Publish {
+                loading: false,
+                enabled: true
+            }
+        );
+        sync.upstream_checked("/site", true);
+        assert_eq!(sync.begin_fetch().as_deref(), Some("/site"));
+        assert_eq!(
+            sync.header_action(),
+            HeaderAction::FetchChanges { loading: true }
+        );
+        sync.fetch_finished(
+            "/site",
+            &StatusMessage::new("Up to date.", Severity::Success),
+        );
+        assert_eq!(sync.begin_publish().as_deref(), Some("/site"));
+        assert_eq!(sync.begin_publish(), None);
+        assert_eq!(
+            sync.header_action(),
+            HeaderAction::Publish {
+                loading: true,
+                enabled: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_pull_still_offers_fetch() {
+        let mut sync = GitSync::default();
+        sync.set_root(Some("/site"), None);
+        sync.upstream_checked("/site", true);
+        sync.begin_fetch();
+        sync.fetch_finished(
+            "/site",
+            &StatusMessage::new("Fetch failed: offline", Severity::Error),
+        );
+        assert_eq!(
+            sync.header_action(),
+            HeaderAction::FetchChanges { loading: false }
+        );
     }
 }

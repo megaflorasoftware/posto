@@ -11,6 +11,7 @@ mod form;
 mod media;
 mod preferences;
 mod preview;
+mod publish;
 mod rich_text;
 mod schema;
 mod seo;
@@ -56,6 +57,7 @@ fn main() {
         gpui_kit::init(cx);
         backend::init(cx);
         preferences::init(cx);
+        publish::sources::init(cx);
         web_images::init(cx);
         app::init(cx);
         let open = folder_argument().map_or(Open::LastSite, Open::Repository);

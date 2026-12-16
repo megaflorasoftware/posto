@@ -114,7 +114,7 @@ mod tests {
         // é is 2 bytes and 1 unit; 🙂 is 4 bytes and 2 units.
         let doc = parse("first\n\né🙂z", MarkdownOptions { mdx: false });
         let context = InputContext::at(&doc, 8).expect("in the second paragraph");
-        assert_eq!(context.utf16_len(), 4);
+        assert_eq!(context.text.encode_utf16().count(), 4);
         for (offset, position) in [(0, 8), (1, 10), (3, 14), (4, 15)] {
             assert_eq!(context.position(offset), position);
             assert_eq!(context.offset(position), offset);
@@ -127,7 +127,7 @@ mod tests {
     fn counts_a_line_break_once() {
         let doc = parse("a  \nb ![x](/x.png) c", MarkdownOptions { mdx: false });
         let context = InputContext::at(&doc, 1).expect("in the paragraph");
-        for offset in 0..=context.utf16_len() {
+        for offset in 0..=context.text.encode_utf16().count() {
             let position = context.position(offset);
             assert_eq!(position, 1 + offset);
             assert_eq!(context.offset(position), offset);

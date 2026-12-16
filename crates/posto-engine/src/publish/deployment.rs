@@ -8,7 +8,9 @@
 
 use posto_backend::auth::{AuthStatus, DeviceAuthorization, GitHubUser, WorkflowRun};
 use posto_backend::git::GitHubSlug;
-use posto_core::github::deployment::{compute_deployment_ring, DeploymentRing, DeploymentRun};
+use posto_core::github::deployment::{
+    compute_deployment_ring, DeploymentRing, DeploymentRun, DeploymentState,
+};
 use std::time::Duration;
 
 /// How often to fetch runs while a repository is open and signed in.
@@ -299,6 +301,91 @@ impl Deployment {
     }
 }
 
+/// The ring's color (`RING_COLOR` in `DeploymentControl.tsx`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingColor {
+    Blue,
+    Gray,
+    Teal,
+    Red,
+}
+
+pub fn ring_color(state: DeploymentState) -> RingColor {
+    match state {
+        DeploymentState::Running => RingColor::Blue,
+        DeploymentState::Success => RingColor::Teal,
+        DeploymentState::Failure => RingColor::Red,
+        DeploymentState::Queued | DeploymentState::Idle => RingColor::Gray,
+    }
+}
+
+/// The header ring's tooltip, which is also its accessible description.
+pub fn ring_tooltip(ring: &DeploymentRing) -> String {
+    match ring.state {
+        DeploymentState::Running => format!("Deploying\u{2026} {}%", js_round(ring.value)),
+        DeploymentState::Queued => "Deployment queued".to_string(),
+        DeploymentState::Success => "Deployed".to_string(),
+        DeploymentState::Failure => "Deployment failed".to_string(),
+        DeploymentState::Idle => CONTROL_LABEL.to_string(),
+    }
+}
+
+/// The drawer's line under its large ring.
+pub fn status_text(ring: &DeploymentRing) -> &'static str {
+    match ring.state {
+        DeploymentState::Running => "Deploying\u{2026}",
+        DeploymentState::Queued => "Queued",
+        DeploymentState::Success => "Deployed",
+        DeploymentState::Failure => "Deployment failed",
+        DeploymentState::Idle => "No recent deployments",
+    }
+}
+
+/// The percentage inside the drawer's ring while a run is going.
+pub fn ring_percent(ring: &DeploymentRing) -> String {
+    format!("{}%", js_round(ring.value))
+}
+
+/// `Math.round`, which prints NaN as "NaN".
+fn js_round(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".to_string()
+    } else {
+        format!("{}", (value + 0.5).floor())
+    }
+}
+
+/// What the drawer shows above its footer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawerBody {
+    Status,
+    /// Waiting for the device code, or for the user to enter it.
+    Authorizing,
+    SignIn,
+}
+
+impl Deployment {
+    pub fn drawer_body(&self) -> DrawerBody {
+        if self.signed_in {
+            DrawerBody::Status
+        } else if self.signing_in || self.device.is_some() {
+            DrawerBody::Authorizing
+        } else {
+            DrawerBody::SignIn
+        }
+    }
+
+    /// The live site: the project's own URL, else GitHub Pages'.
+    pub fn live_site_url(&self, site_url: Option<&str>) -> Option<String> {
+        site_url
+            .map(str::to_string)
+            .or_else(|| self.pages_url.clone())
+    }
+}
+
+pub const CONTROL_LABEL: &str = "Deployment status";
+pub const DRAWER_TITLE: &str = "Deployments";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +505,51 @@ mod tests {
         let token = deployment.expect_new_run(None);
         deployment.set_site(Some("/other"), None);
         assert!(!deployment.expecting(token));
+    }
+
+    #[test]
+    fn words_and_colors_follow_the_ring() {
+        let ring = |state, value| DeploymentRing {
+            value,
+            state,
+            done: false,
+            success: false,
+        };
+        assert_eq!(
+            ring_tooltip(&ring(DeploymentState::Running, 42.5)),
+            "Deploying\u{2026} 43%"
+        );
+        assert_eq!(
+            ring_tooltip(&ring(DeploymentState::Running, f64::NAN)),
+            "Deploying\u{2026} NaN%"
+        );
+        assert_eq!(
+            ring_tooltip(&ring(DeploymentState::Idle, 0.0)),
+            "Deployment status"
+        );
+        assert_eq!(
+            status_text(&ring(DeploymentState::Idle, 0.0)),
+            "No recent deployments"
+        );
+        assert_eq!(ring_percent(&ring(DeploymentState::Running, 9.4)), "9%");
+        assert_eq!(ring_color(DeploymentState::Success), RingColor::Teal);
+        assert_eq!(ring_color(DeploymentState::Queued), RingColor::Gray);
+    }
+
+    #[test]
+    fn the_drawer_shows_sign_in_until_signed_in() {
+        let mut deployment = Deployment::default();
+        assert_eq!(deployment.drawer_body(), DrawerBody::SignIn);
+        deployment.begin_sign_in();
+        assert_eq!(deployment.drawer_body(), DrawerBody::Authorizing);
+        deployment.sign_in_finished(Err("denied".to_string()));
+        assert_eq!(deployment.drawer_body(), DrawerBody::SignIn);
+        let deployment = signed_in_at("/site", None);
+        assert_eq!(deployment.drawer_body(), DrawerBody::Status);
+        assert_eq!(
+            deployment.live_site_url(Some("https://example.com/")),
+            Some("https://example.com/".to_string())
+        );
     }
 
     #[test]

@@ -39,6 +39,9 @@ driver = ["gpui-kit/driver"]
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
+# Publishing tests run against real repositories with a local bare remote.
+tempfile.workspace = true
+git2 = "0.21.0"
 
 # build.rs: Windows icon, version details and static VC++ runtime.
 [build-dependencies]

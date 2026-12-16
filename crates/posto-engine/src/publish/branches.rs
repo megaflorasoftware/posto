@@ -35,6 +35,81 @@ pub fn slugify_branch_name(input: &str) -> String {
     EDGES.replace_all(unlocked, "").into_owned()
 }
 
+/// What the chooser lists for a query (`BranchChooser.tsx`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchChoices {
+    /// Branches whose name contains the query, ignoring case.
+    pub shown: Vec<BranchInfo>,
+    /// The slugified query, offered as a new branch when no branch has that
+    /// name.
+    pub create: Option<String>,
+}
+
+pub fn branch_choices(query: &str, branches: &[BranchInfo]) -> BranchChoices {
+    let needle = crate::date_values::js_trim(query).to_lowercase();
+    let shown = branches
+        .iter()
+        .filter(|branch| needle.is_empty() || branch.name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect();
+    let slug = slugify_branch_name(query);
+    let create =
+        (!slug.is_empty() && !branches.iter().any(|branch| branch.name == slug)).then_some(slug);
+    BranchChoices { shown, create }
+}
+
+/// A branch the user picked in the chooser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchPick {
+    pub name: String,
+    pub create: bool,
+}
+
+impl BranchChoices {
+    /// What Enter picks: the first match, else the new branch.
+    pub fn on_enter(&self) -> Option<BranchPick> {
+        match (self.shown.first(), &self.create) {
+            (Some(branch), _) => Some(BranchPick {
+                name: branch.name.clone(),
+                create: false,
+            }),
+            (None, Some(name)) => Some(BranchPick {
+                name: name.clone(),
+                create: true,
+            }),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Whether a pick needs a checkout: picking the current branch only closes
+/// the chooser.
+pub fn pick_switches(current: Option<&str>, pick: &BranchPick) -> bool {
+    pick.create || current != Some(pick.name.as_str())
+}
+
+/// The chooser button's accessible name.
+pub fn chooser_label(branch: &str) -> String {
+    format!("Switch branch (current: {branch})")
+}
+
+/// A row's tooltip: remote-only branches say so.
+pub fn branch_title(branch: &BranchInfo) -> String {
+    if branch.local {
+        branch.name.clone()
+    } else {
+        format!("{} (remote)", branch.name)
+    }
+}
+
+/// The create row's label.
+pub fn create_label(name: &str) -> String {
+    format!("Create branch \u{201c}{name}\u{201d}")
+}
+
+pub const CHOOSER_PLACEHOLDER: &str = "Find or create a branch\u{2026}";
+pub const NO_BRANCHES: &str = "No branches found";
+
 /// A safe checkout refused because these files' unpublished changes would be
 /// lost; drives the confirm-discard dialog for a forced retry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +300,76 @@ mod tests {
         );
         assert_eq!(slugify_branch_name("--odd..name//x--"), "odd.name/x");
         assert_eq!(slugify_branch_name("topic.lock"), "topic");
+    }
+
+    fn info(name: &str, current: bool, local: bool) -> BranchInfo {
+        BranchInfo {
+            name: name.to_string(),
+            current,
+            local,
+        }
+    }
+
+    fn names(choices: &BranchChoices) -> Vec<&str> {
+        choices
+            .shown
+            .iter()
+            .map(|branch| branch.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn filters_by_name_ignoring_case_and_offers_a_new_branch() {
+        let branches = [
+            info("main", true, true),
+            info("Drafts/Summer", false, true),
+            info("feature/x", false, false),
+        ];
+        let all = branch_choices("  ", &branches);
+        assert_eq!(names(&all), ["main", "Drafts/Summer", "feature/x"]);
+        assert_eq!(all.create, None);
+
+        let drafts = branch_choices("summer", &branches);
+        assert_eq!(names(&drafts), ["Drafts/Summer"]);
+        assert_eq!(drafts.create.as_deref(), Some("summer"));
+        assert_eq!(
+            drafts.on_enter(),
+            Some(BranchPick {
+                name: "Drafts/Summer".to_string(),
+                create: false
+            })
+        );
+
+        let new = branch_choices("New Idea", &branches);
+        assert!(new.shown.is_empty());
+        assert_eq!(
+            new.on_enter(),
+            Some(BranchPick {
+                name: "new-idea".to_string(),
+                create: true
+            })
+        );
+
+        // An exact name is never offered again.
+        assert_eq!(branch_choices("main", &branches).create, None);
+        assert_eq!(branch_choices("???", &branches).on_enter(), None);
+    }
+
+    #[test]
+    fn picking_the_current_branch_does_nothing() {
+        let pick = |name: &str, create| BranchPick {
+            name: name.to_string(),
+            create,
+        };
+        assert!(!pick_switches(Some("main"), &pick("main", false)));
+        assert!(pick_switches(Some("main"), &pick("drafts", false)));
+        assert!(pick_switches(Some("main"), &pick("main", true)));
+        assert_eq!(
+            branch_title(&info("feature/x", false, false)),
+            "feature/x (remote)"
+        );
+        assert_eq!(chooser_label("main"), "Switch branch (current: main)");
+        assert_eq!(create_label("x"), "Create branch \u{201c}x\u{201d}");
     }
 
     #[test]
