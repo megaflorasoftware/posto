@@ -13,6 +13,7 @@ use crate::form::{FieldForm, ImageRequest, ImageTarget};
 use crate::rich_text::NodeRef;
 use crate::ui::notify_error;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -487,12 +488,14 @@ pub fn pick_media(
         return;
     }
     let dialog = cx.new(|cx| MediaPicker::new(context, model, on_pick, window, cx));
-    window.open_dialog(cx, move |frame, _, cx| {
+    let shown = dialog.clone();
+    let id = window.open_dialog(cx, move |frame, _, cx| {
         frame
-            .title(dialog.read(cx).title())
+            .title(shown.read(cx).title())
             .w(px(760.))
-            .child(dialog.clone())
+            .child(shown.clone())
     });
+    dialog.update(cx, |dialog, _| dialog.dialog = Some(id));
 }
 
 /// Imports images, then hands them over as picked.
@@ -544,6 +547,8 @@ struct MediaPicker {
     on_pick: OnPick,
     importing: bool,
     error: Option<String>,
+    /// Its own dialog, which may be under the import dialog it opened.
+    dialog: Option<DialogId>,
 }
 
 impl MediaPicker {
@@ -561,6 +566,7 @@ impl MediaPicker {
             on_pick,
             importing: false,
             error: None,
+            dialog: None,
         }
     }
 
@@ -616,8 +622,18 @@ impl MediaPicker {
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.model.grid(), RichTextPickerGrid::Library { .. }) {
-            window.close_dialog(cx);
-            let (model, on_pick) = (self.model.clone(), self.on_pick.clone());
+            // The import opens over the picker, so cancelling it comes back
+            // here; importing closes both.
+            let (model, on_pick, picker) = (self.model.clone(), self.on_pick.clone(), self.dialog);
+            let on_pick: OnPick = Rc::new(move |picks, window, cx| {
+                if picks.is_empty() {
+                    return;
+                }
+                if let Some(picker) = picker {
+                    window.close_dialog_by_id(picker, cx);
+                }
+                on_pick(picks, window, cx);
+            });
             return import_for(&self.context, model, Vec::new(), on_pick, window, cx);
         }
         self.importing = true;
