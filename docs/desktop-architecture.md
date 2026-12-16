@@ -52,6 +52,26 @@ dialog, drawer or the branch menu is open, and shows notifications at the bottom
 left. Linux runs under X11 or XWayland, because the webview can't be embedded
 under Wayland.
 
+## What differs on Windows and Linux
+
+A Mac shows none of these. `.github/workflows/screens.yml` runs the app on all
+three systems and keeps pictures of it.
+
+- **Paths are text with `/` everywhere.** Turn a path into text with
+  `PathExt::to_text` and resolve one with `PathExt::canonical`
+  (`posto-backend/src/paths.rs`), not `to_string_lossy` and `canonicalize`:
+  the engine compares paths as text, and Windows resolves to a `\\?\` form that
+  allows no `/`.
+- **Don't wait for Windows inside an update.** WebView2 and COM calls from the
+  UI thread handle window messages while they wait, which GPUI can't take then.
+  The page starts outside of updates, and spelling has its own thread.
+- **npm, pnpm, yarn and corepack are `.cmd` files on Windows**, so `env.rs`
+  runs them through `cmd`.
+- **X errors end the app under GTK.** Closing a window also closes the page's,
+  so `web_view.rs` ignores errors about windows that are gone.
+- **Linux without a graphics card uses OpenGL.** GPUI's windows stay black with
+  Mesa's software Vulkan, so `main.rs` hides it there.
+
 ## Trying screens without real services
 
 Debug builds, and builds with the `driver` feature, read these variables. Release
