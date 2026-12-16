@@ -267,7 +267,7 @@ impl Line {
         let mut x = px(0.);
         for piece in &mut line.pieces {
             if let Some(width) = too_wide(piece) {
-                piece.height = piece.height * (width / piece.width);
+                piece.height *= width / piece.width;
                 piece.width = width;
             }
             piece.x = x;

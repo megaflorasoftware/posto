@@ -3,11 +3,13 @@
 // GPUI's macros name the crate they come from.
 extern crate gpui_kit as gpui;
 
+mod about;
 mod app;
 mod backend;
 mod editor;
 mod file_session;
 mod form;
+mod github;
 mod media;
 mod preferences;
 mod preview;
@@ -15,10 +17,12 @@ mod publish;
 mod rich_text;
 mod schema;
 mod seo;
+mod settings_dialog;
 mod sidebar;
 mod site;
 mod theme;
 mod ui;
+mod updater;
 mod web_images;
 mod workspace;
 
@@ -63,5 +67,6 @@ fn main() {
         let open = folder_argument().map_or(Open::LastSite, Open::Repository);
         app::open_window(open, cx);
         cx.activate(true);
+        updater::init(cx);
     });
 }

@@ -1,12 +1,13 @@
-//! GitHub sign-in and the deployment status of the open site's repository
-//! (`apps/desktop/src/hooks/useDeployment.ts`).
+//! The deployment status of the open site's repository
+//! (`apps/desktop/src/hooks/useDeployment.ts`). Signing in to GitHub is in
+//! [`crate::github_session`].
 //!
-//! Sign-in and the GitHub calls read the keychain, so they stay in the app:
-//! it calls `posto_backend::auth::*` and reports each result here. This holds
-//! the state, says what to fetch and when, and works out the ring. Nothing
-//! here touches the keychain or the network.
+//! The GitHub calls read the keychain, so they stay in the app: it calls
+//! `posto_backend::auth::*` and reports each result here. This holds the
+//! state, says what to fetch and when, and works out the ring. Nothing here
+//! touches the keychain or the network.
 
-use posto_backend::auth::{AuthStatus, DeviceAuthorization, GitHubUser, WorkflowRun};
+use posto_backend::auth::WorkflowRun;
 use posto_backend::git::GitHubSlug;
 use posto_core::github::deployment::{
     compute_deployment_ring, DeploymentRing, DeploymentRun, DeploymentState,
@@ -52,14 +53,8 @@ struct Expectation {
 
 #[derive(Clone, Debug, Default)]
 pub struct Deployment {
-    pub signed_in: bool,
-    pub user: Option<GitHubUser>,
-    /// The device-flow code, while sign-in waits for the user.
-    pub device: Option<DeviceAuthorization>,
-    pub signing_in: bool,
-    pub retrying_credential_access: bool,
-    /// The keychain couldn't be read.
-    pub credential_error: Option<String>,
+    signed_in: bool,
+    /// Why the runs couldn't be fetched.
     pub error: Option<String>,
     /// The GitHub repository behind the open site.
     pub slug: Option<GitHubSlug>,
@@ -76,79 +71,18 @@ pub struct Deployment {
 }
 
 impl Deployment {
-    /// After `auth_status` at startup.
-    pub fn auth_status_loaded(&mut self, status: Result<AuthStatus, String>) {
-        match status {
-            Ok(status) => {
-                self.signed_in = status.signed_in;
-                self.user = status.user;
-            }
-            Err(error) => {
-                self.signed_in = false;
-                self.credential_error = Some(error);
-            }
-        }
+    pub fn signed_in(&self) -> bool {
+        self.signed_in
     }
 
-    /// The code sign-in reports once GitHub issues it.
-    pub fn device_code(&mut self, device: DeviceAuthorization) {
-        self.device = Some(device);
-    }
-
-    pub fn begin_sign_in(&mut self) {
-        self.error = None;
-        self.credential_error = None;
-        self.device = None;
-        self.signing_in = true;
-    }
-
-    pub fn sign_in_finished(&mut self, result: Result<GitHubUser, String>) {
-        match result {
-            Ok(user) => {
-                self.user = Some(user);
-                self.signed_in = true;
-            }
-            Err(error) => self.error = Some(error),
-        }
-        self.signing_in = false;
-        self.device = None;
-    }
-
-    pub fn begin_retry_credential_access(&mut self) {
-        self.retrying_credential_access = true;
-    }
-
-    pub fn retry_credential_access_finished(&mut self, status: Result<AuthStatus, String>) {
-        match status {
-            Ok(status) => {
-                self.signed_in = status.signed_in;
-                self.user = status.user;
-                self.credential_error = None;
-            }
-            Err(error) => {
-                self.signed_in = false;
-                self.credential_error = Some(error);
-            }
-        }
-        self.retrying_credential_access = false;
-    }
-
-    pub fn begin_sign_out(&mut self) {
-        self.error = None;
-    }
-
-    pub fn sign_out_finished(&mut self, result: Result<(), String>) {
-        match result {
-            Ok(()) => {
-                self.signed_in = false;
-                self.user = None;
-                self.slug = None;
-                self.runs.clear();
-                self.pages_url = None;
-                self.device = None;
-                self.credential_error = None;
-            }
-            Err(error) => self.error = Some(error),
+    /// The GitHub session started or ended, which forgets the repository.
+    pub fn set_signed_in(&mut self, signed_in: bool) {
+        self.signed_in = signed_in;
+        if !signed_in {
+            self.slug = None;
+            self.runs.clear();
+            self.pages_url = None;
+            self.error = None;
         }
     }
 
@@ -270,13 +204,6 @@ impl Deployment {
             .map(|slug| format!("https://github.com/{}/{}/actions", slug.owner, slug.name))
     }
 
-    /// Where the device code is entered, to open in a browser.
-    pub fn verification_url(&self) -> Option<&str> {
-        self.device
-            .as_ref()
-            .map(|device| device.verification_uri.as_str())
-    }
-
     /// After a publish: look for its run at each of [`EXPECT_DELAYS`],
     /// fetching only while [`Self::expecting`] the returned token. A newer
     /// expectation, or opening another site, replaces this one.
@@ -355,26 +282,7 @@ fn js_round(value: f64) -> String {
     }
 }
 
-/// What the drawer shows above its footer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DrawerBody {
-    Status,
-    /// Waiting for the device code, or for the user to enter it.
-    Authorizing,
-    SignIn,
-}
-
 impl Deployment {
-    pub fn drawer_body(&self) -> DrawerBody {
-        if self.signed_in {
-            DrawerBody::Status
-        } else if self.signing_in || self.device.is_some() {
-            DrawerBody::Authorizing
-        } else {
-            DrawerBody::SignIn
-        }
-    }
-
     /// The live site: the project's own URL, else GitHub Pages'.
     pub fn live_site_url(&self, site_url: Option<&str>) -> Option<String> {
         site_url
@@ -413,10 +321,7 @@ mod tests {
 
     fn signed_in_at(root: &str, branch: Option<&str>) -> Deployment {
         let mut deployment = Deployment::default();
-        deployment.auth_status_loaded(Ok(AuthStatus {
-            signed_in: true,
-            user: None,
-        }));
+        deployment.set_signed_in(true);
         assert_eq!(
             deployment.set_site(Some(root), branch),
             Some(root.to_string())
@@ -455,11 +360,6 @@ mod tests {
         assert_eq!(deployment.set_site(Some("/site"), None), None);
         assert_eq!(deployment.runs_request(), None);
         assert!(!deployment.has_ring());
-        deployment.auth_status_loaded(Err("Keychain locked".to_string()));
-        assert_eq!(
-            deployment.credential_error.as_deref(),
-            Some("Keychain locked")
-        );
     }
 
     #[test]
@@ -537,26 +437,18 @@ mod tests {
     }
 
     #[test]
-    fn the_drawer_shows_sign_in_until_signed_in() {
-        let mut deployment = Deployment::default();
-        assert_eq!(deployment.drawer_body(), DrawerBody::SignIn);
-        deployment.begin_sign_in();
-        assert_eq!(deployment.drawer_body(), DrawerBody::Authorizing);
-        deployment.sign_in_finished(Err("denied".to_string()));
-        assert_eq!(deployment.drawer_body(), DrawerBody::SignIn);
-        let deployment = signed_in_at("/site", None);
-        assert_eq!(deployment.drawer_body(), DrawerBody::Status);
-        assert_eq!(
-            deployment.live_site_url(Some("https://example.com/")),
-            Some("https://example.com/".to_string())
-        );
+    fn the_sites_own_url_comes_first() {
+        let mut deployment = signed_in_at("/site", None);
+        deployment.pages_url_loaded(&slug(), Some("https://o.github.io/r/".to_string()));
+        let url = |site_url| deployment.live_site_url(site_url);
+        assert_eq!(url(Some("https://a.com/")).unwrap(), "https://a.com/");
+        assert_eq!(url(None).unwrap(), "https://o.github.io/r/");
     }
 
     #[test]
     fn signing_out_forgets_the_repository() {
         let mut deployment = signed_in_at("/site", None);
-        deployment.sign_out_finished(Ok(()));
-        assert!(!deployment.signed_in);
+        deployment.set_signed_in(false);
         assert_eq!(deployment.slug, None);
         assert_eq!(deployment.runs_request(), None);
     }

@@ -1,6 +1,7 @@
 //! One window: the open site and how its panes are arranged.
 
 mod files;
+mod palettes;
 mod schema;
 
 use crate::app::{self, *};
@@ -8,6 +9,7 @@ use crate::backend::run;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{import_dropped, MediaContext, MediaSidebar};
+use crate::preferences::{self, Preferences};
 use crate::preview::{PreviewEvent, PreviewPane};
 use crate::publish::{GitAction, GitEvent, GitStatus, SiteGit};
 use crate::seo::SeoSite;
@@ -19,7 +21,7 @@ use crate::ui::{divider, drag_layer, header, icon_button, icon_toggle, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
@@ -62,6 +64,11 @@ pub struct Workspace {
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
     fullscreen_editor: bool,
+    /// Fullscreen, whether the files sidebar floats over the editor.
+    fullscreen_sidebar_open: bool,
+    /// Fullscreen, whether the pointer is at the left edge, which shows the
+    /// files sidebar while it stays there.
+    fullscreen_rail_hovered: bool,
 }
 
 impl Workspace {
@@ -74,6 +81,14 @@ impl Workspace {
         let files = cx.new(FilesSidebar::new);
         cx.subscribe_in(&files, window, Self::on_files_event)
             .detach();
+        let developer_mode = preferences::developer_mode(cx);
+        files.update(cx, |files, cx| files.set_developer_mode(developer_mode, cx));
+        cx.observe_global::<Preferences>(|this, cx| {
+            let developer_mode = preferences::developer_mode(cx);
+            this.files
+                .update(cx, |files, cx| files.set_developer_mode(developer_mode, cx));
+        })
+        .detach();
         let session = cx.new(FileSession::new);
         let editor = cx.new(|cx| EditorPane::new(session.clone(), window, cx));
         cx.subscribe_in(&editor, window, Self::on_editor_event)
@@ -122,6 +137,8 @@ impl Workspace {
             preview,
             git,
             fullscreen_editor: false,
+            fullscreen_sidebar_open: false,
+            fullscreen_rail_hovered: false,
         }
     }
 
@@ -411,9 +428,6 @@ impl Workspace {
             GitEvent::RestartPreview => self
                 .preview
                 .update(cx, |preview, cx| preview.restart_server(cx)),
-            // HOOK(github sign-in): the sign-in UI takes these, and reports
-            // back through SiteGit's sign-in methods.
-            GitEvent::SignIn | GitEvent::RetryCredentialAccess | GitEvent::SignOut => {}
             GitEvent::WorkingTreeChanged => {
                 if let Some(site) = &self.site {
                     let media = site.read(cx).media.clone();
@@ -468,16 +482,23 @@ impl Workspace {
         });
     }
 
+    /// Fullscreen, this floats the files sidebar over the editor instead.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        if self.site.is_some() {
-            self.sidebar_open = !self.sidebar_open;
-            cx.notify();
+        if self.site.is_none() {
+            return;
         }
+        if self.fullscreen_editor {
+            self.fullscreen_sidebar_open = !self.fullscreen_sidebar_open;
+        } else {
+            self.sidebar_open = !self.sidebar_open;
+        }
+        cx.notify();
     }
 
     fn toggle_fullscreen_editor(&mut self, cx: &mut Context<Self>) {
         if self.site.is_some() {
             self.fullscreen_editor = !self.fullscreen_editor;
+            self.fullscreen_rail_hovered = false;
             cx.notify();
         }
     }
@@ -652,7 +673,7 @@ impl Workspace {
             }))
     }
 
-    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // With the sidebar hidden, the next pane's header makes room for the
         // window controls and the button that brings the sidebar back.
         let reopen = (!self.sidebar_open && !self.fullscreen_editor).then(|| {
@@ -662,9 +683,35 @@ impl Workspace {
             )
         });
         let editing = self.fullscreen_editor || self.editor.read(cx).path().is_some();
-        if editing {
-            self.editor
-                .update(cx, |editor, _| editor.set_header_leading(reopen));
+        let fullscreen = self.fullscreen_editor;
+        if fullscreen {
+            let open = self.fullscreen_sidebar_open;
+            let exit = icon_button(
+                "exit-fullscreen-editor",
+                IconName::ChevronLeft,
+                "Exit fullscreen editor",
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_fullscreen_editor(cx)));
+            let label = if open {
+                "Hide sidebars"
+            } else {
+                "Show sidebars"
+            };
+            let toggle = icon_button("fullscreen-sidebars", IconName::Columns3, label)
+                .selected(open)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
+            self.editor.update(cx, |editor, _| {
+                editor.set_fullscreen(true);
+                editor.set_header_leading(Some(
+                    h_flex().pl(TRAFFIC_LIGHT_INSET - px(8.)).child(exit),
+                ));
+                editor.set_header_trailing(Some(toggle));
+            });
+        } else if editing {
+            self.editor.update(cx, |editor, _| {
+                editor.set_fullscreen(false);
+                editor.set_header_leading(reopen);
+            });
         } else {
             self.preview
                 .update(cx, |preview, _| preview.set_header_leading(reopen));
@@ -713,9 +760,70 @@ impl Workspace {
                                     .child(self.preview.clone()),
                             )
                     })
+                    .when(fullscreen, |panes| {
+                        panes.child(self.render_floating_files(window, cx))
+                    })
                     .child(drag_layer(&self.editor_split, cx)),
             )
             .child(drag_layer(&self.sidebar_split, cx))
+    }
+
+    /// Fullscreen, the files sidebar floats over the editor's left edge: shown
+    /// while toggled on, while the pointer is at that edge, or while no file
+    /// is open, when it's the way to one.
+    fn render_floating_files(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let no_file = self.editor.read(cx).path().is_none();
+        let shown = self.fullscreen_sidebar_open || self.fullscreen_rail_hovered || no_file;
+        // Beside the editor's 760px column, within 236–320px.
+        let beside = (window.viewport_size().width - px(760.)) / 2. - px(24.);
+        let width = beside.clamp(px(236.), px(320.));
+        let rail = if shown { width + px(24.) } else { px(100.) };
+        div()
+            .id("fullscreen-files-rail")
+            .absolute()
+            .left_0()
+            .top(HEADER_HEIGHT)
+            .bottom_0()
+            .w(rail)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.fullscreen_rail_hovered != *hovered {
+                    this.fullscreen_rail_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .when(shown, |rail| {
+                rail.child(
+                    v_flex()
+                        .id("fullscreen-files")
+                        .occlude()
+                        .absolute()
+                        .top(px(12.))
+                        .bottom(px(12.))
+                        .left(px(12.))
+                        .w(width)
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(theme.radius_lg)
+                        .shadow_lg()
+                        .bg(theme.background)
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .h(px(42.))
+                                .gap_2()
+                                .px_3()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Icon::new(IconName::Files).with_size(px(16.)))
+                                .child("Files"),
+                        )
+                        .child(div().flex_1().min_h_0().child(self.files.clone())),
+                )
+            })
     }
 }
 
@@ -726,10 +834,10 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (&self.choice, &self.site) {
             (Some(choice), _) => self.render_choice(choice, cx).into_any_element(),
-            (None, Some(_)) => self.render_body(cx).into_any_element(),
+            (None, Some(_)) => self.render_body(window, cx).into_any_element(),
             (None, None) => self.render_empty(cx).into_any_element(),
         };
         div()
@@ -748,6 +856,15 @@ impl Render for Workspace {
                     this.choose_project(repo_root, window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenFile, window, cx| this.open_file_palette(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenRecent, window, cx| {
+                    this.open_recent_palette(window, cx)
+                }),
+            )
+            .on_action(|_: &OpenSettings, window, cx| crate::settings_dialog::open(window, cx))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleFullscreenEditor, _, cx| {
                 this.toggle_fullscreen_editor(cx)

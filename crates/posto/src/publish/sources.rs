@@ -6,7 +6,7 @@
 //! delete a saved sign-in or storage password.
 
 use gpui_kit::{App, Global};
-use posto_backend::auth::{AuthStatus, WorkflowRun};
+use posto_backend::auth::WorkflowRun;
 use posto_backend::git::GitHubSlug;
 use posto_engine::media::media_io::MediaIo;
 use posto_engine::publish::deployment::RunsRequest;
@@ -14,8 +14,6 @@ use std::sync::Arc;
 
 /// What the deployment ring and drawer read from GitHub. Blocking.
 pub trait GitHubSource: Send + Sync {
-    /// The saved sign-in, if any. Reads the keychain.
-    fn auth_status(&self) -> Result<AuthStatus, String>;
     /// The GitHub repository behind a site's `origin`, from its git config.
     fn github_remote(&self, root: &str) -> Option<GitHubSlug>;
     fn pages_url(&self, slug: &GitHubSlug) -> Option<String>;
@@ -26,10 +24,6 @@ pub trait GitHubSource: Send + Sync {
 struct BackendGitHub;
 
 impl GitHubSource for BackendGitHub {
-    fn auth_status(&self) -> Result<AuthStatus, String> {
-        posto_backend::auth::auth_status()
-    }
-
     fn github_remote(&self, root: &str) -> Option<GitHubSlug> {
         posto_backend::git::github_remote(root.to_string())
             .ok()
@@ -93,7 +87,6 @@ fn open() -> Sources {
 #[cfg(feature = "driver")]
 pub mod driver {
     use super::*;
-    use posto_backend::auth::GitHubUser;
     use posto_core::project::media_library::ImageDetails;
     use posto_core::CdnSource;
     use posto_engine::media::media_io::{
@@ -102,14 +95,11 @@ pub mod driver {
     };
     use serde::Deserialize;
 
-    /// GitHub as described by the JSON file in `POSTO_FAKE_GITHUB`; signed
-    /// out without one.
+    /// GitHub as described by the JSON file in `POSTO_FAKE_DEPLOYMENT`;
+    /// nothing without one. `crate::github::fake` stands in for signing in.
     #[derive(Default, Deserialize)]
     #[serde(default)]
     pub struct FakeGitHub {
-        signed_in: bool,
-        user: Option<GitHubUser>,
-        credential_error: Option<String>,
         slug: Option<FakeSlug>,
         pages_url: Option<String>,
         runs: Vec<FakeRun>,
@@ -135,30 +125,20 @@ pub mod driver {
 
     impl FakeGitHub {
         pub fn from_env() -> Self {
-            let Some(path) = std::env::var_os("POSTO_FAKE_GITHUB") else {
+            let Some(path) = std::env::var_os("POSTO_FAKE_DEPLOYMENT") else {
                 return Self::default();
             };
             std::fs::read_to_string(path)
                 .map_err(|error| error.to_string())
                 .and_then(|json| serde_json::from_str(&json).map_err(|error| error.to_string()))
                 .unwrap_or_else(|error| {
-                    log::error!("could not read POSTO_FAKE_GITHUB: {error}");
+                    log::error!("could not read POSTO_FAKE_DEPLOYMENT: {error}");
                     Self::default()
                 })
         }
     }
 
     impl GitHubSource for FakeGitHub {
-        fn auth_status(&self) -> Result<AuthStatus, String> {
-            match &self.credential_error {
-                Some(error) => Err(error.clone()),
-                None => Ok(AuthStatus {
-                    signed_in: self.signed_in,
-                    user: self.user.clone(),
-                }),
-            }
-        }
-
         fn github_remote(&self, _root: &str) -> Option<GitHubSlug> {
             self.slug.as_ref().map(|slug| GitHubSlug {
                 owner: slug.owner.clone(),

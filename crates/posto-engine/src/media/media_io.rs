@@ -220,8 +220,9 @@ impl MediaIo for BackendMediaIo {
     }
 
     fn image_details(&self, path: &str) -> Result<ImageDetails, String> {
-        let read =
-            |path: &str| posto_backend::media::media_image_details(PathBuf::from(path)).map(details);
+        let read = |path: &str| {
+            posto_backend::media::media_image_details(PathBuf::from(path)).map(details)
+        };
         let image = read(path)?;
         let Some(original) = posto_backend::heif::converted_from(path) else {
             return Ok(image);

@@ -406,8 +406,12 @@ mod tests {
             media: vec![relative.clone()],
             ..derived
         };
-        let config =
-            resolve_effective_config(Some(&pages), Some(&derived), None, std::slice::from_ref(&relative));
+        let config = resolve_effective_config(
+            Some(&pages),
+            Some(&derived),
+            None,
+            std::slice::from_ref(&relative),
+        );
         assert_eq!(config.media, [relative, pages.media[0].clone()]);
 
         let config = resolve_effective_config(None, None, None, &default);

@@ -66,8 +66,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-m", Minimize, None),
+        // The driver can't open the app menu, where these are.
+        #[cfg(feature = "driver")]
+        KeyBinding::new(shortcut!("alt-i"), About, None),
+        #[cfg(feature = "driver")]
+        KeyBinding::new(shortcut!("alt-p"), OpenSiblingProject, None),
     ]);
 
+    cx.on_action(|_: &About, cx| crate::about::show(cx));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -101,7 +107,15 @@ pub fn open_window(open: Open, cx: &mut App) {
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
-        app_id: Some("net.megaflora.posto".into()),
+        // Linux desktop files and icons are named after the package.
+        app_id: Some(
+            if cfg!(target_os = "linux") {
+                "posto"
+            } else {
+                "net.megaflora.posto"
+            }
+            .into(),
+        ),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
@@ -181,6 +195,9 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]));
+    } else {
+        // Where Tauri's default menu kept About off the Mac.
+        menus.push(Menu::new("Help").items([MenuItem::action("About Posto", About)]));
     }
     cx.set_menus(menus);
 }

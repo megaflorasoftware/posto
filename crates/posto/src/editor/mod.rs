@@ -10,7 +10,7 @@ mod toolbar;
 use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout};
 use crate::media::{self, MediaContext, MediaTarget};
-use crate::preferences::developer_mode;
+use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{header, header_title, icon_button};
@@ -50,6 +50,9 @@ pub struct EditorPane {
     filename: Entity<Filename>,
     scroll: ScrollHandle,
     header_leading: Option<AnyElement>,
+    header_trailing: Option<AnyElement>,
+    /// Fills the window, which has its own ways out.
+    fullscreen: bool,
     _site: Option<Subscription>,
 }
 
@@ -109,6 +112,8 @@ impl EditorPane {
             }
         })
         .detach();
+        cx.observe_global_in::<Preferences>(window, Self::developer_mode_changed)
+            .detach();
         let filename = cx.new(|cx| Filename::new(window, cx));
         cx.subscribe(&filename, |_, _, event: &filename::Renamed, cx| {
             cx.emit(EditorEvent::Rename(event.0.clone()));
@@ -122,6 +127,8 @@ impl EditorPane {
             filename,
             scroll: ScrollHandle::new(),
             header_leading: None,
+            header_trailing: None,
+            fullscreen: false,
             _site: None,
         }
     }
@@ -149,6 +156,16 @@ impl EditorPane {
     /// Controls the window puts at the start of this header for the next frame.
     pub fn set_header_leading(&mut self, leading: Option<impl IntoElement>) {
         self.header_leading = leading.map(IntoElement::into_any_element);
+    }
+
+    /// Controls the window puts at the end of this header for the next frame.
+    pub fn set_header_trailing(&mut self, trailing: Option<impl IntoElement>) {
+        self.header_trailing = trailing.map(IntoElement::into_any_element);
+    }
+
+    /// Fullscreen, the pane neither closes nor offers fullscreen.
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.fullscreen = fullscreen;
     }
 
     /// The name on disk didn't change after all.
@@ -305,6 +322,19 @@ impl EditorPane {
             }
             Some(_) => self.show_raw(window, cx),
             None => {}
+        }
+        cx.notify();
+    }
+
+    /// Leaving developer mode leaves the raw view, as the Tauri app did.
+    fn developer_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !developer_mode(cx) && self.tab != EditorTab::Content {
+            self.tab = EditorTab::Content;
+            let raw = self.header(cx).content == PaneContent::Raw;
+            if let Some(file) = self.file.as_mut().filter(|file| !raw && file.raw.is_some()) {
+                file.raw = None;
+                self.show_content(window, cx);
+            }
         }
         cx.notify();
     }
@@ -544,18 +574,24 @@ impl EditorPane {
                 icon_button("switch-tab", icon, label)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
             }))
-            .child(
-                icon_button(
-                    "fullscreen-editor",
-                    IconName::Maximize2,
-                    "Open fullscreen editor",
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::ToggleFullscreen))),
-            )
-            .child(
-                icon_button("close-editor", IconName::X, "Close editor")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
-            )
+            .when(!self.fullscreen, |header| {
+                header
+                    .child(
+                        icon_button(
+                            "fullscreen-editor",
+                            IconName::Maximize2,
+                            "Open fullscreen editor",
+                        )
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(EditorEvent::ToggleFullscreen)),
+                        ),
+                    )
+                    .child(
+                        icon_button("close-editor", IconName::X, "Close editor")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+                    )
+            })
+            .children(self.header_trailing.take())
     }
 
     fn render_content(&self, content: PaneContent, cx: &App) -> AnyElement {
@@ -595,11 +631,9 @@ impl EditorPane {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .when(has_fields, |page| {
-                page.child(div().p_3().child(file.fields.clone()))
-            })
-            .children(file.body.as_ref().map(|body| {
-                match body {
+            .map(|page| {
+                let fields = has_fields.then(|| div().p_3().child(file.fields.clone()));
+                let body = file.body.as_ref().map(|body| match body {
                     Body::Formatted(editor) => div()
                         .w_full()
                         .min_h_full()
@@ -622,8 +656,15 @@ impl EditorPane {
                                 .font_family(cx.theme().mono_font_family.clone()),
                         )
                         .into_any_element(),
+                });
+                if self.fullscreen {
+                    // Fullscreen, the page is a column down the middle.
+                    let column = v_flex().w_full().max_w(px(760.)).mx_auto().min_h_full();
+                    page.child(column.children(fields).children(body))
+                } else {
+                    page.children(fields).children(body)
                 }
-            }))
+            })
             .into_any_element()
     }
 }

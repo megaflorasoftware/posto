@@ -6,19 +6,36 @@ use posto_engine::spotlight::{spotlight_filter, SpotlightItem};
 use std::rc::Rc;
 
 type OnPick<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+/// Draws what starts a row.
+pub type DrawLeading = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+/// What starts each row: given a row's target, how to draw its start.
+type Leading<T> = Rc<dyn Fn(&T) -> DrawLeading>;
 
 /// A searchable list over the window, to open or insert something by name.
 pub struct Palette<T: 'static> {
     items: Vec<SpotlightItem<T>>,
     placeholder: SharedString,
+    search_label: Option<SharedString>,
     nothing_found: SharedString,
-    icon: fn(&T) -> IconName,
+    leading: Leading<T>,
     on_pick: OnPick<T>,
     command: Entity<CommandState>,
     query: String,
 }
 
+/// A [`Palette`] about to open, for the settings [`Palette::open`] doesn't
+/// take.
+pub struct PaletteBuilder<T: 'static> {
+    items: Vec<SpotlightItem<T>>,
+    placeholder: SharedString,
+    search_label: Option<SharedString>,
+    nothing_found: SharedString,
+    leading: Leading<T>,
+    on_pick: OnPick<T>,
+}
+
 impl<T: 'static> Palette<T> {
+    /// Opens a palette whose rows start with a small icon.
     pub fn open(
         placeholder: impl Into<SharedString>,
         nothing_found: impl Into<SharedString>,
@@ -28,24 +45,78 @@ impl<T: 'static> Palette<T> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let command = cx.new(|cx| CommandState::new(window, cx));
-        let palette = cx.new(|_| Self {
+        Self::build(placeholder, nothing_found, items, on_pick)
+            .icon(icon)
+            .open(window, cx);
+    }
+
+    pub fn build(
+        placeholder: impl Into<SharedString>,
+        nothing_found: impl Into<SharedString>,
+        items: Vec<SpotlightItem<T>>,
+        on_pick: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> PaletteBuilder<T> {
+        PaletteBuilder {
             items,
             placeholder: placeholder.into(),
+            search_label: None,
             nothing_found: nothing_found.into(),
-            icon,
+            leading: Rc::new(|_| Rc::new(|_, _| div().into_any_element())),
             on_pick: Rc::new(on_pick),
+        }
+    }
+}
+
+impl<T: 'static> PaletteBuilder<T> {
+    /// What VoiceOver calls the search field, when the placeholder isn't it.
+    pub fn search_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.search_label = Some(label.into());
+        self
+    }
+
+    /// Starts each row with a small muted icon.
+    pub fn icon(self, icon: fn(&T) -> IconName) -> Self {
+        self.leading(move |target| {
+            let icon = icon(target);
+            Rc::new(move |_, cx| {
+                Icon::new(icon)
+                    .small()
+                    .text_color(cx.theme().muted_foreground)
+                    .into_any_element()
+            })
+        })
+    }
+
+    /// Starts each row with any element, such as a picture.
+    pub fn leading(mut self, leading: impl Fn(&T) -> DrawLeading + 'static) -> Self {
+        self.leading = Rc::new(leading);
+        self
+    }
+
+    pub fn open(self, window: &mut Window, cx: &mut App) -> Entity<Palette<T>> {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        let palette = cx.new(|_| Palette {
+            items: self.items,
+            placeholder: self.placeholder,
+            search_label: self.search_label,
+            nothing_found: self.nothing_found,
+            leading: self.leading,
+            on_pick: self.on_pick,
             command: command.clone(),
             query: String::new(),
         });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .p_0()
-                .w(px(560.))
-                .close_button(false)
-                .child(palette.clone())
+        window.open_dialog(cx, {
+            let palette = palette.clone();
+            move |dialog, _, _| {
+                dialog
+                    .p_0()
+                    .w(px(560.))
+                    .close_button(false)
+                    .child(palette.clone())
+            }
         });
         command.update(cx, |command, cx| command.focus(window, cx));
+        palette
     }
 }
 
@@ -53,16 +124,16 @@ impl<T: 'static> Render for Palette<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let found = spotlight_filter(&self.query, &self.items);
         let rows = found.iter().map(|item| {
-            let icon = (self.icon)(&item.target);
+            let leading = (self.leading)(&item.target);
             let (label, description) = (item.label.clone(), item.description.clone());
             CommandItem::new()
                 .label(item.label.clone())
-                .child(move |_, cx| {
+                .child(move |window, cx| {
                     let muted = cx.theme().muted_foreground;
                     h_flex()
                         .gap_2p5()
                         .w_full()
-                        .child(Icon::new(icon.clone()).small().text_color(muted))
+                        .child(leading(window, cx))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -85,6 +156,11 @@ impl<T: 'static> Render for Palette<T> {
             .filterable(false)
             .bordered(false)
             .placeholder(self.placeholder.clone())
+            .aria_label(
+                self.search_label
+                    .clone()
+                    .unwrap_or_else(|| self.placeholder.clone()),
+            )
             .max_h(px(420.))
             .empty(move |_, _, cx| {
                 div()

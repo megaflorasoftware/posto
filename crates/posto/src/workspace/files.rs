@@ -106,14 +106,10 @@ impl Workspace {
         self.follow_open_file(cx);
     }
 
-    /// Marks the open file in the sidebar, and gives its pane back once
-    /// there is none.
+    /// Marks the open file in the sidebar.
     pub(super) fn follow_open_file(&mut self, cx: &mut Context<Self>) {
         let file = self.session.read(cx).file();
         let key = file.active_key().map(str::to_string);
-        if key.is_none() && !file.is_opening() {
-            self.fullscreen_editor = false;
-        }
         self.files.update(cx, |files, cx| files.set_active(key, cx));
         cx.notify();
     }

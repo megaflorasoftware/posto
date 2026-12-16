@@ -17,7 +17,9 @@ use serde_json::{Map, Value};
 enum Kind {
     Field,
     /// Source text. Quoted when the prop is (or would be) a plain string.
-    Raw { quoted: bool },
+    Raw {
+        quoted: bool,
+    },
     /// `{...rest}`, shown but not edited.
     Spread,
 }
@@ -60,7 +62,9 @@ fn find<'a>(props: &'a [MdxProp], name: &str) -> Option<&'a MdxProp> {
 fn is_quoted(prop: Option<&MdxProp>, declared: Option<&str>) -> bool {
     match prop {
         Some(prop) => prop.kind == MdxPropKind::String,
-        None => declared.is_some_and(|kind| kind.split_whitespace().collect::<String>() == "string"),
+        None => {
+            declared.is_some_and(|kind| kind.split_whitespace().collect::<String>() == "string")
+        }
     }
 }
 
@@ -82,21 +86,39 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
             Some(PropValue::Value(value)) => value_fits(field, &value),
         };
         rows.push(if raw_type.is_none() && fits {
-            PropRow { field: field.clone(), kind: Kind::Field, declared: None }
+            PropRow {
+                field: field.clone(),
+                kind: Kind::Field,
+                declared: None,
+            }
         } else {
             let declared = option(field, "mdxDeclaredType").or(raw_type);
             let quoted = is_quoted(prop, declared.as_deref());
             let field = text_field(&field.name, &field.name);
-            PropRow { field, kind: Kind::Raw { quoted }, declared }
+            PropRow {
+                field,
+                kind: Kind::Raw { quoted },
+                declared,
+            }
         });
     }
     for (index, prop) in props.iter().enumerate() {
         if prop.kind == MdxPropKind::Spread {
             let field = text_field(&format!("spread-{index}"), "(spread)");
-            rows.push(PropRow { field, kind: Kind::Spread, declared: None });
+            rows.push(PropRow {
+                field,
+                kind: Kind::Spread,
+                declared: None,
+            });
         } else if !declared.iter().any(|field| field.name == prop.name) {
-            let kind = Kind::Raw { quoted: is_quoted(Some(prop), None) };
-            rows.push(PropRow { field: text_field(&prop.name, &prop.name), kind, declared: None });
+            let kind = Kind::Raw {
+                quoted: is_quoted(Some(prop), None),
+            };
+            rows.push(PropRow {
+                field: text_field(&prop.name, &prop.name),
+                kind,
+                declared: None,
+            });
         }
     }
     rows
@@ -147,7 +169,10 @@ pub fn edited_props(
                 js_value_prop(name, &value, row.field.required == Some(true))
             }
             Kind::Raw { quoted } => {
-                let value = value.and_then(Value::as_str).unwrap_or_default().to_string();
+                let value = value
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 let kind = match find(&edited, name).map(|prop| prop.kind) {
                     // `<Card wide />` edited to anything else needs the braces.
                     Some(MdxPropKind::Boolean) if value != "true" => MdxPropKind::Expression,
@@ -155,7 +180,11 @@ pub fn edited_props(
                     None if quoted => MdxPropKind::String,
                     None => MdxPropKind::Expression,
                 };
-                Some(MdxProp { name: name.to_string(), value, kind })
+                Some(MdxProp {
+                    name: name.to_string(),
+                    value,
+                    kind,
+                })
             }
         };
         let index = edited
@@ -202,11 +231,21 @@ pub fn slot_texts(schema: Option<&ComponentFields>, children: Option<&str>) -> V
         slots.push((None, buckets.default_content));
     }
     for slot in buckets.named {
-        let text = slot.pieces.iter().map(|piece| piece.text.as_str()).collect();
+        let text = slot
+            .pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect();
         slots.push((Some(slot.name), text));
     }
-    for declared in schema.iter().flat_map(|schema| schema.slots.iter().flatten()) {
-        if !slots.iter().any(|(name, _)| name.as_ref() == Some(declared)) {
+    for declared in schema
+        .iter()
+        .flat_map(|schema| schema.slots.iter().flatten())
+    {
+        if !slots
+            .iter()
+            .any(|(name, _)| name.as_ref() == Some(declared))
+        {
             slots.push((Some(declared.clone()), String::new()));
         }
     }
@@ -288,10 +327,17 @@ mod tests {
     #[test]
     fn a_value_the_field_cannot_show_is_edited_as_source() {
         assert_eq!(
-            edit(" count={items.length}", "count", Some(json!("items.length + 1"))),
+            edit(
+                " count={items.length}",
+                "count",
+                Some(json!("items.length + 1"))
+            ),
             "<Card count={items.length + 1} />"
         );
-        assert_eq!(edit(" wide", "wide", Some(json!("false"))), "<Card wide={false} />");
+        assert_eq!(
+            edit(" wide", "wide", Some(json!("false"))),
+            "<Card wide={false} />"
+        );
     }
 
     #[test]
@@ -301,8 +347,14 @@ mod tests {
         assert_eq!(slots.len(), 2);
         slots[1].1 = "See you".into();
         let source = children_source(&slots).expect("children");
-        assert!(source.contains("Text") && source.contains("See you"), "{source}");
-        assert_eq!(slot_texts(Some(&schema()), None), [(Some("footer".into()), String::new())]);
+        assert!(
+            source.contains("Text") && source.contains("See you"),
+            "{source}"
+        );
+        assert_eq!(
+            slot_texts(Some(&schema()), None),
+            [(Some("footer".into()), String::new())]
+        );
         assert_eq!(slot_texts(None, None), [(None, String::new())]);
     }
 }

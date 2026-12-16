@@ -11,6 +11,7 @@ crates/
   posto-backend    Files, git, GitHub, media storage, dev server, settings, secrets.
   posto-images     Image decoding and resizing.
   posto-engine     Headless app logic: sessions, forms, sidebar, media, publishing.
+  posto-updater    Checks the release feed, verifies, downloads and installs updates.
   posto            The GPUI app.
 src-tauri          Android only: a thin Tauri wrapper over posto-backend.
 packages/, apps/ios, apps/mobile
@@ -49,3 +50,18 @@ menus and dialogs draw over the page. Windows and Linux attach it as a child
 window that always covers GPUI content, so the app hides the page behind a still
 image while something overlaps it. Linux runs under X11 or XWayland, because
 the webview can't be embedded under Wayland.
+
+## Trying screens without real services
+
+Debug builds, and builds with the `driver` feature, read these variables. Release
+builds ignore them.
+
+- `POSTO_FAKE_GITHUB=signed-out|signed-in|credential-error` replaces the GitHub
+  sign-in with a fake one, so its screens can be tried without the keychain or
+  github.com. `driver` builds are signed out unless it says otherwise.
+- `POSTO_FAKE_DEPLOYMENT` is a JSON file with the repository and workflow runs to
+  show, in `driver` builds. See `crates/posto/src/publish/sources.rs`.
+- `POSTO_UPDATE_FEED`, `POSTO_UPDATE_PUBKEY` and `POSTO_UPDATE_TARGET` point the
+  update check at a feed on localhost, a minisign public key, and a stand-in
+  `Posto.app` (or AppImage) to replace. Without them, development builds never
+  check for updates. A trial update quits instead of relaunching.

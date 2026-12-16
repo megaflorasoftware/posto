@@ -103,6 +103,9 @@ impl FieldForm {
                 this.list_references(cx);
             }
         });
+        // Developer mode adds controls to some rows.
+        cx.observe_global::<crate::preferences::Preferences>(|this, cx| this.refresh(cx))
+            .detach();
         let mut this = Self {
             site,
             form,

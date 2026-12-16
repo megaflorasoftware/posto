@@ -9,13 +9,13 @@ use super::flow::drive_publish;
 use super::sources::{sources, Sources};
 use crate::backend::run;
 use crate::file_session::FileSession;
+use crate::github::{self, GitHub};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::notify_error;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
-use posto_backend::auth::{AuthStatus, DeviceAuthorization, GitHubUser};
 use posto_backend::git::ChangedFile;
 use posto_core::{FileGroup, PagesConfig};
 use posto_engine::current_file::{FileEvent, RequestId};
@@ -43,19 +43,11 @@ pub enum GitEvent {
     /// A pull, a switch, or publishing images rewrote content. Image
     /// libraries read from disk should be read again.
     WorkingTreeChanged,
-    /// HOOK(github sign-in): the deployment drawer asked to sign in. Whoever
-    /// runs the sign-in reports back through [`SiteGit::sign_in_started`],
-    /// [`SiteGit::device_code`] and [`SiteGit::sign_in_finished`].
-    SignIn,
-    /// HOOK(github sign-in): retry reading the saved sign-in after the
-    /// keychain refused; report with [`SiteGit::credential_access_retried`].
-    RetryCredentialAccess,
-    /// HOOK(github sign-in): sign out; report with [`SiteGit::signed_out`].
-    SignOut,
 }
 
 pub struct SiteGit {
     sources: Sources,
+    github: Entity<GitHub>,
     session: Entity<FileSession>,
     site: Option<Entity<SiteSession>>,
     repo_root: Option<String>,
@@ -103,7 +95,9 @@ pub fn notify_status(status: StatusMessage, window: &mut Window, cx: &mut App) {
 
 impl SiteGit {
     pub fn new(session: Entity<FileSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let github = github::session(cx);
         let subscriptions = vec![
+            cx.observe(&github, |this: &mut Self, _, cx| this.follow_sign_in(cx)),
             cx.subscribe(&session, |this, _, event: &FileEvent, _| {
                 if let FileEvent::Flushed { request } = event {
                     this.flushes.retain(|(waiting, done)| {
@@ -123,6 +117,7 @@ impl SiteGit {
         ];
         let mut this = Self {
             sources: sources(cx),
+            github,
             session,
             site: None,
             repo_root: None,
@@ -143,7 +138,7 @@ impl SiteGit {
             publish_dialog: None,
             _subscriptions: subscriptions,
         };
-        this.load_auth_status(cx);
+        this.follow_sign_in(cx);
         this
     }
 
@@ -789,21 +784,14 @@ impl SiteGit {
 
     // Deployment.
 
-    fn load_auth_status(&mut self, cx: &mut Context<Self>) {
-        let github = self.sources.github.clone();
-        let status = cx
-            .background_executor()
-            .spawn(async move { github.auth_status() });
-        cx.spawn(async move |this, cx| {
-            let status = status.await;
-            this.update(cx, |this, cx| {
-                this.deployment.auth_status_loaded(status);
-                this.resolve_slug(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    /// Follows the GitHub session, which every window shares.
+    fn follow_sign_in(&mut self, cx: &mut Context<Self>) {
+        let signed_in = self.github.read(cx).signed_in();
+        if signed_in != self.deployment.signed_in() {
+            self.deployment.set_signed_in(signed_in);
+            self.resolve_slug(cx);
+            cx.notify();
+        }
     }
 
     fn set_deployment_site(&mut self, cx: &mut Context<Self>) {
@@ -937,51 +925,5 @@ impl SiteGit {
                 })
             })
             .collect();
-    }
-
-    // HOOK(github sign-in): the sign-in UI reports here. Nothing calls these
-    // until it exists.
-
-    #[allow(dead_code)]
-    pub fn credential_access_retrying(&mut self, cx: &mut Context<Self>) {
-        self.deployment.begin_retry_credential_access();
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub fn sign_in_started(&mut self, cx: &mut Context<Self>) {
-        self.deployment.begin_sign_in();
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub fn device_code(&mut self, device: DeviceAuthorization, cx: &mut Context<Self>) {
-        self.deployment.device_code(device);
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub fn sign_in_finished(&mut self, result: Result<GitHubUser, String>, cx: &mut Context<Self>) {
-        self.deployment.sign_in_finished(result);
-        self.resolve_slug(cx);
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub fn credential_access_retried(
-        &mut self,
-        status: Result<AuthStatus, String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.deployment.retry_credential_access_finished(status);
-        self.resolve_slug(cx);
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub fn signed_out(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        self.deployment.sign_out_finished(result);
-        self.poll_runs(cx);
-        cx.notify();
     }
 }
