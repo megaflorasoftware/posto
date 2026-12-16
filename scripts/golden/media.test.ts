@@ -131,7 +131,10 @@ async function invoke(command: string, args: Record<string, any> = {}): Promise<
       return moveFile(args.filePath, `${args.destinationDirectory}/${base(args.filePath)}`);
     case "move_media_directory":
     case "move_image_library_directory":
-      return moveTree(args.directoryPath, `${args.destinationDirectory}/${base(args.directoryPath)}`);
+      return moveTree(
+        args.directoryPath,
+        `${args.destinationDirectory}/${base(args.directoryPath)}`,
+      );
     case "move_image_library_asset":
       moveFile(args.imagePath, `${args.destinationDirectory}/${base(args.imagePath)}`);
       moveFile(args.metadataPath, `${args.destinationDirectory}/${base(args.metadataPath)}`);
@@ -247,7 +250,8 @@ function load(site: Site) {
   state.remoteDetails.clear();
   state.derived.clear();
   state.calls = [];
-  for (const [path, content] of Object.entries(site.files)) state.files.set(`${ROOT}/${path}`, content);
+  for (const [path, content] of Object.entries(site.files))
+    state.files.set(`${ROOT}/${path}`, content);
   for (const dir of site.dirs ?? []) state.dirs.add(`${ROOT}/${dir}`);
   for (const path of site.ignored ?? []) state.ignored.add(`${ROOT}/${path}`);
   for (const [path, value] of Object.entries(site.inspections ?? {}))
@@ -397,7 +401,8 @@ const publicConfig = {
 const publicSite: Site = {
   files: {
     "public/images/old/photo.jpg": "IMAGE photo",
-    "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
+    "public/images/old/photo.yml":
+      "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
     "public/images/old/boat.png": "IMAGE boat",
     "public/images/old/boat.json": '{\n  "image": "./boat.png",\n  "alt": "A [small] boat"\n}\n',
     "public/images/old/deeper/gull.jpg": "IMAGE gull",
@@ -445,7 +450,8 @@ const publicSite: Site = {
     "src/content/posts/crlf-body.md":
       "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
     "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-    "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+    "src/content/posts/untouched.md":
+      "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
     "src/data/team.yml": [
       "# Team members",
       "- id: ana",
@@ -460,7 +466,8 @@ const publicSite: Site = {
       null,
       2,
     ),
-    "src/data/places.toml": '# Places\n[harbor]\nhero = "/images/old/photo.jpg" # main\n\n[dock]\nhero = "/images/x.jpg"\n',
+    "src/data/places.toml":
+      '# Places\n[harbor]\nhero = "/images/old/photo.jpg" # main\n\n[dock]\nhero = "/images/x.jpg"\n',
   },
 };
 
@@ -516,9 +523,9 @@ const srcSite: Site = {
     "src/content/photos/trips/old/dock.yaml": "src: ./dock.jpg\nalt: Dock\n",
     "src/content/photos/archive/.gitkeep": "",
     "src/content/posts/one.md":
-      "---\ncover: ../photos/trips/harbor.jpg\nphoto: trips/harbor\n---\n![Harbor](../photos/trips/harbor.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n",
+      '---\ncover: ../photos/trips/harbor.jpg\nphoto: trips/harbor\n---\n![Harbor](../photos/trips/harbor.jpg)\n![Dock](../photos/trips/old/dock.jpg "title")\n',
     "src/content/posts/2026/nested/two.mdx":
-      "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
+      '---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src="../../../photos/trips/harbor.jpg" />\n',
     "src/content/posts/three.md": "![Rooted](/src/content/photos/trips/harbor.jpg)\n",
   },
 };
@@ -539,17 +546,25 @@ async function referenceCase(
   library: MediaLibrary,
   relocations: Array<Record<string, unknown>>,
 ) {
-  await record(name, "references", site, config, documents, { library, relocations }, async (groups) => {
-    const plan = await planImageLibraryReferenceUpdates({
-      root: ROOT,
-      config,
-      groups,
-      library,
-      relocations: relocations as never,
-    });
-    await applyImageLibraryReferenceUpdates(plan);
-    return plan;
-  });
+  await record(
+    name,
+    "references",
+    site,
+    config,
+    documents,
+    { library, relocations },
+    async (groups) => {
+      const plan = await planImageLibraryReferenceUpdates({
+        root: ROOT,
+        config,
+        groups,
+        library,
+        relocations: relocations as never,
+      });
+      await applyImageLibraryReferenceUpdates(plan);
+      return plan;
+    },
+  );
 }
 
 async function markdownReferenceCase(
@@ -603,15 +618,23 @@ async function moveFilesCase(
     movingDirectories: movingDirectories.map((dir) => `${ROOT}/${dir}`),
     destinationDirectory: `${ROOT}/${destination}`,
   };
-  await record(name, "moveFiles", site, { media: [], content: [] } as never, documents, input, async (groups) => {
-    await moveFileMediaItems({
-      root: ROOT,
-      groups,
-      ...input,
-      onBeforeChange: async () => undefined,
-    } as never);
-    return null;
-  });
+  await record(
+    name,
+    "moveFiles",
+    site,
+    { media: [], content: [] } as never,
+    documents,
+    input,
+    async (groups) => {
+      await moveFileMediaItems({
+        root: ROOT,
+        groups,
+        ...input,
+        onBeforeChange: async () => undefined,
+      } as never);
+      return null;
+    },
+  );
 }
 
 async function moveLibraryCase(
@@ -635,7 +658,9 @@ async function moveLibraryCase(
     libraryRoot,
     directories,
     assets,
-    movingAssets: assets.filter((asset) => moving.includes(asset.metadataPath.slice(ROOT.length + 1))),
+    movingAssets: assets.filter((asset) =>
+      moving.includes(asset.metadataPath.slice(ROOT.length + 1)),
+    ),
     movingDirectories: movingDirectories.map((dir) => `${ROOT}/${dir}`),
     destinationDirectory: `${ROOT}/${destination}`,
   };
@@ -664,23 +689,31 @@ async function renameFileCase(
   filename: string,
 ) {
   const input = { mediaRoot: `${ROOT}/${mediaRoot}`, file: `${ROOT}/${file}`, filename };
-  await record(name, "renameFile", site, { media: [], content: [] } as never, documents, input, async (groups) => {
-    const sourcePath = normalizeFilePath(input.file);
-    const targetPath = `${filePathDirname(sourcePath)}/${filename}`;
-    const referencePlan = await planMarkdownMediaReferenceUpdates({
-      groups,
-      root: ROOT,
-      relocations: [{ from: sourcePath, to: targetPath }],
-      replacements: markdownReferenceReplacements(ROOT, [{ from: sourcePath, to: targetPath }]),
-    });
-    await invoke("rename_media_file", {
-      mediaRoot: input.mediaRoot,
-      filePath: sourcePath,
-      targetFilePath: targetPath,
-    });
-    await applyImageLibraryReferenceUpdates(referencePlan);
-    return referencePlan;
-  });
+  await record(
+    name,
+    "renameFile",
+    site,
+    { media: [], content: [] } as never,
+    documents,
+    input,
+    async (groups) => {
+      const sourcePath = normalizeFilePath(input.file);
+      const targetPath = `${filePathDirname(sourcePath)}/${filename}`;
+      const referencePlan = await planMarkdownMediaReferenceUpdates({
+        groups,
+        root: ROOT,
+        relocations: [{ from: sourcePath, to: targetPath }],
+        replacements: markdownReferenceReplacements(ROOT, [{ from: sourcePath, to: targetPath }]),
+      });
+      await invoke("rename_media_file", {
+        mediaRoot: input.mediaRoot,
+        filePath: sourcePath,
+        targetFilePath: targetPath,
+      });
+      await applyImageLibraryReferenceUpdates(referencePlan);
+      return referencePlan;
+    },
+  );
 }
 
 /** `ImageLibraryEditDialog`'s save: the same calls in the same order. */
@@ -970,10 +1003,22 @@ test("records media and publish writes", async () => {
         "src/content/posts/c.markdown": `![Old alt](${cdnUrl})\n`,
       },
     },
-    { media: [], mediaLibraries: [photosLibrary], content: [{ name: "posts", type: "collection", path: "src/content/posts", fields: [] }] } as never,
+    {
+      media: [],
+      mediaLibraries: [photosLibrary],
+      content: [{ name: "posts", type: "collection", path: "src/content/posts", fields: [] }],
+    } as never,
     ["src/content/posts/a.md", "src/content/posts/b.mdx", "src/content/posts/c.markdown"],
     photosLibrary,
-    [{ oldEntryId: "harbor", newEntryId: "harbor", oldImagePath: cdnUrl, newImagePath: cdnUrl, newAlt: "New alt" }],
+    [
+      {
+        oldEntryId: "harbor",
+        newEntryId: "harbor",
+        oldImagePath: cdnUrl,
+        newImagePath: cdnUrl,
+        newAlt: "New alt",
+      },
+    ],
   );
   await referenceCase(
     "a file that can't be parsed stops the plan",
@@ -999,9 +1044,10 @@ test("records media and publish writes", async () => {
     "public media rewrites in md and mdx only",
     {
       files: {
-        "posts/one.md": "![One](/images/old%20photo.jpg?size=2)\n[Download](/images/old%20photo.jpg)\n",
+        "posts/one.md":
+          "![One](/images/old%20photo.jpg?size=2)\n[Download](/images/old%20photo.jpg)\n",
         "posts/two.mdx":
-          '<audio controls src="images/old%20photo.jpg"></audio>\n<a HREF=\'/images/old%20photo.jpg#t\'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n',
+          "<audio controls src=\"images/old%20photo.jpg\"></audio>\n<a HREF='/images/old%20photo.jpg#t'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n",
         "posts/three.markdown": "![Three](/images/old%20photo.jpg)\n",
         "posts/none.md": "No media references\n",
       },
@@ -1039,7 +1085,8 @@ test("records media and publish writes", async () => {
       "public/docs/guide.pdf": "PDF",
       "src/content/posts/one.md":
         "---\ntitle: One\n---\n![Old](/images/old%20photo.jpg)\n[pdf](/docs/guide.pdf)\n![A](images/trip/a.png)\n",
-      "src/content/posts/two.mdx": '<img src="/images/trip/deep/b.png" />\r\n<video src=\'/images/trip/a.png\'></video>\r\n',
+      "src/content/posts/two.mdx":
+        "<img src=\"/images/trip/deep/b.png\" />\r\n<video src='/images/trip/a.png'></video>\r\n",
     },
   };
   const fileDocs = ["src/content/posts/one.md", "src/content/posts/two.mdx"];
@@ -1195,7 +1242,8 @@ test("records media and publish writes", async () => {
   const cdnSite: Site = {
     files: {
       "src/data/photos/trips/harbor.jpg": "IMAGE",
-      "src/data/photos/trips/harbor.yaml": "# Taken at dawn\nsrc: ./harbor.jpg\nalt: Boats # shown on cards\n",
+      "src/data/photos/trips/harbor.yaml":
+        "# Taken at dawn\nsrc: ./harbor.jpg\nalt: Boats # shown on cards\n",
       "src/data/photos/trips/copy.yaml": "src: ./harbor.jpg\nalt: Copy\nwidth: 1200\n",
       "src/data/photos/dock.jpg": "IMAGE",
       "src/data/photos/dock.json": '{\n  "src": "./dock.jpg",\n  "alt": "Dock"\n}\n',
@@ -1224,9 +1272,13 @@ test("records media and publish writes", async () => {
       ].join("\n"),
       "src/content/posts/crlf.md":
         "---\r\nhero: ../../data/photos/dock.jpg\r\n---\r\n![Dock](../../data/photos/dock.jpg)\r\n",
-      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\n---\n![Other](/other.jpg)\n",
+      "src/content/posts/untouched.md":
+        "---\ntitle:    'Spaced   out'\n---\n![Other](/other.jpg)\n",
       "src/data/team.json": JSON.stringify(
-        [{ id: "ana", photo: "/src/data/photos/trips/harbor.jpg" }, { id: "ben", photo: "/x.jpg" }],
+        [
+          { id: "ana", photo: "/src/data/photos/trips/harbor.jpg" },
+          { id: "ben", photo: "/x.jpg" },
+        ],
         null,
         2,
       ),
@@ -1235,16 +1287,34 @@ test("records media and publish writes", async () => {
     inspections: {
       "src/data/photos/trips/harbor.jpg": inspection(),
       "src/data/photos/dock.jpg": inspection({ sha256: "0f0f0f0f".repeat(8), dimensions: null }),
-      "src/assets/shared.jpg": inspection({ sha256: "5e5e5e5e".repeat(8), contentType: "image/png" }),
-      "src/data/photos/kept.jpg": inspection({ sha256: "7a7a7a7a".repeat(8), dimensions: { width: 300, height: 200 } }),
+      "src/assets/shared.jpg": inspection({
+        sha256: "5e5e5e5e".repeat(8),
+        contentType: "image/png",
+      }),
+      "src/data/photos/kept.jpg": inspection({
+        sha256: "7a7a7a7a".repeat(8),
+        dimensions: { width: 300, height: 200 },
+      }),
     },
     placeholders: {
       "src/data/photos/trips/harbor.jpg": "data:image/webp;base64,UExBQ0VIT0xERVI=",
     },
     deletes: [
-      { sourceName: "cdn", key: "images/old-1a2b3c4d.jpg", url: "https://media.example.com/images/old-1a2b3c4d.jpg" },
-      { sourceName: "cdn", key: "images/live-11111111.jpg", url: "https://media.example.com/images/live-11111111.jpg" },
-      { sourceName: "retired", key: "images/r.jpg", url: "https://retired.example.com/images/r.jpg" },
+      {
+        sourceName: "cdn",
+        key: "images/old-1a2b3c4d.jpg",
+        url: "https://media.example.com/images/old-1a2b3c4d.jpg",
+      },
+      {
+        sourceName: "cdn",
+        key: "images/live-11111111.jpg",
+        url: "https://media.example.com/images/live-11111111.jpg",
+      },
+      {
+        sourceName: "retired",
+        key: "images/r.jpg",
+        url: "https://retired.example.com/images/r.jpg",
+      },
     ],
   };
   const cdnConfig = (overrides: Record<string, unknown> = {}) =>
@@ -1254,7 +1324,10 @@ test("records media and publish writes", async () => {
         { name: "default", input: "public", output: "/" },
       ],
       content: [
-        cdnPosts([{ name: "title", type: "string" }, { name: "hero", type: "image" }]),
+        cdnPosts([
+          { name: "title", type: "string" },
+          { name: "hero", type: "image" },
+        ]),
         {
           name: "team",
           type: "collection",
@@ -1294,7 +1367,10 @@ test("records media and publish writes", async () => {
     "content that can't be parsed blocks",
     {
       ...cdnSite,
-      files: { ...cdnSite.files, "src/content/posts/broken.md": "---\ntitle: [unclosed\n---\nBody\n" },
+      files: {
+        ...cdnSite.files,
+        "src/content/posts/broken.md": "---\ntitle: [unclosed\n---\nBody\n",
+      },
     },
     cdnConfig({ cdnSources: [cdn] }),
     [...cdnDocs, "src/content/posts/broken.md"],
@@ -1313,7 +1389,10 @@ test("records media and publish writes", async () => {
       inspections: {
         "public/uploads/used one.jpg": inspection(),
         "public/uploads/unused.jpg": inspection({ sha256: "b2b2b2b2".repeat(8) }),
-        "public/uploads/deep/ünï.png": inspection({ sha256: "c3c3c3c3".repeat(8), contentType: "image/png" }),
+        "public/uploads/deep/ünï.png": inspection({
+          sha256: "c3c3c3c3".repeat(8),
+          contentType: "image/png",
+        }),
       },
     },
     {
@@ -1370,7 +1449,8 @@ test("records media and publish writes", async () => {
         [`${shots}/a.jpg`]: "IMAGE",
         [`${shots}/a.yml`]: "# A\nimage: ./a.jpg\nwidth: 10 # wrong\n",
         [`${shots}/b.jpg`]: "IMAGE",
-        [`${shots}/b.yml`]: "image: ./b.jpg\ntaken_at: \"\"\nwidth: 1600\nheight: 900\nplaceholder: data:x\n",
+        [`${shots}/b.yml`]:
+          'image: ./b.jpg\ntaken_at: ""\nwidth: 1600\nheight: 900\nplaceholder: data:x\n',
         [`${shots}/c.jpg`]: "IMAGE",
         [`${shots}/c.json`]: '{\n  "image": "./c.jpg"\n}\n',
         [`${shots}/broken.jpg`]: "IMAGE",
@@ -1378,8 +1458,14 @@ test("records media and publish writes", async () => {
         [`${shots}/remote.yml`]: `image: ${photoUrl}\n`,
       },
       details: {
-        [`${shots}/a.jpg`]: { captureDate: "2026-10-07T13:26:04", dimensions: { width: 1600, height: 900 } },
-        [`${shots}/b.jpg`]: { captureDate: "2026-10-07T13:26:04", dimensions: { width: 1600, height: 900 } },
+        [`${shots}/a.jpg`]: {
+          captureDate: "2026-10-07T13:26:04",
+          dimensions: { width: 1600, height: 900 },
+        },
+        [`${shots}/b.jpg`]: {
+          captureDate: "2026-10-07T13:26:04",
+          dimensions: { width: 1600, height: 900 },
+        },
         [`${shots}/c.jpg`]: { captureDate: null, dimensions: { width: 640, height: 480 } },
       },
       placeholders: {
@@ -1388,7 +1474,12 @@ test("records media and publish writes", async () => {
         [`${shots}/c.jpg`]: "data:image/webp;base64,Qw==",
         [`${shots}/broken.jpg`]: "data:image/webp;base64,Qg==",
       },
-      remoteDetails: { [photoUrl]: { captureDate: "2025-01-02T03:04:05", dimensions: { width: 4128, height: 6192 } } },
+      remoteDetails: {
+        [photoUrl]: {
+          captureDate: "2025-01-02T03:04:05",
+          dimensions: { width: 4128, height: 6192 },
+        },
+      },
       derived: { [photoUrl]: { placeholder: "data:image/webp;base64,Ug==", uploaded: 2 } },
     },
     [sizedCdn],

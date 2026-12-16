@@ -35,7 +35,8 @@ const version = packageVersion(entitiesEntry);
 // The Rust decoder walks the same trie, so it is copied as is.
 const tree = Array.from(htmlDecodeTree);
 const rows = [];
-for (let i = 0; i < tree.length; i += 16) rows.push("    " + tree.slice(i, i + 16).join(", ") + ",");
+for (let i = 0; i < tree.length; i += 16)
+  rows.push("    " + tree.slice(i, i + 16).join(", ") + ",");
 writeFileSync(
   "crates/posto-core/src/seo/entities_table.rs",
   `//! The HTML named character reference trie from the npm \`entities\` package
@@ -108,9 +109,18 @@ chunk(
 // the end of the input so the decoder's end-of-input path runs too.
 for (const name of legacy) {
   inputs.push(
-    [`&${name}`, `&${name};`, `&${name}=`, `&${name}x`, `&${name}Z`, `&${name}1`, `&${name}-`, `&${name};x`, `&${name}é`, `&${name}`].join(
-      "|",
-    ),
+    [
+      `&${name}`,
+      `&${name};`,
+      `&${name}=`,
+      `&${name}x`,
+      `&${name}Z`,
+      `&${name}1`,
+      `&${name}-`,
+      `&${name};x`,
+      `&${name}é`,
+      `&${name}`,
+    ].join("|"),
   );
 }
 
@@ -205,4 +215,6 @@ inputs.push(
 const cases = inputs.map((input) => [input, decodeHTML(input), decodeHTMLAttribute(input)]);
 const json = JSON.stringify({ version, cases }, null, 0).replace(/\],\[/g, "],\n[");
 writeFileSync("crates/posto-core/tests/golden/entities.json", json + "\n");
-console.log(`entities ${version}: ${tree.length} trie units, ${names.length} names, ${cases.length} cases`);
+console.log(
+  `entities ${version}: ${tree.length} trie units, ${names.length} names, ${cases.length} cases`,
+);

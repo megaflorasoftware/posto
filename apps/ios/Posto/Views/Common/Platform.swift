@@ -11,8 +11,8 @@ typealias PlatformImage = NSImage
 typealias PlatformColor = NSColor
 #endif
 
-// The views are shared with the macOS app (apps/mac). These cover the
-// iOS-only API they use, so call sites stay the same on both.
+// The views also build for macOS. These cover the iOS-only API they use, so
+// call sites stay the same on both.
 
 extension Image {
     init(platformImage image: PlatformImage) {

@@ -19,7 +19,16 @@ import { recordCase, writeRecords } from "./richtext-shared";
 
 // jsdom replaces the global URL, which node:url's fileURLToPath rejects.
 const here = dirname(fileURLToPath(import.meta.url));
-const out = join(here, "..", "..", "crates", "posto-richtext", "tests", "golden", "markdown-mdx.json");
+const out = join(
+  here,
+  "..",
+  "..",
+  "crates",
+  "posto-richtext",
+  "tests",
+  "golden",
+  "markdown-mdx.json",
+);
 
 test("records the .mdx corpus", () => {
   const records = corpusFor("mdx").map((c) => recordCase(c, "mdx"));

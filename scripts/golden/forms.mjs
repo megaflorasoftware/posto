@@ -137,7 +137,9 @@ function dataForm(content, entry, dataEntry) {
   const format = entry.dataFile.format;
   const fields = () => entry.fields.filter((field) => field.name !== "body");
   const state = { parsed: data.parseDataDocument(content, format), defaultsApplied: false };
-  state.locator = data.dataDocumentEntries(state.parsed).find((item) => item.id === dataEntry.id) ?? {
+  state.locator = data
+    .dataDocumentEntries(state.parsed)
+    .find((item) => item.id === dataEntry.id) ?? {
     id: dataEntry.id,
     path: dataEntry.path,
   };
@@ -168,12 +170,14 @@ function dataForm(content, entry, dataEntry) {
     const schemas = entry.fieldSchemas;
     if (!schemas) return;
     const controlled = Object.entries(schemas).filter(
-      ([name, schema]) => name !== "filename" && schema.template && schema.editBehavior === "controlled",
+      ([name, schema]) =>
+        name !== "filename" && schema.template && schema.editBehavior === "controlled",
     );
     for (let pass = 0; pass <= controlled.length; pass++) {
       let changed = false;
       for (const [name, schema] of Object.entries(schemas)) {
-        if (name === "filename" || !schema.template || schema.editBehavior !== "controlled") continue;
+        if (name === "filename" || !schema.template || schema.editBehavior !== "controlled")
+          continue;
         const values = current();
         const expanded = config.expandFieldTemplate(schema.template, values);
         const path = name.split(".");
@@ -469,7 +473,11 @@ function run(testCase) {
 }
 
 const newFileCases = [
-  { group: "/site/src/content/posts", files: [], values: { title: "Hello", tags: ["a"], date: "2024-01-05" } },
+  {
+    group: "/site/src/content/posts",
+    files: [],
+    values: { title: "Hello", tags: ["a"], date: "2024-01-05" },
+  },
   { group: "/site/src/content/posts", files: ["hello.md"], values: { title: "hello" } },
   { group: "/site/src/content/posts", files: [], values: { title: "a/b" } },
   { group: "/site/src/content/posts", files: ["untitled.md"], values: {} },
@@ -495,6 +503,10 @@ const out = join(repo, "crates/posto-engine/tests/golden/forms.json");
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(
   out,
-  JSON.stringify({ forms: [...frontmatterCases, ...dataCases].map(run), newFiles: newFileCases }, null, 2) + "\n",
+  JSON.stringify(
+    { forms: [...frontmatterCases, ...dataCases].map(run), newFiles: newFileCases },
+    null,
+    2,
+  ) + "\n",
 );
 console.log(`wrote ${out}`);

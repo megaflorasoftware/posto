@@ -187,7 +187,12 @@ for (const source of sources) {
     });
   }
   for (const order of orders) {
-    writers.push({ writer: "index", source, order, output: posto.updatePostoIndexSource(source, order) });
+    writers.push({
+      writer: "index",
+      source,
+      order,
+      output: posto.updatePostoIndexSource(source, order),
+    });
   }
 }
 
@@ -220,7 +225,7 @@ const pages = pagesSources.map((source) => {
 const metadataCases = [
   {},
   { image: "./a.jpg", alt: "A photo", tags: [], width: 1200 },
-  { asset: { image: "./b.png", alt: "Line one\nline two" }, credit: "staff", "3": "three" },
+  { asset: { image: "./b.png", alt: "Line one\nline two" }, credit: "staff", 3: "three" },
   { title: "yes", count: 0.5, empty: "", nothing: null, list: [{ a: 1 }, "x"] },
 ];
 

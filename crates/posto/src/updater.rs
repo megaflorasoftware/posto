@@ -1,5 +1,5 @@
 //! The update check: once per launch, in the background, for the whole app.
-//! Ported from `apps/desktop/src/updater.ts`, with its wording. The Tauri
+//! Ported from the Tauri app's `updater.ts`, with its wording. The Tauri
 //! app asked with native dialogs; these are the app's own, like its other
 //! confirmations, and the download shows its progress.
 //!

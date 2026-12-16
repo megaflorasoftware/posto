@@ -195,7 +195,9 @@ export function recordCase(c: CorpusCase, mode: Mode): GoldenRecord {
   const capture =
     (kind: string) =>
     (...args: unknown[]) => {
-      logs.push(`${kind}: ${args.map((a) => (a instanceof Error ? message(a) : String(a))).join(" ")}`);
+      logs.push(
+        `${kind}: ${args.map((a) => (a instanceof Error ? message(a) : String(a))).join(" ")}`,
+      );
     };
   const errorSpy = vi.spyOn(console, "error").mockImplementation(capture("error"));
   const warnSpy = vi.spyOn(console, "warn").mockImplementation(capture("warn"));

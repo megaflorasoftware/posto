@@ -324,7 +324,10 @@ const result = {
     "{ a: 1, a: 2 }",
   ].map((src) => {
     const value = fields.propJsValue({ name: "p", value: src, kind: "expression" });
-    return { src, value: value === fields.UNPARSED ? { unparsed: true } : { value: encode(value) } };
+    return {
+      src,
+      value: value === fields.UNPARSED ? { unparsed: true } : { value: encode(value) },
+    };
   }),
   jsValueProps: [
     [undefined, false],

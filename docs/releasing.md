@@ -56,11 +56,11 @@ public key installs trust (`posto_updater::PUBKEY`) for exactly this version.
 All in the `production-signing` environment, with the same names the Tauri
 workflow used:
 
-| Secret | Used for |
-| --- | --- |
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | Developer ID certificate (.p12, base64) |
-| `APPLE_SIGNING_IDENTITY` | `codesign` identity |
-| `APPLE_API_KEY`, `APPLE_API_KEY_BASE64`, `APPLE_API_ISSUER` | notarization (App Store Connect API key) |
+| Secret                                                            | Used for                                 |
+| ----------------------------------------------------------------- | ---------------------------------------- |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`                 | Developer ID certificate (.p12, base64)  |
+| `APPLE_SIGNING_IDENTITY`                                          | `codesign` identity                      |
+| `APPLE_API_KEY`, `APPLE_API_KEY_BASE64`, `APPLE_API_ISSUER`       | notarization (App Store Connect API key) |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the minisign key updates are signed with |
 
 The minisign key must stay the one whose public half is in
@@ -71,16 +71,16 @@ old key that ships the new public key first.
 
 ## What gets published
 
-| File | Feed keys |
-| --- | --- |
-| `Posto_<v>_aarch64.app.tar.gz` | `darwin-aarch64-app`, `darwin-aarch64` |
-| `Posto_<v>_x64.app.tar.gz` | `darwin-x86_64-app`, `darwin-x86_64` |
-| `Posto_<v>_aarch64.dmg`, `Posto_<v>_x64.dmg` | (download page only) |
-| `Posto_<v>_x64-setup.exe` (NSIS) | `windows-x86_64-nsis`, `windows-x86_64` |
-| `Posto_<v>_x64_en-US.msi` | `windows-x86_64-msi` |
-| `Posto_<v>_amd64.AppImage` | `linux-x86_64-appimage`, `linux-x86_64` |
-| `Posto_<v>_amd64.deb` | `linux-x86_64-deb` |
-| `Posto-<v>-1.x86_64.rpm` | `linux-x86_64-rpm` |
+| File                                         | Feed keys                               |
+| -------------------------------------------- | --------------------------------------- |
+| `Posto_<v>_aarch64.app.tar.gz`               | `darwin-aarch64-app`, `darwin-aarch64`  |
+| `Posto_<v>_x64.app.tar.gz`                   | `darwin-x86_64-app`, `darwin-x86_64`    |
+| `Posto_<v>_aarch64.dmg`, `Posto_<v>_x64.dmg` | (download page only)                    |
+| `Posto_<v>_x64-setup.exe` (NSIS)             | `windows-x86_64-nsis`, `windows-x86_64` |
+| `Posto_<v>_x64_en-US.msi`                    | `windows-x86_64-msi`                    |
+| `Posto_<v>_amd64.AppImage`                   | `linux-x86_64-appimage`, `linux-x86_64` |
+| `Posto_<v>_amd64.deb`                        | `linux-x86_64-deb`                      |
+| `Posto-<v>-1.x86_64.rpm`                     | `linux-x86_64-rpm`                      |
 
 Each updater package has a `.sig` next to it. The docs site links to the
 version-less copies (`Posto_aarch64.dmg`, `Posto_x64.dmg`,
@@ -160,7 +160,7 @@ match posto_updater::install(download)? {
 }
 ```
 
-This is what the Tauri app did (`apps/desktop/src/updater.ts` in 0.10.2):
+This is what the Tauri app did (its `updater.ts`, in 0.10.2):
 check once per launch, skip development builds (`check` returns
 `Error::NotInstalled` when not run from an installed package), stay silent
 on check failures, show a dialog when an accepted update fails.

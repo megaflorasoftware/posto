@@ -1,7 +1,7 @@
 //! The app's file commands: new file, rename (by hand or by template) and
 //! the follow-ups to a delete. Ported from `createNewFile`,
 //! `renameForTemplate`, `renameOpenFilename`, `refreshFilenameTemplate` and
-//! `deleteFile` in `apps/desktop/src/App.tsx`.
+//! `deleteFile` in the old desktop app.
 //!
 //! Renames and deletes of the open file go through
 //! [`CurrentFile`](crate::current_file::CurrentFile), which orders them with

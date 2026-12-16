@@ -75,7 +75,8 @@ add("many-paragraphs", Array.from({ length: 80 }, (_, i) => `Paragraph ${i}.`).j
 
 /* --- Headings ------------------------------------------------------------- */
 
-for (let level = 1; level <= 6; level++) add(`atx-h${level}`, `${"#".repeat(level)} Heading ${level}`);
+for (let level = 1; level <= 6; level++)
+  add(`atx-h${level}`, `${"#".repeat(level)} Heading ${level}`);
 add("atx-h7-not-heading", "####### Seven");
 add("atx-closing-hashes", "## Heading ##");
 add("atx-closing-hashes-uneven", "# Heading #####");
@@ -117,7 +118,7 @@ add("em-spaces-inside", "* not em *");
 add("em-unclosed", "*unclosed");
 add("strong-unclosed", "**unclosed");
 add("em-trailing-space-inside", "*em *text");
-add("em-around-punctuation", "*\"quoted\"*");
+add("em-around-punctuation", '*"quoted"*');
 add("em-across-soft-break", "*one\ntwo*");
 add("strike-double", "~~strike~~");
 add("strike-single", "~strike~");
@@ -148,7 +149,7 @@ add("sub-sup-html", "H<sub>2</sub>O and x<sup>2</sup>");
 
 add("fence-plain", "```\ncode\n```");
 add("fence-lang", "```js\nconst a = 1;\n```");
-add("fence-lang-info", "```js title=\"x.js\" {1}\nconst a = 1;\n```");
+add("fence-lang-info", '```js title="x.js" {1}\nconst a = 1;\n```');
 add("fence-tilde", "~~~\ncode\n~~~");
 add("fence-tilde-lang", "~~~python\nprint(1)\n~~~");
 add("fence-four-backticks", "````\n```\ninner\n```\n````");
@@ -160,7 +161,7 @@ add("fence-leading-blank-line-inside", "```\n\ncode\n```");
 add("fence-unclosed", "```\ncode without end");
 add("fence-indented", "  ```\n  code\n  ```");
 add("fence-with-backticks-inside", "```\nuse `x` here\n```");
-add("fence-with-html", "```html\n<div class=\"a\">x</div>\n```");
+add("fence-with-html", '```html\n<div class="a">x</div>\n```');
 add("fence-with-jsx", "```jsx\n<Component prop={1} />\n```");
 add("fence-with-markdown", "```md\n# Not a heading\n- not a list\n```");
 add("fence-with-tabs", "```\n\tindented\n```");
@@ -234,7 +235,10 @@ add("ordered-loose", "1. a\n\n2. b");
 add("ordered-nested", "1. a\n   1. b\n   2. c\n2. d");
 add("ordered-nested-bullets", "1. a\n   - b\n   - c");
 add("ordered-with-code", "1. step\n\n   ```sh\n   run\n   ```\n2. next");
-add("ordered-ten-items", Array.from({ length: 12 }, (_, i) => `${i + 1}. item ${i + 1}`).join("\n"));
+add(
+  "ordered-ten-items",
+  Array.from({ length: 12 }, (_, i) => `${i + 1}. item ${i + 1}`).join("\n"),
+);
 add("ordered-interrupt-para", "Para\n1. list");
 add("ordered-not-interrupt-para", "Para\n2. not list");
 add("task-unchecked", "- [ ] todo");
@@ -266,10 +270,10 @@ add("hr-at-start-and-end", "---\n\ntext\n\n---");
 
 add("link-inline", "[text](https://example.com)");
 add("link-relative", "[text](/path/to/page)");
-add("link-title-double", "[text](/u \"Title\")");
+add("link-title-double", '[text](/u "Title")');
 add("link-title-single", "[text](/u 'Title')");
 add("link-title-paren", "[text](/u (Title))");
-add("link-title-with-quote", "[text](/u \"Say \\\"hi\\\"\")");
+add("link-title-with-quote", '[text](/u "Say \\"hi\\"")');
 add("link-angle-destination", "[text](</my path>)");
 add("link-parens-in-url", "[text](https://en.wikipedia.org/wiki/Foo_(bar))");
 add("link-spaces-encoded", "[text](/a%20b)");
@@ -281,7 +285,7 @@ add("link-query", "[q](/s?a=1&b=2)");
 add("link-ref-full", "[text][ref]\n\n[ref]: https://example.com");
 add("link-ref-collapsed", "[ref][]\n\n[ref]: https://example.com");
 add("link-ref-shortcut", "[ref]\n\n[ref]: https://example.com");
-add("link-ref-title", "[text][r]\n\n[r]: /u \"Title\"");
+add("link-ref-title", '[text][r]\n\n[r]: /u "Title"');
 add("link-ref-case", "[Text][REF]\n\n[ref]: /u");
 add("link-ref-undefined", "[text][missing]");
 add("link-ref-definition-only", "[ref]: https://example.com");
@@ -302,14 +306,14 @@ add("link-followed-by-text", "[a](/a)text");
 add("link-bullet-separator", "[Visit](https://example.com) • [Source](https://example.org)");
 add("link-long-url-broken", "text [take a\nlook](https://example.com/" + "a".repeat(200) + ")");
 add("link-javascript", "[x](javascript:alert(1))");
-add("link-html-a", "<a href=\"/u\">html link</a>");
-add("link-html-a-target", "<a href=\"https://example.com\" target=\"_blank\" rel=\"noopener\">ext</a>");
+add("link-html-a", '<a href="/u">html link</a>');
+add("link-html-a-target", '<a href="https://example.com" target="_blank" rel="noopener">ext</a>');
 
 /* --- Images --------------------------------------------------------------- */
 
 add("image-standalone", "![alt](/img.png)");
 add("image-standalone-no-alt", "![](/img.png)");
-add("image-title-double", "![alt](/img.png \"Title\")");
+add("image-title-double", '![alt](/img.png "Title")');
 add("image-title-single", "![alt](/img.png 'Title')");
 add("image-title-paren", "![alt](/img.png (Title))");
 add("image-relative", "![alt](./img.png)");
@@ -326,24 +330,27 @@ add("image-two-same-line", "![a](/a.png) ![b](/b.png)");
 add("image-two-adjacent", "![a](/a.png)![b](/b.png)");
 add("image-two-soft-break", "![a](/a.png)\n![b](/b.png)");
 add("image-two-blocks", "![a](/a.png)\n\n![b](/b.png)");
-add("image-four-blocks", "![one](/one.jpg)\n\n![two](/two.jpg)\n\n![three](/three.jpg)\n\n![four](/four.jpg)");
+add(
+  "image-four-blocks",
+  "![one](/one.jpg)\n\n![two](/two.jpg)\n\n![three](/three.jpg)\n\n![four](/four.jpg)",
+);
 add("image-linked", "[![alt](/img.png)](/target)");
 add("image-ref", "![alt][img]\n\n[img]: /img.png");
-add("image-ref-collapsed", "![img][]\n\n[img]: /img.png \"T\"");
+add("image-ref-collapsed", '![img][]\n\n[img]: /img.png "T"');
 add("image-ref-shortcut", "![img]\n\n[img]: /img.png");
 add("image-in-list", "- ![a](/a.png)\n- ![b](/b.png)");
 add("image-in-quote", "> ![a](/a.png)");
 add("image-in-heading", "# ![logo](/logo.png) Title");
 add("image-trailing-spaces", "![alt](/img.png)   ");
 add("image-leading-spaces", "  ![alt](/img.png)");
-add("image-html", "<img src=\"/a.png\" alt=\"A\">");
-add("image-html-self-closing", "<img src=\"/a.png\" alt=\"A\" />");
-add("image-html-inline", "Text <img src=\"/a.png\"> text");
+add("image-html", '<img src="/a.png" alt="A">');
+add("image-html-self-closing", '<img src="/a.png" alt="A" />');
+add("image-html-inline", 'Text <img src="/a.png"> text');
 add("media-pick-image", "![Summer photo](/images/photo.jpg)");
 add("media-pick-link", "[guide.pdf](/downloads/guide.pdf)");
-add("media-pick-audio", "<audio controls src=\"/media/theme.mp3\"></audio>");
-add("media-pick-video", "<video controls src=\"/media/trailer.mp4\"></video>");
-add("media-pick-video-trailing", "<video controls src=\"/media/trailer.mp4\"></video>\n\n");
+add("media-pick-audio", '<audio controls src="/media/theme.mp3"></audio>');
+add("media-pick-video", '<video controls src="/media/trailer.mp4"></video>');
+add("media-pick-video-trailing", '<video controls src="/media/trailer.mp4"></video>\n\n');
 add("media-drop-between", "Before\n\nAfter");
 
 /* --- Tables (no table extension) ----------------------------------------- */
@@ -362,7 +369,7 @@ add("table-not-a-table", "| just | pipes |");
 add("html-div", "<div>content</div>");
 add("html-div-multiline", "<div>\ncontent\n</div>");
 add("html-div-blank-line-inside", "<div>\n\n**markdown** inside\n\n</div>");
-add("html-div-attrs", "<div class=\"note\" id=\"x\" data-a='1'>content</div>");
+add("html-div-attrs", '<div class="note" id="x" data-a=\'1\'>content</div>');
 add("html-div-nested", "<div><div>inner</div></div>");
 add("html-unclosed-div", "<div><h1>hey</div>");
 add("html-unclosed-open", "<div>\nopen only");
@@ -380,13 +387,19 @@ add("html-comment-unclosed", "<!-- never closed\n\nstill");
 add("html-pre", "<pre>\n  preformatted\n    text\n</pre>");
 add("html-script", "<script>\nconst a = 1 < 2;\n</script>");
 add("html-style", "<style>\n.a { color: red; }\n</style>");
-add("html-iframe", "<iframe src=\"https://example.com/embed\" width=\"560\" height=\"315\" allowfullscreen></iframe>");
-add("html-figure", "<figure>\n  <img src=\"/a.png\" alt=\"A\">\n  <figcaption>Caption</figcaption>\n</figure>");
+add(
+  "html-iframe",
+  '<iframe src="https://example.com/embed" width="560" height="315" allowfullscreen></iframe>',
+);
+add(
+  "html-figure",
+  '<figure>\n  <img src="/a.png" alt="A">\n  <figcaption>Caption</figcaption>\n</figure>',
+);
 add("html-table", "<table>\n<tr><td>a</td></tr>\n</table>");
 add("html-p", "<p>paragraph</p>");
-add("html-span-inline", "Text <span class=\"x\">span</span> text");
+add("html-span-inline", 'Text <span class="x">span</span> text');
 add("html-kbd", "Press <kbd>Ctrl</kbd>+<kbd>C</kbd>");
-add("html-abbr", "<abbr title=\"HyperText\">HTML</abbr> is fun");
+add("html-abbr", '<abbr title="HyperText">HTML</abbr> is fun');
 add("html-inline-unclosed", "Text <span>never closed");
 add("html-inline-close-only", "Text </span> text");
 add("html-inline-at-start", "<em>html em</em> then text");
@@ -394,10 +407,13 @@ add("html-inline-with-markdown", "<span>**not bold?**</span>");
 add("html-custom-element", "<custom-element>content</custom-element>");
 add("html-namespace-element", "<namespace:element>content</namespace:element>");
 add("html-private-element", "<_private.element>content</_private.element>");
-add("html-custom-self-closing", "<custom-element data-value=\"1\" />");
+add("html-custom-self-closing", '<custom-element data-value="1" />');
 add("html-uppercase-custom", "<CUSTOM-ELEMENT>content</CUSTOM-ELEMENT>");
 add("html-custom-inline", "Before <namespace:element>inside</namespace:element> after");
-add("html-custom-nested", "<namespace:element><namespace:element>inside</namespace:element></namespace:element>");
+add(
+  "html-custom-nested",
+  "<namespace:element><namespace:element>inside</namespace:element></namespace:element>",
+);
 add("html-aside-para-section", "<aside>First</aside>\n\nMiddle\n\n<section>Last</section>");
 add("html-marquee", "<marquee>old</marquee>");
 add("html-cdata", "<![CDATA[ data ]]>");
@@ -407,9 +423,9 @@ add("html-block-then-para-no-blank", "<div>x</div>\nparagraph");
 add("html-para-then-block-no-blank", "paragraph\n<div>x</div>");
 add("html-lt-not-tag", "a < b > c");
 add("html-lt-number", "1 <2 and 3> 2");
-add("html-attribute-gt", "<span title=\"a > b\">x</span>");
-add("html-void-input", "<input type=\"checkbox\" checked>");
-add("html-svg", "<svg width=\"10\" height=\"10\"><circle cx=\"5\" cy=\"5\" r=\"4\" /></svg>");
+add("html-attribute-gt", '<span title="a > b">x</span>');
+add("html-void-input", '<input type="checkbox" checked>');
+add("html-svg", '<svg width="10" height="10"><circle cx="5" cy="5" r="4" /></svg>');
 add("html-in-list-item", "- <div>block in list</div>");
 add("html-in-quote", "> <div>quoted html</div>");
 add("html-indented", "  <div>indented</div>");
@@ -433,12 +449,38 @@ add("entity-mixed", "&mdash; &hellip; &rarr; &frac12;");
 
 const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 const punctName: Record<string, string> = {
-  "!": "bang", '"': "dquote", "#": "hash", $: "dollar", "%": "percent", "&": "amp",
-  "'": "squote", "(": "lparen", ")": "rparen", "*": "star", "+": "plus", ",": "comma",
-  "-": "dash", ".": "dot", "/": "slash", ":": "colon", ";": "semicolon", "<": "lt",
-  "=": "equals", ">": "gt", "?": "question", "@": "at", "[": "lbracket", "\\": "backslash",
-  "]": "rbracket", "^": "caret", _: "underscore", "`": "backtick", "{": "lbrace",
-  "|": "pipe", "}": "rbrace", "~": "tilde",
+  "!": "bang",
+  '"': "dquote",
+  "#": "hash",
+  $: "dollar",
+  "%": "percent",
+  "&": "amp",
+  "'": "squote",
+  "(": "lparen",
+  ")": "rparen",
+  "*": "star",
+  "+": "plus",
+  ",": "comma",
+  "-": "dash",
+  ".": "dot",
+  "/": "slash",
+  ":": "colon",
+  ";": "semicolon",
+  "<": "lt",
+  "=": "equals",
+  ">": "gt",
+  "?": "question",
+  "@": "at",
+  "[": "lbracket",
+  "\\": "backslash",
+  "]": "rbracket",
+  "^": "caret",
+  _: "underscore",
+  "`": "backtick",
+  "{": "lbrace",
+  "|": "pipe",
+  "}": "rbrace",
+  "~": "tilde",
 };
 for (const ch of punctuation) {
   const n = punctName[ch];
@@ -448,7 +490,13 @@ for (const ch of punctuation) {
   add(`raw-end-${n}`, `end ${ch}`);
   add(`raw-intraword-${n}`, `a${ch}b`);
 }
-add("escape-all-punctuation", punctuation.split("").map((ch) => `\\${ch}`).join(""));
+add(
+  "escape-all-punctuation",
+  punctuation
+    .split("")
+    .map((ch) => `\\${ch}`)
+    .join(""),
+);
 add("escape-backslash-non-punct", "\\a \\1 \\ ");
 add("escape-double-backslash", "a \\\\ b");
 add("escape-star-pair", "\\*not em\\*");
@@ -549,13 +597,16 @@ add("doc-math-block", "$$\na^2 + b^2 = c^2\n$$");
 /* --- MDX: imports and exports ------------------------------------------- */
 
 add("mdx-import-single", "import Card from '../components/Card.astro';\n\n<Card />");
-add("mdx-import-double-quotes", "import Card from \"../components/Card.astro\";\n\n<Card />");
+add("mdx-import-double-quotes", 'import Card from "../components/Card.astro";\n\n<Card />');
 add("mdx-import-no-semicolon", "import Card from '../components/Card.astro'\n\n<Card />");
 add("mdx-import-unused", "import Card from '../components/Card.astro';\n\nJust text.");
 add("mdx-import-used-inline", "import Badge from './Badge.astro';\n\nText <Badge /> text.");
 add("mdx-import-side-effect", "import '../styles/extra.css';\n\nText.");
 add("mdx-import-named", "import { A, B as C } from './lib.ts';\n\n<A />");
-add("mdx-import-default-and-named", "import Metric, { ONE_YEAR } from './Metric.astro';\n\n<Metric since={ONE_YEAR} />");
+add(
+  "mdx-import-default-and-named",
+  "import Metric, { ONE_YEAR } from './Metric.astro';\n\n<Metric since={ONE_YEAR} />",
+);
 add("mdx-import-multiline", [
   "import Metric, {",
   "  ONE_YEAR,",
@@ -563,7 +614,7 @@ add("mdx-import-multiline", [
   "} from '../../components/Metric.astro';",
   "import Stat from '../../components/Stat.astro';",
   "",
-  "Helped <Metric id=\"x\" since={ONE_YEAR} /> people.",
+  'Helped <Metric id="x" since={ONE_YEAR} /> people.',
   "",
   "<Stat />",
 ]);
@@ -576,7 +627,10 @@ add("mdx-imports-many", [
   "",
   "<C />",
 ]);
-add("mdx-imports-blank-lines-between", "import A from './A.astro';\n\n\nimport B from './B.astro';\n\n<A />\n\n<B />");
+add(
+  "mdx-imports-blank-lines-between",
+  "import A from './A.astro';\n\n\nimport B from './B.astro';\n\n<A />\n\n<B />",
+);
 add("mdx-imports-leading-blank", "\n\nimport A from './A.astro';\n\n<A />");
 add("mdx-imports-no-blank-after", "import A from './A.astro';\n<A />");
 add("mdx-imports-then-text-no-blank", "import A from './A.astro';\nText right after.");
@@ -590,7 +644,10 @@ add("mdx-export-const", "export const meta = { title: 'Hi' };\n\nText.");
 add("mdx-export-multiline", "export const items = [\n  { a: 1 },\n  { a: 2 },\n];\n\nText.");
 add("mdx-export-function", "export function double(x) {\n  return x * 2;\n}\n\nText.");
 add("mdx-export-after-import", "import A from './A.astro';\nexport const n = 1;\n\n<A n={n} />");
-add("mdx-export-default", "export default function Layout({ children }) {\n  return children;\n}\n\nBody.");
+add(
+  "mdx-export-default",
+  "export default function Layout({ children }) {\n  return children;\n}\n\nBody.",
+);
 add("mdx-export-mid-document", "Intro.\n\nexport const late = 1;\n\nOutro.");
 
 /* --- MDX: expressions ----------------------------------------------------- */
@@ -606,14 +663,20 @@ add("mdx-braces-escaped", "\\{not an expression\\}");
 
 /* --- MDX: components ------------------------------------------------------ */
 
-add("mdx-component-self-closing", "<Gallery tone=\"warm\" />");
+add("mdx-component-self-closing", '<Gallery tone="warm" />');
 add("mdx-component-self-closing-no-space", "<Gallery/>");
 add("mdx-component-no-props", "<Divider />");
 add("mdx-component-children-text", "<Callout>Plain text inside.</Callout>");
 add("mdx-component-children-multiline", "<Callout>\nParagraph inside.\n</Callout>");
-add("mdx-component-children-indented", "<Caption media=\"a/b\">\n  The caption text\n</Caption>");
-add("mdx-component-children-indented-wrapped", "<Caption media=\"a/b\">\n  A caption – [take a\n  listen!](https://example.com/x?t=abc)\n</Caption>");
-add("mdx-component-children-markdown", "<Callout>\n\n**Bold** and *em* with [link](/u).\n\n</Callout>");
+add("mdx-component-children-indented", '<Caption media="a/b">\n  The caption text\n</Caption>');
+add(
+  "mdx-component-children-indented-wrapped",
+  '<Caption media="a/b">\n  A caption – [take a\n  listen!](https://example.com/x?t=abc)\n</Caption>',
+);
+add(
+  "mdx-component-children-markdown",
+  "<Callout>\n\n**Bold** and *em* with [link](/u).\n\n</Callout>",
+);
 add("mdx-component-children-list", "<Callout>\n- one\n- two\n</Callout>");
 add("mdx-component-children-heading", "<Section>\n## Inside heading\n\nText.\n</Section>");
 add("mdx-component-children-code", "<Section>\n```js\nconst x = 1;\n```\n</Section>");
@@ -622,15 +685,18 @@ add("mdx-component-children-quote", "<Section>\n> quoted\n</Section>");
 add("mdx-component-children-blank-lines", "<Section>\n\n\nText.\n\n\n</Section>");
 add("mdx-component-empty-children", "<Section></Section>");
 add("mdx-component-empty-children-newline", "<Section>\n</Section>");
-add("mdx-component-close-tag-with-text", "<Video id=\"abc\"></Video>");
-add("mdx-component-props-string-double", "<Card title=\"Hello\" />");
+add("mdx-component-close-tag-with-text", '<Video id="abc"></Video>');
+add("mdx-component-props-string-double", '<Card title="Hello" />');
 add("mdx-component-props-string-single", "<Card title='Hello' />");
-add("mdx-component-props-string-escaped", "<Card title=\"Say &quot;hi&quot;\" />");
-add("mdx-component-props-string-with-gt", "<Card title=\"a > b\" />");
+add("mdx-component-props-string-escaped", '<Card title="Say &quot;hi&quot;" />');
+add("mdx-component-props-string-with-gt", '<Card title="a > b" />');
 add("mdx-component-props-number", "<Badge rating={5}>React</Badge>");
 add("mdx-component-props-boolean-bare", "<Card featured />");
 add("mdx-component-props-boolean-expr", "<Card featured={false} />");
-add("mdx-component-props-array", "<Item roles={[{\"title\":\"A\",\"years\":\"2020\"},{\"title\":\"B\",\"years\":\"2021\"}]} />");
+add(
+  "mdx-component-props-array",
+  '<Item roles={[{"title":"A","years":"2020"},{"title":"B","years":"2021"}]} />',
+);
 add("mdx-component-props-object", "<Card style={{ color: 'red', gap: 2 }} />");
 add("mdx-component-props-template", "<Card title={`Hi ${name}`} />");
 add("mdx-component-props-spread", "<Card {...props} />");
@@ -639,8 +705,8 @@ add("mdx-component-props-jsx", "<Card icon={<Star size={2} />} />");
 add("mdx-component-props-unparseable", "<Card title={unclosed />");
 add("mdx-component-props-multiline", [
   "<Item",
-  "  icon=\"star\"",
-  "  name=\"Example\"",
+  '  icon="star"',
+  '  name="Example"',
   "  roles={[",
   "    { title: 'Engineer', years: '2020 - 2022' },",
   "  ]}",
@@ -657,17 +723,20 @@ add("mdx-component-props-multiline-children", [
   "  building [things](/projects).",
   "</Intro>",
 ]);
-add("mdx-component-props-class", "<Section class=\"wide\">\nText\n</Section>");
-add("mdx-component-props-hyphenated", "<Card data-id=\"1\" aria-label=\"x\" />");
-add("mdx-component-nested", "<Grid>\n<Card name=\"A\" />\n<Card name=\"B\" />\n</Grid>");
-add("mdx-component-nested-indented", "<Grid>\n  <Card name=\"A\">\n    Text A\n  </Card>\n  <Card name=\"B\" />\n</Grid>");
+add("mdx-component-props-class", '<Section class="wide">\nText\n</Section>');
+add("mdx-component-props-hyphenated", '<Card data-id="1" aria-label="x" />');
+add("mdx-component-nested", '<Grid>\n<Card name="A" />\n<Card name="B" />\n</Grid>');
+add(
+  "mdx-component-nested-indented",
+  '<Grid>\n  <Card name="A">\n    Text A\n  </Card>\n  <Card name="B" />\n</Grid>',
+);
 add("mdx-component-nested-blank-lines", [
   "<Experience>",
-  "<Item name=\"First\">",
+  '<Item name="First">',
   "First role.",
   "</Item>",
   "",
-  "<Item name=\"Second\">",
+  '<Item name="Second">',
   "Second role.",
   "</Item>",
   "</Experience>",
@@ -684,21 +753,24 @@ add("mdx-component-nested-badges", [
 ]);
 add("mdx-component-list-of-items", [
   "<IconList>",
-  "<IconItem icon=\"briefcase\">",
+  '<IconItem icon="briefcase">',
   "Working at [Company](https://example.com/)",
   "</IconItem>",
   "",
-  "<IconItem icon=\"sprout\">",
+  '<IconItem icon="sprout">',
   "  Building [Thing](/projects#thing), an open source app",
   "</IconItem>",
   "</IconList>",
 ]);
-add("mdx-component-inline", "Before <Badge tone=\"soft\" /> middle <Chip size=\"sm\" /> after");
+add("mdx-component-inline", 'Before <Badge tone="soft" /> middle <Chip size="sm" /> after');
 add("mdx-component-inline-children", "Text <Em>inline child</Em> text.");
 add("mdx-component-inline-start", "<Badge /> at the start");
 add("mdx-component-inline-in-list", "- item <Badge />");
 add("mdx-component-inline-in-heading", "## Heading <Badge />");
-add("mdx-component-inline-long-paragraph", "I work on [A](/a), a tool that helped <Metric id=\"x\" metric=\"visitors\" since={ONE_YEAR} /> people. Also [B](https://b.example).");
+add(
+  "mdx-component-inline-long-paragraph",
+  'I work on [A](/a), a tool that helped <Metric id="x" metric="visitors" since={ONE_YEAR} /> people. Also [B](https://b.example).',
+);
 add("mdx-component-between-paragraphs", "Before.\n\n<Card />\n\nAfter.");
 add("mdx-component-no-blank-around", "Before.\n<Card />\nAfter.");
 add("mdx-component-consecutive", "<A />\n<B />");
@@ -706,14 +778,14 @@ add("mdx-component-consecutive-blank", "<A />\n\n<B />");
 add("mdx-component-trailing", "Text.\n\n<Card />\n");
 add("mdx-component-leading-indent", "  <Card />");
 add("mdx-component-unclosed", "<Callout>\nNever closed.");
-add("mdx-component-unclosed-self", "<Callout title=\"x\"");
+add("mdx-component-unclosed-self", '<Callout title="x"');
 add("mdx-component-mismatched-close", "<Callout>\ntext\n</Other>");
 add("mdx-component-close-only", "</Callout>");
 add("mdx-component-in-list", "- <Card />\n- text");
 add("mdx-component-in-quote", "> <Card />");
 add("mdx-component-fragment", "<>\nFragment content\n</>");
 add("mdx-component-dotted", "<UI.Button>Go</UI.Button>");
-add("mdx-component-html-inside", "<Card>\n<div class=\"x\">raw html</div>\n</Card>");
+add("mdx-component-html-inside", '<Card>\n<div class="x">raw html</div>\n</Card>');
 add("mdx-component-html-inline-inside", "<Card>\nText with <kbd>K</kbd> inside.\n</Card>");
 add("mdx-component-expression-child", "<Card>\n{value}\n</Card>");
 add("mdx-component-comment-child", "<Card>\n{/* note */}\nText\n</Card>");
@@ -721,33 +793,54 @@ add("mdx-component-text-and-component-child", "<Card>\nText first.\n\n<Inner />\
 
 /* --- MDX: slots ----------------------------------------------------------- */
 
-add("mdx-slot-fragment", "<Card>\n<Fragment slot=\"header\">Header text</Fragment>\nBody text.\n</Card>");
-add("mdx-slot-fragment-multiline", "<Card>\n<Fragment slot=\"header\">\n## Title\n\nIntro **bold**.\n</Fragment>\n\nBody.\n</Card>");
-add("mdx-slot-fragment-only", "<Card>\n<Fragment slot=\"footer\">\nFooter.\n</Fragment>\n</Card>");
-add("mdx-slot-fragment-two", "<Card>\n<Fragment slot=\"a\">A</Fragment>\n<Fragment slot=\"b\">B</Fragment>\n</Card>");
-add("mdx-slot-fragment-indented", "<Card>\n  <Fragment slot=\"header\">\n    Indented header\n  </Fragment>\n  Indented body.\n</Card>");
-add("mdx-slot-element", "<Card>\n<h2 slot=\"title\">Element slot</h2>\nBody.\n</Card>");
-add("mdx-slot-element-div", "<Card>\n<div slot=\"aside\">\nAside text\n</div>\n</Card>");
-add("mdx-slot-element-img", "<Card>\n<img slot=\"media\" src=\"/a.png\" alt=\"A\" />\nCaption.\n</Card>");
-add("mdx-slot-component", "<Card>\n<Icon slot=\"icon\" name=\"star\" />\nBody.\n</Card>");
-add("mdx-slot-raw-html", "<Card>\n<Fragment slot=\"extra\">\n<div class=\"x\">raw</div>\n</Fragment>\n</Card>");
-add("mdx-slot-mixed-markdown-html", "<Card>\n<Fragment slot=\"extra\">\nText\n\n<aside>raw</aside>\n\nMore text\n</Fragment>\n</Card>");
+add(
+  "mdx-slot-fragment",
+  '<Card>\n<Fragment slot="header">Header text</Fragment>\nBody text.\n</Card>',
+);
+add(
+  "mdx-slot-fragment-multiline",
+  '<Card>\n<Fragment slot="header">\n## Title\n\nIntro **bold**.\n</Fragment>\n\nBody.\n</Card>',
+);
+add("mdx-slot-fragment-only", '<Card>\n<Fragment slot="footer">\nFooter.\n</Fragment>\n</Card>');
+add(
+  "mdx-slot-fragment-two",
+  '<Card>\n<Fragment slot="a">A</Fragment>\n<Fragment slot="b">B</Fragment>\n</Card>',
+);
+add(
+  "mdx-slot-fragment-indented",
+  '<Card>\n  <Fragment slot="header">\n    Indented header\n  </Fragment>\n  Indented body.\n</Card>',
+);
+add("mdx-slot-element", '<Card>\n<h2 slot="title">Element slot</h2>\nBody.\n</Card>');
+add("mdx-slot-element-div", '<Card>\n<div slot="aside">\nAside text\n</div>\n</Card>');
+add("mdx-slot-element-img", '<Card>\n<img slot="media" src="/a.png" alt="A" />\nCaption.\n</Card>');
+add("mdx-slot-component", '<Card>\n<Icon slot="icon" name="star" />\nBody.\n</Card>');
+add(
+  "mdx-slot-raw-html",
+  '<Card>\n<Fragment slot="extra">\n<div class="x">raw</div>\n</Fragment>\n</Card>',
+);
+add(
+  "mdx-slot-mixed-markdown-html",
+  '<Card>\n<Fragment slot="extra">\nText\n\n<aside>raw</aside>\n\nMore text\n</Fragment>\n</Card>',
+);
 add("mdx-slot-single-quotes", "<Card>\n<Fragment slot='header'>H</Fragment>\n</Card>");
 add("mdx-slot-expression-name", "<Card>\n<Fragment slot={name}>H</Fragment>\n</Card>");
-add("mdx-slot-empty-fragment", "<Card>\n<Fragment slot=\"header\"></Fragment>\nBody.\n</Card>");
-add("mdx-slot-nested-component", "<Card>\n<Fragment slot=\"header\">\n<Badge>New</Badge>\n</Fragment>\n</Card>");
+add("mdx-slot-empty-fragment", '<Card>\n<Fragment slot="header"></Fragment>\nBody.\n</Card>');
+add(
+  "mdx-slot-nested-component",
+  '<Card>\n<Fragment slot="header">\n<Badge>New</Badge>\n</Fragment>\n</Card>',
+);
 
 /* --- MDX: lowercase HTML -------------------------------------------------- */
 
-add("mdx-html-div", "<div class=\"note\">\nText in div.\n</div>");
+add("mdx-html-div", '<div class="note">\nText in div.\n</div>');
 add("mdx-html-inline", "Text <span>span</span> and <kbd>K</kbd>.");
 add("mdx-html-self-closing-br", "Line<br />break");
 add("mdx-html-void-unclosed-br", "Line<br>break");
-add("mdx-html-classname", "<div className=\"x\">jsx attr</div>");
+add("mdx-html-classname", '<div className="x">jsx attr</div>');
 add("mdx-html-style-object", "<div style={{ color: 'red' }}>styled</div>");
 add("mdx-html-comment", "<!-- html comment in mdx -->");
-add("mdx-html-iframe", "<iframe src=\"https://example.com/embed\" allowfullscreen></iframe>");
-add("mdx-html-img", "<img src=\"/a.png\" alt=\"A\" />");
+add("mdx-html-iframe", '<iframe src="https://example.com/embed" allowfullscreen></iframe>');
+add("mdx-html-img", '<img src="/a.png" alt="A" />');
 add("mdx-html-details", "<details>\n<summary>More</summary>\n\nHidden.\n</details>");
 add("mdx-html-wrapping-component", "<div>\n<Card />\n</div>");
 
@@ -764,15 +857,15 @@ add("mdx-doc-projects-page", [
   "",
   "A web app designed to be minimal and snappy.",
   "",
-  "<Metrics siteId=\"00000000-0000-0000-0000-000000000000\" />",
+  '<Metrics siteId="00000000-0000-0000-0000-000000000000" />',
   "",
   "[Visit](https://example.com) • [Source](https://example.org/src)",
   "",
-  "<Captioned media=\"projects/one_1\">",
+  '<Captioned media="projects/one_1">',
   "  The home feed in light mode",
   "</Captioned>",
   "",
-  "<Video videoID=\"abc123\"></Video>",
+  '<Video videoID="abc123"></Video>',
   "",
   "## Second project",
   "",
@@ -802,11 +895,11 @@ add("mdx-doc-home-page", [
   "## Now, at a glance",
   "",
   "<IconList>",
-  "<IconItem icon=\"briefcase\">",
+  '<IconItem icon="briefcase">',
   "Working at [Company](https://example.com/)",
   "</IconItem>",
   "",
-  "<IconItem icon=\"mic\">",
+  '<IconItem icon="mic">',
   "  Singing with a [choir](https://example.org/)",
   "</IconItem>",
   "</IconList>",
@@ -821,17 +914,17 @@ add("mdx-doc-resume", [
   "import Item from '../../components/Item.astro';",
   "",
   "<Experience>",
-  "<Item icon=\"/a.png\" name=\"Company\" subtitle=\"Thing\" roles={[",
+  '<Item icon="/a.png" name="Company" subtitle="Thing" roles={[',
   "  { title: 'Engineer', years: '2022 - now' },",
   "]}>",
-  "- Built **things** that helped <Metric id=\"x\" since={ONE_YEAR} /> people",
+  '- Built **things** that helped <Metric id="x" since={ONE_YEAR} /> people',
   "- Led a team",
   "</Item>",
   "</Experience>",
   "",
   "<Stat />",
   "",
-  "I won the \"Best Thing\" track of a hackathon.",
+  'I won the "Best Thing" track of a hackathon.',
 ]);
 add("mdx-doc-recommendation", [
   "I only recently found out about this ",
@@ -846,50 +939,69 @@ const cardSchema = (slots: string[], hasDefaultSlot: boolean): Record<string, Sl
 });
 
 add("schema-default-slot-missing", "<Card />", { ...mdxOnly, schemas: cardSchema([], true) });
-add("schema-default-slot-present", "<Card>\nBody.\n</Card>", { ...mdxOnly, schemas: cardSchema([], true) });
-add("schema-no-default-slot-empty", "<Card></Card>", { ...mdxOnly, schemas: cardSchema([], false) });
-add("schema-no-default-slot-content", "<Card>\nKept body.\n</Card>", { ...mdxOnly, schemas: cardSchema([], false) });
-add("schema-named-missing", "<Card />", { ...mdxOnly, schemas: cardSchema(["header", "footer"], false) });
-add("schema-named-and-default-missing", "<Card />", { ...mdxOnly, schemas: cardSchema(["header", "footer"], true) });
+add("schema-default-slot-present", "<Card>\nBody.\n</Card>", {
+  ...mdxOnly,
+  schemas: cardSchema([], true),
+});
+add("schema-no-default-slot-empty", "<Card></Card>", {
+  ...mdxOnly,
+  schemas: cardSchema([], false),
+});
+add("schema-no-default-slot-content", "<Card>\nKept body.\n</Card>", {
+  ...mdxOnly,
+  schemas: cardSchema([], false),
+});
+add("schema-named-missing", "<Card />", {
+  ...mdxOnly,
+  schemas: cardSchema(["header", "footer"], false),
+});
+add("schema-named-and-default-missing", "<Card />", {
+  ...mdxOnly,
+  schemas: cardSchema(["header", "footer"], true),
+});
 add(
   "schema-named-partly-present",
-  "<Card>\n<Fragment slot=\"footer\">Foot</Fragment>\nBody.\n</Card>",
+  '<Card>\n<Fragment slot="footer">Foot</Fragment>\nBody.\n</Card>',
   { ...mdxOnly, schemas: cardSchema(["header", "footer"], true) },
 );
 add(
   "schema-undeclared-named-present",
-  "<Card>\n<Fragment slot=\"old\">Old content</Fragment>\n</Card>",
+  '<Card>\n<Fragment slot="old">Old content</Fragment>\n</Card>',
   { ...mdxOnly, schemas: cardSchema(["header"], false) },
 );
 add(
   "schema-empty-undeclared-fragment",
-  "<Card>\n<Fragment slot=\"old\"></Fragment>\nBody.\n</Card>",
+  '<Card>\n<Fragment slot="old"></Fragment>\nBody.\n</Card>',
   { ...mdxOnly, schemas: cardSchema(["header"], true) },
 );
 add(
   "schema-nested-components",
-  "<Grid>\n<Card name=\"A\" />\n<Card name=\"B\">\nB body\n</Card>\n</Grid>",
+  '<Grid>\n<Card name="A" />\n<Card name="B">\nB body\n</Card>\n</Grid>',
   {
     ...mdxOnly,
-    schemas: { Grid: { slots: [], hasDefaultSlot: true }, Card: { slots: ["header"], hasDefaultSlot: true } },
+    schemas: {
+      Grid: { slots: [], hasDefaultSlot: true },
+      Card: { slots: ["header"], hasDefaultSlot: true },
+    },
   },
 );
-add("schema-unknown-component", "<Other />\n\n<Card />", { ...mdxOnly, schemas: cardSchema(["a"], true) });
+add("schema-unknown-component", "<Other />\n\n<Card />", {
+  ...mdxOnly,
+  schemas: cardSchema(["a"], true),
+});
 add(
   "schema-with-imports",
   "import Card from './Card.astro';\nimport Unused from './Unused.astro';\n\n<Card />\n\nText.",
   { ...mdxOnly, schemas: cardSchema(["header"], true) },
 );
-add(
-  "schema-inline-component",
-  "Text <Card /> inline.",
-  { ...mdxOnly, schemas: cardSchema(["header"], true) },
-);
-add(
-  "schema-slot-order",
-  "<Card>\n<Fragment slot=\"c\">C</Fragment>\n</Card>",
-  { ...mdxOnly, schemas: cardSchema(["a", "b", "c", "d"], true) },
-);
+add("schema-inline-component", "Text <Card /> inline.", {
+  ...mdxOnly,
+  schemas: cardSchema(["header"], true),
+});
+add("schema-slot-order", '<Card>\n<Fragment slot="c">C</Fragment>\n</Card>', {
+  ...mdxOnly,
+  schemas: cardSchema(["a", "b", "c", "d"], true),
+});
 
 export const markdownCorpus: CorpusCase[] = cases;
 

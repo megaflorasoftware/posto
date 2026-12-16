@@ -1,5 +1,5 @@
 //! The deployment status of the open site's repository
-//! (`apps/desktop/src/hooks/useDeployment.ts`). Signing in to GitHub is in
+//! (`useDeployment.ts` in the old desktop app). Signing in to GitHub is in
 //! [`crate::github_session`].
 //!
 //! The GitHub calls read the keychain, so they stay in the app: it calls

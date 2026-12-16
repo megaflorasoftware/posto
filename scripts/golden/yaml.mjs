@@ -53,7 +53,7 @@ const parseSources = [
   "a: 1\n",
   "a: 007\nb: 0o14\nc: 1e3\nd: .inf\ne: ~\nf: yes\ng: 2020-01-01\nh: -.INF\ni: +12\nj: 0x1F\nk: 1.\nl: .5\nm: 1_000\nn: -0\no: 0X1F\np: 0O17\nq: .NaN\nr: 1.50\ns: 12e-3\nt: 2001-12-14t21:59:43.10-05:00\nu: True\nv: NULL\nw: nUll\nx: 0b101\ny: 0x\nz: 1e\n",
   "1: one\n2.5: two\ntrue: three\n~: four\n\"quoted\": five\n'single': six\n",
-  "s1: 'it''s'\ns2: \"tab\\there \\u00e9 \\x41 \\\\ \\\" \\/\"\ns3: \"line\\nbreak\"\ns4: \"folded\n  across\n\n  lines\"\ns5: plain\n  continued\n  lines\n",
+  's1: \'it\'\'s\'\ns2: "tab\\there \\u00e9 \\x41 \\\\ \\" \\/"\ns3: "line\\nbreak"\ns4: "folded\n  across\n\n  lines"\ns5: plain\n  continued\n  lines\n',
   "lit: |\n  a\n  b\nlitkeep: |+\n  a\n\nlitstrip: |-\n  a\nfold: >\n  a\n  b\n\n  c\nindented: |2\n    two extra\n",
   "seq:\n- a\n- b\nnested:\n  - [1, 2]\n  - {x: y}\n  -\n  - - deep\nflow: {a: [1, {b: c}], 'k': \"v\"}\nmulti: [\n  one,\n  two,\n]\n",
   "base: &b\n  x: 1\nref: *b\nmerge:\n  <<: *b\n  y: 2\nscalar: &s hello\nagain: *s\n",
@@ -76,7 +76,7 @@ const parseSources = [
   "a: *missing\n",
   "a: 'unterminated\n",
   "a: 1\n b: 2\n",
-  "key with spaces: 1\n\"key: colon\": 2\n",
+  'key with spaces: 1\n"key: colon": 2\n',
   "big: 12345678901234567890\nneg: -9007199254740993\nhexbig: 0xFFFFFFFFFFFFFFFFFF\n",
   "date: 2024-01-15\ndatetime: 2024-01-15T10:30:00Z\nspaced: 2024-01-15 10:30:00\n",
 ];
@@ -150,7 +150,25 @@ const randomBases = [
   "",
 ];
 
-const words = ["alpha", "beta", "Gamma ray", "", "123", "true", "null", "2024-02-03", "a: b", "# hash", "line\nbreak", "quote \" mark", "it's", " lead", "trail ", "é日🎉", "x".repeat(45) + "\nwrapped"];
+const words = [
+  "alpha",
+  "beta",
+  "Gamma ray",
+  "",
+  "123",
+  "true",
+  "null",
+  "2024-02-03",
+  "a: b",
+  "# hash",
+  "line\nbreak",
+  'quote " mark',
+  "it's",
+  " lead",
+  "trail ",
+  "é日🎉",
+  "x".repeat(45) + "\nwrapped",
+];
 
 function randomValue(next, depth = 0) {
   const r = next();
@@ -161,7 +179,11 @@ function randomValue(next, depth = 0) {
   if (depth < 2 && r < 0.22) {
     const n = Math.floor(next() * 3);
     const out = {};
-    for (let i = 0; i < n; i++) out[["k", "name", "src", "alt", "x y"][Math.floor(next() * 5)]] = randomValue(next, depth + 1);
+    for (let i = 0; i < n; i++)
+      out[["k", "name", "src", "alt", "x y"][Math.floor(next() * 5)]] = randomValue(
+        next,
+        depth + 1,
+      );
     return out;
   }
   if (r < 0.3) return Math.floor(next() * 2000) - 1000;
@@ -179,7 +201,13 @@ function randomPath(next, value) {
       const index = Math.floor(next() * current.length);
       path.push(index);
       current = current[index];
-    } else if (current && typeof current === "object" && !Array.isArray(current) && Object.keys(current).length > 0 && next() < 0.6) {
+    } else if (
+      current &&
+      typeof current === "object" &&
+      !Array.isArray(current) &&
+      Object.keys(current).length > 0 &&
+      next() < 0.6
+    ) {
       const keys = Object.keys(current);
       const key = keys[Math.floor(next() * keys.length)];
       path.push(key);
@@ -207,13 +235,22 @@ function randomCases(count) {
       if (Array.isArray(current) && r < 0.3) {
         op = { op: "push", path, value: randomValue(next) };
       } else if (Array.isArray(current) && current.length > 1 && r < 0.5) {
-        op = { op: "move", path, from: Math.floor(next() * current.length), to: Math.floor(next() * current.length) };
+        op = {
+          op: "move",
+          path,
+          from: Math.floor(next() * current.length),
+          to: Math.floor(next() * current.length),
+        };
       } else if (Array.isArray(current) && current.length > 0 && r < 0.6) {
         op = { op: "remove", path, index: Math.floor(next() * current.length) };
       } else if (path.length > 0 && r < 0.7) {
         op = { op: "delete", path };
       } else if (current && typeof current === "object" && !Array.isArray(current) && r < 0.9) {
-        op = { op: "set", path: [...path, ["title", "new_key", "tags", "k"][Math.floor(next() * 4)]], value: randomValue(next) };
+        op = {
+          op: "set",
+          path: [...path, ["title", "new_key", "tags", "k"][Math.floor(next() * 4)]],
+          value: randomValue(next),
+        };
       } else if (path.length > 0) {
         op = { op: "set", path, value: randomValue(next), date: next() < 0.2 };
       } else {
@@ -252,7 +289,7 @@ const fileSources = [
   "---\ntitle: [unclosed\n---\nBody\n",
   "---\n# just a comment\n---\nBody\n",
   "---\ntitle: x\n---\n\n---\nnot frontmatter\n---\n",
-  "---\ntitle: \"A: colon\"\nslug: \"hello:world\"\nleading_zero: 01\ninteger: 12\ndecimal: 1.50\nhexadecimal: 0x1F\nhexadecimal_uppercase: 0X1F\noctal: 0o17\noctal_uppercase: 0O17\nenabled: true\ndisabled: FALSE\nlegacy_boolean: yes\nempty:\nnested:\n  child: value\nsequence:\n  - first\ninline_map: { child: value }\ninline_sequence: [first, second]\nplain_with_comment: visible # hidden comment\n---\n\nFixture body.\n",
+  '---\ntitle: "A: colon"\nslug: "hello:world"\nleading_zero: 01\ninteger: 12\ndecimal: 1.50\nhexadecimal: 0x1F\nhexadecimal_uppercase: 0X1F\noctal: 0o17\noctal_uppercase: 0O17\nenabled: true\ndisabled: FALSE\nlegacy_boolean: yes\nempty:\nnested:\n  child: value\nsequence:\n  - first\ninline_map: { child: value }\ninline_sequence: [first, second]\nplain_with_comment: visible # hidden comment\n---\n\nFixture body.\n',
   "---\nnum: -007\nplus: +01\nzero: 0\nfloat: 1.0\nblank: '   '\n---\n",
 ];
 
@@ -284,13 +321,21 @@ function fileCase(content) {
 
 const dataCases = [
   { format: "json", source: '[{"id":"one","title":"One"}]\n' },
-  { format: "json", source: '{\n  "$schema": "x",\n  "a": {"title": "A", "n": 1.5e300, "small": 1e-7},\n  "b": {"title": "B"}\n}\n' },
+  {
+    format: "json",
+    source:
+      '{\n  "$schema": "x",\n  "a": {"title": "A", "n": 1.5e300, "small": 1e-7},\n  "b": {"title": "B"}\n}\n',
+  },
   { format: "json", source: '{"authors": [{"slug": "ann", "n": 1}, {"slug": 2}]}' },
   { format: "yaml", source: "# authors\n- id: one\n  title: One # keep me\n" },
   { format: "yaml", source: "one:\n  title: One\ntwo:\n  title: Two\n" },
   { format: "yaml", source: "authors:\n  - id: one\n  - id: two\n" },
   { format: "toml", source: '[one]\ntitle = "One"\n\n[two]\ntitle = "Two"\n' },
-  { format: "toml", source: '# people\n[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n' },
+  {
+    format: "toml",
+    source:
+      '# people\n[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n',
+  },
   { format: "json", source: "{broken" },
   { format: "yaml", source: "a: [\n" },
   { format: "toml", source: "a = \n" },
