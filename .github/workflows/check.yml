@@ -155,9 +155,6 @@ jobs:
     runs-on: macos-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
-      # The minimum iOS version the C dependencies are compiled for, as in
-      # apps/ios/scripts/build-native.sh.
-      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
     defaults:
       run:
         working-directory: apps/ios/native
@@ -207,4 +204,9 @@ jobs:
       # posto-backend's secrets.rs).
       - name: Check for iOS devices
         if: steps.changes.outputs.rust == 'true'
+        env:
+          # The minimum iOS version the C dependencies are compiled for, as in
+          # apps/ios/scripts/build-native.sh. Only here: set for the steps
+          # above, it makes clang build Mac code for iPhones.
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: cargo check --locked --lib --target aarch64-apple-ios
