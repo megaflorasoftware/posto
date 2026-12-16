@@ -2,13 +2,13 @@
 
 use super::controls::{Control as ControlState, Range, Slot};
 use super::image::{image_button, takes_image};
+use super::number::number_field;
 use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
@@ -414,11 +414,7 @@ impl FieldForm {
                     max: *max,
                 };
                 let input = self.number(slot, text, range, window, cx);
-                Input::new(&input)
-                    .small()
-                    .aria_label(label)
-                    .disabled(*disabled)
-                    .into_any_element()
+                number_field(&input, label.into(), *disabled, window, cx).into_any_element()
             }
             Control::Date {
                 value,
@@ -438,11 +434,8 @@ impl FieldForm {
                 disabled,
             } => {
                 let time = *granularity == DateGranularity::DateTime;
-                let picker = self.date(slot, value, time, window, cx);
-                DatePicker::new(&picker)
-                    .small()
-                    .cleanable(!row.required)
-                    .disabled(*disabled)
+                let label = SharedString::from(label);
+                self.date(slot, value, time, label, *disabled, window, cx)
                     .into_any_element()
             }
             Control::Boolean { checked } => {

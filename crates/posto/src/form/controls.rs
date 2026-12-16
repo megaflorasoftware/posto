@@ -1,16 +1,14 @@
 //! The controls behind a form's fields, which keep their own text, caret and
 //! menus between frames.
 
+use super::date::{DateField, DateFieldEvent};
 use super::fields::FieldForm;
 use super::library::LibraryField;
 use crate::spelling;
-use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::time_field::TimePrecision;
 use gpui_kit::{prelude::*, *};
-use jiff::civil;
 use posto_core::{MediaLibrary, ValuePath};
 use posto_engine::form_model::SelectValue;
 
@@ -47,7 +45,7 @@ enum Kind {
     /// With a set number of rows, or growing with its text.
     Area(Entity<TextareaState>, Option<u32>),
     Date {
-        picker: Entity<DatePickerState>,
+        field: Entity<DateField>,
         time: bool,
     },
     Select {
@@ -184,9 +182,20 @@ impl FieldForm {
             Some((Kind::Number(input, current), last)) if current == range => (input, last),
             _ => {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx)
+                    // The arrow keys and the field's buttons step by one,
+                    // within its bounds.
+                    let input = InputState::new(window, cx)
                         .validate(|text, _| is_partial_number(text))
-                        .default_value(text.to_string())
+                        .step(1.)
+                        .default_value(text.to_string());
+                    let input = match range.min {
+                        Some(min) => input.min(min),
+                        None => input,
+                    };
+                    match range.max {
+                        Some(max) => input.max(max),
+                        None => input,
+                    }
                 });
                 let id = slot.id.to_string();
                 cx.subscribe(&input, move |this, input, event, cx| {
@@ -266,68 +275,42 @@ impl FieldForm {
         slot: Slot,
         value: &str,
         time: bool,
+        label: SharedString,
+        disabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<DatePickerState> {
-        let date = DateTime::Single(if time {
-            value.parse().ok()
-        } else {
-            let date: Option<civil::Date> = value.parse().ok();
-            date.map(|date| date.to_datetime(civil::Time::midnight()))
-        });
-        let picker = match self.previous(slot) {
+    ) -> Entity<DateField> {
+        let field = match self.previous(slot) {
             Some((
                 Kind::Date {
-                    picker,
+                    field,
                     time: current,
                 },
-                shown,
-            )) if current == time => {
-                if shown != value {
-                    picker.update(cx, |picker, cx| picker.set_date_time(date, window, cx));
-                }
-                picker
-            }
+                _,
+            )) if current == time => field,
             _ => {
-                let picker = cx.new(|cx| {
-                    let picker = DatePickerState::new(window, cx);
-                    let mut picker = if time {
-                        picker
-                            .time_precision(TimePrecision::Second)
-                            .date_format("%b %-d, %Y, %H:%M:%S")
-                    } else {
-                        picker.date_format("%b %-d, %Y")
-                    };
-                    picker.set_date_time(date, window, cx);
-                    picker
-                });
+                let field = cx.new(|cx| DateField::new(value, time, window, cx));
                 let id = slot.id.to_string();
-                cx.subscribe(
-                    &picker,
-                    move |this, _, DatePickerEvent::Change(date), cx| {
-                        let format = if time {
-                            "%Y-%m-%dT%H:%M:%S"
-                        } else {
-                            "%Y-%m-%d"
-                        };
-                        let date = date.start().map(|date| date.strftime(format).to_string());
-                        let date = date.unwrap_or_default();
-                        this.change(&id, cx, |form, path| form.set_date(path, &date));
-                    },
-                )
+                cx.subscribe(&field, move |this, _, DateFieldEvent::Change(date), cx| {
+                    let date = date.clone();
+                    this.change(&id, cx, |form, path| form.set_date(path, &date));
+                })
                 .detach();
-                picker
+                field
             }
         };
+        field.update(cx, |field, cx| {
+            field.show(value, label, disabled, window, cx)
+        });
         self.keep(
             slot,
             Kind::Date {
-                picker: picker.clone(),
+                field: field.clone(),
                 time,
             },
             value,
         );
-        picker
+        field
     }
 
     pub(super) fn select(

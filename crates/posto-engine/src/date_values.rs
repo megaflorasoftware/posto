@@ -221,6 +221,61 @@ pub fn date_time_value_from_control(value: &str, template: &str) -> String {
     format!("{}{separator}{}{seconds}{zone}", &control[1], &control[2])
 }
 
+/// A typed date and time: the date, then a space, a comma or `T`, then the
+/// time in 24 hours or with AM/PM.
+static TYPED_DATE_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^(.+?)(?:,?\s+|[Tt])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?$")
+});
+
+/// What a date field shows, to read and to type over: `Jul 8, 2022`, then
+/// `, 14:27:43` when it has a time, as the picker spelled it. Empty when
+/// `control` (a picker value) is.
+pub fn date_field_text(control: &str, time: bool) -> String {
+    if time {
+        let Some(found) = DATE_TIME_CONTROL.captures(control) else {
+            return String::new();
+        };
+        let Some(date) = parse_date(&found[1]) else {
+            return String::new();
+        };
+        let seconds = found.get(3).map_or(":00", |seconds| seconds.as_str());
+        return format!("{}, {}{seconds}", field_date(date), &found[2]);
+    }
+    parse_date(control).map(field_date).unwrap_or_default()
+}
+
+fn field_date(date: DateParts) -> String {
+    let month = SHORT_MONTHS[date.month as usize - 1];
+    format!("{month} {}, {}", date.day, date.year)
+}
+
+/// A date typed into a date field, as the picker would give it:
+/// `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` with a time. `None` while the text
+/// isn't one, including a date without the time a time field needs. Any
+/// spelling [`date_control_value`] reads is taken.
+pub fn typed_date_control(text: &str, time: bool) -> Option<String> {
+    let text = js_trim(text);
+    if !time {
+        return parse_date(text).map(iso_date);
+    }
+    let found = TYPED_DATE_TIME.captures(text)?;
+    let date = parse_date(&found[1])?;
+    let mut hour: u32 = found[2].parse().ok()?;
+    let minute: u32 = found[3].parse().ok()?;
+    let second: u32 = found
+        .get(4)
+        .map_or(Some(0), |second| second.as_str().parse().ok())?;
+    if let Some(period) = found.get(5) {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        let pm = period.as_str().eq_ignore_ascii_case("p");
+        hour = hour % 12 + if pm { 12 } else { 0 };
+    }
+    (hour < 24 && minute < 60 && second < 60)
+        .then(|| format!("{}T{hour:02}:{minute:02}:{second:02}", iso_date(date)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +367,98 @@ mod tests {
             "2026-10-07T09:05:00"
         );
         assert_eq!(date_time_value_from_control("", "2026-10-06T14:27:43"), "");
+    }
+
+    #[test]
+    fn a_field_shows_its_date_as_the_picker_did() {
+        assert_eq!(date_field_text("2022-07-08", false), "Jul 8, 2022");
+        assert_eq!(date_field_text("", false), "");
+        assert_eq!(
+            date_field_text("2026-10-06T14:27:43", true),
+            "Oct 6, 2026, 14:27:43"
+        );
+        assert_eq!(
+            date_field_text("2026-10-06T14:27", true),
+            "Oct 6, 2026, 14:27:00"
+        );
+        assert_eq!(date_field_text("", true), "");
+    }
+
+    #[test]
+    fn reads_typed_dates_in_the_spellings_frontmatter_uses() {
+        for typed in [
+            "Jul 8, 2022",
+            "July 8 2022",
+            "8 Jul 2022",
+            "7/8/2022",
+            "2022/7/8",
+            " 2022-07-08 ",
+        ] {
+            assert_eq!(
+                typed_date_control(typed, false).as_deref(),
+                Some("2022-07-08")
+            );
+        }
+        // On the way to a date, or not one at all.
+        for typed in ["Jul 8, 202", "2022-07-0", "2022-02-30", "someday", ""] {
+            assert_eq!(typed_date_control(typed, false), None, "{typed}");
+        }
+        // What the field shows reads back as the same date.
+        let shown = date_field_text("2023-11-03", false);
+        assert_eq!(
+            typed_date_control(&shown, false).as_deref(),
+            Some("2023-11-03")
+        );
+    }
+
+    #[test]
+    fn reads_typed_dates_with_times() {
+        let typed = |text| typed_date_control(text, true);
+        assert_eq!(
+            typed("Oct 6, 2026, 14:27:43").as_deref(),
+            Some("2026-10-06T14:27:43")
+        );
+        assert_eq!(
+            typed("2026-10-06T14:27").as_deref(),
+            Some("2026-10-06T14:27:00")
+        );
+        assert_eq!(
+            typed("2026-10-06 9:05").as_deref(),
+            Some("2026-10-06T09:05:00")
+        );
+        assert_eq!(
+            typed("10/6/2026 2:27 PM").as_deref(),
+            Some("2026-10-06T14:27:00")
+        );
+        assert_eq!(
+            typed("10/6/2026 12:05 am").as_deref(),
+            Some("2026-10-06T00:05:00")
+        );
+        for text in [
+            "Oct 6, 2026",
+            "Oct 6, 2026, 14:2",
+            "Oct 6, 2026, 24:00",
+            "2026-10-06T13:00 PM",
+        ] {
+            assert_eq!(typed(text), None, "{text}");
+        }
+        let shown = date_field_text("2026-10-06T14:27:43", true);
+        assert_eq!(typed(&shown).as_deref(), Some("2026-10-06T14:27:43"));
+    }
+
+    #[test]
+    fn typed_dates_keep_the_documents_spelling() {
+        // The same path as a picked date: the field's value, then the
+        // document's own style.
+        let control = typed_date_control("8/9/2022", false).unwrap_or_default();
+        assert_eq!(
+            date_value_from_control(&control, "Jul 08 2022"),
+            "Aug 09 2022"
+        );
+        let control = typed_date_control("Aug 9, 2022, 7:05 PM", true).unwrap_or_default();
+        assert_eq!(
+            date_time_value_from_control(&control, "2022-07-08 10:30:00.5Z"),
+            "2022-08-09 19:05:00Z"
+        );
     }
 }
