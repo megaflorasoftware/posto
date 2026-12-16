@@ -13,6 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{import_info, scan_html_element, scan_jsx_block};
+use posto_richtext::markdown::{read_table, ColumnAlign};
 use posto_richtext::model::{Node, NodeKind};
 use posto_richtext::state::Selection;
 use serde_json::Value;
@@ -117,6 +118,7 @@ impl Frame<'_> {
                 .flex()
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
+            NodeKind::Table => self.table(node, position, cx),
             NodeKind::MdxRawBlock => {
                 let source = attr(node, "source").to_string();
                 self.selectable(("raw", position), position, cx)
@@ -222,6 +224,50 @@ impl Frame<'_> {
                         .border_color(ring),
                 )
             })
+    }
+
+    /// A table to look at. It's edited as Markdown, in the Raw tab.
+    fn table(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
+        let source = attr(node, "source");
+        let border = cx.theme().border;
+        let selectable = self
+            .selectable(("table", position), position, cx)
+            .w_full()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(border)
+            .text_sm();
+        let Some(table) = read_table(source) else {
+            return selectable.child(source.to_string()).into_any_element();
+        };
+        let row = |cells: &[String]| {
+            let cells = table.columns.iter().zip(cells).enumerate();
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .children(cells.map(|(index, (align, text))| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .when(index > 0, |cell| cell.border_l_1().border_color(border))
+                        .map(|cell| match align {
+                            ColumnAlign::Left => cell,
+                            ColumnAlign::Center => cell.text_center(),
+                            ColumnAlign::Right => cell.text_right(),
+                        })
+                        .child(text.clone())
+                }))
+        };
+        let header = row(&table.header)
+            .font_weight(FontWeight::MEDIUM)
+            .bg(cx.theme().muted);
+        let rows = table
+            .rows
+            .iter()
+            .map(|cells| row(cells).border_t_1().border_color(border));
+        selectable.child(header).children(rows).into_any_element()
     }
 
     fn reference(&self, position: usize) -> NodeRef {
