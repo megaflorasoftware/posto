@@ -38,6 +38,8 @@ pub struct PreviewPane {
     page: Option<Entity<WebPreview>>,
     seo: Entity<SeoPreview>,
     page_error: Option<SharedString>,
+    /// Something is drawn where the page is.
+    covered: bool,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
     header_leading: Option<AnyElement>,
@@ -65,6 +67,7 @@ impl PreviewPane {
             page: None,
             seo,
             page_error: None,
+            covered: false,
             logs: None,
             header_leading: None,
             git_controls: None,
@@ -112,12 +115,28 @@ impl PreviewPane {
 
     fn set_tab(&mut self, tab: PreviewTab, cx: &mut Context<Self>) {
         self.tab = tab;
-        // Elsewhere than macOS the page is a window of its own above the
-        // app, which would cover the tab drawn in its place.
-        if let Some(page) = &self.page {
-            page.update(cx, |page, cx| page.set_shown(tab == PreviewTab::Site, cx));
-        }
+        self.update_page_shown(cx);
         cx.notify();
+    }
+
+    /// Whether a dialog, a drawer or a menu is open over the page. Where the
+    /// page is always on top it makes way, or they couldn't be seen or used.
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if WebPreview::ALWAYS_ON_TOP && self.covered != covered {
+            self.covered = covered;
+            self.update_page_shown(cx);
+        }
+    }
+
+    fn page_shown(&self) -> bool {
+        self.tab == PreviewTab::Site && !self.covered
+    }
+
+    fn update_page_shown(&self, cx: &mut Context<Self>) {
+        let shown = self.page_shown();
+        if let Some(page) = &self.page {
+            page.update(cx, |page, cx| page.set_shown(shown, cx));
+        }
     }
 
     fn server_changed(
@@ -149,7 +168,7 @@ impl PreviewPane {
         if self.page.is_none() {
             match WebPreview::new(window, cx) {
                 Ok(page) => {
-                    let shown = self.tab == PreviewTab::Site;
+                    let shown = self.page_shown();
                     page.update(cx, |page, cx| page.set_shown(shown, cx));
                     self.page = Some(page);
                 }

@@ -21,6 +21,7 @@ use crate::ui::{divider, drag_layer, header, icon_button, icon_toggle, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::settings::{self, RootSelection};
@@ -63,6 +64,7 @@ pub struct Workspace {
     show_opened_page: bool,
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
+    git_status: Entity<GitStatus>,
     fullscreen_editor: bool,
     /// Fullscreen, whether the sidebars float over the editor.
     fullscreen_sidebar_open: bool,
@@ -105,7 +107,7 @@ impl Workspace {
         let status = cx.new(|cx| GitStatus::new(git.clone(), window, cx));
         let action = cx.new(|cx| GitAction::new(git.clone(), cx));
         preview.update(cx, |preview, _| {
-            preview.set_git_controls(status.into(), action.into())
+            preview.set_git_controls(status.clone().into(), action.into())
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -135,6 +137,7 @@ impl Workspace {
             show_opened_page: true,
             preview,
             git,
+            git_status: status,
             fullscreen_editor: false,
             fullscreen_sidebar_open: false,
             files_rail: Rail::new(cx),
@@ -885,6 +888,11 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let covered = window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || self.git_status.read(cx).is_open();
+        self.preview
+            .update(cx, |preview, cx| preview.set_covered(covered, cx));
         let content = match (&self.choice, &self.site) {
             (Some(choice), _) => self.render_choice(choice, cx).into_any_element(),
             (None, Some(_)) => self.render_body(window, cx).into_any_element(),

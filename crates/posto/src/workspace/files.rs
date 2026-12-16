@@ -16,7 +16,6 @@ use posto_engine::file_actions::{
     create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
-use std::sync::Arc;
 
 impl Workspace {
     pub(super) fn on_files_event(
@@ -28,7 +27,7 @@ impl Workspace {
     ) {
         match event {
             FilesEvent::Open(file) => self.open_file((**file).clone(), true, cx),
-            FilesEvent::Delete(file) => self.confirm_delete(file.clone(), window, cx),
+            FilesEvent::Delete(file) => self.delete_file((**file).clone(), cx),
             FilesEvent::NewFile(group) => self.create_file(group.clone(), window, cx),
             FilesEvent::CollectionSettings(collection, files) => {
                 self.collection_settings(collection, files, window, cx)
@@ -292,34 +291,10 @@ impl Workspace {
             })
     }
 
-    fn confirm_delete(
-        &mut self,
-        file: Arc<FileEntry>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = file.title.clone().unwrap_or_else(|| file.name.clone());
-        let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (this, file) = (this.clone(), file.clone());
-            dialog
-                .title(format!("Delete {name}?"))
-                .description("This deletes it from your site's folder.")
-                .button_props(
-                    DialogButtonProps::default()
-                        .show_cancel(true)
-                        .ok_variant(ButtonVariant::Danger)
-                        .ok_text("Delete"),
-                )
-                .on_ok(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.session.update(cx, |session, cx| {
-                            session.update_file(cx, |open| open.delete_file((*file).clone()));
-                        })
-                    })
-                    .ok();
-                    true
-                })
+    /// The row in the sidebar has already asked.
+    fn delete_file(&mut self, file: FileEntry, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.update_file(cx, |open| open.delete_file(file));
         });
     }
 

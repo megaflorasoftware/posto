@@ -15,6 +15,9 @@ pub struct WebPreview {
 }
 
 impl WebPreview {
+    /// The page covers whatever GPUI draws in its place.
+    pub const ALWAYS_ON_TOP: bool = cfg!(not(target_os = "macos"));
+
     #[cfg(target_os = "macos")]
     pub fn new(window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         use crate::app;

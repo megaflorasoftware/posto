@@ -1,3 +1,4 @@
+use crate::preview::WebPreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
@@ -285,7 +286,12 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
                     .id("schema-notices-list")
                     .role(Role::Group)
                     .aria_label(label.clone())
-                    .w(px(340.))
+                    // Where the preview covers menus, this stays off it.
+                    .w(px(if WebPreview::ALWAYS_ON_TOP {
+                        200.
+                    } else {
+                        340.
+                    }))
                     .max_h(px(420.))
                     .overflow_y_scroll()
                     .gap_3()

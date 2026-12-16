@@ -83,6 +83,11 @@ impl GitStatus {
         )
     }
 
+    /// Whether the branch menu, which hangs over the preview, is open.
+    pub fn is_open(&self) -> bool {
+        self.chooser_open
+    }
+
     fn set_chooser_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.chooser_open = open;
         if open {

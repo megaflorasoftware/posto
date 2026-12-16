@@ -1,8 +1,9 @@
 //! Posto's look: the Tauri app's layout and blue accent at native macOS
 //! density, in light and dark.
 
+use crate::preview::WebPreview;
 use gpui_kit::component::{Theme, ThemeConfig};
-use gpui_kit::{px, App, Pixels, Window};
+use gpui_kit::{px, Anchor, App, Pixels, Window};
 use std::rc::Rc;
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
@@ -83,6 +84,10 @@ pub fn init(cx: &mut App) {
     theme.dark_theme = Rc::new(dark);
     Theme::sync_system_appearance(None, cx);
     Theme::sync_scrollbar_appearance(cx);
+    if WebPreview::ALWAYS_ON_TOP {
+        // At the top right, the default, the preview would cover them.
+        Theme::global_mut(cx).notification.placement = Anchor::BottomLeft;
+    }
 }
 
 /// Follows the system's light or dark setting while the window is open.
