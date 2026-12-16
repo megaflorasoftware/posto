@@ -217,6 +217,7 @@ pub fn after_delete(root: &str, file: &FileEntry) -> DeleteFollowUp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_backend::paths::PathExt as _;
     use serde_json::json;
 
     fn groups(paths: &[&str]) -> Vec<FileGroup> {
@@ -345,7 +346,7 @@ mod tests {
     #[test]
     fn creates_files_and_data_entries_on_disk() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let root = dir.path().to_string_lossy().into_owned();
+        let root = dir.path().to_text();
         std::fs::create_dir_all(format!("{root}/posts")).expect("posts dir");
         std::fs::create_dir_all(format!("{root}/data")).expect("data dir");
         std::fs::write(

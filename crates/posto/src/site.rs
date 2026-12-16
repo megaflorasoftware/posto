@@ -3,6 +3,7 @@
 use crate::file_session::FileSession;
 use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
+use posto_backend::paths::PathExt as _;
 use posto_backend::watch::{self, WatchSession};
 use posto_backend::NativeIo;
 use posto_core::project::adapter::{
@@ -41,11 +42,11 @@ impl Site {
     }
 
     fn root_str(&self) -> String {
-        self.root.to_string_lossy().into_owned()
+        self.root.to_text()
     }
 
     fn repo_root_str(&self) -> String {
-        self.repo_root.to_string_lossy().into_owned()
+        self.repo_root.to_text()
     }
 }
 
@@ -355,7 +356,7 @@ fn start_watching(
     let extra_paths = (site.repo_root != site.root).then(|| {
         markers
             .iter()
-            .map(|name| site.repo_root.join(name).to_string_lossy().into_owned())
+            .map(|name| site.repo_root.join(name).to_text())
             .collect()
     });
     watch.watch_root(

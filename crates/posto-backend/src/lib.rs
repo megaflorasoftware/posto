@@ -83,6 +83,7 @@ pub mod git;
 pub mod heif;
 pub mod media;
 mod native_io;
+pub mod paths;
 pub mod runtime;
 pub mod save;
 pub mod secrets;

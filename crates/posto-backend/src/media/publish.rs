@@ -17,6 +17,7 @@ use super::journal::{self, BackedUpFile, Journal, Phase, Roots};
 use super::probe::{bytes_digest, file_digest};
 use super::provider::{validate_object_key, MediaSource, ObjectInfo, Provider, Upload, UploadBody};
 use crate::git::{Client, IndexSnapshot, PushFailure, RemoteCommit, ScopedCommit};
+use crate::paths::PathExt as _;
 
 const UPLOAD_CONCURRENCY: usize = 4;
 
@@ -151,7 +152,7 @@ impl Hooks {
 /// Resolves a path and proves it stays inside the project and out of git's data.
 fn contained(root: &Path, path: &str) -> Result<PathBuf, String> {
     let resolved = Path::new(path)
-        .canonicalize()
+        .canonical()
         .map_err(|error| format!("Could not read {path}: {error}"))?;
     let relative = resolved
         .strip_prefix(root)
@@ -178,7 +179,7 @@ pub(super) fn check_source_key(source: &PublishSource, key: &str) -> Result<(), 
 
 fn validate(request: &PublishRequest) -> Result<(), String> {
     let root = Path::new(&request.root)
-        .canonicalize()
+        .canonical()
         .map_err(|error| format!("Could not read this project: {error}"))?;
     let sources: HashMap<&str, &PublishSource> = request
         .sources
@@ -375,7 +376,7 @@ struct VerifiedChanges {
 /// Confirms nothing changed since planning, so no edit is silently overwritten.
 fn verify(client: &Client, request: &PublishRequest) -> Result<VerifiedChanges, String> {
     let root = Path::new(&request.root)
-        .canonicalize()
+        .canonical()
         .map_err(|error| format!("Could not read this project: {error}"))?;
     let changed = |path: &str| format!("{path} changed while publishing. Publish again.");
     let mut writes = Vec::new();

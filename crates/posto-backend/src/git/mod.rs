@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::media::journal;
+use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -89,10 +90,10 @@ impl Client {
         let workdir = repo
             .workdir()
             .ok_or_else(|| "Repository has no working directory".to_string())?
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())?;
         let selected = Path::new(root)
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())?;
         let scope = selected
             .strip_prefix(&workdir)
@@ -171,7 +172,7 @@ impl Client {
     fn scoped_status_options(&self) -> StatusOptions {
         let mut opts = Self::repo_status_options();
         if !self.scope.as_os_str().is_empty() {
-            opts.pathspec(&self.scope);
+            opts.pathspec(self.scope.to_text());
         }
         opts
     }
@@ -192,11 +193,11 @@ impl Client {
                 let old = delta
                     .as_ref()
                     .and_then(|d| d.old_file().path())
-                    .map(|p| p.to_string_lossy().to_string());
+                    .map(|p| p.to_text());
                 let new = delta
                     .as_ref()
                     .and_then(|d| d.new_file().path())
-                    .map(|p| p.to_string_lossy().to_string());
+                    .map(|p| p.to_text());
                 match (old, new) {
                     (Some(old), Some(new)) => format!("{old} -> {new}"),
                     _ => entry.path().unwrap_or_default().to_string(),
@@ -637,9 +638,7 @@ impl Client {
             checkout.notify_on(git2::CheckoutNotificationType::CONFLICT);
             checkout.notify(move |_, path, _, _, _| {
                 if let Some(path) = path {
-                    conflicts_cb
-                        .borrow_mut()
-                        .push(path.to_string_lossy().to_string());
+                    conflicts_cb.borrow_mut().push(path.to_text());
                 }
                 true
             });
@@ -696,7 +695,7 @@ impl Client {
     /// The canonical working directory of the repository.
     pub(crate) fn workdir_path(&self) -> Result<PathBuf, String> {
         self.workdir()?
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())
     }
 
@@ -725,7 +724,7 @@ impl Client {
     pub(crate) fn is_ignored(&self, path: &Path) -> Result<bool, String> {
         let workdir = self
             .workdir()?
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())?;
         let relative = path
             .strip_prefix(&workdir)
@@ -744,12 +743,12 @@ impl Client {
     ) -> Result<Vec<ChangedFile>, String> {
         let workdir = self
             .workdir()?
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())?;
         let relative = |path: &str| -> Option<String> {
-            let resolved = Path::new(path).canonicalize().ok()?;
+            let resolved = Path::new(path).canonical().ok()?;
             let relative = resolved.strip_prefix(&workdir).ok()?;
-            Some(relative.to_string_lossy().replace('\\', "/"))
+            Some(relative.to_text())
         };
         let mut planned: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
         for (path, content) in writes {
@@ -800,13 +799,13 @@ impl Client {
     pub fn ignored_paths(&self, paths: Vec<String>) -> Result<Vec<String>, String> {
         let workdir = self
             .workdir()?
-            .canonicalize()
+            .canonical()
             .map_err(|error| error.to_string())?;
         Ok(paths
             .into_iter()
             .filter(|path| {
                 let path = Path::new(path);
-                let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                let resolved = path.canonical().unwrap_or_else(|_| path.to_path_buf());
                 resolved
                     .strip_prefix(&workdir)
                     .ok()
@@ -833,7 +832,7 @@ impl Client {
         let scope = if self.scope.as_os_str().is_empty() {
             "*".to_string()
         } else {
-            self.scope.to_string_lossy().to_string()
+            self.scope.to_text()
         };
         index
             .add_all([scope.as_str()].iter(), IndexAddOption::DEFAULT, None)
@@ -860,7 +859,7 @@ impl Client {
                     return Err(err_str(error));
                 }
             }
-            let scope = self.scope.to_string_lossy().replace('\\', "/");
+            let scope = self.scope.to_text();
             let prefix = format!("{scope}/");
             for entry in index.iter() {
                 let path = String::from_utf8_lossy(&entry.path);

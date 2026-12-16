@@ -1,6 +1,7 @@
 //! Finds the sites in a repository by their marker files, for project
 //! detection.
 
+use crate::paths::PathExt as _;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -130,7 +131,7 @@ fn scan_dir(dir: &Path, depth: usize, output: &mut Vec<ProjectInventory>) {
     names.dedup();
     if !names.is_empty() {
         output.push(ProjectInventory {
-            dir: dir.to_string_lossy().to_string(),
+            dir: dir.to_text(),
             markers: names,
             posto_index,
         });
@@ -172,7 +173,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".hidden/site")).unwrap();
         std::fs::write(dir.path().join(".hidden/site/astro.config.mjs"), "").unwrap();
 
-        let inventory = scan_projects(dir.path().to_string_lossy().to_string()).unwrap();
+        let inventory = scan_projects(dir.path().to_text()).unwrap();
         assert_eq!(inventory.len(), 2);
         assert!(inventory
             .iter()

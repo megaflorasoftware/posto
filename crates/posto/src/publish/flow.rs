@@ -52,6 +52,7 @@ where
 mod tests {
     use super::*;
     use posto_backend::git::ChangedFile;
+    use posto_backend::paths::PathExt as _;
     use posto_core::project::media_library::ImageDetails;
     use posto_core::{CdnSource, PagesConfig};
     use posto_engine::media::media_io::{
@@ -156,10 +157,7 @@ mod tests {
     impl Site {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
-            let root = crate::full_path(dir.path())
-                .expect("root")
-                .to_string_lossy()
-                .into_owned();
+            let root = dir.path().canonical().expect("root").to_text();
             let write = |relative: &str, content: &str| {
                 let path = Path::new(&root).join(relative);
                 std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");

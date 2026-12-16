@@ -179,6 +179,7 @@ pub fn write_field_template(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_backend::paths::PathExt as _;
 
     fn schema(
         template: Option<&str>,
@@ -264,7 +265,7 @@ mod tests {
     #[test]
     fn writes_into_the_collection_settings_file() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let root = dir.path().to_string_lossy().into_owned();
+        let root = dir.path().to_text();
         let path = collection_settings_path(&root, "posts");
         std::fs::create_dir_all(dir.path().join(".posto/collections")).expect("settings dir");
         std::fs::write(&path, "{\n  \"displayName\": \"Writing\"\n}\n").expect("settings");

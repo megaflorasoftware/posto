@@ -44,11 +44,12 @@ impl ProjectIo for NativeIo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::PathExt as _;
 
     #[test]
     fn native_io_reads_the_real_file_system() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_string_lossy().to_string();
+        let root = dir.path().to_text();
         std::fs::create_dir_all(dir.path().join("src/content")).unwrap();
         std::fs::write(dir.path().join("src/content/post.md"), "# Hi").unwrap();
         std::fs::write(dir.path().join("src/content/notes.txt"), "notes").unwrap();

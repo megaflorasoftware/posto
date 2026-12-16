@@ -25,6 +25,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
@@ -49,6 +50,8 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Where the system has no menu bar of its own.
     menu_bar: Option<Entity<AppMenuBar>>,
+    /// One of the menu bar's menus is open.
+    menu_open: bool,
     site: Option<Entity<SiteSession>>,
     choice: Option<ProjectChoice>,
     /// Reading a repository or site that will replace this one.
@@ -123,9 +126,29 @@ impl Workspace {
         })
         .detach();
 
+        let menu_bar = app::draws_menu_bar().then(|| app::menu_bar(cx));
+        if let Some(menu_bar) = &menu_bar {
+            cx.observe_in(menu_bar, window, |_, _, window, cx| {
+                // An open menu has the keyboard once it has been drawn, which
+                // is between the next frame and the one after.
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, |this, window, cx| {
+                        let stack = window.context_stack();
+                        let open = stack.iter().any(|context| context.contains("AppMenuBar"));
+                        if this.menu_open != open {
+                            this.menu_open = open;
+                            cx.notify();
+                        }
+                    })
+                })
+            })
+            .detach();
+        }
+
         Self {
             focus,
-            menu_bar: app::draws_menu_bar().then(|| app::menu_bar(cx)),
+            menu_bar,
+            menu_open: false,
             site: None,
             choice: None,
             opening: None,
@@ -921,7 +944,10 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let covered = window.has_active_dialog(cx)
+        let preview_drawn = self.site.is_some() && self.choice.is_none() && !self.fullscreen_editor;
+        let covered = !preview_drawn
+            || self.menu_open
+            || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || self.git_status.read(cx).is_open();
         self.preview
@@ -1016,7 +1042,7 @@ impl Rail {
 }
 
 fn path_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path.to_text()
 }
 
 /// Asks for a folder.

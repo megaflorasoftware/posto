@@ -87,6 +87,8 @@ fn record(server: &Server, request: &Request) -> Option<Response> {
 
 async fn bunny_handler(State(server): State<Arc<Server>>, request: Request) -> Response {
     if let Some(response) = record(&server, &request) {
+        // Closing with the upload unread would break the connection on Windows.
+        to_bytes(request.into_body(), usize::MAX).await.unwrap();
         return response;
     }
     if request.method() == Method::HEAD {
@@ -163,6 +165,8 @@ fn query_value(query: &str, name: &str) -> Option<String> {
 
 async fn s3_handler(State(server): State<Arc<Server>>, request: Request) -> Response {
     if let Some(response) = record(&server, &request) {
+        // Closing with the upload unread would break the connection on Windows.
+        to_bytes(request.into_body(), usize::MAX).await.unwrap();
         return response;
     }
     let query = request.uri().query().unwrap_or_default().to_string();

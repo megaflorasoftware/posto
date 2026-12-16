@@ -38,7 +38,8 @@ pub struct PreviewPane {
     page: Option<Entity<WebPreview>>,
     seo: Entity<SeoPreview>,
     page_error: Option<SharedString>,
-    /// Something is drawn where the page is.
+    /// Something is drawn where the page is, or nothing is: this pane is
+    /// out of the window.
     covered: bool,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
@@ -119,8 +120,9 @@ impl PreviewPane {
         cx.notify();
     }
 
-    /// Whether a dialog, a drawer or a menu is open over the page. Where the
-    /// page is always on top it makes way, or they couldn't be seen or used.
+    /// Whether a dialog, a drawer or a menu is open over the page, or the pane
+    /// isn't in the window at all. Where the page is always on top it makes
+    /// way, or what's there couldn't be seen or used.
     pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
         if WebPreview::ALWAYS_ON_TOP && self.covered != covered {
             self.covered = covered;
@@ -129,7 +131,7 @@ impl PreviewPane {
     }
 
     fn page_shown(&self) -> bool {
-        self.tab == PreviewTab::Site && !self.covered
+        self.tab == PreviewTab::Site && self.port.is_some() && !self.covered
     }
 
     fn update_page_shown(&self, cx: &mut Context<Self>) {
@@ -155,6 +157,7 @@ impl PreviewPane {
                 self.navigate(self.route.clone(), window, cx);
                 self.follow_page(cx);
             }
+            self.update_page_shown(cx);
         }
         cx.notify();
     }

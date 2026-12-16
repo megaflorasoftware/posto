@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::journal::replace_file;
 use crate::git::Client;
+use crate::paths::PathExt as _;
 
 const FILE: &str = "posto/pending-deletes.json";
 
@@ -58,12 +59,12 @@ fn relative(client: &Client, absolute: &str) -> Result<String, String> {
     let path = Path::new(absolute);
     let resolved = path
         .parent()
-        .and_then(|parent| parent.canonicalize().ok())
+        .and_then(|parent| parent.canonical().ok())
         .and_then(|parent| path.file_name().map(|name| parent.join(name)))
         .unwrap_or_else(|| path.to_path_buf());
     resolved
         .strip_prefix(&workdir)
-        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        .map(|relative| relative.to_text())
         .map_err(|_| format!("{absolute} is outside the repository"))
 }
 
@@ -100,7 +101,7 @@ pub fn pending(client: &Client) -> Result<Vec<DeleteIntent>, String> {
         .map(|mut intent| {
             intent.metadata_path = intent
                 .metadata_path
-                .map(|path| workdir.join(path).to_string_lossy().to_string());
+                .map(|path| workdir.join(path).to_text());
             intent
         })
         .collect())

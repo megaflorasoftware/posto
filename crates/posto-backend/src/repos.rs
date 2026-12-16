@@ -2,6 +2,7 @@
 //! folders of their own to open. Every function blocks.
 
 use crate::git::creds::{platform_creds, remote_callbacks};
+use crate::paths::PathExt as _;
 use git2::{build::CheckoutBuilder, build::RepoBuilder, BranchType, FetchOptions, Repository};
 use serde::Serialize;
 use std::cell::RefCell;
@@ -256,7 +257,7 @@ fn read_managed(base: &Path) -> Vec<ManagedRepo> {
             repos.push(ManagedRepo {
                 owner: owner.clone(),
                 name,
-                root: root.to_string_lossy().to_string(),
+                root: root.to_text(),
                 url,
             });
         }
@@ -343,10 +344,8 @@ fn doctor_managed(base: &Path, root: &Path, expected_url: &str) -> Result<String
 
     let repo = Repository::open(root)
         .map_err(|error| format!("The local Git repository could not be opened: {error}"))?;
-    let expected_workdir = std::fs::canonicalize(root).map_err(err_str)?;
-    let actual_workdir = repo
-        .workdir()
-        .and_then(|path| std::fs::canonicalize(path).ok());
+    let expected_workdir = root.canonical().map_err(err_str)?;
+    let actual_workdir = repo.workdir().and_then(|path| path.canonical().ok());
     if repo.is_bare() || actual_workdir.as_deref() != Some(expected_workdir.as_path()) {
         return Err("The local repository has an invalid working directory".to_string());
     }
@@ -430,7 +429,7 @@ pub fn clone_repo(
     let identity = github_identity(&url)?;
     let base = managed_repos_dir(backend)?;
     let root = clone_managed(&base, &identity, &url, on_progress)?;
-    Ok(root.to_string_lossy().to_string())
+    Ok(root.to_text())
 }
 
 pub fn list_repos(backend: &Backend) -> Result<Vec<ManagedRepo>, String> {
@@ -562,8 +561,8 @@ mod tests {
             vec![ManagedRepo {
                 owner: "owner".into(),
                 name: "site".into(),
-                root: root.to_string_lossy().to_string(),
-                url: origin.to_string_lossy().to_string(),
+                root: root.to_text(),
+                url: origin.to_text(),
             }]
         );
 
@@ -632,7 +631,7 @@ mod tests {
             vec![ManagedRepo {
                 owner: "owner".into(),
                 name: "site".into(),
-                root: root.to_string_lossy().to_string(),
+                root: root.to_text(),
                 url: "https://github.com/owner/site.git".into(),
             }]
         );

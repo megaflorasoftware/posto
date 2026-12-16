@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::events::FsChanged;
 use crate::fs::SKIP_DIRS;
+use crate::paths::PathExt as _;
 use crate::proxy::lock;
 
 /// Paths the project adapter doesn't care about, relative to the watched
@@ -135,10 +136,13 @@ fn watch(
     workspace_root: Option<String>,
     on_change: impl Fn(FsChanged) + Send + 'static,
 ) -> Result<notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>, String> {
-    let emit_root = root.clone();
+    let emit_root = Path::new(&root).to_text();
     let ignore_rules = ignore_rules.unwrap_or_default();
     let extra_paths = extra_paths.unwrap_or_default();
-    let emit_extra_paths = extra_paths.clone();
+    let emit_extra_paths: Vec<String> = extra_paths
+        .iter()
+        .map(|path| Path::new(path).to_text())
+        .collect();
     let emit_workspace_root = workspace_root.clone();
     let mut debouncer = notify_debouncer_mini::new_debouncer(
         Duration::from_millis(500),
@@ -146,7 +150,7 @@ fn watch(
             if let Ok(events) = result {
                 let paths: Vec<String> = events
                     .iter()
-                    .map(|event| event.path.to_string_lossy().to_string())
+                    .map(|event| event.path.to_text())
                     .filter(|path| {
                         emit_extra_paths.iter().any(|extra| extra == path)
                             || emit_workspace_root.as_ref().is_some_and(|workspace| {
@@ -204,20 +208,14 @@ mod tests {
         use std::sync::mpsc;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = dir.path().canonical().unwrap();
         std::fs::create_dir_all(root.join("node_modules")).unwrap();
         let (sender, receiver) = mpsc::channel();
         let session = WatchSession::new();
         session
-            .watch_root(
-                root.to_string_lossy().to_string(),
-                None,
-                None,
-                None,
-                move |event| {
-                    let _ = sender.send(event);
-                },
-            )
+            .watch_root(root.to_text(), None, None, None, move |event| {
+                let _ = sender.send(event);
+            })
             .unwrap();
         // Give the platform watcher a moment to start listening.
         std::thread::sleep(Duration::from_millis(200));

@@ -17,6 +17,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
 use posto_backend::git::ChangedFile;
+use posto_backend::paths::PathExt as _;
 use posto_core::{FileGroup, PagesConfig};
 use posto_engine::current_file::{FileEvent, RequestId};
 use posto_engine::media::media_io::MediaCredential;
@@ -183,10 +184,7 @@ impl SiteGit {
         let (root, repo_root) = match &self.site {
             Some(site) => {
                 let site = site.read(cx);
-                (
-                    Some(site.root()),
-                    Some(site.site.repo_root.to_string_lossy().into_owned()),
-                )
+                (Some(site.root()), Some(site.site.repo_root.to_text()))
             }
             None => (None, None),
         };
@@ -475,7 +473,7 @@ impl SiteGit {
                 }
                 if let Some(site) = &this.site {
                     let path = Path::new(&repo_root).join(&file.path);
-                    let path = path.to_string_lossy().into_owned();
+                    let path = path.to_text();
                     site.update(cx, |site, cx| site.refresh([path], cx));
                 }
                 this.preview_media_plan(root.clone(), cx);

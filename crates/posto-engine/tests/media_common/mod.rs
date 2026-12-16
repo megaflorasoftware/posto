@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use posto_backend::paths::PathExt as _;
 use posto_core::project::media_library::ImageDetails;
 use posto_core::CdnSource;
 use posto_engine::media::media_io::{
@@ -24,12 +25,7 @@ pub struct Site {
 impl Site {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        // `canonicalize` on Windows gives a form that doesn't allow `/`.
-        let root = match cfg!(windows) {
-            true => std::path::absolute(dir.path()),
-            false => dir.path().canonicalize(),
-        };
-        let root = root.expect("canonical root").to_string_lossy().to_string();
+        let root = dir.path().canonical().expect("canonical root").to_text();
         Self { _dir: dir, root }
     }
 

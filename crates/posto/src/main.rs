@@ -29,6 +29,7 @@ mod workspace;
 
 use gpui_kit::assets::AllAssets;
 use gpui_kit::TaskExt as _;
+use posto_backend::paths::PathExt as _;
 use std::path::PathBuf;
 use workspace::Open;
 
@@ -66,17 +67,8 @@ fn avoid_software_vulkan() {
 
 /// `posto <folder>` opens that site instead of the last one.
 fn folder_argument() -> Option<PathBuf> {
-    full_path(std::env::args_os().nth(1)?.as_ref()).filter(|path| path.is_dir())
-}
-
-/// The folder's whole path. On Windows `canonicalize` would give the
-/// `\\?\` form, which doesn't allow the `/` in site paths.
-fn full_path(path: &std::path::Path) -> Option<PathBuf> {
-    match cfg!(windows) {
-        true => std::path::absolute(path),
-        false => std::fs::canonicalize(path),
-    }
-    .ok()
+    let path = PathBuf::from(std::env::args_os().nth(1)?);
+    path.canonical().ok().filter(|path| path.is_dir())
 }
 
 fn main() {

@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use crate::paths::PathExt as _;
 use crate::Backend;
 
 // Content formats only — code files (.ts, .js, .css, config files, …) are
@@ -167,7 +168,7 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
                     title: frontmatter_title(frontmatter.as_ref()),
                     frontmatter,
                     name,
-                    path: path.to_string_lossy().to_string(),
+                    path: path.to_text(),
                     ..FileEntry::default()
                 });
             }
@@ -177,12 +178,8 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
         // Sort by what the sidebar displays: frontmatter title, else filename.
         files.sort_by_key(|f| f.title.as_ref().unwrap_or(&f.name).to_lowercase());
         groups.push(FileGroup {
-            label: dir
-                .strip_prefix(root)
-                .unwrap_or(dir)
-                .to_string_lossy()
-                .to_string(),
-            path: dir.to_string_lossy().to_string(),
+            label: dir.strip_prefix(root).unwrap_or(dir).to_text(),
+            path: dir.to_text(),
             kind: None,
             files,
             data_collection: None,
@@ -245,7 +242,7 @@ fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>
             if extensions.is_empty() || extensions.iter().any(|e| e == &ext) {
                 out.push(FileEntry {
                     name,
-                    path: path.to_string_lossy().to_string(),
+                    path: path.to_text(),
                     ..FileEntry::default()
                 });
             }
@@ -439,7 +436,7 @@ pub fn image_thumbnail(
         .cache_dir()
         .map_err(|error| format!("Could not locate app cache: {error}"))?;
     cached_image_thumbnail(&cache_root, Path::new(&path), max_width, max_height)
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|path| path.to_text())
 }
 
 fn collect_directories(dir: &Path, out: &mut Vec<String>) {
@@ -450,7 +447,7 @@ fn collect_directories(dir: &Path, out: &mut Vec<String>) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()) {
-            out.push(path.to_string_lossy().to_string());
+            out.push(path.to_text());
             collect_directories(&path, out);
         }
     }
@@ -481,7 +478,7 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
             (entry.path().is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()))
-                .then(|| entry.path().to_string_lossy().to_string())
+                .then(|| entry.path().to_text())
         })
         .collect::<Vec<_>>();
     directories.sort();
@@ -647,11 +644,7 @@ pub fn create_public_media_directory(
     directory: String,
 ) -> Result<(), String> {
     let media_root = Path::new(&repository_root).join("public");
-    create_file_media_directory(
-        repository_root,
-        media_root.to_string_lossy().to_string(),
-        directory,
-    )
+    create_file_media_directory(repository_root, media_root.to_text(), directory)
 }
 
 /// Deletes an image-library entry and its image together after verifying that
@@ -800,8 +793,9 @@ pub fn rename_image_library_asset(
 pub fn delete_media_file(media_root: String, file_path: String) -> Result<(), String> {
     let canonical_root = canonical_root(&media_root)?;
     let file = managed_target(Path::new(&media_root), &file_path, false)?;
-    let canonical_file =
-        std::fs::canonicalize(&file).map_err(|error| format!("Invalid media file: {error}"))?;
+    let canonical_file = file
+        .canonical()
+        .map_err(|error| format!("Invalid media file: {error}"))?;
     if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
         return Err("Invalid media file".to_string());
     }
@@ -818,8 +812,9 @@ pub fn rename_media_file(
 ) -> Result<(), String> {
     let canonical_root = canonical_root(&media_root)?;
     let file = managed_target(Path::new(&media_root), &file_path, false)?;
-    let canonical_file =
-        std::fs::canonicalize(&file).map_err(|error| format!("Invalid media file: {error}"))?;
+    let canonical_file = file
+        .canonical()
+        .map_err(|error| format!("Invalid media file: {error}"))?;
     let target = managed_target(Path::new(&media_root), &target_file_path, false)?;
     reject_hidden(&target.to_string_lossy())?;
     if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
@@ -840,8 +835,9 @@ pub fn move_media_file(
 ) -> Result<(), String> {
     let canonical_root = canonical_root(&media_root)?;
     let file = managed_target(Path::new(&media_root), &file_path, false)?;
-    let canonical_file =
-        std::fs::canonicalize(&file).map_err(|error| format!("Invalid media file: {error}"))?;
+    let canonical_file = file
+        .canonical()
+        .map_err(|error| format!("Invalid media file: {error}"))?;
     let destination_probe = Path::new(&destination_directory).join(".posto-destination");
     let destination_probe = managed_target(
         Path::new(&media_root),
@@ -851,7 +847,8 @@ pub fn move_media_file(
     let destination = destination_probe
         .parent()
         .ok_or_else(|| "Invalid destination folder".to_string())?;
-    let canonical_destination = std::fs::canonicalize(destination)
+    let canonical_destination = destination
+        .canonical()
         .map_err(|error| format!("Invalid destination folder: {error}"))?;
     if !canonical_file.starts_with(&canonical_root)
         || !canonical_file.is_file()
@@ -881,7 +878,8 @@ pub fn delete_media_directory(media_root: String, directory_path: String) -> Res
         .parent()
         .ok_or_else(|| "Invalid media directory".to_string())?;
     let canonical_root = canonical_root(&media_root)?;
-    let canonical_directory = std::fs::canonicalize(directory)
+    let canonical_directory = directory
+        .canonical()
         .map_err(|error| format!("Invalid media directory: {error}"))?;
     if canonical_directory == canonical_root || !canonical_directory.starts_with(&canonical_root) {
         return Err("The media root cannot be deleted".to_string());
@@ -910,9 +908,11 @@ pub fn move_media_directory(
         .parent()
         .ok_or_else(|| "Invalid destination folder".to_string())?;
     let canonical_root = canonical_root(&media_root)?;
-    let canonical_source =
-        std::fs::canonicalize(source).map_err(|error| format!("Invalid source folder: {error}"))?;
-    let canonical_destination = std::fs::canonicalize(destination)
+    let canonical_source = source
+        .canonical()
+        .map_err(|error| format!("Invalid source folder: {error}"))?;
+    let canonical_destination = destination
+        .canonical()
         .map_err(|error| format!("Invalid destination folder: {error}"))?;
     if canonical_source == canonical_root {
         return Err("The media library root cannot be moved".to_string());
@@ -991,8 +991,9 @@ pub struct FileMediaImportRequest {
 }
 
 fn canonical_root(path: &str) -> Result<PathBuf, String> {
-    let root =
-        std::fs::canonicalize(path).map_err(|e| format!("Invalid managed root {path}: {e}"))?;
+    let root = Path::new(path)
+        .canonical()
+        .map_err(|e| format!("Invalid managed root {path}: {e}"))?;
     if !root.is_dir() {
         return Err(format!("Managed root is not a directory: {path}"));
     }
@@ -1014,8 +1015,9 @@ fn managed_target(root: &Path, requested: &str, create_parents: bool) -> Result<
             requested.display()
         ));
     }
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|e| format!("Invalid managed root: {e}"))?;
+    let canonical_root = root
+        .canonical()
+        .map_err(|e| format!("Invalid managed root: {e}"))?;
     let relative = requested
         .strip_prefix(root)
         .or_else(|_| requested.strip_prefix(&canonical_root))
@@ -1030,7 +1032,8 @@ fn managed_target(root: &Path, requested: &str, create_parents: bool) -> Result<
         };
         current.push(name);
         if current.exists() {
-            current = std::fs::canonicalize(&current)
+            current = current
+                .canonical()
                 .map_err(|e| format!("Invalid managed path: {e}"))?;
             if !current.starts_with(&canonical_root) || !current.is_dir() {
                 return Err(format!(
@@ -1083,7 +1086,8 @@ impl TransactionReservation {
             let parent = target
                 .parent()
                 .ok_or_else(|| format!("Invalid import destination: {}", target.display()))?;
-            let canonical_parent = std::fs::canonicalize(parent)
+            let canonical_parent = parent
+                .canonical()
                 .map_err(|error| format!("Invalid import destination: {error}"))?;
             canonical_directories.push(canonical_parent);
         }
@@ -1151,7 +1155,8 @@ fn execute_image_library_import(
     if image.exists() || metadata.exists() {
         return Err("An image-library destination already exists".to_string());
     }
-    let source = std::fs::canonicalize(&plan.source_image_path)
+    let source = Path::new(&plan.source_image_path)
+        .canonical()
         .map_err(|e| format!("Invalid source image {}: {e}", plan.source_image_path))?;
     if !source.is_file() {
         return Err("Source image is not a file".to_string());
@@ -1213,8 +1218,8 @@ fn execute_image_library_import(
     }
     Ok(ImageLibraryImportResult {
         entry_id: plan.entry_id,
-        image_path: image.to_string_lossy().to_string(),
-        metadata_path: metadata.to_string_lossy().to_string(),
+        image_path: image.to_text(),
+        metadata_path: metadata.to_text(),
     })
 }
 
@@ -1241,7 +1246,8 @@ fn execute_file_media_import(
     {
         return Err("Invalid file media directory".to_string());
     }
-    let source = std::fs::canonicalize(&request.source_file_path)
+    let source = Path::new(&request.source_file_path)
+        .canonical()
         .map_err(|error| format!("Invalid source file {}: {error}", request.source_file_path))?;
     if !source.is_file() {
         return Err("The selected media source is not a file".to_string());
@@ -1273,7 +1279,7 @@ fn execute_file_media_import(
         let _ = std::fs::remove_file(&staged);
         format!("Failed to import file media: {error}")
     })?;
-    Ok(target.to_string_lossy().to_string())
+    Ok(target.to_text())
 }
 
 pub fn import_file_media_item(
@@ -1292,7 +1298,7 @@ fn execute_public_media_import(
     execute_file_media_import(
         FileMediaImportRequest {
             repository_root: request.repository_root,
-            media_root: media_root.to_string_lossy().to_string(),
+            media_root: media_root.to_text(),
             source_file_path: request.source_file_path,
             directory: request.directory,
         },
@@ -1374,7 +1380,7 @@ pub fn write_temp_image(
     let path = directory.join(format!("{:x}.{ext}", hasher.finish()));
     std::fs::write(&path, &bytes)
         .map_err(|error| format!("Could not write temp image: {error}"))?;
-    Ok(path.to_string_lossy().to_string())
+    Ok(path.to_text())
 }
 
 #[cfg(test)]
@@ -1388,20 +1394,14 @@ mod tests {
         std::fs::write(&file, "title: hello").unwrap();
 
         assert_eq!(
-            read_text_file_optional(file.to_string_lossy().to_string()).unwrap(),
+            read_text_file_optional(file.to_text()).unwrap(),
             Some("title: hello".to_string())
         );
         assert_eq!(
-            read_text_file_optional(
-                temp.path()
-                    .join("missing.yml")
-                    .to_string_lossy()
-                    .to_string()
-            )
-            .unwrap(),
+            read_text_file_optional(temp.path().join("missing.yml").to_text()).unwrap(),
             None
         );
-        assert!(read_text_file_optional(temp.path().to_string_lossy().to_string()).is_err());
+        assert!(read_text_file_optional(temp.path().to_text()).is_err());
     }
 
     #[test]
@@ -1528,12 +1528,12 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
         std::fs::create_dir_all(dir.path().join(".hidden/project")).unwrap();
 
-        let listed = list_child_directories(dir.path().to_string_lossy().to_string()).unwrap();
+        let listed = list_child_directories(dir.path().to_text()).unwrap();
         assert_eq!(
             listed,
             vec![
-                dir.path().join("apps").to_string_lossy().to_string(),
-                dir.path().join("packages").to_string_lossy().to_string(),
+                dir.path().join("apps").to_text(),
+                dir.path().join("packages").to_text(),
             ]
         );
     }
@@ -1544,16 +1544,10 @@ mod tests {
         let source = dir.join("source.jpg");
         std::fs::write(&source, b"image").unwrap();
         ImageLibraryImportPlan {
-            library_root: library.to_string_lossy().to_string(),
-            source_image_path: source.to_string_lossy().to_string(),
-            destination_image_path: library
-                .join("nested/photo.jpg")
-                .to_string_lossy()
-                .to_string(),
-            destination_metadata_path: library
-                .join("nested/photo.yml")
-                .to_string_lossy()
-                .to_string(),
+            library_root: library.to_text(),
+            source_image_path: source.to_text(),
+            destination_image_path: library.join("nested/photo.jpg").to_text(),
+            destination_metadata_path: library.join("nested/photo.yml").to_text(),
             serialized_metadata: "image: ./photo.jpg\nalt: Photo\n".into(),
             entry_id: "nested/photo".into(),
         }
@@ -1589,7 +1583,7 @@ mod tests {
         std::fs::write(&second_source, b"second-image").unwrap();
         let second = ImageLibraryImportPlan {
             library_root: first.library_root.clone(),
-            source_image_path: second_source.to_string_lossy().to_string(),
+            source_image_path: second_source.to_text(),
             destination_image_path: image.clone(),
             destination_metadata_path: metadata.clone(),
             serialized_metadata: "image: ./photo.jpg\nalt: Second\n".into(),
@@ -1686,28 +1680,23 @@ mod tests {
         let source_file = source.path().join("guide.pdf");
         std::fs::write(&source_file, b"pdf").unwrap();
         let request = || PublicMediaImportRequest {
-            repository_root: temp.path().to_string_lossy().to_string(),
-            source_file_path: source_file.to_string_lossy().to_string(),
+            repository_root: temp.path().to_text(),
+            source_file_path: source_file.to_text(),
             directory: "downloads/guides".into(),
         };
 
-        create_public_media_directory(
-            temp.path().to_string_lossy().to_string(),
-            "downloads".into(),
-        )
-        .unwrap();
+        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
         assert!(temp.path().join("public/downloads").is_dir());
-        assert!(create_public_media_directory(
-            temp.path().to_string_lossy().to_string(),
-            "../outside".into(),
-        )
-        .is_err());
+        assert!(
+            create_public_media_directory(temp.path().to_text(), "../outside".into(),).is_err()
+        );
 
         let locks = test_lock_directory(temp.path());
         let imported = execute_public_media_import(request(), &locks).unwrap();
         assert_eq!(
             Path::new(&imported),
-            std::fs::canonicalize(temp.path())
+            temp.path()
+                .canonical()
                 .unwrap()
                 .join("public/downloads/guides/guide.pdf")
         );
@@ -1736,16 +1725,12 @@ mod tests {
         let second_file = second_source.path().join("shared.pdf");
         std::fs::write(&first_file, b"first").unwrap();
         std::fs::write(&second_file, b"second").unwrap();
-        create_public_media_directory(
-            temp.path().to_string_lossy().to_string(),
-            "downloads".into(),
-        )
-        .unwrap();
+        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
 
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
         let request = |source_file: &Path| PublicMediaImportRequest {
-            repository_root: temp.path().to_string_lossy().to_string(),
-            source_file_path: source_file.to_string_lossy().to_string(),
+            repository_root: temp.path().to_text(),
+            source_file_path: source_file.to_text(),
             directory: "downloads".into(),
         };
         let first_request = request(&first_file);
@@ -1785,15 +1770,11 @@ mod tests {
         let library = temp.path().join("src/data/images");
         std::fs::create_dir_all(&library).unwrap();
         let folder = library.join("portraits");
-        create_image_library_directory(
-            library.to_string_lossy().to_string(),
-            folder.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        create_image_library_directory(library.to_text(), folder.to_text()).unwrap();
         assert!(folder.is_dir());
         assert!(create_image_library_directory(
-            library.to_string_lossy().to_string(),
-            temp.path().join("outside").to_string_lossy().to_string(),
+            library.to_text(),
+            temp.path().join("outside").to_text(),
         )
         .is_err());
 
@@ -1801,12 +1782,7 @@ mod tests {
         let metadata = folder.join("photo.yml");
         std::fs::write(&image, b"image").unwrap();
         std::fs::write(&metadata, "image: ./photo.jpg\n").unwrap();
-        delete_image_library_asset(
-            library.to_string_lossy().to_string(),
-            image.to_string_lossy().to_string(),
-            metadata.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        delete_image_library_asset(library.to_text(), image.to_text(), metadata.to_text()).unwrap();
         assert!(!image.exists() && !metadata.exists());
 
         let source = library.join("source");
@@ -1818,27 +1794,21 @@ mod tests {
         std::fs::write(&image, b"image").unwrap();
         std::fs::write(&metadata, "image: ./moved.jpg\n").unwrap();
         move_image_library_asset(
-            library.to_string_lossy().to_string(),
-            image.to_string_lossy().to_string(),
-            metadata.to_string_lossy().to_string(),
-            destination.to_string_lossy().to_string(),
+            library.to_text(),
+            image.to_text(),
+            metadata.to_text(),
+            destination.to_text(),
         )
         .unwrap();
         assert!(!image.exists() && !metadata.exists());
         assert!(destination.join("moved.jpg").is_file());
         assert!(destination.join("moved.yml").is_file());
         rename_image_library_asset(
-            library.to_string_lossy().to_string(),
-            destination.join("moved.jpg").to_string_lossy().to_string(),
-            destination.join("moved.yml").to_string_lossy().to_string(),
-            destination
-                .join("renamed.jpg")
-                .to_string_lossy()
-                .to_string(),
-            destination
-                .join("renamed.yml")
-                .to_string_lossy()
-                .to_string(),
+            library.to_text(),
+            destination.join("moved.jpg").to_text(),
+            destination.join("moved.yml").to_text(),
+            destination.join("renamed.jpg").to_text(),
+            destination.join("renamed.yml").to_text(),
             "image: ./renamed.jpg\n".to_string(),
         )
         .unwrap();
@@ -1849,16 +1819,10 @@ mod tests {
             "image: ./renamed.jpg\n"
         );
         assert!(move_image_library_asset(
-            library.to_string_lossy().to_string(),
-            destination
-                .join("renamed.jpg")
-                .to_string_lossy()
-                .to_string(),
-            destination
-                .join("renamed.yml")
-                .to_string_lossy()
-                .to_string(),
-            temp.path().to_string_lossy().to_string(),
+            library.to_text(),
+            destination.join("renamed.jpg").to_text(),
+            destination.join("renamed.yml").to_text(),
+            temp.path().to_text(),
         )
         .is_err());
 
@@ -1867,31 +1831,19 @@ mod tests {
         std::fs::create_dir_all(album.join("nested")).unwrap();
         std::fs::create_dir_all(&archive).unwrap();
         std::fs::write(album.join("nested/photo.jpg"), b"image").unwrap();
-        move_image_library_directory(
-            library.to_string_lossy().to_string(),
-            album.to_string_lossy().to_string(),
-            archive.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        move_image_library_directory(library.to_text(), album.to_text(), archive.to_text())
+            .unwrap();
         let moved_album = archive.join("album");
         assert!(moved_album.join("nested/photo.jpg").is_file());
         assert!(move_image_library_directory(
-            library.to_string_lossy().to_string(),
-            moved_album.to_string_lossy().to_string(),
-            moved_album.join("nested").to_string_lossy().to_string(),
+            library.to_text(),
+            moved_album.to_text(),
+            moved_album.join("nested").to_text(),
         )
         .is_err());
-        delete_image_library_directory(
-            library.to_string_lossy().to_string(),
-            moved_album.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        delete_image_library_directory(library.to_text(), moved_album.to_text()).unwrap();
         assert!(!moved_album.exists());
-        assert!(delete_image_library_directory(
-            library.to_string_lossy().to_string(),
-            library.to_string_lossy().to_string(),
-        )
-        .is_err());
+        assert!(delete_image_library_directory(library.to_text(), library.to_text(),).is_err());
     }
 
     #[test]
@@ -1901,8 +1853,8 @@ mod tests {
         let destination = media_root.join("destination");
         for directory in ["source", "destination"] {
             create_file_media_directory(
-                temp.path().to_string_lossy().to_string(),
-                media_root.to_string_lossy().to_string(),
+                temp.path().to_text(),
+                media_root.to_text(),
                 directory.to_string(),
             )
             .unwrap();
@@ -1911,9 +1863,9 @@ mod tests {
         std::fs::write(&picked, b"video").unwrap();
         let imported = execute_file_media_import(
             FileMediaImportRequest {
-                repository_root: temp.path().to_string_lossy().to_string(),
-                media_root: media_root.to_string_lossy().to_string(),
-                source_file_path: picked.to_string_lossy().to_string(),
+                repository_root: temp.path().to_text(),
+                media_root: media_root.to_text(),
+                source_file_path: picked.to_text(),
                 directory: "source".to_string(),
             },
             &test_lock_directory(temp.path()),
@@ -1921,51 +1873,25 @@ mod tests {
         .unwrap();
         let file = PathBuf::from(imported);
 
-        move_media_file(
-            media_root.to_string_lossy().to_string(),
-            file.to_string_lossy().to_string(),
-            destination.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        move_media_file(media_root.to_text(), file.to_text(), destination.to_text()).unwrap();
         let moved = destination.join("clip.mp4");
         assert!(moved.is_file());
-        assert!(move_media_file(
-            media_root.to_string_lossy().to_string(),
-            moved.to_string_lossy().to_string(),
-            temp.path().to_string_lossy().to_string(),
-        )
-        .is_err());
+        assert!(
+            move_media_file(media_root.to_text(), moved.to_text(), temp.path().to_text(),).is_err()
+        );
         let renamed = destination.join("renamed.mp4");
-        rename_media_file(
-            media_root.to_string_lossy().to_string(),
-            moved.to_string_lossy().to_string(),
-            renamed.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        rename_media_file(media_root.to_text(), moved.to_text(), renamed.to_text()).unwrap();
         assert!(renamed.is_file());
-        delete_media_file(
-            media_root.to_string_lossy().to_string(),
-            renamed.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        delete_media_file(media_root.to_text(), renamed.to_text()).unwrap();
         assert!(!renamed.exists());
 
         let album = media_root.join("album");
         std::fs::create_dir_all(album.join("nested")).unwrap();
         std::fs::write(album.join("nested/cover.webp"), b"image").unwrap();
-        move_media_directory(
-            media_root.to_string_lossy().to_string(),
-            album.to_string_lossy().to_string(),
-            destination.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        move_media_directory(media_root.to_text(), album.to_text(), destination.to_text()).unwrap();
         let moved_album = destination.join("album");
         assert!(moved_album.join("nested/cover.webp").is_file());
-        delete_media_directory(
-            media_root.to_string_lossy().to_string(),
-            moved_album.to_string_lossy().to_string(),
-        )
-        .unwrap();
+        delete_media_directory(media_root.to_text(), moved_album.to_text()).unwrap();
         assert!(!moved_album.exists());
     }
 

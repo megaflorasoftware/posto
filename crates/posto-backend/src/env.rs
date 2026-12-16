@@ -78,11 +78,26 @@ pub(crate) fn setup_path(backend: &Backend) -> String {
     parts.join(sep)
 }
 
+/// Runs a command-line tool by name. On Windows most of Node's are `.cmd`
+/// files, which only the command prompt finds; its window stays hidden.
+fn tool_command(tool: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(tool).creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    Command::new(tool)
+}
+
 /// `<tool> --version` under posto's PATH, or None if it can't run. Corepack
 /// networking is disabled so probing a pnpm/yarn shim reports "missing"
 /// instead of silently downloading — installs belong to the install step.
 fn tool_version(backend: &Backend, tool: &str, cwd: Option<&Path>) -> Option<String> {
-    let mut cmd = Command::new(tool);
+    let mut cmd = tool_command(tool);
     cmd.arg("--version")
         .env("PATH", setup_path(backend))
         .env("COREPACK_ENABLE_NETWORK", "0")
@@ -180,7 +195,7 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
     std::fs::create_dir_all(&shim_dir).map_err(|e| format!("Failed to create shim dir: {e}"))?;
     // Corepack ships with Node. Shims go into posto's own directory — never
     // into the Node bin dir, which isn't writable for system installs.
-    let output = Command::new("corepack")
+    let output = tool_command("corepack")
         .args(["enable", "--install-directory"])
         .arg(&shim_dir)
         .arg(pm)
@@ -196,7 +211,7 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
     }
     // First run through the shim downloads the actual package manager
     // (version pinned by package.json's `packageManager` field, if any).
-    let output = Command::new(pm)
+    let output = tool_command(pm)
         .arg("--version")
         .current_dir(path)
         .env("PATH", setup_path(backend))
@@ -266,7 +281,7 @@ pub fn install_dependencies(backend: &Backend, root: String) -> Result<(), Strin
     let selected = Path::new(&root);
     let path = dependency_root(selected);
     let pm = package_manager(path);
-    let output = Command::new(pm)
+    let output = tool_command(pm)
         .arg("install")
         .current_dir(path)
         .env("PATH", setup_path(backend))

@@ -23,6 +23,7 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
+use posto_backend::paths::PathExt as _;
 use posto_backend::Backend;
 use posto_core::{FileGroup, PagesConfig};
 use std::path::PathBuf;
@@ -98,8 +99,7 @@ async fn choose_files(multiple: bool, cx: &mut AsyncWindowContext) -> Vec<String
 }
 
 pub fn path_strings(paths: &[PathBuf]) -> Vec<String> {
-    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
-    paths.iter().map(text).collect()
+    paths.iter().map(|path| path.to_text()).collect()
 }
 
 /// Says that what changed isn't on the site yet.

@@ -36,7 +36,37 @@ fn read_settings(backend: &Backend) -> serde_json::Value {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .filter(serde_json::Value::is_object)
+        .map(|settings| match cfg!(windows) {
+            true => with_slashes(settings),
+            false => settings,
+        })
         .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Settings with `/` in their paths, as Posto names sites. On Windows the app
+/// used to save them as the folder dialog gave them.
+fn with_slashes(mut settings: serde_json::Value) -> serde_json::Value {
+    let slashed = |path: &str| path.replace('\\', "/");
+    if let Some(root) = settings["last_root"].as_str().map(slashed) {
+        settings["last_root"] = root.into();
+    }
+    if let Some(saved) = settings["recent_roots"].as_array() {
+        let mut roots: Vec<String> = Vec::new();
+        for root in saved.iter().filter_map(|root| root.as_str().map(slashed)) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        settings["recent_roots"] = roots.into();
+    }
+    if let Some(saved) = settings["work_dirs"].as_object() {
+        let dirs: serde_json::Map<_, _> = saved
+            .iter()
+            .filter_map(|(root, dir)| Some((slashed(root), slashed(dir.as_str()?).into())))
+            .collect();
+        settings["work_dirs"] = dirs.into();
+    }
+    settings
 }
 
 const MAX_RECENT_ROOTS: usize = 10;
@@ -158,7 +188,28 @@ pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) 
 
 #[cfg(test)]
 mod tests {
-    use super::saved_work_dir;
+    use super::{saved_work_dir, with_slashes};
+
+    #[test]
+    fn saved_windows_paths_get_slashes() {
+        let settings = with_slashes(serde_json::json!({
+            "last_root": r"C:\a\site",
+            "recent_roots": [r"C:\a\site", "C:/a/site", r"C:\b"],
+            "work_dirs": { r"C:\a\site": r"C:\a\site\blog" },
+            "developer_mode": true,
+        }));
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "last_root": "C:/a/site",
+                "recent_roots": ["C:/a/site", "C:/b"],
+                "work_dirs": { "C:/a/site": "C:/a/site/blog" },
+                "developer_mode": true,
+            })
+        );
+        let empty = with_slashes(serde_json::json!({}));
+        assert!(empty.get("recent_roots").is_none());
+    }
 
     #[test]
     fn missing_saved_work_dir_does_not_fall_back_to_repository_root() {

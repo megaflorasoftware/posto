@@ -1,6 +1,7 @@
 //! The on-disk record that lets an interrupted media publish be undone or
 //! finished. It lives in the git directory, so it is never part of the site.
 
+use crate::paths::PathExt as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -175,7 +176,7 @@ impl Journal {
         if self.index_path.is_relative() {
             return None;
         }
-        let git_dir = roots.git_dir.canonicalize().ok()?;
+        let git_dir = roots.git_dir.canonical().ok()?;
         let inner = git_dir.strip_prefix(&roots.workdir).ok()?;
         let mut written = self.index_path.parent()?.to_path_buf();
         if inner.as_os_str().is_empty() || !written.ends_with(inner) {
@@ -231,8 +232,21 @@ pub fn back_up(directory: &Path, source: &Path, name: &str) -> Result<(), String
     let target = directory.join(name);
     // Copying keeps the file's permissions along with its content.
     std::fs::copy(source, &target)
-        .and_then(|_| std::fs::File::open(&target)?.sync_all())
+        .and_then(|_| sync(&target))
         .map_err(|error| format!("Could not back up {}: {error}", source.display()))
+}
+
+/// Waits until a file is on the disk. Windows does this only for files open
+/// for writing, and a copy of a read-only file can't be opened so.
+fn sync(path: &Path) -> std::io::Result<()> {
+    let writable = std::fs::OpenOptions::new().write(true).open(path);
+    match writable {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => match cfg!(windows) {
+            true => Ok(()),
+            false => std::fs::File::open(path)?.sync_all(),
+        },
+        file => file?.sync_all(),
+    }
 }
 
 pub fn write_backup(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -291,7 +305,7 @@ mod tests {
     fn roots(dir: &Path, name: &str) -> Roots {
         let workdir = dir.join(name);
         std::fs::create_dir_all(workdir.join(".git")).unwrap();
-        let workdir = workdir.canonicalize().unwrap();
+        let workdir = workdir.canonical().unwrap();
         Roots {
             git_dir: workdir.join(".git"),
             workdir,
@@ -364,11 +378,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots(dir.path(), "new-container/site");
         // Written in a container that an app update has since replaced.
-        let old = dir
-            .path()
-            .canonicalize()
-            .unwrap()
-            .join("old-container/site");
+        let old = dir.path().canonical().unwrap().join("old-container/site");
         let backups = prepare_directory(&roots.git_dir).unwrap();
         let file = roots.workdir.join("src/photo.yaml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
