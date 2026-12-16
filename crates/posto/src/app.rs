@@ -21,6 +21,9 @@ actions!(
         CloseWindow,
         ToggleSidebar,
         ToggleFullscreenEditor,
+        Find,
+        FindNext,
+        FindPrevious,
         Minimize,
         Zoom,
     ]
@@ -60,6 +63,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("w"), CloseWindow, None),
         KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
         KeyBinding::new(shortcut!("shift-f"), ToggleFullscreenEditor, None),
+        // Text fields would take it for replacing.
+        KeyBinding::new(shortcut!("shift-f"), ToggleFullscreenEditor, Some("Input")),
+        KeyBinding::new(shortcut!("f"), Find, None),
+        KeyBinding::new(shortcut!("g"), FindNext, None),
+        KeyBinding::new(shortcut!("shift-g"), FindPrevious, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-h", Hide, None),
         #[cfg(target_os = "macos")]
@@ -182,6 +190,10 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
             gpui_kit::base::input::SelectAll,
             OsAction::SelectAll,
         ),
+        MenuItem::separator(),
+        MenuItem::action("Find…", Find).disabled(!state.has_site),
+        MenuItem::action("Find Next", FindNext).disabled(!state.has_site),
+        MenuItem::action("Find Previous", FindPrevious).disabled(!state.has_site),
     ]));
     menus.push(
         Menu::new("View").items([

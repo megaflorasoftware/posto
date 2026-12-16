@@ -7,7 +7,18 @@ publish.workspace = true
 description = "Posto, a desktop editor for static, markdown-based websites."
 
 [dependencies]
-gpui-kit = "1.0.0"
+gpui-kit = { version = "1.0.0", features = [
+    # Highlighting for the Raw tab.
+    "tree-sitter-astro",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-toml",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 wry = "0.57"
 anyhow = "1"
 arboard = { version = "3", default-features = false }

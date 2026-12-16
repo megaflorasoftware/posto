@@ -1,6 +1,7 @@
 //! The formatted editor for a file's markdown body, with its toolbar.
 
 use super::components::load_components;
+use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
@@ -10,6 +11,7 @@ use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentSchemaSource;
 use posto_engine::media::dropped_images::dropped_image_paths;
@@ -55,6 +57,7 @@ pub struct BodyEditor {
     pub(super) rich: Entity<RichText>,
     pub(super) link_input: Entity<InputState>,
     pub(super) editing_link: bool,
+    pub(super) find: Option<FindBar>,
 }
 
 impl EventEmitter<BodyEvent> for BodyEditor {}
@@ -113,6 +116,7 @@ impl BodyEditor {
             rich,
             link_input,
             editing_link: false,
+            find: None,
         };
         this.read_components(cx);
         this
@@ -358,6 +362,11 @@ impl BodyEditor {
 
 impl Render for BodyEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let find = self.render_find(cx).map(IntoElement::into_any_element);
+        let covered = match find {
+            Some(_) => TOOLBAR_HEIGHT + FIND_HEIGHT,
+            None => TOOLBAR_HEIGHT,
+        };
         div()
             .id("body")
             .relative()
@@ -365,11 +374,16 @@ impl Render for BodyEditor {
             .min_h_full()
             .flex()
             .flex_col()
-            .pt(TOOLBAR_HEIGHT)
+            .pt(covered)
             .child(self.drop_targets(
                 div().flex_1().flex().flex_col().child(self.rich.clone()),
                 cx,
             ))
-            .child(sticky(self.render_toolbar(cx)))
+            .child(sticky(
+                v_flex()
+                    .w_full()
+                    .child(self.render_toolbar(cx))
+                    .children(find),
+            ))
     }
 }

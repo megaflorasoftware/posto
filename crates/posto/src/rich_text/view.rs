@@ -3,6 +3,7 @@
 
 use super::document::{render_document, Frame};
 use super::drop::{locate, DropLocation, NodeBoxes};
+use super::find::Find;
 use super::input_context::InputContext;
 use super::keys::{self, Press, TextFieldKey};
 use super::movement::{moved, Motion};
@@ -30,7 +31,9 @@ const BLINK: Duration = Duration::from_millis(530);
 /// How close to the top or bottom of the page a drag starts to scroll it.
 const EDGE: Pixels = px(48.);
 /// Covered by the toolbar, which stays over the top of the page.
-const COVERED: Pixels = px(40.);
+const TOOLBAR: Pixels = px(40.);
+/// Covered by the find bar below it.
+const FIND_BAR: Pixels = px(40.);
 
 pub enum RichTextEvent {
     /// The document changed, by the user's hand or a command.
@@ -68,6 +71,8 @@ pub struct RichText {
     /// The page around the editor, scrolled to keep the caret in sight.
     scroll: ScrollHandle,
     reveal_caret: bool,
+    find: Option<Find>,
+    reveal_match: bool,
     /// Where repeated Up and Down keep to.
     column: Option<Pixels>,
     /// The drag in progress, with the range its first click selected.
@@ -117,6 +122,8 @@ impl RichText {
             bounds: Bounds::default(),
             scroll,
             reveal_caret: false,
+            find: None,
+            reveal_match: false,
             column: None,
             dragging: None,
             pointer: Point::default(),
@@ -139,7 +146,7 @@ impl RichText {
     /// Shows a document that was changed outside the editor. Undo starts over.
     pub fn reset(&mut self, doc: Arc<Node>, cx: &mut Context<Self>) {
         self.state = self.state.reset_doc(doc);
-        self.ids.update(&self.state.doc);
+        self.document_changed();
         self.composing = None;
         self.column = None;
         cx.emit(RichTextEvent::SelectionChanged);
@@ -158,7 +165,45 @@ impl RichText {
         let mut transaction = self.state.tr();
         transaction.meta.mdx_schemas = Some(Arc::new(schemas));
         self.state = self.state.apply(transaction);
+        self.document_changed();
+        cx.notify();
+    }
+
+    fn document_changed(&mut self) {
         self.ids.update(&self.state.doc);
+        if let Some(find) = &mut self.find {
+            find.refresh(&self.state.doc);
+        }
+    }
+
+    /// Marks every match of `query` and shows the first from the caret on.
+    pub fn find(&mut self, query: &str, cx: &mut Context<Self>) {
+        let from = self.state.selection.from();
+        self.find = Some(Find::new(query, &self.state.doc, from));
+        self.reveal_match = true;
+        cx.notify();
+    }
+
+    pub fn find_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.step(forward);
+            self.reveal_match = true;
+            cx.notify();
+        }
+    }
+
+    /// Which match is in view, and how many there are.
+    pub fn find_status(&self) -> (Option<usize>, usize) {
+        let find = self.find.as_ref();
+        find.map_or((None, 0), |find| (find.current, find.matches.len()))
+    }
+
+    /// Ends the search, selecting the match in view if `select`.
+    pub fn close_find(&mut self, select: bool, cx: &mut Context<Self>) {
+        let found = self.find.take().and_then(|find| find.current_match());
+        if let Some(range) = found.filter(|_| select) {
+            self.select_range(range, cx);
+        }
         cx.notify();
     }
 
@@ -167,7 +212,7 @@ impl RichText {
         let moved = state.selection != self.state.selection;
         self.state = state;
         if changed {
-            self.ids.update(&self.state.doc);
+            self.document_changed();
         }
         if changed || moved {
             self.column = None;
@@ -506,7 +551,7 @@ impl RichText {
     /// `margin` of the page's edge; negative is up.
     fn edge_speed(&self, pointer: Point<Pixels>, margin: Pixels) -> Pixels {
         let page = self.scroll.bounds();
-        let above = page.top() + COVERED + margin - pointer.y;
+        let above = page.top() + self.covered() + margin - pointer.y;
         let below = pointer.y - (page.bottom() - margin);
         let speed = |past: Pixels| (past / 4.).min(px(24.));
         if above > px(0.) {
@@ -515,6 +560,14 @@ impl RichText {
             speed(below)
         } else {
             px(0.)
+        }
+    }
+
+    /// How much of the page's top the toolbar and find bar cover.
+    fn covered(&self) -> Pixels {
+        match self.find {
+            Some(_) => TOOLBAR + FIND_BAR,
+            None => TOOLBAR,
         }
     }
 
@@ -586,18 +639,25 @@ impl RichText {
         }
     }
 
-    /// Scrolls the page just enough to show the caret. Runs once the frame's
+    /// Scrolls the page just enough to show the caret or a match. Runs once the frame's
     /// text has its final place.
     fn scroll_to_caret(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.reveal_caret) {
-            return;
-        }
-        let Some(caret) = self.boxes.caret(self.state.selection.head) else {
+        let caret = std::mem::take(&mut self.reveal_caret).then_some(self.state.selection.head);
+        let found = std::mem::take(&mut self.reveal_match)
+            .then(|| self.find.as_ref()?.position())
+            .flatten();
+        let Some(caret) = found
+            .or(caret)
+            .and_then(|position| self.boxes.caret(position))
+        else {
             return;
         };
         let view = self.scroll.bounds();
         // Clear of the toolbar, which stays over the top of the page.
-        let (top, bottom) = (view.top() + px(56.), view.bottom() - px(16.));
+        let (top, bottom) = (
+            view.top() + self.covered() + px(16.),
+            view.bottom() - px(16.),
+        );
         let shift = if caret.top() < top {
             top - caret.top()
         } else if caret.bottom() > bottom {
@@ -779,8 +839,8 @@ impl Render for RichText {
             selection,
             caret_visible: focused && self.caret_shown,
             composing: self.composing.clone(),
-            matches: &[],
-            current_match: None,
+            matches: self.find.as_ref().map_or(&[], |find| &find.matches),
+            current_match: self.find.as_ref().and_then(|find| find.current),
             editor: cx.weak_entity(),
             host: self.host.clone(),
             ids: &self.ids,

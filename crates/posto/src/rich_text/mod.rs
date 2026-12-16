@@ -2,6 +2,7 @@
 
 mod document;
 mod drop;
+mod find;
 mod input_context;
 mod keys;
 mod movement;

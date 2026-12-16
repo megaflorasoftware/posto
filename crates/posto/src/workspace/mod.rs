@@ -927,6 +927,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleFullscreenEditor, _, cx| {
                 this.toggle_fullscreen_editor(cx)
             }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.editor.update(cx, |editor, cx| editor.find(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                this.editor
+                    .update(cx, |editor, cx| editor.find_again(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+                this.editor
+                    .update(cx, |editor, cx| editor.find_again(false, window, cx))
+            }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())

@@ -3,6 +3,7 @@
 mod body;
 mod components;
 mod filename;
+mod find;
 mod host;
 mod props;
 mod toolbar;
@@ -297,6 +298,8 @@ impl EditorPane {
         let raw = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
+                .line_number(true)
+                .searchable(true)
                 .soft_wrap(true)
                 .default_value(content)
         });
@@ -310,6 +313,32 @@ impl EditorPane {
         .detach();
         raw.update(cx, |raw, cx| raw.focus(window, cx));
         file.raw = Some(raw);
+    }
+
+    /// Searches what is shown: the raw file or the body.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        if let Some(raw) = &file.raw {
+            raw.update(cx, |raw, cx| raw.open_search(false, cx));
+        } else if let Some(Body::Formatted(editor)) = &file.body {
+            editor.update(cx, |editor, cx| editor.find(window, cx));
+        }
+    }
+
+    /// Goes to the next match, or the one before.
+    pub fn find_again(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        if let Some(raw) = &file.raw {
+            raw.update(cx, |raw, cx| {
+                match (raw.search_session().is_active(), forward) {
+                    (false, _) => raw.open_search(false, cx),
+                    (true, true) => drop(raw.next_search_match(cx)),
+                    (true, false) => drop(raw.previous_search_match(cx)),
+                }
+            });
+        } else if let Some(Body::Formatted(editor)) = &file.body {
+            editor.update(cx, |editor, cx| editor.find_again(forward, window, cx));
+        }
     }
 
     fn set_tab(&mut self, tab: EditorTab, window: &mut Window, cx: &mut Context<Self>) {

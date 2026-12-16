@@ -2,8 +2,9 @@
 //! density, in light and dark.
 
 use crate::preview::WebPreview;
+use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeConfig};
-use gpui_kit::{px, Anchor, App, Pixels, Window};
+use gpui_kit::{px, rgb, Anchor, App, Pixels, Window};
 use std::rc::Rc;
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
@@ -77,8 +78,20 @@ const DARK: &str = r##"{
 
 /// Installs both themes and applies the one matching the system.
 pub fn init(cx: &mut App) {
-    let light: ThemeConfig = serde_json::from_str(LIGHT).expect("the light theme is valid");
-    let dark: ThemeConfig = serde_json::from_str(DARK).expect("the dark theme is valid");
+    let mut light: ThemeConfig = serde_json::from_str(LIGHT).expect("the light theme is valid");
+    let mut dark: ThemeConfig = serde_json::from_str(DARK).expect("the dark theme is valid");
+    highlight(
+        &mut light,
+        &HighlightTheme::default_light(),
+        0xffffff,
+        0xf3f3f5,
+    );
+    highlight(
+        &mut dark,
+        &HighlightTheme::default_dark(),
+        0x1e1e20,
+        0x29292c,
+    );
     let theme = Theme::global_mut(cx);
     theme.light_theme = Rc::new(light);
     theme.dark_theme = Rc::new(dark);
@@ -88,6 +101,14 @@ pub fn init(cx: &mut App) {
         // At the top right, the default, the preview would cover them.
         Theme::global_mut(cx).notification.placement = Anchor::BottomLeft;
     }
+}
+
+/// Colors code in the raw editor like `code`, on Posto's own background.
+fn highlight(theme: &mut ThemeConfig, code: &HighlightTheme, background: u32, active_line: u32) {
+    let mut style = code.style.clone();
+    style.editor_background = Some(rgb(background).into());
+    style.editor_active_line = Some(rgb(active_line).into());
+    theme.highlight = Some(style);
 }
 
 /// Follows the system's light or dark setting while the window is open.
