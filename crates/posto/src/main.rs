@@ -44,12 +44,39 @@ fn application() -> gpui_kit::Application {
     gpui_kit::application()
 }
 
+/// Without a graphics card, as in many virtual machines, the only Vulkan
+/// driver is Mesa's software one. GPUI picks it, and it shows nothing at all
+/// in GPUI's windows. With no Vulkan driver GPUI uses OpenGL, which works.
+#[cfg(target_os = "linux")]
+fn avoid_software_vulkan() {
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    let render_node = std::fs::read_dir("/dev/dri").is_ok_and(|devices| {
+        devices
+            .flatten()
+            .any(|device| device.file_name().to_string_lossy().starts_with("renderD"))
+    });
+    let graphics = render_node || exists("/dev/nvidia0") || exists("/dev/dxg");
+    let chosen = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if !graphics && !chosen {
+        std::env::set_var("VK_ICD_FILENAMES", "/nonexistent");
+    }
+}
+
 /// `posto <folder>` opens that site instead of the last one.
 fn folder_argument() -> Option<PathBuf> {
-    let path = std::env::args_os().nth(1)?;
-    std::fs::canonicalize(path)
-        .ok()
-        .filter(|path| path.is_dir())
+    full_path(std::env::args_os().nth(1)?.as_ref()).filter(|path| path.is_dir())
+}
+
+/// The folder's whole path. On Windows `canonicalize` would give the
+/// `\\?\` form, which doesn't allow the `/` in site paths.
+fn full_path(path: &std::path::Path) -> Option<PathBuf> {
+    match cfg!(windows) {
+        true => std::path::absolute(path),
+        false => std::fs::canonicalize(path),
+    }
+    .ok()
 }
 
 fn main() {
@@ -59,6 +86,8 @@ fn main() {
     if let Err(error) = posto_backend::env::fix_path_env() {
         log::warn!("could not read the shell's PATH: {error}");
     }
+    #[cfg(target_os = "linux")]
+    avoid_software_vulkan();
     let application = application().with_assets(AllAssets);
     application.on_reopen(app::reopen);
     application.run(|cx| {

@@ -156,9 +156,7 @@ mod tests {
     impl Site {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
-            let root = dir
-                .path()
-                .canonicalize()
+            let root = crate::full_path(dir.path())
                 .expect("root")
                 .to_string_lossy()
                 .into_owned();

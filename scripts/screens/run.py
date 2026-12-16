@@ -192,7 +192,7 @@ def main():
     check("copy and paste", "two birdbird" in (posts / "first.md").read_text(encoding="utf-8"))
 
     # Leaving the filename renames the file.
-    app.do("click 330 21", f"key {MOD}-a", 'type "renamed.md"', "click 400 88", pause=1)
+    app.do('click "label:Filename"', f"key {MOD}-a", 'type "renamed.md"', 'click "label:title"', pause=1)
     time.sleep(2)
     check("leaving the filename renames the file", (posts / "renamed.md").exists())
     app.picture("05-renamed")

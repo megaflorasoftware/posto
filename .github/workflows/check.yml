@@ -145,7 +145,7 @@ jobs:
 
       - name: Test
         if: steps.changes.outputs.rust == 'true'
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   # The native iOS app's Rust bridge (apps/ios/native) exposes posto-backend
   # under the Tauri app's command names, and checks its table against

@@ -154,8 +154,18 @@ fn new_window_bounds(cx: &mut App) -> Bounds<Pixels> {
                 .map_or(size(px(1440.), px(900.)), |display| {
                     display.visible_bounds().size
                 });
-            let size = size(screen.width.min(px(2400.)), screen.height.min(px(1350.)));
-            Bounds::centered(None, size, cx)
+            // The system's title bar is added around this.
+            let frame = match OWN_TITLE_BAR {
+                true => size(px(0.), px(0.)),
+                false => size(px(16.), px(40.)),
+            };
+            let size = size(
+                (screen.width - frame.width).min(px(2400.)),
+                (screen.height - frame.height).min(px(1350.)),
+            );
+            let mut bounds = Bounds::centered(None, size, cx);
+            bounds.origin.y += frame.height / 2.;
+            bounds
         }
     }
 }

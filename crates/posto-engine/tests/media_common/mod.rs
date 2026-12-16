@@ -24,12 +24,12 @@ pub struct Site {
 impl Site {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir
-            .path()
-            .canonicalize()
-            .expect("canonical root")
-            .to_string_lossy()
-            .to_string();
+        // `canonicalize` on Windows gives a form that doesn't allow `/`.
+        let root = match cfg!(windows) {
+            true => std::path::absolute(dir.path()),
+            false => dir.path().canonicalize(),
+        };
+        let root = root.expect("canonical root").to_string_lossy().to_string();
         Self { _dir: dir, root }
     }
 
