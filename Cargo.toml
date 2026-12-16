@@ -26,8 +26,11 @@ tempfile = "3"
 [profile.dev]
 debug = "line-tables-only"
 
+# Every frame of an animation draws the whole window. With GPUI unoptimized
+# that takes longer than a 120 Hz display has between frames.
 [profile.dev.package."*"]
 debug = false
+opt-level = 1
 
 # Publish hashes every image bound for a CDN. Unoptimized, that's about 15x
 # slower, which made the Publish dialog take seconds to open in debug builds.
