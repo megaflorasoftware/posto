@@ -5,9 +5,8 @@ use super::credential::{CredentialInput, CredentialSubmitted};
 use super::{media_changed, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent, FormLayout};
-use crate::ui::{notify_error, Thumbnail};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
+use crate::ui::Thumbnail;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -29,7 +28,7 @@ use posto_engine::media::media_manage::{
     delete_file_media_items, delete_library_items, edit_dialog_title, filename_error,
     folder_name_error, folder_name_invalid, library_filename_error, move_dialog_title,
     original_library_filename, rename_file_media_item, save_library_edit, CdnDeleteContext,
-    LibraryEdit,
+    DeleteOutcome, LibraryEdit,
 };
 use posto_engine::media::media_moves::{
     prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
@@ -261,7 +260,17 @@ pub fn labeled(
         .children(error.map(|error| div().text_xs().text_color(cx.theme().danger).child(error)))
 }
 
-/// Asks before deleting. `deleted` runs once anything is gone.
+struct DeleteDialog {
+    context: MediaContext,
+    place: Place,
+    deleting: Moving,
+    deleted: Moved,
+    error: Option<String>,
+    busy: bool,
+}
+
+/// Asks before deleting, and stays open until it's done, saying what went
+/// wrong if anything did. `deleted` runs once anything is gone.
 pub fn confirm_delete(
     context: &MediaContext,
     place: Place,
@@ -270,36 +279,72 @@ pub fn confirm_delete(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let count = deleting.len();
-    let (context, deleted) = (context.clone(), std::rc::Rc::new(deleted));
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (context, place, deleting) = (context.clone(), place.clone(), deleting.clone());
-        let deleted = deleted.clone();
-        dialog
-            .title(delete_dialog_title(count))
-            .description(delete_dialog_text(count))
-            .button_props(
-                DialogButtonProps::default()
-                    .show_cancel(true)
-                    .ok_variant(ButtonVariant::Danger)
-                    .ok_text(delete_button_label(count)),
-            )
-            .on_ok(move |_, window, cx| {
-                let delete = delete_media(&context, &place, deleting.clone(), cx);
-                let deleted = deleted.clone();
-                window
-                    .spawn(cx, async move |cx| {
-                        let outcome = delete.await;
-                        cx.update(|window, cx| match outcome {
-                            Ok(()) => deleted(window, cx),
-                            Err(error) => notify_error(error, window, cx),
-                        })
-                        .ok();
-                    })
-                    .detach();
-                true
-            })
+    let title = delete_dialog_title(deleting.len());
+    let dialog = cx.new(|_| DeleteDialog {
+        context: context.clone(),
+        place,
+        deleting,
+        deleted: std::rc::Rc::new(deleted),
+        error: None,
+        busy: false,
     });
+    window.open_dialog(cx, move |frame, _, _| {
+        frame.title(title.clone()).w(px(380.)).child(dialog.clone())
+    });
+}
+
+impl DeleteDialog {
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let deleted = delete_media(&self.context, &self.place, self.deleting.clone(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = deleted.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if outcome.error.is_none() {
+                    window.close_dialog(cx);
+                }
+                // What did go is gone, whatever happened after.
+                if outcome.deleted_any {
+                    (this.deleted)(window, cx);
+                }
+                this.error = outcome.error;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for DeleteDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.deleting.len();
+        v_flex()
+            .gap_3()
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| problem("delete-error", error)),
+            )
+            .child(div().text_sm().child(delete_dialog_text(count)))
+            .child(
+                h_flex().justify_end().gap_2().child(cancel_button()).child(
+                    Button::new("delete-items")
+                        .danger()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::Trash)
+                        .label(delete_button_label(count))
+                        .loading(self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                ),
+            )
+    }
 }
 
 fn delete_media(
@@ -307,41 +352,51 @@ fn delete_media(
     place: &Place,
     deleting: Moving,
     cx: &mut App,
-) -> Task<Result<(), String>> {
+) -> Task<DeleteOutcome> {
     let root = context.root(cx);
     let sources = context.config(cx).cdn_sources.clone().unwrap_or_default();
     let place = place.clone();
     let work = context.change(
-        move |_| {
-            let outcome = match place {
-                Place::Library { library, .. } => {
-                    let assets = load_library(&root, &library)?.0;
-                    let chosen: Vec<_> = assets
-                        .iter()
-                        .filter(|asset| deleting.items.contains(&asset.metadata_path))
-                        .cloned()
-                        .collect();
-                    let library_root = format!("{root}/{}", library.base);
-                    let cdn = CdnDeleteContext { root, sources };
-                    delete_library_items(
-                        &library_root,
-                        &chosen,
-                        &deleting.folders,
-                        &assets,
-                        Some(&cdn),
-                    )
-                }
-                Place::Folder(folder) => delete_file_media_items(
-                    &format!("{root}/{}", folder.name()),
-                    &deleting.items,
+        move |_| match place {
+            Place::Library { library, .. } => {
+                let assets = match load_library(&root, &library) {
+                    Ok((assets, _)) => assets,
+                    Err(error) => {
+                        return DeleteOutcome {
+                            deleted_any: false,
+                            error: Some(error),
+                        }
+                    }
+                };
+                let chosen: Vec<_> = assets
+                    .iter()
+                    .filter(|asset| deleting.items.contains(&asset.metadata_path))
+                    .cloned()
+                    .collect();
+                let library_root = format!("{root}/{}", library.base);
+                let cdn = CdnDeleteContext { root, sources };
+                delete_library_items(
+                    &library_root,
+                    &chosen,
                     &deleting.folders,
-                ),
-            };
-            outcome.error.map_or(Ok(()), Err)
+                    &assets,
+                    Some(&cdn),
+                )
+            }
+            Place::Folder(folder) => delete_file_media_items(
+                &format!("{root}/{}", folder.name()),
+                &deleting.items,
+                &deleting.folders,
+            ),
         },
         cx,
     );
-    finished(work, cx)
+    cx.spawn(async move |_| {
+        work.await.unwrap_or_else(|| DeleteOutcome {
+            deleted_any: false,
+            error: Some("The window closed.".to_string()),
+        })
+    })
 }
 
 type Moved = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
@@ -453,12 +508,6 @@ pub fn edit_item(
         MediaItem::File(file) => file.name.clone(),
         MediaItem::Asset(asset) => original_library_filename(asset),
     };
-    let title = match (&item, &place) {
-        (MediaItem::Asset(asset), _) if asset.image_url.is_some() => {
-            edit_dialog_title(asset.entry_id.rsplit('/').next().unwrap_or(&asset.entry_id))
-        }
-        _ => edit_dialog_title(&name),
-    };
     let context = context.clone();
     let dialog = cx.new(|cx| {
         let filename = cx.new(|cx| InputState::new(window, cx).default_value(name));
@@ -492,8 +541,11 @@ pub fn edit_item(
             busy: false,
         }
     });
-    window.open_dialog(cx, move |frame, _, _| {
-        frame.title(title.clone()).w(px(760.)).child(dialog.clone())
+    window.open_dialog(cx, move |frame, _, cx| {
+        frame
+            .title(dialog.read(cx).title(cx))
+            .w(px(760.))
+            .child(dialog.clone())
     });
 }
 
@@ -517,6 +569,15 @@ pub fn metadata_form<T: 'static>(
 }
 
 impl EditDialog {
+    /// A library image's title follows its new name as it's typed; a file's
+    /// stays as it was.
+    fn title(&self, cx: &App) -> String {
+        match &self.item {
+            MediaItem::File(file) => edit_dialog_title(&file.name),
+            MediaItem::Asset(_) => edit_dialog_title(&self.filename.read(cx).value()),
+        }
+    }
+
     fn filename_error(&self, cx: &App) -> Option<String> {
         let filename = self.filename.read(cx).value();
         match &self.item {
@@ -611,9 +672,9 @@ impl EditDialog {
             let deleted = deleted.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match deleted {
-                    Ok(()) => window.close_dialog(cx),
-                    Err(error) => this.error = Some(error),
+                match deleted.error {
+                    None => window.close_dialog(cx),
+                    Some(error) => this.error = Some(error),
                 }
                 cx.notify();
             })
