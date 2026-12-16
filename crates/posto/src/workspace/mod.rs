@@ -28,6 +28,7 @@ use gpui_kit::{prelude::*, *};
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
+use posto_engine::fullscreen_rails::{rail_layout, sidebars_toggle_shown, RailSide};
 use std::path::{Path, PathBuf};
 
 /// What a new window starts with.
@@ -706,15 +707,19 @@ impl Workspace {
             } else {
                 "Show sidebars"
             };
-            let toggle = icon_button("fullscreen-sidebars", IconName::Columns3, label)
-                .selected(open)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
+            // Narrow windows keep the setting but have no room for it.
+            let toggle = sidebars_toggle_shown(window.viewport_size().width.into()).then(|| {
+                icon_button("fullscreen-sidebars", IconName::Columns3, label)
+                    .tooltip(format!("{label} (Cmd/Ctrl + \\)"))
+                    .selected(open)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            });
             self.editor.update(cx, |editor, _| {
                 editor.set_fullscreen(true);
                 editor.set_header_leading(Some(
                     h_flex().pl(TRAFFIC_LIGHT_INSET - px(8.)).child(exit),
                 ));
-                editor.set_header_trailing(Some(toggle));
+                editor.set_header_trailing(toggle);
             });
         } else if editing {
             self.editor.update(cx, |editor, _| {
@@ -789,16 +794,29 @@ impl Workspace {
         view: SidebarView,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let theme = cx.theme();
         let files = view == SidebarView::Files;
         let rail = self.rail(view);
-        let no_file = files && self.editor.read(cx).path().is_none();
+        let no_file = self.editor.read(cx).path().is_none();
         let focused = rail.focus.contains_focused(window, cx) && !rail.focus.is_focused(window);
-        let shown = self.fullscreen_sidebar_open || rail.hovered || focused || no_file;
-        // Beside the editor's 760px column, within 236–320px.
-        let beside = (window.viewport_size().width - px(760.)) / 2. - px(24.);
-        let width = beside.clamp(px(236.), px(320.));
+        let side = match view {
+            SidebarView::Files => RailSide::Files,
+            SidebarView::Media => RailSide::Media,
+        };
+        let layout = rail_layout(
+            window.viewport_size().width.into(),
+            side,
+            self.fullscreen_sidebar_open,
+            rail.hovered || focused,
+            no_file,
+        );
+        // Narrow, with nothing open, media has no room.
+        if layout.hidden {
+            return div().into_any_element();
+        }
+        let (shown, fills) = (layout.shown, layout.fills);
+        let width = px(layout.panel);
         let (id, icon, label) = match view {
             SidebarView::Files => ("fullscreen-files", IconName::Files, "Files"),
             SidebarView::Media => ("fullscreen-media", IconName::Image, "Media"),
@@ -814,7 +832,11 @@ impl Workspace {
             .map(|rail| if files { rail.left_0() } else { rail.right_0() })
             .top(HEADER_HEIGHT)
             .bottom_0()
-            .w(if shown { width + px(24.) } else { px(100.) })
+            .map(|rail| match (fills, shown) {
+                (true, _) => rail.w_full(),
+                (false, true) => rail.w(width + px(24.)),
+                (false, false) => rail.w(px(layout.edge)),
+            })
             // Typing in the panel doesn't take the pointer away from it.
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -838,16 +860,21 @@ impl Workspace {
                         .role(Role::Group)
                         .aria_label(format!("{label} sidebar"))
                         .absolute()
-                        .top(px(12.))
-                        .bottom(px(12.))
-                        .left(px(12.))
-                        .w(width)
                         .overflow_hidden()
-                        .border_1()
-                        .border_color(theme.border)
-                        .rounded(theme.radius_lg)
-                        .shadow_lg()
                         .bg(theme.background)
+                        .map(|panel| match fills {
+                            // The whole area, as the file browser.
+                            true => panel.inset_0(),
+                            false => panel
+                                .top(px(12.))
+                                .bottom(px(12.))
+                                .left(px(12.))
+                                .w(width)
+                                .border_1()
+                                .border_color(theme.border)
+                                .rounded(theme.radius_lg)
+                                .shadow_lg(),
+                        })
                         .child(
                             h_flex()
                                 .flex_none()
@@ -864,6 +891,7 @@ impl Workspace {
                         .child(div().flex_1().min_h_0().child(content)),
                 )
             })
+            .into_any_element()
     }
 
     fn rail(&self, view: SidebarView) -> &Rail {

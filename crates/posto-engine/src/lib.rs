@@ -14,6 +14,7 @@ pub mod file_actions;
 pub mod file_groups;
 pub mod file_paths;
 pub mod form;
+pub mod fullscreen_rails;
 pub mod form_model;
 pub mod github_session;
 pub mod media;
