@@ -151,9 +151,8 @@ pub fn settings(
         .bundle_settings(bundle)
         .binaries(vec![BundleBinary::new(BINARY.into(), true)])
         .target(target.into())
-        // The marker tauri's updater reads is not in this binary;
-        // posto-updater looks at where the app is installed instead.
-        .binary_patching(false);
+        // Writes the package type where posto-updater reads it.
+        .binary_patching(true);
     if let Some(types) = types {
         builder = builder.package_types(types);
     }

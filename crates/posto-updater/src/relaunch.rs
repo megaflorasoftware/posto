@@ -5,8 +5,8 @@ use std::{io, process::Command};
 ///
 /// macOS goes through LaunchServices (`open -n`), as Tauri's restart does,
 /// so the new process gets its own session instead of inheriting ours. On
-/// Linux the AppImage path comes from `APPIMAGE`, and a binary a package
-/// upgrade replaced is started from its path, not the deleted file. Windows
+/// Linux an AppImage is started from its own path, and a binary a package
+/// upgrade replaced from its path, not the deleted file. Windows
 /// rarely needs this: the installer restarts Posto.
 pub fn relaunch() -> io::Result<()> {
     let exe = std::env::current_exe()?;
@@ -26,9 +26,9 @@ pub fn relaunch() -> io::Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    let exe = match std::env::var_os("APPIMAGE") {
-        Some(appimage) => std::path::PathBuf::from(appimage),
-        None => crate::installation::strip_deleted(&exe),
+    let exe = match crate::Installation::detect() {
+        Some(crate::Installation::AppImage { path }) => path,
+        _ => crate::installation::strip_deleted(&exe),
     };
 
     Command::new(exe)

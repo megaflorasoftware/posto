@@ -105,6 +105,24 @@ impl Args {
     }
 }
 
+/// tauri-bundler writes the package type over this text, and only warns when
+/// it can't. The installed app could then never update itself.
+fn check_package_marker(binary: &Path) -> Result<()> {
+    const MARKER: &[u8] = b"__TAURI_BUNDLE_TYPE_VAR_UNK";
+    let bytes = fs::read(binary).with_context(|| format!("reading {}", binary.display()))?;
+    let count = bytes
+        .windows(MARKER.len())
+        .filter(|window| *window == MARKER)
+        .count();
+    if count != 1 {
+        bail!(
+            "{} holds the package marker {count} times instead of once",
+            binary.display()
+        );
+    }
+    Ok(())
+}
+
 fn bundle(args: &mut Args) -> Result<()> {
     let target = args.require("target")?;
     let out = PathBuf::from(args.require("out")?);
@@ -140,7 +158,13 @@ fn bundle(args: &mut Args) -> Result<()> {
     if key.is_none() && require_signing {
         bail!("TAURI_SIGNING_PRIVATE_KEY is not set");
     }
+    // Bundling runs downloaded tools, which have no business with the key.
+    std::env::remove_var("TAURI_SIGNING_PRIVATE_KEY");
+    std::env::remove_var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
 
+    if !target.contains("apple") {
+        check_package_marker(&binary(&bin_dir))?;
+    }
     let settings = config::settings(&repo, &bin_dir, &target, &package, formats)?;
     let bundles = tauri_bundler::bundle_project(&settings).context("bundling failed")?;
 

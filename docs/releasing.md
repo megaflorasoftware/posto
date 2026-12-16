@@ -124,8 +124,8 @@ Platform details:
   said 10.13). Hardened runtime with no entitlements
   (`packaging/macos/entitlements.plist` says why); extra Info.plist keys in
   `packaging/macos/Info.plist`. The Tauri app registered no document types or
-  URL schemes. Intel Macs still on 10.13 or 10.14 will download the update
-  and then find it won't open; the old updater has no way to skip them.
+  URL schemes. Intel Macs older than that will download the update and
+  then find it won't open; the old updater has no way to skip them.
 - **Windows**: `crates/posto/build.rs` embeds the icon (resource 1, which
   GPUI loads for its windows) and version details, and links the VC++
   runtime statically, as tauri-build did. GPUI embeds the manifest. WebView2
@@ -165,10 +165,10 @@ check once per launch, skip development builds (`check` returns
 `Error::NotInstalled` when not run from an installed package), stay silent
 on check failures, show a dialog when an accepted update fails.
 
-It finds the installation from where it runs, where the Tauri bundler
-patched a marker into the binary: the `.app` around the executable on macOS;
-`uninstall.exe` beside `posto.exe` for NSIS, or the `InstallDir` the MSI
-records; `APPIMAGE`, dpkg's file list or `rpm -q` on Linux. It downloads
+On macOS it finds the `.app` around the executable. On Windows and Linux
+tauri-bundler writes the package type into the binary (`PACKAGE_MARKER` in
+`installation.rs`), as it did for the Tauri app; posto-bundler refuses a
+binary without the marker. It downloads
 `{os}-{arch}-{installer}`, falling back to `{os}-{arch}`.
 
 A download is only usable after its signature checks out: `install` takes
@@ -188,7 +188,11 @@ Installing:
 - **AppImage** writes the new image beside the old one and renames it over.
 - **deb, rpm** run `pkexec dpkg -i` or `pkexec rpm -U`. The Tauri updater
   fell back to a password box piped into `sudo`; this one doesn't handle
-  passwords and reports the error instead.
+  passwords and reports the error instead. The `.deb` needs a few X11
+  libraries the Tauri one didn't (`libxkbcommon-x11-0` is the one a small
+  desktop may lack). `dpkg -i` doesn't fetch them, so on such a system the
+  first update leaves Posto unable to start until `sudo apt --fix-broken
+install` is run.
 
 ## Checking packages without releasing
 

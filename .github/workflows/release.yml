@@ -13,9 +13,10 @@ on:
 
 permissions: {}
 
-# Two runs for one tag must not race to publish.
+# One release at a time: the last to finish becomes the one installs update to,
+# so an older tag must not overtake a newer one.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:

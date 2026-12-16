@@ -1,8 +1,11 @@
 //! What kind of package the running app came from, which decides the feed
 //! entry to download and how to install it.
 //!
-//! The Tauri builds learned this from a marker the bundler patched into the
-//! binary. This app looks at where it runs instead, which needs no patching.
+//! On Windows and Linux the bundler writes the package type into the binary,
+//! as it did for the Tauri builds. Looking at the environment instead can be
+//! wrong: an editor that is an AppImage hands its own `APPIMAGE` to every
+//! program started in its terminal, and the MSI only tells the registry of
+//! the person who ran it.
 
 use std::path::{Path, PathBuf};
 
@@ -24,65 +27,46 @@ pub enum Installation {
     Rpm { exe: PathBuf },
 }
 
-/// The package name in the `.deb` and `.rpm` (tauri-bundler kebab-cases the
-/// product name).
-const PACKAGE_NAME: &str = "posto";
+/// The bundler finds these bytes in the finished binary and replaces `UNK`
+/// with the package type, so they must appear in it exactly once.
+static PACKAGE_MARKER: [u8; 27] = *b"__TAURI_BUNDLE_TYPE_VAR_UNK";
+
+/// The package type in this binary: `UNK` unless it came out of a package.
+fn package_type() -> [u8; 3] {
+    // The compiler must not read the value at build time: it changes after.
+    let marker = std::hint::black_box(&PACKAGE_MARKER);
+    [marker[24], marker[25], marker[26]]
+}
 
 impl Installation {
     /// Finds the installation of the running app. `None` for builds run out
     /// of `target/`, which have nothing to update.
     pub fn detect() -> Option<Installation> {
         let exe = std::env::current_exe().ok()?;
-        Self::detect_from(&exe)
+        if cfg!(target_os = "macos") {
+            return app_bundle_of(&exe).map(|bundle| Installation::MacApp { bundle });
+        }
+        Self::from_package_type(
+            &package_type(),
+            strip_deleted(&exe),
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+        )
     }
 
-    fn detect_from(exe: &Path) -> Option<Installation> {
-        if cfg!(target_os = "macos") {
-            return app_bundle_of(exe).map(|bundle| Installation::MacApp { bundle });
-        }
-        if cfg!(windows) {
-            let dir = exe.parent()?;
-            if dir.join("uninstall.exe").is_file() {
-                return Some(Installation::WindowsNsis {
-                    exe: exe.to_path_buf(),
-                });
-            }
-            // The MSI records its folder under the same key the NSIS
-            // installer uses; a copy of posto.exe anywhere else is not ours
-            // to upgrade.
-            let msi_dir = windows_msi_install_dir()?;
-            let same = |a: &Path, b: &Path| {
-                let norm = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
-                norm(a) == norm(b)
-            };
-            return same(dir, &msi_dir).then(|| Installation::WindowsMsi {
-                exe: exe.to_path_buf(),
-            });
-        }
-        if cfg!(target_os = "linux") {
+    fn from_package_type(
+        package_type: &[u8; 3],
+        exe: PathBuf,
+        appimage: Option<PathBuf>,
+    ) -> Option<Installation> {
+        match package_type {
+            b"NSS" => Some(Installation::WindowsNsis { exe }),
+            b"MSI" => Some(Installation::WindowsMsi { exe }),
+            b"DEB" => Some(Installation::Deb { exe }),
+            b"RPM" => Some(Installation::Rpm { exe }),
             // The AppImage runtime sets APPIMAGE to the image's own path.
-            if let Some(path) = std::env::var_os("APPIMAGE") {
-                return Some(Installation::AppImage { path: path.into() });
-            }
-            let exe = strip_deleted(exe);
-            if !exe.starts_with("/usr") {
-                return None;
-            }
-            if Path::new("/var/lib/dpkg/info")
-                .join(format!("{PACKAGE_NAME}.list"))
-                .is_file()
-            {
-                return Some(Installation::Deb { exe });
-            }
-            let owned_by_rpm = std::process::Command::new("rpm")
-                .args(["-q", "--quiet", PACKAGE_NAME])
-                .status()
-                .is_ok_and(|status| status.success());
-            if owned_by_rpm {
-                return Some(Installation::Rpm { exe });
-            }
+            b"APP" => appimage.map(|path| Installation::AppImage { path }),
+            _ => None,
         }
-        None
     }
 
     /// The installer part of the feed key, as tauri-plugin-updater names it.
@@ -108,34 +92,6 @@ impl Installation {
         let base = format!("{os}-{}", updater_arch());
         vec![format!("{base}-{}", self.installer()), base]
     }
-}
-
-/// `HKCU\Software\megaflora\Posto` `InstallDir`, which the MSI writes
-/// ("megaflora" is the publisher tauri-bundler takes from the identifier).
-/// Read through `reg.exe` rather than the registry API, to stay safe Rust.
-fn windows_msi_install_dir() -> Option<PathBuf> {
-    let output = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\megaflora\Posto",
-            "/v",
-            "InstallDir",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_reg_value(&String::from_utf8_lossy(&output.stdout), "InstallDir").map(PathBuf::from)
-}
-
-/// Picks `value` out of `reg query` output: `    InstallDir    REG_SZ    C:\...`.
-fn parse_reg_value(output: &str, name: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let rest = line.trim_start().strip_prefix(name)?;
-        let (_, value) = rest.split_once("REG_SZ")?;
-        Some(value.trim().to_string()).filter(|v| !v.is_empty())
-    })
 }
 
 /// The arch names the feed uses (the plugin's, not Rust's: `i686`, `armv7`).
@@ -200,13 +156,24 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_msi_folder_from_reg_output() {
-        let output = "\r\nHKEY_CURRENT_USER\\Software\\megaflora\\Posto\r\n    InstallDir    REG_SZ    C:\\Program Files\\Posto\\\r\n\r\n";
+    fn the_package_decides_how_to_update() {
+        let exe = PathBuf::from("/usr/bin/posto");
+        let other = Some(PathBuf::from("/home/u/Editor.AppImage"));
+        let detect = |kind: &[u8; 3], appimage: &Option<PathBuf>| {
+            Installation::from_package_type(kind, exe.clone(), appimage.clone())
+        };
+        // Started from another AppImage's terminal.
         assert_eq!(
-            parse_reg_value(output, "InstallDir").as_deref(),
-            Some("C:\\Program Files\\Posto\\")
+            detect(b"DEB", &other),
+            Some(Installation::Deb { exe: exe.clone() })
         );
-        assert_eq!(parse_reg_value(output, "Other"), None);
+        assert_eq!(
+            detect(b"APP", &other),
+            other.clone().map(|path| Installation::AppImage { path })
+        );
+        assert_eq!(detect(b"APP", &None), None);
+        assert_eq!(detect(b"UNK", &other), None);
+        assert_eq!(&package_type(), b"UNK");
     }
 
     #[test]

@@ -103,6 +103,13 @@ jobs:
           rm -f "$key"
           ls -l dist
 
+      # What tells an installed copy how to update itself.
+      - name: Check the package type in the Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/deb"
+          grep -q __TAURI_BUNDLE_TYPE_VAR_DEB "$RUNNER_TEMP/deb/usr/bin/posto"
+
       - name: Check the macOS bundle
         if: runner.os == 'macOS'
         run: |
