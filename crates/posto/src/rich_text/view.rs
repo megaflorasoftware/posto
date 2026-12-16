@@ -109,7 +109,8 @@ pub struct RichText {
     /// The last change was made at the caret, which hasn't moved since: the
     /// word there is still being typed.
     typing: bool,
-    /// The misspelled word the context menu was opened on, and what it read.
+    /// The misspelled word the context menu was opened on, and what it reads,
+    /// until the document changes.
     menu_word: Option<(Range<usize>, String)>,
 }
 
@@ -200,6 +201,8 @@ impl RichText {
     }
 
     fn document_changed(&mut self, cx: &mut Context<Self>) {
+        // Its place may hold something else now.
+        self.menu_word = None;
         self.ids.update(&self.state.doc);
         if let Some(find) = &mut self.find {
             find.refresh(&self.state.doc);
@@ -594,15 +597,6 @@ impl RichText {
         point(x, pointer.y)
     }
 
-    /// The word the menu was opened on, if the document still has it there.
-    fn menu_word(&self) -> Option<(Range<usize>, String)> {
-        let (range, word) = self.menu_word.clone()?;
-        let doc = &self.state.doc;
-        let now = (range.end <= doc.content_size())
-            .then(|| doc.text_between(range.start, range.end, None, None))?;
-        (now == word).then_some((range, word))
-    }
-
     fn correct_spelling(
         &mut self,
         action: &CorrectSpelling,
@@ -612,7 +606,7 @@ impl RichText {
         if !self.focus.is_focused(window) {
             return cx.propagate();
         }
-        let Some((range, word)) = self.menu_word() else {
+        let Some((range, word)) = self.menu_word.clone() else {
             return;
         };
         if let Some(transaction) =
@@ -640,11 +634,11 @@ impl RichText {
         if !self.focus.is_focused(window) {
             return cx.propagate();
         }
-        let (Some((_, word)), Some(spelling)) = (self.menu_word(), self.spelling.clone()) else {
+        let (Some((_, word)), Some(spelling)) = (self.menu_word.take(), self.spelling.clone())
+        else {
             return;
         };
         accept(&spelling, &word);
-        self.menu_word = None;
         self.misspellings.forget(&word);
         self.check_spelling(cx);
         cx.notify();
