@@ -389,6 +389,7 @@ impl Frame<'_> {
             .child(self.nodes.record(position, false))
             .when(self.dragged == Some(target.id), faded)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .child(
                 Popover::new(("chip-popover", target.id.0))
@@ -531,10 +532,12 @@ impl Frame<'_> {
             .child(self.nodes.record(position, false))
             .when(self.dragged == Some(id), faded)
             .child(
-                // Clicks on the card's own controls leave the caret alone.
+                // Clicks on the card's own controls leave the caret alone, and
+                // its fields have their own context menus.
                 div()
                     .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(header)
                     .children(
                         form.filter(|_| !folded)
