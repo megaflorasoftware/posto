@@ -3,6 +3,7 @@
 
 use super::fields::FieldForm;
 use super::library::LibraryField;
+use crate::spelling;
 use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -68,6 +69,8 @@ pub struct Range {
 pub struct Slot<'a> {
     pub id: &'a str,
     pub path: &'a ValuePath,
+    /// The field holds prose, so its spelling is checked.
+    pub prose: bool,
 }
 
 impl FieldForm {
@@ -100,9 +103,13 @@ impl FieldForm {
             Some((Kind::Text(input), shown)) => (input, shown),
             _ => {
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx)
+                    let mut input = InputState::new(window, cx)
                         .placeholder(placeholder.unwrap_or_default())
-                        .default_value(value.to_string())
+                        .default_value(value.to_string());
+                    if slot.prose {
+                        spelling::check_field(&mut input, cx);
+                    }
+                    input
                 });
                 let id = slot.id.to_string();
                 cx.subscribe(&input, move |this, input, event, cx| {
@@ -137,11 +144,15 @@ impl FieldForm {
             _ => {
                 let area = cx.new(|cx| {
                     let area = TextareaState::new(window, cx);
-                    let area = match rows {
+                    let mut area = match rows {
                         Some(rows) => area.rows(rows as usize),
                         None => area.auto_grow(3, 40),
-                    };
-                    area.default_value(value.to_string())
+                    }
+                    .default_value(value.to_string());
+                    if slot.prose {
+                        spelling::check_field(&mut area, cx);
+                    }
+                    area
                 });
                 let id = slot.id.to_string();
                 cx.subscribe(&area, move |this, area, event, cx| {

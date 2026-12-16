@@ -38,8 +38,11 @@ pub struct PublishDialog {
 impl PublishDialog {
     pub fn new(git: Entity<SiteGit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
-        let message =
-            cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_COMMIT_MESSAGE));
+        let message = cx.new(|cx| {
+            let mut message = InputState::new(window, cx).default_value(DEFAULT_COMMIT_MESSAGE);
+            crate::spelling::check_field(&mut message, cx);
+            message
+        });
         cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 cx.notify();

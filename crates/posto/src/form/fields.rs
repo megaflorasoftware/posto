@@ -4,6 +4,7 @@ use super::controls::{Control as ControlState, Range, Slot};
 use super::image::{image_button, takes_image};
 use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
+use crate::spelling;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -348,9 +349,11 @@ impl FieldForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let expression = self.hints.get(&row.key).is_some_and(|hint| hint.expression);
         let slot = Slot {
             id,
             path: &row.path,
+            prose: !expression && spelling::is_prose_field(&row.name, &row.kind),
         };
         let label = SharedString::from(row.label.clone().unwrap_or_else(|| row.name.clone()));
         match &row.control {

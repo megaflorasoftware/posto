@@ -826,8 +826,14 @@ fn edit_image_node(node: NodeRef, window: &mut Window, cx: &mut App) {
         return;
     };
     let dialog = cx.new(|cx| {
-        let mut input = |value: String| {
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let mut input = |value: String, prose: bool| {
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx).default_value(value);
+                if prose {
+                    crate::spelling::check_field(&mut input, cx);
+                }
+                input
+            });
             cx.subscribe_in(
                 &input,
                 window,
@@ -839,7 +845,7 @@ fn edit_image_node(node: NodeRef, window: &mut Window, cx: &mut App) {
             .detach();
             input
         };
-        let (src, alt) = (input(src), input(alt));
+        let (src, alt) = (input(src, false), input(alt, true));
         ImageNodeDialog { node, src, alt }
     });
     window.open_dialog(cx, move |frame, _, _| {
