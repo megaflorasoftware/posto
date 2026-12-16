@@ -1,0 +1,88 @@
+name: Screens
+
+# Runs the desktop app on each system it ships for, uses it, and keeps
+# pictures of the screen: whether the preview page shows, what is in front of
+# it, and that typing, copying and renaming work in a real, active window.
+# Look at the pictures in the run's artifacts; scripts/screens/run.py decides
+# only whether the files on disk came out right.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - gpui-rewrite
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    name: Screens (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/install-build-deps.sh
+          # A screen, a window manager, and Vulkan without a graphics card.
+          sudo apt-get install -y --no-install-recommends \
+            xvfb openbox mesa-vulkan-drivers libgl1-mesa-dri dbus-x11 fonts-dejavu
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build --locked -p posto --features driver
+
+      - name: Install Pillow
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv" || python3 -m venv "$RUNNER_TEMP/venv"
+          pip="$(ls "$RUNNER_TEMP"/venv/{bin/pip,Scripts/pip.exe} 2>/dev/null | head -n 1 || true)"
+          "$pip" install --quiet pillow
+
+      - name: Use the app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -s "-screen 0 1440x900x24" dbus-run-session -- bash -c '
+            openbox & sleep 1
+            "$RUNNER_TEMP/venv/bin/python3" scripts/screens/run.py target/debug/posto screens'
+
+      - name: Use the app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          "$RUNNER_TEMP/venv/bin/python3" scripts/screens/run.py target/debug/posto screens
+
+      - name: Use the app (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          PYTHONUTF8=1 "$RUNNER_TEMP/venv/Scripts/python.exe" scripts/screens/run.py target/debug/posto.exe screens
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screens-${{ matrix.os }}
+          path: screens/
+          retention-days: 5
