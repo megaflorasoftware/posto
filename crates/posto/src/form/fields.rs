@@ -305,13 +305,10 @@ impl FieldForm {
                 field_name,
                 has_template,
             } => {
-                let title = if *has_template {
-                    "Edit template"
-                } else {
-                    "Add template"
-                };
+                let verb = if *has_template { "Edit" } else { "Add" };
+                let title = format!("{verb} {} template", field_label(row));
                 let field = field_name.clone();
-                button("template", IconName::Braces, title.into())
+                button("template", IconName::Braces, title)
                     .selected(*has_template)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(FormEvent::EditTemplate(field.clone()));
@@ -322,7 +319,8 @@ impl FieldForm {
                 customized,
             } => {
                 let field = field_name.clone();
-                button("rows", IconName::Rows3, "Set rows".into())
+                let title = format!("Configure {} rows", field_label(row));
+                button("rows", IconName::Rows3, title)
                     .selected(*customized)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(FormEvent::EditRows(field.clone()));
@@ -646,4 +644,9 @@ impl Render for FieldForm {
                 .children(children),
         }
     }
+}
+
+/// What a field's buttons call it: its label, else its name.
+fn field_label(row: &FieldRow) -> &str {
+    row.label.as_deref().unwrap_or(&row.name)
 }

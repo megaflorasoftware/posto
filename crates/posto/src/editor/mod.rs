@@ -14,7 +14,7 @@ use crate::media::{self, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{header, header_title, icon_button};
+use crate::ui::{header, header_title, icon_button, icon_toggle};
 use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
@@ -592,11 +592,25 @@ impl EditorPane {
             .children(self.header_leading.take())
             .child(title)
             .when(state.filename_template_action, |header| {
+                // Tinted while the collection names its files from a template.
+                let has_template = state
+                    .filename_schema
+                    .as_ref()
+                    .and_then(|schema| schema.template.as_deref())
+                    .is_some_and(|template| !template.is_empty());
+                let verb = if has_template { "Edit" } else { "Add" };
+                let label = format!("{verb} Filename template");
                 header.child(
-                    icon_button("filename-template", IconName::Braces, "Filename template")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(EditorEvent::EditTemplate("filename".to_string()));
-                        })),
+                    icon_toggle(
+                        "filename-template",
+                        IconName::Braces,
+                        label,
+                        has_template,
+                        cx,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(EditorEvent::EditTemplate("filename".to_string()));
+                    })),
                 )
             })
             .children(tab.map(|(icon, label, tab)| {

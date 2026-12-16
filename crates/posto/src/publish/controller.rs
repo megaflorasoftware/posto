@@ -356,7 +356,7 @@ impl SiteGit {
         let refreshed = self
             .site
             .as_ref()
-            .map(|site| site.update(cx, |site, cx| site.refresh_now(cx)));
+            .map(|site| site.update(cx, |site, cx| site.refresh_after_pull(cx)));
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             if let Some(refreshed) = refreshed {

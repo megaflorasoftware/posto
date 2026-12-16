@@ -4,6 +4,7 @@ use super::fields::FieldForm;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_engine::form::{FieldRow, ListControl, ListItem};
@@ -187,6 +188,7 @@ impl FieldForm {
                     .py_0p5()
                     .cursor_grab()
                     .text_color(cx.theme().muted_foreground)
+                    .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
                     .on_drag(dragged, |row, _, _, cx| cx.new(|_| row.clone()))
                     .child(Icon::new(IconName::GripVertical).small()),
             )

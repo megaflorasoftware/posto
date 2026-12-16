@@ -198,6 +198,11 @@ pub struct SiteSession {
     pending: Option<BTreeSet<String>>,
     refreshing: Option<Task<()>>,
     waiting: Vec<async_channel::Sender<()>>,
+    /// The pending refresh follows a pull or a checkout, whose failure is
+    /// told as the workspace's.
+    pending_after_pull: bool,
+    /// The same, for the refresh running now.
+    running_after_pull: bool,
     _watching: Task<()>,
 }
 
@@ -233,6 +238,8 @@ impl SiteSession {
             pending: None,
             refreshing: None,
             waiting: Vec::new(),
+            pending_after_pull: false,
+            running_after_pull: false,
             _watching: watching,
         }
     }
@@ -281,7 +288,15 @@ impl SiteSession {
         })
     }
 
+    /// Reads the site again after a pull or a checkout changed the working
+    /// tree, and waits until it has been.
+    pub fn refresh_after_pull(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.pending_after_pull = true;
+        self.refresh_now(cx)
+    }
+
     fn next_refresh(&mut self, cx: &mut Context<Self>) -> Option<Task<Result<Refreshed, String>>> {
+        self.running_after_pull = std::mem::take(&mut self.pending_after_pull);
         let Some(changed) = self.pending.take() else {
             self.refreshing = None;
             // Dropping these tells whoever is waiting.
@@ -306,6 +321,9 @@ impl SiteSession {
                 SiteEvent::Missing
             }
             Ok(Refreshed::OtherProjectType) => SiteEvent::Reopen,
+            Err(error) if self.running_after_pull => {
+                SiteEvent::Error(format!("Could not refresh workspace: {error}"))
+            }
             Err(error) => SiteEvent::Error(error),
         });
         cx.notify();
