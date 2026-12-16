@@ -86,7 +86,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &NewWindow, cx| open_window(Open::Nothing, cx));
+    // Deferred, because the window the shortcut came from is busy until then.
+    cx.on_action(|_: &NewWindow, cx| cx.defer(|cx| open_window(Open::Nothing, cx)));
 
     // A Mac app stays open without windows; elsewhere the last one closing quits.
     if cfg!(not(target_os = "macos")) {
@@ -101,7 +102,28 @@ pub fn init(cx: &mut App) {
     set_menus(MenuState::default(), cx);
 }
 
+/// The Dock icon was clicked, which brings back a window when none is open.
+pub fn reopen(cx: &mut App) {
+    if cx.windows().is_empty() {
+        open_window(Open::LastSite, cx);
+    }
+}
+
+/// A little down and right of the window in front, or in the middle.
+fn new_window_bounds(cx: &mut App) -> Bounds<Pixels> {
+    let front = cx.active_window().and_then(|window| {
+        window
+            .update(cx, |_, window, _| window.window_bounds())
+            .ok()
+    });
+    match front {
+        Some(WindowBounds::Windowed(bounds)) => bounds + point(px(24.), px(24.)),
+        _ => Bounds::centered(None, size(px(1440.), px(900.)), cx),
+    }
+}
+
 pub fn open_window(open: Open, cx: &mut App) {
+    let bounds = new_window_bounds(cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Posto".into()),
@@ -109,11 +131,7 @@ pub fn open_window(open: Open, cx: &mut App) {
             traffic_light_position: Some(point(px(14.), px(15.))),
         }),
         app_owns_titlebar_drag: true,
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1440.), px(900.)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(720.), px(480.))),
         // Linux desktop files and icons are named after the package.
         app_id: Some(

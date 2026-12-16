@@ -57,7 +57,9 @@ fn main() {
     if let Err(error) = posto_backend::env::fix_path_env() {
         log::warn!("could not read the shell's PATH: {error}");
     }
-    application().with_assets(AllAssets).run(|cx| {
+    let application = application().with_assets(AllAssets);
+    application.on_reopen(app::reopen);
+    application.run(|cx| {
         gpui_kit::init(cx);
         backend::init(cx);
         preferences::init(cx);
