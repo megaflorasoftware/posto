@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::commands::active::{active_state, ActiveState};
 use posto_richtext::commands::Command;
@@ -186,18 +186,14 @@ impl BodyEditor {
                 h_flex()
                     .gap_2()
                     .w(px(320.))
-                    .child(Input::new(&input).small().aria_label("Link address"))
-                    .child(
-                        Button::new("save-link")
-                            .primary()
-                            .small()
-                            .label("Save")
-                            .on_click(move |_, window, cx| {
-                                editor
-                                    .update(cx, |editor, cx| editor.save_link(window, cx))
-                                    .ok();
-                            }),
-                    )
+                    .child(Input::new(&input).aria_label("Link address"))
+                    .child(Button::new("save-link").primary().label("Save").on_click(
+                        move |_, window, cx| {
+                            editor
+                                .update(cx, |editor, cx| editor.save_link(window, cx))
+                                .ok();
+                        },
+                    ))
             })
     }
 }

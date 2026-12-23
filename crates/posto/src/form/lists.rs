@@ -5,7 +5,10 @@ use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size as FieldSize,
+    StyleSized as _,
+};
 use gpui_kit::{prelude::*, *};
 use posto_engine::form::{FieldRow, ListControl, ListItem};
 
@@ -155,6 +158,11 @@ impl FieldForm {
             move |row: &DraggedRow| row.form == form && row.list == list
         };
         let accent = cx.theme().primary;
+        // Level with the first field, however tall the rest is.
+        let beside_field = |controls: Div| match summarized {
+            true => controls,
+            false => controls.input_h(FieldSize::Medium),
+        };
         h_flex()
             .id(SharedString::from(format!("item-{id}")))
             .w_full()
@@ -183,9 +191,11 @@ impl FieldForm {
             }))
             .child(
                 div()
+                    .map(beside_field)
                     .id(SharedString::from(format!("handle-{id}")))
                     .flex_none()
-                    .py_0p5()
+                    .flex()
+                    .items_center()
                     .cursor_grab()
                     .text_color(cx.theme().muted_foreground)
                     .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
@@ -193,7 +203,7 @@ impl FieldForm {
                     .child(Icon::new(IconName::GripVertical).small()),
             )
             .child(div().flex_1().min_w_0().child(content))
-            .child(actions.flex_none())
+            .child(actions.flex_none().map(beside_field))
             .into_any_element()
     }
 }

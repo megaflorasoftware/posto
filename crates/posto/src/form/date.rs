@@ -259,7 +259,6 @@ impl Render for DateField {
                     }))
             });
         Input::new(&self.input)
-            .small()
             .aria_label(self.label.clone())
             .disabled(disabled)
             .suffix(h_flex().gap_0p5().children(clear).child(picker))

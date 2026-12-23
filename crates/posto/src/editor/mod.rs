@@ -850,7 +850,6 @@ impl EditorPane {
                         )
                         .child(
                             Textarea::new(area)
-                                .small()
                                 .aria_label("Body")
                                 .font_family(cx.theme().mono_font_family.clone()),
                         )

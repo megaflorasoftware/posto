@@ -216,7 +216,7 @@ impl BranchChooser {
                 v_flex()
                     .w(px(280.))
                     .gap_1()
-                    .child(Input::new(&query).small().aria_label(CHOOSER_PLACEHOLDER))
+                    .child(Input::new(&query).aria_label(CHOOSER_PLACEHOLDER))
                     .child(
                         v_flex()
                             .id("branch-options")

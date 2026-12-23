@@ -233,7 +233,7 @@ impl Render for TemplateDialog {
                 labeled(
                     "Template",
                     Some("Use {fields.x} for a raw field value or {fields.x|slug} for a slug."),
-                    Textarea::new(&self.input).small().aria_label("Template"),
+                    Textarea::new(&self.input).aria_label("Template"),
                     cx,
                 )
                 .children(
@@ -372,9 +372,7 @@ impl Render for RowsDialog {
             .child(labeled(
                 "Rows",
                 Some("Number of visible rows in this string field"),
-                NumberInput::new(&self.input)
-                    .small()
-                    .accessibility_label("Rows"),
+                NumberInput::new(&self.input).accessibility_label("Rows"),
                 cx,
             ))
             .child(

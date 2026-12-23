@@ -131,7 +131,6 @@ impl BodyEditor {
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&bar.input)
-                            .small()
                             .prefix(Icon::new(IconName::Search).small())
                             .aria_label("Find in body"),
                     ),

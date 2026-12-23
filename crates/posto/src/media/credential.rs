@@ -100,13 +100,12 @@ impl Render for CredentialInput {
             )
             .when(form.needs_key_id, |fields| {
                 let label = "Access key ID";
-                let input = Input::new(&self.key_id).small().aria_label(label);
+                let input = Input::new(&self.key_id).aria_label(label);
                 fields.child(labeled(label, input, None, cx))
             })
             .child(labeled(
                 form.secret_label,
                 Input::new(&self.secret)
-                    .small()
                     .mask_toggle()
                     .aria_label(form.secret_label),
                 None,

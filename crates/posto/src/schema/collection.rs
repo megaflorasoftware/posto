@@ -306,7 +306,6 @@ impl CollectionSettingsDialog {
             })
             .child(
                 Select::new(&self.pin)
-                    .small()
                     .accessibility_label("Pin a file")
                     .placeholder("Pin a file")
                     .empty(|_, cx| {
@@ -332,24 +331,19 @@ impl Render for CollectionSettingsDialog {
             .child(labeled(
                 "Display name",
                 Some("Shown as the collection's heading"),
-                Input::new(&self.display_name)
-                    .small()
-                    .aria_label("Display name"),
+                Input::new(&self.display_name).aria_label("Display name"),
                 cx,
             ))
             .child(labeled(
                 "Entry label",
                 Some("Template over frontmatter for each entry's label"),
-                Input::new(&self.entry_name)
-                    .small()
-                    .aria_label("Entry label"),
+                Input::new(&self.entry_name).aria_label("Entry label"),
                 cx,
             ))
             .child(labeled(
                 "Sort entries by",
                 None,
                 Select::new(&self.sort_by)
-                    .small()
                     .accessibility_label("Sort entries by")
                     .cleanable(true),
                 cx,
@@ -358,9 +352,7 @@ impl Render for CollectionSettingsDialog {
                 form.child(labeled(
                     "Direction",
                     None,
-                    Select::new(&self.direction)
-                        .small()
-                        .accessibility_label("Direction"),
+                    Select::new(&self.direction).accessibility_label("Direction"),
                     cx,
                 ))
             })

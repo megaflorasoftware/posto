@@ -366,10 +366,7 @@ impl FieldForm {
                     .map(|template| self.regenerate_button(&label, slot, template, cx));
                 if *rows > 1 {
                     let area = self.area(slot, value, Some(*rows), window, cx);
-                    let area = Textarea::new(&area)
-                        .small()
-                        .aria_label(label)
-                        .disabled(*disabled);
+                    let area = Textarea::new(&area).aria_label(label).disabled(*disabled);
                     return h_flex()
                         .items_start()
                         .gap_1()
@@ -380,7 +377,6 @@ impl FieldForm {
                 let hint = self.hints.get(&row.key).cloned().unwrap_or_default();
                 let input = self.text(slot, value, hint.placeholder, window, cx);
                 Input::new(&input)
-                    .small()
                     .aria_label(label)
                     .disabled(*disabled || hint.read_only)
                     .when(hint.expression, |input| {
@@ -397,10 +393,7 @@ impl FieldForm {
             }
             Control::LongText { value } => {
                 let area = self.area(slot, value, None, window, cx);
-                Textarea::new(&area)
-                    .small()
-                    .aria_label(label)
-                    .into_any_element()
+                Textarea::new(&area).aria_label(label).into_any_element()
             }
             Control::Number {
                 text,
@@ -423,7 +416,6 @@ impl FieldForm {
             } => {
                 let input = self.text(slot, value, None, window, cx);
                 Input::new(&input)
-                    .small()
                     .aria_label(label)
                     .disabled(*disabled)
                     .into_any_element()
@@ -517,7 +509,6 @@ impl FieldForm {
     ) -> AnyElement {
         let state = self.select(slot, value.as_deref(), options, window, cx);
         Select::new(&state)
-            .small()
             .accessibility_label(label)
             .placeholder(placeholder.unwrap_or_default())
             .cleanable(clearable)

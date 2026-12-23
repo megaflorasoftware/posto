@@ -682,7 +682,7 @@ impl ImportDialog {
             "" => "Importing at the library root".to_string(),
             folder => format!("Importing into {folder}"),
         };
-        let filename = Input::new(&self.filename).small().suffix(
+        let filename = Input::new(&self.filename).suffix(
             div()
                 .text_xs()
                 .text_color(muted)

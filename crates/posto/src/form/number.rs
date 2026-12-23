@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::NumberInput;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, StyleSized as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Size, StyleSized as _};
 use gpui_kit::{prelude::*, *};
 
 /// The field around `input`, whose state carries the step and the bounds.
@@ -40,7 +40,7 @@ pub fn number_field(
     };
     div()
         .flex_1()
-        .input_h(Size::Small)
+        .input_h(Size::Medium)
         .overflow_hidden()
         .rounded(theme.radius)
         .border_1()
@@ -57,7 +57,6 @@ pub fn number_field(
                 .decrement_button(step(IconName::ChevronDown, "Decrement"))
                 .input(
                     Input::new(input)
-                        .small()
                         .appearance(false)
                         .disabled(disabled)
                         .h_full(),

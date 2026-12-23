@@ -4,7 +4,7 @@
 use crate::form::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest};
 use crate::site::SiteSession;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{parse_props, scan_jsx_block, JsxBlock, MdxProp};
 use posto_core::project::adapter::ComponentFields;
@@ -263,7 +263,6 @@ impl Render for ChipForm {
         let mono = cx.theme().mono_font_family.clone();
         let area = |area: &Entity<TextareaState>, label: String| {
             Textarea::new(area)
-                .small()
                 .aria_label(label)
                 .font_family(mono.clone())
         };

@@ -302,7 +302,6 @@ impl Render for PublishDialog {
                     )
                     .child(
                         Input::new(&self.message)
-                            .small()
                             .aria_label("Commit message")
                             .disabled(publishing),
                     )
@@ -437,7 +436,7 @@ impl Render for CredentialForm {
             v_flex()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                .child(input.small().aria_label(label))
+                .child(input.aria_label(label))
         };
         v_flex()
             .gap_2()

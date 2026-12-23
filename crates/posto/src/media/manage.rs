@@ -218,12 +218,7 @@ impl Render for NewFolder {
                     .clone()
                     .map(|error| problem("folder-error", error)),
             )
-            .child(labeled(
-                "Folder name",
-                Input::new(&self.name).small(),
-                error,
-                cx,
-            ))
+            .child(labeled("Folder name", Input::new(&self.name), error, cx))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("create-folder")
@@ -708,7 +703,7 @@ impl Render for EditDialog {
             .into_any_element(),
             None => {
                 let error = self.filename_error(cx);
-                let input = Input::new(&self.filename).small();
+                let input = Input::new(&self.filename);
                 labeled("Filename", input, error, cx).into_any_element()
             }
         };

@@ -871,18 +871,8 @@ impl Render for ImageNodeDialog {
         let empty = self.src.read(cx).value().trim().is_empty();
         v_flex()
             .gap_3()
-            .child(labeled(
-                "Image path",
-                Input::new(&self.src).small(),
-                None,
-                cx,
-            ))
-            .child(labeled(
-                "Alternative text",
-                Input::new(&self.alt).small(),
-                None,
-                cx,
-            ))
+            .child(labeled("Image path", Input::new(&self.src), None, cx))
+            .child(labeled("Alternative text", Input::new(&self.alt), None, cx))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("save-image")
