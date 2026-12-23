@@ -384,10 +384,7 @@ impl Render for BodyEditor {
             .flex()
             .flex_col()
             .pt(covered)
-            .child(self.drop_targets(
-                div().flex_1().flex().flex_col().child(self.rich.clone()),
-                cx,
-            ))
+            .child(self.drop_targets(super::column().flex_1().child(self.rich.clone()), cx))
             .child(sticky(
                 v_flex()
                     .w_full()

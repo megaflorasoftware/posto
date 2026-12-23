@@ -2,16 +2,16 @@
 
 mod files;
 mod palettes;
+mod panes;
 mod schema;
 
-use crate::app::OWN_TITLE_BAR;
 use crate::app::{self, *};
 use crate::backend::run;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
-use crate::media::{import_dropped, MediaContext, MediaDrag, MediaSidebar};
+use crate::media::{import_dropped, MediaContext, MediaSidebar};
 use crate::preferences::{self, Preferences};
-use crate::preview::{PreviewEvent, PreviewPane};
+use crate::preview::{PreviewEvent, PreviewPane, WebPreview};
 use crate::publish::{
     deployment_tab, BranchChooser, DeploymentPanel, GitAction, GitEvent, SiteGit,
 };
@@ -20,19 +20,20 @@ use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
-use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Slide, Split};
+use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Slide, Split, DIVIDER};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use panes::{editor_margin, preview_frame, preview_margin, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
-use posto_engine::fullscreen_rails::{rail_layout, sidebars_toggle_shown, RailSide};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -82,17 +83,16 @@ pub struct Workspace {
     deployments: Option<Entity<DeploymentPanel>>,
     deployments_slide: Slide,
     deployments_split: Entity<Split>,
-    fullscreen_editor: bool,
-    /// Fullscreen, whether the sidebars float over the editor.
-    fullscreen_sidebar_open: bool,
-    files_rail: Rail,
-    media_rail: Rail,
+    panes: Panes,
+    /// Hold the focus of what's in each pane, to know which one is in use.
+    editor_focus: FocusHandle,
+    preview_focus: FocusHandle,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sidebar_split = cx.new(|_| Split::new(100. / 6., 10., 50.));
-        let editor_split = cx.new(|_| Split::new(40., 15., 85.));
+        let editor_split = cx.new(|_| Split::new(50., 15., 85.));
         let deployments_split = cx.new(|_| Split::new(22., 15., 40.).sizing_right());
         for split in [&sidebar_split, &editor_split, &deployments_split] {
             cx.observe(split, |_, _, cx| cx.notify()).detach();
@@ -193,10 +193,9 @@ impl Workspace {
             deployments: None,
             deployments_slide: Slide::default(),
             deployments_split,
-            fullscreen_editor: false,
-            fullscreen_sidebar_open: false,
-            files_rail: Rail::new(cx),
-            media_rail: Rail::new(cx),
+            panes: Panes::new(),
+            editor_focus: cx.focus_handle(),
+            preview_focus: cx.focus_handle(),
         }
     }
 
@@ -370,7 +369,6 @@ impl Workspace {
         self.site = Some(session);
         self.choice = None;
         self.opening = None;
-        self.fullscreen_editor = false;
         self.show_files(cx);
         self.update_menus(cx);
         cx.notify();
@@ -541,28 +539,36 @@ impl Workspace {
         });
     }
 
-    /// Fullscreen, this floats the sidebars over the editor instead.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.site.is_none() {
             return;
         }
-        if self.fullscreen_editor {
-            self.fullscreen_sidebar_open = !self.fullscreen_sidebar_open;
-        } else {
-            let open = !self.sidebar.is_open();
-            self.sidebar
-                .set_open(open, !cx.reduce_motion(), Instant::now());
-        }
+        let open = !self.sidebar.is_open();
+        self.sidebar
+            .set_open(open, !cx.reduce_motion(), Instant::now());
         cx.notify();
     }
 
-    fn toggle_fullscreen_editor(&mut self, cx: &mut Context<Self>) {
-        if self.site.is_some() {
-            self.fullscreen_editor = !self.fullscreen_editor;
-            self.files_rail.hovered = false;
-            self.media_rail.hovered = false;
-            cx.notify();
+    fn show_panes(&mut self, view: PaneView, cx: &mut Context<Self>) {
+        let split = self.editor_split.read(cx).share();
+        self.panes
+            .show(view, split, !cx.reduce_motion(), Instant::now());
+        cx.notify();
+    }
+
+    /// Makes the pane in use the only one, or brings the other one back.
+    fn expand_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.site.is_none() {
+            return;
         }
+        let view = if self.panes.view() != PaneView::Combined {
+            PaneView::Combined
+        } else if self.preview_focus.contains_focused(window, cx) {
+            PaneView::Preview
+        } else {
+            PaneView::Editor
+        };
+        self.show_panes(view, cx);
     }
 
     /// Shows a tab's sidebar, or hides it if it's the one shown.
@@ -699,25 +705,34 @@ impl Workspace {
             })
     }
 
-    /// Moves the sidebars along and has the preview keep up with them.
-    fn slide_sidebars(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Moves the panes and sidebars along, and has the preview keep up.
+    fn advance_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let split = self.editor_split.read(cx).share();
         let left = self.sidebar.advance(now);
         let right = self.deployments_slide.advance(now);
-        if left || right {
+        let panes = self.panes.advance(split, now);
+        let moving = left || right || panes;
+        if moving {
             window.request_animation_frame();
         }
         if !self.deployments_slide.is_open() && !right {
             self.deployments = None;
         }
-        let freed = self.sidebar_split.read(cx).length() * self.sidebar.leaving()
-            + self.deployments_split.read(cx).length() * self.deployments_slide.leaving();
-        let share = match self.editor.read(cx).path() {
-            Some(_) => 1. - self.editor_split.read(cx).percent / 100.,
-            None => 1.,
+        // From what doesn't change on the way, as the rest is a frame behind.
+        let sidebar = |slide: &Slide, split: &Entity<Split>| match slide.is_open() {
+            true => split.read(cx).length() + DIVIDER,
+            false => px(0.),
         };
-        self.preview
-            .update(cx, |preview, cx| preview.expect_growth(freed * share, cx));
+        let room = self.sidebar_split.read(cx).room()
+            - sidebar(&self.sidebar, &self.sidebar_split)
+            - sidebar(&self.deployments_slide, &self.deployments_split);
+        let coming = moving.then(|| preview_frame(self.panes.target(split), split, room));
+        let margin = preview_margin(self.panes.line(split), split);
+        self.preview.update(cx, |preview, cx| {
+            preview.set_margin(margin);
+            preview.expect_width(coming, cx);
+        });
     }
 
     fn toggle_deployments(&mut self, cx: &mut Context<Self>) {
@@ -782,50 +797,112 @@ impl Workspace {
         sliding(&self.sidebar, &self.sidebar_split, content, cx)
     }
 
-    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editing = self.fullscreen_editor || self.editor.read(cx).path().is_some();
-        let fullscreen = self.fullscreen_editor;
-        if fullscreen {
-            let open = self.fullscreen_sidebar_open;
-            let exit = icon_button(
-                "exit-fullscreen-editor",
-                IconName::ChevronLeft,
-                "Exit fullscreen editor",
+    /// The editor and the preview, as far as each is in the window.
+    fn render_panes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let split = self.editor_split.read(cx);
+        let (share, room) = (split.share(), split.room());
+        let line = self.panes.line(share);
+        let backdrop = cx.theme().sidebar;
+        // Smaller than beside the other one, a pane is on its way out. It keeps
+        // its width then, and moves with the line.
+        let slot = |shown: f32, least: f32, from_right: bool, content: AnyElement| {
+            let slot = div().relative().h_full().min_w_0().bg(backdrop);
+            if shown >= least {
+                return slot.child(content);
+            }
+            slot.overflow_hidden().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .map(|pane| match from_right {
+                        true => pane.right_0(),
+                        false => pane.left_0(),
+                    })
+                    .w(room * least)
+                    .child(content),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_fullscreen_editor(cx)));
-            let label = if open {
-                "Hide sidebars"
-            } else {
-                "Show sidebars"
-            };
-            // Narrow windows keep the setting but have no room for it.
-            let toggle = sidebars_toggle_shown(window.viewport_size().width.into()).then(|| {
-                icon_button("fullscreen-sidebars", IconName::Columns3, label)
-                    .tooltip(format!("{label} (Cmd/Ctrl + \\)"))
-                    .selected(open)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-            });
-            self.editor.update(cx, |editor, _| {
-                editor.set_fullscreen(true);
-                editor.set_header_leading(Some(
-                    h_flex().pl(TRAFFIC_LIGHT_INSET - px(8.)).child(exit),
-                ));
-                editor.set_header_trailing(toggle);
-            });
-        } else if editing {
-            self.editor.update(cx, |editor, _| {
-                editor.set_fullscreen(false);
-                editor.set_header_leading(None::<Div>);
-            });
-        }
+        };
+        let editor = (line > 0.).then(|| {
+            let margin = editor_margin(line, share);
+            let both = line == share && !self.panes.is_moving();
+            let pane = div()
+                .track_focus(&self.editor_focus)
+                .relative()
+                .size_full()
+                .py(GUTTER)
+                .pl(GUTTER)
+                .pr(margin)
+                .child(self.editor.clone())
+                .when(both, |pane| {
+                    pane.child(
+                        div()
+                            .absolute()
+                            .top(GUTTER)
+                            .bottom(GUTTER)
+                            .right(margin - px(1.))
+                            .child(divider(
+                                "editor-divider",
+                                &self.editor_split,
+                                transparent_black(),
+                                cx,
+                            )),
+                    )
+                });
+            slot(line, share, true, pane.into_any_element())
+                .flex_none()
+                .w(relative(line))
+        });
+        let preview = (line < 1.).then(|| {
+            let pane = div()
+                .track_focus(&self.preview_focus)
+                .size_full()
+                .child(self.preview.clone());
+            slot(1. - line, 1. - share, false, pane.into_any_element()).flex_1()
+        });
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(editor)
+            .children(preview)
+            .child(drag_layer(&self.editor_split, cx))
+    }
 
+    /// The window's own header, with the Mac window controls in it.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.panes.view();
+        let selected = PaneView::ALL.iter().position(|choice| *choice == view);
+        header("window-header", cx)
+            .h(WINDOW_HEADER_HEIGHT)
+            .pt(px(10.))
+            .justify_center()
+            .border_b_0()
+            .bg(cx.theme().sidebar)
+            // Pressing a tab must not move the window, as pressing the header does.
+            .child(
+                div().flex_none().occlude().child(
+                    TabBar::new("pane-view")
+                        .segmented()
+                        .small()
+                        .selected_index(selected.unwrap_or_default())
+                        .children(PaneView::ALL.map(|choice| Tab::new().label(choice.label())))
+                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                            this.show_panes(PaneView::ALL[*index], cx)
+                        })),
+                ),
+            )
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let panes = h_flex()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_start()
-            .when(self.sidebar.shown() > 0. && !fullscreen, |body| {
+            .when(self.sidebar.shown() > 0., |body| {
                 body.child(self.render_sidebar(cx)).child(divider(
                     "sidebar-divider",
                     &self.sidebar_split,
@@ -833,228 +910,35 @@ impl Workspace {
                     cx,
                 ))
             })
-            .child(
-                h_flex()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(editing, |panes| {
-                        let width = match self.fullscreen_editor {
-                            true => relative(1.),
-                            false => self.editor_split.read(cx).width(),
-                        };
-                        panes.child(
-                            div()
-                                .flex_none()
-                                .w(width)
-                                .h_full()
-                                .when(!fullscreen, |pane| {
-                                    pane.pt(GUTTER).pl(GUTTER).bg(cx.theme().sidebar)
-                                })
-                                .child(self.editor.clone()),
-                        )
-                    })
-                    .when(!self.fullscreen_editor, |panes| {
-                        panes
-                            .when(editing, |panes| {
-                                panes.child(
-                                    div()
-                                        .flex_none()
-                                        .h_full()
-                                        .pt(GUTTER)
-                                        .bg(cx.theme().sidebar)
-                                        .child(divider(
-                                            "editor-divider",
-                                            &self.editor_split,
-                                            cx.theme().border,
-                                            cx,
-                                        )),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .child(self.preview.clone()),
-                            )
-                    })
-                    .when(fullscreen, |panes| {
-                        panes
-                            .child(self.render_rail(SidebarView::Files, window, cx))
-                            .when(self.media.is_some(), |panes| {
-                                panes.child(self.render_rail(SidebarView::Media, window, cx))
-                            })
-                    })
-                    .child(drag_layer(&self.editor_split, cx)),
-            )
-            .when_some(
-                self.deployments.clone().filter(|_| !fullscreen),
-                |panes, deployments| {
-                    panes
-                        .child(divider(
-                            "deployments-divider",
-                            &self.deployments_split,
-                            cx.theme().sidebar,
-                            cx,
-                        ))
-                        .child(sliding(
-                            &self.deployments_slide,
-                            &self.deployments_split,
-                            div().size_full().pt(GUTTER).pr(GUTTER).child(deployments),
-                            cx,
-                        ))
-                },
-            )
+            .child(self.render_panes(cx))
+            .when_some(self.deployments.clone(), |panes, deployments| {
+                panes
+                    .child(divider(
+                        "deployments-divider",
+                        &self.deployments_split,
+                        cx.theme().sidebar,
+                        cx,
+                    ))
+                    .child(sliding(
+                        &self.deployments_slide,
+                        &self.deployments_split,
+                        div().size_full().pt(GUTTER).pr(GUTTER).child(deployments),
+                        cx,
+                    ))
+            })
             .child(drag_layer(&self.sidebar_split, cx))
             .child(drag_layer(&self.deployments_split, cx));
         let body = h_flex()
             .flex_1()
             .min_h_0()
             .w_full()
-            .when(!fullscreen, |body| body.child(self.render_tab_strip(cx)))
+            .child(self.render_tab_strip(cx))
             .child(panes)
-            .when(!fullscreen, |body| body.child(self.render_git_strip(cx)));
+            .child(self.render_git_strip(cx));
         v_flex()
             .size_full()
-            // The Mac window controls are in it. Fullscreen, they're in the
-            // editor's own header.
-            .when(OWN_TITLE_BAR && !fullscreen, |window| {
-                window.child(
-                    header("window-header", cx)
-                        .h(WINDOW_HEADER_HEIGHT)
-                        .border_b_0()
-                        .bg(cx.theme().sidebar),
-                )
-            })
+            .child(self.render_header(cx))
             .child(body)
-    }
-
-    /// Fullscreen, files float over the editor's left edge and media over its
-    /// right: shown while toggled on, and while the pointer or the keyboard is
-    /// there. With no file open, files stay, since they're the way to one.
-    fn render_rail(
-        &self,
-        view: SidebarView,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let files = view == SidebarView::Files;
-        let rail = self.rail(view);
-        let no_file = self.editor.read(cx).path().is_none();
-        let focused = rail.focus.contains_focused(window, cx) && !rail.focus.is_focused(window);
-        let side = match view {
-            SidebarView::Files => RailSide::Files,
-            SidebarView::Media => RailSide::Media,
-        };
-        let layout = rail_layout(
-            window.viewport_size().width.into(),
-            side,
-            self.fullscreen_sidebar_open,
-            rail.hovered || focused,
-            no_file,
-        );
-        // Narrow, with nothing open, media has no room.
-        if layout.hidden {
-            return div().into_any_element();
-        }
-        let (shown, fills) = (layout.shown, layout.fills);
-        let width = px(layout.panel);
-        let (id, icon, label) = match view {
-            SidebarView::Files => ("fullscreen-files", IconName::Files, "Files"),
-            SidebarView::Media => ("fullscreen-media", IconName::Image, "Media"),
-        };
-        let content = match (&self.media, view) {
-            (Some(media), SidebarView::Media) => media.clone().into_any_element(),
-            _ => self.files.clone().into_any_element(),
-        };
-        div()
-            .id(id)
-            .track_focus(&rail.focus)
-            .absolute()
-            .map(|rail| if files { rail.left_0() } else { rail.right_0() })
-            .top(HEADER_HEIGHT)
-            .bottom_0()
-            .map(|rail| match (fills, shown) {
-                (true, _) => rail.w_full(),
-                (false, true) => rail.w(width + px(24.)),
-                (false, false) => rail.w(px(layout.edge)),
-            })
-            // Typing in the panel doesn't take the pointer away from it.
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                // A drag counts as leaving. `on_drag_move` follows it instead.
-                if !cx.has_active_drag() {
-                    this.set_rail_hovered(view, *hovered, cx);
-                }
-            }))
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<MediaDrag>, _, cx| {
-                    if this.rail(view).hovered {
-                        let inside = event.bounds.contains(&event.event.position);
-                        this.set_rail_hovered(view, inside, cx);
-                    }
-                }),
-            )
-            .when(shown, |rail| {
-                rail.occlude().child(
-                    v_flex()
-                        .id("panel")
-                        .role(Role::Group)
-                        .aria_label(format!("{label} sidebar"))
-                        .absolute()
-                        .overflow_hidden()
-                        .bg(theme.background)
-                        .map(|panel| match fills {
-                            // The whole area, as the file browser.
-                            true => panel.inset_0(),
-                            false => panel
-                                .top(px(12.))
-                                .bottom(px(12.))
-                                .left(px(12.))
-                                .w(width)
-                                .border_1()
-                                .border_color(theme.border)
-                                .rounded(theme.radius_lg)
-                                .shadow_lg(),
-                        })
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .h(px(42.))
-                                .gap_2()
-                                .px_3()
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(Icon::new(icon).with_size(px(16.)))
-                                .child(label),
-                        )
-                        .child(div().flex_1().min_h_0().px_2().child(content)),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn rail(&self, view: SidebarView) -> &Rail {
-        match view {
-            SidebarView::Files => &self.files_rail,
-            SidebarView::Media => &self.media_rail,
-        }
-    }
-
-    fn set_rail_hovered(&mut self, view: SidebarView, hovered: bool, cx: &mut Context<Self>) {
-        let rail = match view {
-            SidebarView::Files => &mut self.files_rail,
-            SidebarView::Media => &mut self.media_rail,
-        };
-        if rail.hovered != hovered {
-            rail.hovered = hovered;
-            cx.notify();
-        }
     }
 }
 
@@ -1066,8 +950,12 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.slide_sidebars(window, cx);
-        let preview_drawn = self.site.is_some() && self.choice.is_none() && !self.fullscreen_editor;
+        self.advance_layout(window, cx);
+        let split = self.editor_split.read(cx).share();
+        let line = self.panes.line(split);
+        // A page that is always on top would stick out while it slides.
+        let in_place = line <= split || (line < 1. && !WebPreview::ALWAYS_ON_TOP);
+        let preview_drawn = self.site.is_some() && self.choice.is_none() && in_place;
         let covered = !preview_drawn
             || self.menu_open
             || window.has_active_dialog(cx)
@@ -1077,7 +965,7 @@ impl Render for Workspace {
             .update(cx, |preview, cx| preview.set_covered(covered, cx));
         let content = match (&self.choice, &self.site) {
             (Some(choice), _) => self.render_choice(choice, cx).into_any_element(),
-            (None, Some(_)) => self.render_body(window, cx).into_any_element(),
+            (None, Some(_)) => self.render_body(cx).into_any_element(),
             (None, None) => self.render_empty(cx).into_any_element(),
         };
         div()
@@ -1106,10 +994,11 @@ impl Render for Workspace {
             )
             .on_action(|_: &OpenSettings, window, cx| crate::settings_dialog::open(window, cx))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleFullscreenEditor, _, cx| {
-                this.toggle_fullscreen_editor(cx)
-            }))
+            .on_action(cx.listener(|this, _: &ExpandPane, window, cx| this.expand_pane(window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
+                if this.panes.view() == PaneView::Preview {
+                    this.show_panes(PaneView::Combined, cx);
+                }
                 this.editor.update(cx, |editor, cx| editor.find(window, cx))
             }))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| {
@@ -1192,22 +1081,6 @@ fn strip(cx: &App) -> Div {
         .h_full()
         .py(GUTTER)
         .bg(cx.theme().sidebar)
-}
-
-/// An edge of the fullscreen editor where a sidebar appears.
-struct Rail {
-    hovered: bool,
-    /// Holds the panel's focus, so it stays while something in it is used.
-    focus: FocusHandle,
-}
-
-impl Rail {
-    fn new(cx: &App) -> Self {
-        Self {
-            hovered: false,
-            focus: cx.focus_handle(),
-        }
-    }
 }
 
 fn path_string(path: &Path) -> String {

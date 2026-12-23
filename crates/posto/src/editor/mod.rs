@@ -14,13 +14,13 @@ use crate::media::{self, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{header, header_title, icon_button, icon_toggle};
+use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar};
 use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
 use posto_core::{ContentEntry, DataEntryRef, FileEntry, ValuePath};
@@ -33,7 +33,6 @@ use props::DocumentContext;
 
 pub enum EditorEvent {
     Close,
-    ToggleFullscreen,
     /// The user typed another name for the file.
     Rename(String),
     /// Name the file after its collection's template.
@@ -50,10 +49,6 @@ pub struct EditorPane {
     tab: EditorTab,
     filename: Entity<Filename>,
     scroll: ScrollHandle,
-    header_leading: Option<AnyElement>,
-    header_trailing: Option<AnyElement>,
-    /// Fills the window, which has its own ways out.
-    fullscreen: bool,
     _site: Option<Subscription>,
 }
 
@@ -127,9 +122,6 @@ impl EditorPane {
             tab: EditorTab::Content,
             filename,
             scroll: ScrollHandle::new(),
-            header_leading: None,
-            header_trailing: None,
-            fullscreen: false,
             _site: None,
         }
     }
@@ -152,21 +144,6 @@ impl EditorPane {
     /// The collection the open file belongs to.
     pub fn entry(&self) -> Option<&ContentEntry> {
         self.file.as_ref()?.entry.as_ref()
-    }
-
-    /// Controls the window puts at the start of this header for the next frame.
-    pub fn set_header_leading(&mut self, leading: Option<impl IntoElement>) {
-        self.header_leading = leading.map(IntoElement::into_any_element);
-    }
-
-    /// Controls the window puts at the end of this header for the next frame.
-    pub fn set_header_trailing(&mut self, trailing: Option<impl IntoElement>) {
-        self.header_trailing = trailing.map(IntoElement::into_any_element);
-    }
-
-    /// Fullscreen, the pane neither closes nor offers fullscreen.
-    pub fn set_fullscreen(&mut self, fullscreen: bool) {
-        self.fullscreen = fullscreen;
     }
 
     /// The name on disk didn't change after all.
@@ -544,7 +521,7 @@ impl EditorPane {
         )
     }
 
-    fn render_header(
+    fn render_toolbar(
         &mut self,
         state: &EditorHeader,
         window: &mut Window,
@@ -554,33 +531,21 @@ impl EditorPane {
             filename.show(&state.file_name, window, cx)
         });
         let open = self.file.is_some();
-        let title = if !open {
-            header_title("Editor").pl_1().into_any_element()
-        } else if state.filename_read_only {
-            header_title(state.file_name.clone())
-                .pl_1()
-                .into_any_element()
-        } else {
-            let regenerate = state.regenerate_filename.clone().map(|template| {
-                icon_button(
-                    "regenerate-filename",
-                    IconName::RefreshCw,
-                    "Regenerate Filename from its template",
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(EditorEvent::RegenerateFilename(template.clone()));
-                }))
-            });
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .child(div().flex_1().min_w_0().child(self.filename.clone()))
-                .children(regenerate)
-                .into_any_element()
-        };
+        let title = open.then(|| match state.filename_read_only {
+            true => div()
+                .truncate()
+                .text_center()
+                .child(state.file_name.clone())
+                .into_any_element(),
+            false => self.filename.clone().into_any_element(),
+        });
+        let title = div()
+            .flex_shrink(1.)
+            .min_w_0()
+            .w(px(420.))
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .children(title);
         let tab = if state.show_raw_action {
             Some((IconName::CodeXml, "Show raw file", EditorTab::Raw))
         } else if state.show_visual_action {
@@ -588,10 +553,14 @@ impl EditorPane {
         } else {
             None
         };
-        header("editor-header", cx)
-            .children(self.header_leading.take())
-            .child(title)
-            .when(state.filename_template_action, |header| {
+        let start = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .children(tab.map(|(icon, label, tab)| {
+                icon_button("switch-tab", icon, label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            }))
+            .when(state.filename_template_action, |start| {
                 // Tinted while the collection names its files from a template.
                 let has_template = state
                     .filename_schema
@@ -600,7 +569,7 @@ impl EditorPane {
                     .is_some_and(|template| !template.is_empty());
                 let verb = if has_template { "Edit" } else { "Add" };
                 let label = format!("{verb} Filename template");
-                header.child(
+                start.child(
                     icon_toggle(
                         "filename-template",
                         IconName::Braces,
@@ -612,29 +581,27 @@ impl EditorPane {
                         cx.emit(EditorEvent::EditTemplate("filename".to_string()));
                     })),
                 )
-            })
-            .children(tab.map(|(icon, label, tab)| {
-                icon_button("switch-tab", icon, label)
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            });
+        let end = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .children(state.regenerate_filename.clone().map(|template| {
+                icon_button(
+                    "regenerate-filename",
+                    IconName::RefreshCw,
+                    "Regenerate Filename from its template",
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(EditorEvent::RegenerateFilename(template.clone()));
+                }))
             }))
-            .when(!self.fullscreen, |header| {
-                header
-                    .child(
-                        icon_button(
-                            "fullscreen-editor",
-                            IconName::Maximize2,
-                            "Open fullscreen editor",
-                        )
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(EditorEvent::ToggleFullscreen)),
-                        ),
-                    )
-                    .child(
-                        icon_button("close-editor", IconName::X, "Close editor")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
-                    )
-            })
-            .children(self.header_trailing.take())
+            .when(open, |end| {
+                end.child(
+                    icon_button("close-editor", IconName::X, "Close editor")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+                )
+            });
+        pane_toolbar(start, title, end, cx)
     }
 
     fn render_content(&self, content: PaneContent, cx: &App) -> AnyElement {
@@ -643,15 +610,7 @@ impl EditorPane {
             .as_ref()
             .filter(|_| content != PaneContent::Placeholder)
         else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Select a file to edit")
-                .into_any_element();
+            return div().into_any_element();
         };
         if let Some(raw) = &file.raw {
             return Editor::new(raw)
@@ -675,14 +634,21 @@ impl EditorPane {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .map(|page| {
-                let fields = has_fields.then(|| div().p_3().child(file.fields.clone()));
+                // Without a body the fields are all there is.
+                let fields = has_fields.then(|| {
+                    div()
+                        .w_full()
+                        .when(file.body.is_none(), |fields| fields.min_h_full())
+                        .bg(cx.theme().muted)
+                        .child(column().p_3().child(file.fields.clone()))
+                });
                 let body = file.body.as_ref().map(|body| match body {
                     Body::Formatted(editor) => div()
                         .w_full()
                         .min_h_full()
                         .child(editor.clone())
                         .into_any_element(),
-                    Body::Plain(area) => v_flex()
+                    Body::Plain(area) => column()
                         .p_3()
                         .gap_1()
                         .child(
@@ -700,16 +666,15 @@ impl EditorPane {
                         )
                         .into_any_element(),
                 });
-                if self.fullscreen {
-                    // Fullscreen, the page is a column down the middle.
-                    let column = v_flex().w_full().max_w(px(760.)).mx_auto().min_h_full();
-                    page.child(column.children(fields).children(body))
-                } else {
-                    page.children(fields).children(body)
-                }
+                page.children(fields).children(body)
             })
             .into_any_element()
     }
+}
+
+/// What's in a wide pane is a column down its middle.
+fn column() -> Div {
+    v_flex().w_full().max_w(px(760.)).mx_auto()
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -747,10 +712,9 @@ impl Render for EditorPane {
         let notice = schemas.filter(|_| self.file.is_some()).and_then(|schemas| {
             config_error_notice(schemas.error.as_deref(), schemas.has_derived())
         });
-        v_flex()
+        let toolbar = self.render_toolbar(&state, window, cx);
+        let content = v_flex()
             .size_full()
-            .bg(cx.theme().background)
-            .child(self.render_header(&state, window, cx))
             .children(notice.map(|notice| {
                 div()
                     .flex_none()
@@ -762,6 +726,7 @@ impl Render for EditorPane {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_content(state.content, cx)),
-            )
+            );
+        pane_frame(toolbar, content, cx.theme().sidebar, true, cx)
     }
 }

@@ -210,7 +210,7 @@ def main():
     app.do('click "label:Deployment status"', f"key {MOD}-,", pause=1.5)
     app.picture("09-settings")
     app.do("key escape", f"key {MOD}-shift-f", pause=1.5)
-    app.picture("10-fullscreen-editor")
+    app.picture("10-editor-only")
     app.do(f"key {MOD}-shift-f", pause=2)
     app.picture("10b-page-is-back")
     if sys.platform != "darwin":

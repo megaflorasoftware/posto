@@ -22,7 +22,7 @@ actions!(
         OpenFile,
         CloseWindow,
         ToggleSidebar,
-        ToggleFullscreenEditor,
+        ExpandPane,
         Find,
         FindNext,
         FindPrevious,
@@ -64,9 +64,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("shift-o"), OpenRecent, None),
         KeyBinding::new(shortcut!("w"), CloseWindow, None),
         KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
-        KeyBinding::new(shortcut!("shift-f"), ToggleFullscreenEditor, None),
+        KeyBinding::new(shortcut!("shift-f"), ExpandPane, None),
         // Text fields would take it for replacing.
-        KeyBinding::new(shortcut!("shift-f"), ToggleFullscreenEditor, Some("Input")),
+        KeyBinding::new(shortcut!("shift-f"), ExpandPane, Some("Input")),
         KeyBinding::new(shortcut!("f"), Find, None),
         KeyBinding::new(shortcut!("g"), FindNext, None),
         KeyBinding::new(shortcut!("shift-g"), FindPrevious, None),
@@ -287,13 +287,10 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
         MenuItem::action("Find Next", FindNext).disabled(!state.has_site),
         MenuItem::action("Find Previous", FindPrevious).disabled(!state.has_site),
     ]));
-    menus.push(
-        Menu::new("View").items([
-            MenuItem::action("Toggle Sidebar", ToggleSidebar).disabled(!state.has_site),
-            MenuItem::action("Toggle Fullscreen Editor", ToggleFullscreenEditor)
-                .disabled(!state.has_site),
-        ]),
-    );
+    menus.push(Menu::new("View").items([
+        MenuItem::action("Toggle Sidebar", ToggleSidebar).disabled(!state.has_site),
+        MenuItem::action("Expand Pane", ExpandPane).disabled(!state.has_site),
+    ]));
     if cfg!(target_os = "macos") {
         menus.push(Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

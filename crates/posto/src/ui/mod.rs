@@ -1,5 +1,6 @@
 //! Small controls shared by every screen.
 
+mod frame;
 mod glide;
 mod header;
 mod icon_button;
@@ -9,13 +10,14 @@ mod split;
 mod sticky;
 mod thumbnail;
 
+pub use frame::{pane_frame, pane_toolbar};
 #[cfg(test)]
 pub use glide::GLIDE;
 pub use glide::{Glide, Slide};
-pub use header::{header, header_title};
+pub use header::header;
 pub use icon_button::{icon_button, icon_toggle, plain_button, strip_button, ICON};
 pub use notice::notify_error;
 pub use palette::{DrawLeading, Palette};
-pub use split::{divider, drag_layer, Split};
+pub use split::{divider, drag_layer, Split, DIVIDER};
 pub use sticky::sticky;
 pub use thumbnail::{preview_image, ImagePreview, Thumbnail};

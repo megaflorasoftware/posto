@@ -7,7 +7,7 @@ pub const GLIDE: Duration = Duration::from_millis(250);
 
 /// How long the previewed page gets to lay itself out for more room, before it
 /// gets that room.
-const HEAD_START: Duration = Duration::from_millis(32);
+const HEAD_START: Duration = Duration::from_millis(48);
 
 /// A value on its way to a target.
 pub struct Glide {
@@ -86,11 +86,6 @@ impl Slide {
             .map_or(self.target(), |glide| glide.value)
     }
 
-    /// How much of it is still to leave the window, or to enter it if negative.
-    pub fn leaving(&self) -> f32 {
-        self.shown() - self.target()
-    }
-
     fn target(&self) -> f32 {
         if self.open {
             1.
@@ -114,11 +109,10 @@ mod tests {
         assert!(slide.advance(start + GLIDE / 2));
         let midway = slide.shown();
         assert!(midway > 0. && midway < 1.);
-        assert_eq!(slide.leaving(), midway - 1.);
 
         // Turned around, it goes back from where it is.
         slide.set_open(false, true, start + GLIDE / 2);
-        assert_eq!((slide.shown(), slide.leaving()), (midway, midway));
+        assert_eq!(slide.shown(), midway);
         assert!(!slide.advance(start + GLIDE * 2));
         assert_eq!(slide.shown(), 0.);
     }

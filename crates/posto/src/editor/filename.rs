@@ -76,12 +76,17 @@ impl Render for Filename {
             self.show(&current, window, cx);
         }
         div()
-            // Dragging here selects text rather than moving the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.reset(cx);
                 window.blur(cx);
             }))
-            .child(Input::new(&self.input).small().aria_label("Filename"))
+            .child(
+                Input::new(&self.input)
+                    .small()
+                    .appearance(false)
+                    .text_align(TextAlign::Center)
+                    .font_weight(FontWeight::BOLD)
+                    .aria_label("Filename"),
+            )
     }
 }

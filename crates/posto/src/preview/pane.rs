@@ -1,9 +1,9 @@
-use super::browser::{browser_window, BrowserToolbar};
+use super::browser::BrowserToolbar;
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
 use crate::theme::GUTTER;
-use crate::ui::{icon_button, icon_toggle};
+use crate::ui::{icon_button, icon_toggle, pane_frame};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -39,6 +39,8 @@ pub struct PreviewPane {
     served_route: Option<SharedString>,
     page: Option<Entity<WebPreview>>,
     page_width: Entity<PageWidth>,
+    /// The empty space left of the frame.
+    margin: Pixels,
     #[cfg(target_os = "windows")]
     creating_page: Option<Task<()>>,
     seo: Entity<SeoPreview>,
@@ -71,6 +73,7 @@ impl PreviewPane {
             served_route: None,
             page: None,
             page_width,
+            margin: GUTTER,
             #[cfg(target_os = "windows")]
             creating_page: None,
             seo,
@@ -82,11 +85,15 @@ impl PreviewPane {
         }
     }
 
-    /// Says how much wider this pane will get in the next moments, or narrower
-    /// if negative, for the page to be ready for it. Call it for each frame.
-    pub fn expect_growth(&self, growth: Pixels, cx: &mut App) {
-        self.page_width
-            .update(cx, |width, _| width.expect_growth(growth));
+    /// Sets the empty space left of the frame for the next frame.
+    pub fn set_margin(&mut self, margin: Pixels) {
+        self.margin = margin;
+    }
+
+    /// Says how wide the frame will be once this pane stops moving, if it is,
+    /// for the page to be ready for it. Call it for each frame.
+    pub fn expect_width(&self, coming: Option<Pixels>, cx: &mut App) {
+        self.page_width.update(cx, |width, _| width.expect(coming));
     }
 
     /// Restarts the dev server, as after switching branches.
@@ -343,10 +350,13 @@ impl PreviewPane {
         };
         let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;
-        let window = browser_window(toolbar.render(cx), page, backdrop, cx);
+        // A page that is always on top would cover rounded corners.
+        let round = !WebPreview::ALWAYS_ON_TOP;
+        let window = pane_frame(toolbar.render(cx), page, backdrop, round, cx);
         div()
             .size_full()
             .p(GUTTER)
+            .pl(self.margin)
             .bg(backdrop)
             .child(resizable(&self.page_width, window, cx))
     }

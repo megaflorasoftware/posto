@@ -42,8 +42,8 @@ pub struct PageWidth {
     drag: Option<Drag>,
     /// On the way to the chosen width.
     glide: Option<Glide>,
-    /// How much wider the container is about to get, or narrower if negative.
-    growth: f32,
+    /// The width the container is getting, while it's on the move.
+    coming: Option<f32>,
     container: Bounds<Pixels>,
 }
 
@@ -66,25 +66,28 @@ impl PageWidth {
         }
     }
 
-    /// Says how much wider the container will get in the next moments, or how
-    /// much narrower if negative.
-    pub fn expect_growth(&mut self, growth: Pixels) {
-        self.growth = f32::from(growth);
+    /// Says how wide the container will be once it stops moving, if it is.
+    pub fn expect(&mut self, coming: Option<Pixels>) {
+        self.coming = coming.map(f32::from);
     }
 
     /// The width to lay the page out at while the window around it grows. The
     /// page takes a moment to follow each change, which would show as a gap.
     fn layout_width(&self) -> Option<f32> {
-        let available = self.available() + self.growth;
+        let available = match self.coming {
+            Some(width) => width - BORDERS,
+            None => self.available(),
+        };
         let target = self.chosen.map_or(available, |width| width.min(available));
         // A page that is always on top isn't cut off at the window's edge.
         (self.is_changing() && target > self.current() && !WebPreview::ALWAYS_ON_TOP)
             .then_some(target)
     }
 
-    /// Whether the page's width isn't the same from one frame to the next.
+    /// Whether the page isn't the same size or at the same place from one frame
+    /// to the next.
     pub fn is_changing(&self) -> bool {
-        self.glide.is_some() || self.drag.is_some() || self.growth != 0.
+        self.glide.is_some() || self.drag.is_some() || self.coming.is_some()
     }
 
     /// Goes to a width from wherever the page is now, gradually if `glide`.
@@ -500,11 +503,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn lays_the_page_out_ahead_of_growth() {
         let mut width = page_width();
-        width.expect_growth(px(300.));
+        width.expect(Some(px(1502.)));
         assert_eq!(width.layout_width(), Some(1500.));
-        width.expect_growth(px(-300.));
+        width.expect(Some(px(902.)));
         assert_eq!(width.layout_width(), None);
-        width.expect_growth(px(300.));
+        width.expect(Some(px(1502.)));
         width.chosen = Some(MOBILE);
         assert_eq!(width.layout_width(), None);
     }

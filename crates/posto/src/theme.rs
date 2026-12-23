@@ -12,9 +12,8 @@ pub const HEADER_HEIGHT: Pixels = px(44.);
 /// The space between a window's panes, which the panes themselves don't add to:
 /// what's around them has padding only at the window's edges.
 pub const GUTTER: Pixels = px(12.);
-/// Height of the window's header, down to the bottom of the macOS window
-/// controls in it.
-pub const WINDOW_HEADER_HEIGHT: Pixels = px(30.);
+/// Height of the window's header, down to the bottom of what's in it.
+pub const WINDOW_HEADER_HEIGHT: Pixels = px(34.);
 /// Room the macOS window controls need in the leftmost header.
 pub const TRAFFIC_LIGHT_INSET: Pixels = if cfg!(target_os = "macos") {
     px(80.)

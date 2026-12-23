@@ -27,14 +27,3 @@ pub fn header(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
                 })
         })
 }
-
-/// The title that fills the space between a header's controls.
-pub fn header_title(title: impl Into<SharedString>) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .child(title.into())
-}

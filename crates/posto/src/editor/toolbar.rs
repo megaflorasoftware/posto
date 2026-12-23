@@ -1,6 +1,7 @@
 //! The formatting controls over the body editor.
 
 use super::body::{BodyEditor, BodyEvent};
+use super::column;
 use crate::ui::icon_toggle;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -84,20 +85,16 @@ impl BodyEditor {
             self.control(icon, label, false, command, cx).disabled(!can)
         });
 
-        h_flex()
+        let controls = column()
             .id("body-toolbar")
             .role(Role::Toolbar)
             .aria_label("Formatting")
-            .h(TOOLBAR_HEIGHT)
-            .w_full()
+            .flex_row()
+            .items_center()
+            .h_full()
             .px_3()
             .gap_3()
             .overflow_x_scroll()
-            .bg(cx.theme().background)
-            .border_y_1()
-            .border_color(cx.theme().border)
-            // Clicks here must not reach the text underneath.
-            .occlude()
             .child(group(headings))
             .child(group(marks))
             .child(group(blocks))
@@ -132,7 +129,16 @@ impl BodyEditor {
                         )
                     }),
             )
-            .child(group(history))
+            .child(group(history));
+        div()
+            .h(TOOLBAR_HEIGHT)
+            .w_full()
+            .bg(cx.theme().background)
+            .border_y_1()
+            .border_color(cx.theme().border)
+            // Clicks here must not reach the text underneath.
+            .occlude()
+            .child(controls)
     }
 
     fn control(

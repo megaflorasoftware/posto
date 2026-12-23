@@ -168,7 +168,6 @@ impl Workspace {
                     session.update_file(cx, |file| file.close_file_after_save());
                 });
             }
-            EditorEvent::ToggleFullscreen => self.toggle_fullscreen_editor(cx),
             EditorEvent::Rename(name) => self.rename_open_file(name, window, cx),
             EditorEvent::RegenerateFilename(template) => {
                 self.regenerate_filename(template, window, cx)

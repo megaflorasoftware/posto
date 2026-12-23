@@ -4,12 +4,14 @@ use gpui_kit::{prelude::*, *};
 /// A divider position stored as a share of its container, so panes keep their
 /// proportions when the window resizes.
 pub struct Split {
-    pub percent: f32,
+    percent: f32,
     min: f32,
     max: f32,
     /// The share is of the pane right of the divider.
     from_right: bool,
     dragging: bool,
+    /// From the panes' edge to where it was grabbed, so it doesn't jump there.
+    grab: Pixels,
     container: Bounds<Pixels>,
 }
 
@@ -21,6 +23,7 @@ impl Split {
             max,
             from_right: false,
             dragging: false,
+            grab: px(0.),
             container: Bounds::default(),
         }
     }
@@ -39,24 +42,41 @@ impl Split {
         relative(self.percent / 100.)
     }
 
+    /// The same as a number from 0 to 1.
+    pub fn share(&self) -> f32 {
+        self.percent / 100.
+    }
+
     /// The same in pixels, as of when the container was last drawn.
     pub fn length(&self) -> Pixels {
         self.container.size.width * (self.percent / 100.)
+    }
+
+    /// The width of both panes together, as of when they were last drawn.
+    pub fn room(&self) -> Pixels {
+        self.container.size.width
+    }
+
+    /// How far `x` is from the container's edge that the size counts from.
+    fn reach(&self, x: Pixels) -> Pixels {
+        match self.from_right {
+            true => self.container.right() - x,
+            false => x - self.container.left(),
+        }
     }
 
     fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
         if self.container.size.width <= px(0.) {
             return;
         }
-        let length = match self.from_right {
-            true => self.container.right() - x,
-            false => x - self.container.left(),
-        };
-        let share = length / self.container.size.width * 100.;
+        let share = (self.reach(x) - self.grab) / self.container.size.width * 100.;
         self.percent = share.clamp(self.min, self.max);
         cx.notify();
     }
 }
+
+/// The width of a [`divider`].
+pub const DIVIDER: Pixels = px(1.);
 
 /// The 1px line between two panes, with a wider area to grab. Put it inside the
 /// split's container, which it measures. In the panes' own `color` it only shows
@@ -72,7 +92,7 @@ pub fn divider(id: &'static str, split: &Entity<Split>, color: Hsla, cx: &App) -
     div()
         .relative()
         .flex_none()
-        .w(px(1.))
+        .w(DIVIDER)
         .h_full()
         .bg(color)
         .child(
@@ -98,9 +118,10 @@ pub fn divider(id: &'static str, split: &Entity<Split>, color: Hsla, cx: &App) -
                 )
                 .on_mouse_down(MouseButton::Left, {
                     let split = split.clone();
-                    move |_, _, cx| {
+                    move |event, _, cx| {
                         split.update(cx, |split, cx| {
                             split.dragging = true;
+                            split.grab = split.reach(event.position.x) - split.length();
                             cx.notify();
                         })
                     }
