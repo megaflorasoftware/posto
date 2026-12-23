@@ -28,7 +28,7 @@ use posto_engine::publish::deployment::{
 use posto_engine::publish::git_sync::{
     self, GitSync, PublishRun, Severity, StatusMessage, FETCHING_STATUS, FETCH_INTERVAL,
 };
-use posto_engine::site_url::resolve_site_url;
+use posto_engine::site_url::{configured_site_url, resolve_site_url, site_host};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +57,8 @@ pub struct SiteGit {
     pub deployment: Deployment,
     /// The project's own address, which the drawer prefers to GitHub Pages'.
     pub site_url: Option<String>,
+    /// Where the framework config says the site is.
+    pub site_host: Option<String>,
     site_url_revision: Option<usize>,
     /// Flushes being waited on, and who's waiting.
     flushes: Vec<(RequestId, async_channel::Sender<()>)>,
@@ -126,6 +128,7 @@ impl SiteGit {
             branches: Branches::default(),
             deployment: Deployment::default(),
             site_url: None,
+            site_host: None,
             site_url_revision: None,
             flushes: Vec::new(),
             credential_answer: None,
@@ -196,6 +199,7 @@ impl SiteGit {
         self.credential_answer = None;
         self.reading_changes = None;
         self.site_url = None;
+        self.site_host = None;
         self.site_url_revision = None;
         self.upstream_poll = None;
         self.set_deployment_site(cx);
@@ -309,19 +313,21 @@ impl SiteGit {
         }
         self.site_url_revision = Some(revision);
         let (root, adapter) = (site.root(), site.data.adapter());
-        let url = run(cx, {
+        let read = run(cx, {
             let root = root.clone();
             move |_| {
-                resolve_site_url(&root, adapter, &posto_backend::NativeIo)
-                    .ok()
-                    .flatten()
+                let io = &posto_backend::NativeIo;
+                let configured = configured_site_url(&root, adapter, io).ok().flatten();
+                let url = resolve_site_url(&root, adapter, io).ok().flatten();
+                (url, configured.as_deref().and_then(site_host))
             }
         });
         cx.spawn(async move |this, cx| {
-            let url = url.await;
+            let (url, host) = read.await;
             this.update(cx, |this, cx| {
                 if this.sync.root() == Some(root.as_str()) {
                     this.site_url = url;
+                    this.site_host = host;
                     cx.notify();
                 }
             })

@@ -21,11 +21,19 @@ pub fn normalize_url(value: &str) -> Option<String> {
     url::Url::parse(&with_protocol).ok().map(String::from)
 }
 
-/// The site's URL from, in order of confidence: the framework config (the
-/// adapter's sources, such as Astro's `site`), `public/CNAME`, then
-/// package.json's `homepage`. Blocks. An unreadable candidate stops the
-/// search with an error rather than passing for a missing file.
-pub fn resolve_site_url(
+/// The host a URL is at, with its port if it names one.
+pub fn site_host(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// The URL in the framework config (the adapter's sources, such as Astro's
+/// `site`). Blocks.
+pub fn configured_site_url(
     root: &str,
     adapter: &dyn ProjectAdapter,
     io: &dyn ProjectIo,
@@ -40,6 +48,21 @@ pub fn resolve_site_url(
                 return Ok(Some(url));
             }
         }
+    }
+    Ok(None)
+}
+
+/// The site's URL from, in order of confidence: the framework config (see
+/// [`configured_site_url`]), `public/CNAME`, then
+/// package.json's `homepage`. Blocks. An unreadable candidate stops the
+/// search with an error rather than passing for a missing file.
+pub fn resolve_site_url(
+    root: &str,
+    adapter: &dyn ProjectAdapter,
+    io: &dyn ProjectIo,
+) -> Result<Option<String>, String> {
+    if let Some(url) = configured_site_url(root, adapter, io)? {
+        return Ok(Some(url));
     }
 
     if let Some(cname) = io.read_text_file_optional(&format!("{root}/public/CNAME"))? {
@@ -110,6 +133,43 @@ mod tests {
         );
         assert_eq!(normalize_url(""), None);
         assert_eq!(normalize_url("http://"), None);
+    }
+
+    #[test]
+    fn only_the_config_counts_as_configured() {
+        let configured = |files: &[(&'static str, &'static str)]| {
+            let io = Files(files.iter().copied().collect());
+            let adapter = project_adapter(ProjectType::Astro);
+            configured_site_url("/site", adapter, &io).expect("readable")
+        };
+        let package = (
+            "/site/package.json",
+            r#"{"homepage":"https://github.com/a/b"}"#,
+        );
+        let config = "export default defineConfig({ site: 'https://www.example.com' });";
+        assert_eq!(
+            configured(&[("/site/astro.config.mjs", config), package]).as_deref(),
+            Some("https://www.example.com/")
+        );
+        let config = "export default defineConfig({});";
+        assert_eq!(
+            configured(&[("/site/astro.config.mjs", config), package]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_host_is_without_scheme_and_path() {
+        let host = |url| site_host(url);
+        assert_eq!(
+            host("https://www.example.com/docs/").as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(
+            host("http://example.com:8080/").as_deref(),
+            Some("example.com:8080")
+        );
+        assert_eq!(host("nothing"), None);
     }
 
     #[test]

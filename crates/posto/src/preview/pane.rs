@@ -35,6 +35,8 @@ pub struct PreviewPane {
     /// Port of the server the page was loaded from.
     port: Option<u16>,
     tab: PreviewTab,
+    /// Where the site is once published, if that's known.
+    host: Option<SharedString>,
     /// The route the open file implies.
     route: SharedString,
     /// The route the page is really on, once the dev server has served one.
@@ -75,6 +77,7 @@ impl PreviewPane {
             server,
             port: None,
             tab: PreviewTab::Site,
+            host: None,
             route: "/".into(),
             served_route: None,
             coming: None,
@@ -124,6 +127,15 @@ impl PreviewPane {
     /// What the Search/Socials tab needs to find the page's images.
     pub fn set_seo_site(&mut self, site: SeoSite, cx: &mut Context<Self>) {
         self.seo.update(cx, |seo, cx| seo.set_site(site, cx));
+    }
+
+    /// Shows pages as at this host.
+    pub fn set_host(&mut self, host: Option<String>, cx: &mut Context<Self>) {
+        let host = host.map(SharedString::from);
+        if self.host != host {
+            self.host = host;
+            cx.notify();
+        }
     }
 
     /// The open file was saved, so its page may read differently now.
@@ -370,9 +382,7 @@ impl PreviewPane {
         let (host, route) = match page_width.dragged_size() {
             Some(size) => (None, size),
             None => (
-                self.port
-                    .filter(|_| !page_width.is_narrow())
-                    .map(|port| format!("localhost:{port}").into()),
+                self.host.clone().filter(|_| !page_width.is_narrow()),
                 self.served_route
                     .clone()
                     .unwrap_or_else(|| self.route.clone()),

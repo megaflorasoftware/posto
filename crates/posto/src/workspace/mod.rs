@@ -163,7 +163,13 @@ impl Workspace {
         cx.subscribe_in(&git, window, Self::on_git_event).detach();
         let branch = cx.new(|cx| BranchChooser::new(git.clone(), window, cx));
         let action = cx.new(|cx| GitAction::new(git.clone(), cx));
-        cx.observe(&git, |_, _, cx| cx.notify()).detach();
+        cx.observe(&git, |this, git, cx| {
+            let host = git.read(cx).site_host.clone();
+            this.preview
+                .update(cx, |preview, cx| preview.set_host(host, cx));
+            cx.notify();
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // What had the keyboard is gone, as when the open file closes. Without
