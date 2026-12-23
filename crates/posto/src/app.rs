@@ -22,6 +22,9 @@ actions!(
         OpenFile,
         CloseWindow,
         ToggleSidebar,
+        ShowEditor,
+        ShowCombined,
+        ShowPreview,
         ExpandPane,
         ToggleFullScreen,
         Find,
@@ -65,6 +68,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("shift-o"), OpenRecent, None),
         KeyBinding::new(shortcut!("w"), CloseWindow, None),
         KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
+        KeyBinding::new(shortcut!("1"), ShowEditor, None),
+        KeyBinding::new(shortcut!("2"), ShowCombined, None),
+        KeyBinding::new(shortcut!("3"), ShowPreview, None),
         KeyBinding::new(shortcut!("shift-f"), ExpandPane, None),
         // Text fields would take it for replacing.
         KeyBinding::new(shortcut!("shift-f"), ExpandPane, Some("Input")),
@@ -294,6 +300,10 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
     ]));
     menus.push(Menu::new("View").items([
         MenuItem::action("Toggle Sidebar", ToggleSidebar).disabled(!state.has_site),
+        MenuItem::separator(),
+        MenuItem::action("Editor", ShowEditor).disabled(!state.has_site),
+        MenuItem::action("Combined", ShowCombined).disabled(!state.has_site),
+        MenuItem::action("Preview", ShowPreview).disabled(!state.has_site),
         MenuItem::action("Expand Pane", ExpandPane).disabled(!state.has_site),
         MenuItem::separator(),
         MenuItem::action("Toggle Full Screen", ToggleFullScreen),

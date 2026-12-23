@@ -602,6 +602,9 @@ impl Workspace {
     }
 
     fn show_panes(&mut self, view: PaneView, cx: &mut Context<Self>) {
+        if self.site.is_none() {
+            return;
+        }
         let split = self.editor_split.read(cx).share();
         self.panes
             .show(view, split, !cx.reduce_motion(), Instant::now());
@@ -1112,6 +1115,17 @@ impl Render for Workspace {
             )
             .on_action(|_: &OpenSettings, window, cx| crate::settings_dialog::open(window, cx))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowEditor, _, cx| this.show_panes(PaneView::Editor, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowCombined, _, cx| {
+                    this.show_panes(PaneView::Combined, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowPreview, _, cx| this.show_panes(PaneView::Preview, cx)),
+            )
             .on_action(cx.listener(|this, _: &ExpandPane, window, cx| this.expand_pane(window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
                 if this.panes.view() == PaneView::Preview {
@@ -1222,14 +1236,18 @@ fn shade(shown: f32, at_left: bool, color: Hsla) -> impl IntoElement {
 }
 
 fn pane_tab(view: PaneView) -> Tab {
-    let icon = match view {
-        PaneView::Editor => IconName::SquarePen,
-        PaneView::Combined => IconName::SquareSplitHorizontal,
-        PaneView::Preview => IconName::Globe,
+    let (icon, action): (_, &dyn Action) = match view {
+        PaneView::Editor => (IconName::SquarePen, &ShowEditor),
+        PaneView::Combined => (IconName::SquareSplitHorizontal, &ShowCombined),
+        PaneView::Preview => (IconName::Globe, &ShowPreview),
     };
+    let action = action.boxed_clone();
     Tab::new()
         .aria_label(view.label())
-        .tooltip(move |window, cx| Tooltip::new(view.label()).build(window, cx))
+        .tooltip(move |window, cx| {
+            let tooltip = Tooltip::new(view.label());
+            tooltip.action(action.as_ref(), None).build(window, cx)
+        })
         .child(Icon::new(icon).with_size(px(15.)))
 }
 

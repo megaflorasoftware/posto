@@ -32,6 +32,9 @@ impl WebPreview {
         let native = unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx)? };
         // These must work while the page has the keyboard, whatever it does with them.
         native.reserve_action::<app::ToggleSidebar>();
+        native.reserve_action::<app::ShowEditor>();
+        native.reserve_action::<app::ShowCombined>();
+        native.reserve_action::<app::ShowPreview>();
         native.reserve_action::<app::ExpandPane>();
         native.reserve_action::<app::ToggleFullScreen>();
         native.reserve_action::<app::OpenFile>();
