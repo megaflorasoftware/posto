@@ -327,6 +327,18 @@ impl Columns {
         self.go(listing, root, &open);
     }
 
+    /// Opens a folder and puts the keyboard at it, if it's there.
+    pub fn go_to_folder(&mut self, listing: &Listing, root: &str, directory: &str) -> bool {
+        let before = self.open().to_string();
+        self.go(listing, root, directory);
+        let found = self.open() == directory;
+        match found {
+            true => self.at = directory.to_string(),
+            false => self.go(listing, root, &before),
+        }
+        found
+    }
+
     /// Goes to the folder the open one is in.
     pub fn go_up(&mut self, listing: &Listing, root: &str) {
         let open = self.open().to_string();
@@ -482,6 +494,16 @@ mod tests {
         assert_eq!(shown(&columns), [["a/", "none/", "z.png"]]);
         columns.go_up(&listing(), "/s");
         assert_eq!(columns.at, "a");
+    }
+
+    #[test]
+    fn goes_to_a_folder_once_it_is_there() {
+        let mut columns = columns(3);
+        columns.go(&listing(), "/s", "a");
+        assert!(!columns.go_to_folder(&listing(), "/s", "a/new"));
+        assert_eq!(columns.open(), "a");
+        assert!(columns.go_to_folder(&listing(), "/s", "a/b"));
+        assert_eq!((columns.open(), columns.at.as_str()), ("a/b", "a/b"));
     }
 
     #[test]

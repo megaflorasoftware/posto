@@ -6,13 +6,14 @@ use super::columns::{Columns, DropTarget, Entry, Listing, Row, Step, LIST_PADDIN
 use super::grid::file_icon;
 use super::import::{import_into, Imported};
 use super::index::MediaIndex;
-use super::manage::{confirm_delete, labeled, metadata_form, preview_box, Moving};
+use super::manage::{confirm_delete, labeled, metadata_form, new_folder, preview_box, Moving};
 use super::{problem, MediaContext};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, notify_error, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -140,6 +141,8 @@ pub struct LibraryPane {
     renamed: Option<String>,
     /// A file to choose once it's here, as it was just imported.
     arriving: Option<Wanted>,
+    /// A folder that was just created, to open once it's here.
+    new_folder: Option<String>,
     /// Where files being dragged would go.
     drop_into: Option<DropTarget>,
     /// Opens the folder there.
@@ -199,6 +202,7 @@ impl LibraryPane {
             details: None,
             renamed: None,
             arriving: wanted,
+            new_folder: None,
             drop_into: None,
             spring: None,
             server,
@@ -421,11 +425,13 @@ impl LibraryPane {
             }
         }
         let Some((directory, entry)) = chosen else {
-            return self.go(&open, cx);
+            self.go(&open, cx);
+            return self.open_new_folder(cx);
         };
         let another = self.details.is_none();
         self.show(entry, &directory, window, cx);
         self.go(if another { &directory } else { &open }, cx);
+        self.open_new_folder(cx);
     }
 
     /// Shows this file, now or when it's here.
@@ -448,6 +454,32 @@ impl LibraryPane {
         self.go(&directory, cx);
         self.columns.scroll_to(&self.columns.at);
         true
+    }
+
+    fn create_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.columns.open().to_string();
+        let pane = cx.weak_entity();
+        let created = move |path: String, window: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| {
+                pane.new_folder = Some(path);
+                pane.focus.focus(window, cx);
+            })
+            .ok();
+        };
+        let place = self.place.clone();
+        new_folder(&self.context, place, directory, created, window, cx);
+    }
+
+    fn open_new_folder(&mut self, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        let (Some(folder), Some(listing)) = (&self.new_folder, &self.listing) else {
+            return;
+        };
+        if self.columns.go_to_folder(listing, &root, folder) {
+            self.columns.scroll_to(folder);
+            self.new_folder = None;
+            cx.notify();
+        }
     }
 
     /// Opens a folder, with what's in it as last read.
@@ -1078,6 +1110,25 @@ impl LibraryPane {
             )
     }
 
+    /// Below the columns: what to do in the folder that's open.
+    fn render_footer(&self, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .flex_none()
+            .w_full()
+            .p(LIST_PADDING)
+            .border_t_1()
+            .when(!stacked, |footer| footer.border_r_1())
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("new-media-folder")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderPlus)
+                    .label("New folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.create_folder(window, cx))),
+            )
+    }
+
     /// Says where the files being dragged would go.
     fn render_drop_note(&self, cx: &App) -> Option<impl IntoElement> {
         let into = self.drop_into.as_ref()?;
@@ -1332,9 +1383,17 @@ impl Render for LibraryPane {
             .aria_label(self.label.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .flex_none()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .items_start()
-            .children(columns)
+            .children(columns);
+        let columns = v_flex()
+            .flex_none()
+            .child(columns)
+            .when(self.editable, |columns| {
+                columns.child(self.render_footer(stacked, cx))
+            })
             .map(|columns| match stacked {
                 true => columns
                     .w_full()

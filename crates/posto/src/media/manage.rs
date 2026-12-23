@@ -130,20 +130,24 @@ struct NewFolder {
     /// Where it goes, relative to the place's root.
     directory: String,
     name: Entity<InputState>,
+    created: Created,
     error: Option<String>,
     creating: bool,
 }
 
+/// Gets the new folder's path, relative to the place's root.
+type Created = std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Asks for the name of a folder to create in `directory`, which is relative to
+/// the place's root.
 pub fn new_folder(
     context: &MediaContext,
-    browser: &Entity<MediaBrowser>,
+    place: Place,
+    directory: String,
+    created: impl Fn(String, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (place, directory) = {
-        let browser = browser.read(cx);
-        (browser.place.clone(), browser.directory().to_string())
-    };
     let context = context.clone();
     let dialog = cx.new(|cx| {
         let name = cx.new(|cx| InputState::new(window, cx));
@@ -162,6 +166,7 @@ pub fn new_folder(
             place,
             directory,
             name,
+            created: std::rc::Rc::new(created),
             error: None,
             creating: false,
         }
@@ -183,6 +188,10 @@ impl NewFolder {
         let media_root = self.place.root(&root);
         let in_library = matches!(self.place, Place::Library { .. });
         let directory = self.directory.clone();
+        let path = match directory.as_str() {
+            "" => name.trim().to_string(),
+            directory => format!("{directory}/{}", name.trim()),
+        };
         let created = run(cx, move |_| {
             let repository = (!in_library).then_some(root.as_str());
             create_media_folder(&media_root, repository, &directory, &name)
@@ -193,8 +202,9 @@ impl NewFolder {
                 this.creating = false;
                 match created {
                     Ok(()) => {
-                        this.context.refresh(cx);
                         window.close_dialog(cx);
+                        (this.created)(path, window, cx);
+                        this.context.refresh(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }

@@ -450,7 +450,13 @@ impl MediaSidebar {
                 .icon(IconName::FolderPlus)
                 .on_click({
                     let (context, browser) = (self.context.clone(), browser.clone());
-                    move |_, window, cx| new_folder(&context, &browser, window, cx)
+                    move |_, window, cx| {
+                        let (place, directory) = {
+                            let browser = browser.read(cx);
+                            (browser.place.clone(), browser.directory().to_string())
+                        };
+                        new_folder(&context, place, directory, |_, _, _| {}, window, cx)
+                    }
                 });
             let import = match place {
                 Place::Library { library, .. } => {
