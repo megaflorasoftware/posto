@@ -95,6 +95,8 @@ impl BodyEditor {
             .px_3()
             .gap_3()
             .overflow_x_scroll()
+            // Up and down is for the page.
+            .restrict_scroll_to_axis()
             .child(group(headings))
             .child(group(marks))
             .child(group(blocks))
@@ -136,8 +138,9 @@ impl BodyEditor {
             .bg(cx.theme().background)
             .border_b_1()
             .border_color(cx.theme().border)
-            // Clicks here must not reach the text underneath.
-            .occlude()
+            // Clicks here must not reach the text underneath, but scrolling must:
+            // the page moves under the pointer until this is what it's on.
+            .block_mouse_except_scroll()
             .child(controls)
     }
 

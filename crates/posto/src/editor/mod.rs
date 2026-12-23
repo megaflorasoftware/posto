@@ -674,6 +674,8 @@ impl EditorPane {
             .id(SharedString::from(format!("page:{}", file.path)))
             .size_full()
             .overflow_y_scroll()
+            // Sideways is for what's in it, as the toolbar.
+            .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .map(|page| {
                 // Without a body the fields are all there is.
@@ -792,7 +794,7 @@ impl Render for EditorPane {
                     )
                     // What's pressed here now would be meant for the other file.
                     .when(self.waiting.is_open() && blur > 0., |content| {
-                        content.child(div().absolute().inset_0().occlude())
+                        content.child(div().absolute().inset_0().block_mouse_except_scroll())
                     }),
             );
         pane_frame(toolbar, content, cx.theme().sidebar, true, cx)

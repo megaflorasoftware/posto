@@ -126,7 +126,7 @@ impl BodyEditor {
                 .bg(cx.theme().background)
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .occlude()
+                .block_mouse_except_scroll()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
                 .child(
                     div().flex_1().min_w_0().child(
