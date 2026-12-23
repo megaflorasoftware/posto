@@ -20,7 +20,7 @@ use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
-use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Split};
+use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Slide, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::AppMenuBar;
@@ -34,6 +34,7 @@ use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
 use posto_engine::fullscreen_rails::{rail_layout, sidebars_toggle_shown, RailSide};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// What a new window starts with.
 pub enum Open {
@@ -61,7 +62,7 @@ pub struct Workspace {
     opening: Option<Task<()>>,
     recent: Vec<String>,
     has_sibling_projects: bool,
-    sidebar_open: bool,
+    sidebar: Slide,
     sidebar_view: SidebarView,
     sidebar_split: Entity<Split>,
     editor_split: Entity<Split>,
@@ -77,8 +78,9 @@ pub struct Workspace {
     branch_chooser: Entity<BranchChooser>,
     /// The Publish button.
     git_action: Entity<GitAction>,
-    /// The right sidebar, while it's open.
+    /// What's in the right sidebar, while any of it shows.
     deployments: Option<Entity<DeploymentPanel>>,
+    deployments_slide: Slide,
     deployments_split: Entity<Split>,
     fullscreen_editor: bool,
     /// Fullscreen, whether the sidebars float over the editor.
@@ -175,7 +177,7 @@ impl Workspace {
             opening: None,
             recent: Vec::new(),
             has_sibling_projects: false,
-            sidebar_open: false,
+            sidebar: Slide::default(),
             sidebar_view: SidebarView::Files,
             sidebar_split,
             editor_split,
@@ -189,6 +191,7 @@ impl Workspace {
             branch_chooser: branch,
             git_action: action,
             deployments: None,
+            deployments_slide: Slide::default(),
             deployments_split,
             fullscreen_editor: false,
             fullscreen_sidebar_open: false,
@@ -546,7 +549,9 @@ impl Workspace {
         if self.fullscreen_editor {
             self.fullscreen_sidebar_open = !self.fullscreen_sidebar_open;
         } else {
-            self.sidebar_open = !self.sidebar_open;
+            let open = !self.sidebar.is_open();
+            self.sidebar
+                .set_open(open, !cx.reduce_motion(), Instant::now());
         }
         cx.notify();
     }
@@ -562,13 +567,15 @@ impl Workspace {
 
     /// Shows a tab's sidebar, or hides it if it's the one shown.
     fn press_tab(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.shows(view);
+        let open = !self.shows(view);
+        self.sidebar
+            .set_open(open, !cx.reduce_motion(), Instant::now());
         self.sidebar_view = view;
         cx.notify();
     }
 
     fn shows(&self, view: SidebarView) -> bool {
-        self.sidebar_open && self.sidebar_view == view
+        self.sidebar.is_open() && self.sidebar_view == view
     }
 
     fn render_choice(&self, choice: &ProjectChoice, cx: &mut Context<Self>) -> impl IntoElement {
@@ -692,14 +699,35 @@ impl Workspace {
             })
     }
 
-    fn toggle_deployments(&mut self, cx: &mut Context<Self>) {
-        self.deployments = match self.deployments {
-            Some(_) => None,
-            None => {
-                let git = self.git.clone();
-                Some(cx.new(|cx| DeploymentPanel::new(git, cx)))
-            }
+    /// Moves the sidebars along and has the preview keep up with them.
+    fn slide_sidebars(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let left = self.sidebar.advance(now);
+        let right = self.deployments_slide.advance(now);
+        if left || right {
+            window.request_animation_frame();
+        }
+        if !self.deployments_slide.is_open() && !right {
+            self.deployments = None;
+        }
+        let freed = self.sidebar_split.read(cx).length() * self.sidebar.leaving()
+            + self.deployments_split.read(cx).length() * self.deployments_slide.leaving();
+        let share = match self.editor.read(cx).path() {
+            Some(_) => 1. - self.editor_split.read(cx).percent / 100.,
+            None => 1.,
         };
+        self.preview
+            .update(cx, |preview, cx| preview.expect_growth(freed * share, cx));
+    }
+
+    fn toggle_deployments(&mut self, cx: &mut Context<Self>) {
+        let open = !self.deployments_slide.is_open();
+        if open && self.deployments.is_none() {
+            let git = self.git.clone();
+            self.deployments = Some(cx.new(|cx| DeploymentPanel::new(git, cx)));
+        }
+        self.deployments_slide
+            .set_open(open, !cx.reduce_motion(), Instant::now());
         cx.notify();
     }
 
@@ -711,7 +739,7 @@ impl Workspace {
             .child(self.branch_chooser.clone())
             .child(div().flex_1())
             .child(
-                deployment_tab(&self.git, self.deployments.is_some(), cx)
+                deployment_tab(&self.git, self.deployments_slide.is_open(), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_deployments(cx))),
             )
     }
@@ -742,19 +770,16 @@ impl Workspace {
             ))
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex_none()
-            .w(self.sidebar_split.read(cx).width())
-            .h_full()
+    fn render_sidebar(&self, cx: &App) -> impl IntoElement {
+        let content = div()
+            .size_full()
             .pt(GUTTER)
             .pl_2()
-            .overflow_hidden()
-            .bg(cx.theme().sidebar)
             .map(|body| match &self.media {
                 Some(media) if self.sidebar_view == SidebarView::Media => body.child(media.clone()),
                 _ => body.child(self.files.clone()),
-            })
+            });
+        sliding(&self.sidebar, &self.sidebar_split, content, cx)
     }
 
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -800,7 +825,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .items_start()
-            .when(self.sidebar_open && !self.fullscreen_editor, |body| {
+            .when(self.sidebar.shown() > 0. && !fullscreen, |body| {
                 body.child(self.render_sidebar(cx)).child(divider(
                     "sidebar-divider",
                     &self.sidebar_split,
@@ -874,17 +899,12 @@ impl Workspace {
                             cx.theme().sidebar,
                             cx,
                         ))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(self.deployments_split.read(cx).width())
-                                .h_full()
-                                .pt(GUTTER)
-                                .pr(GUTTER)
-                                .overflow_hidden()
-                                .bg(cx.theme().sidebar)
-                                .child(deployments),
-                        )
+                        .child(sliding(
+                            &self.deployments_slide,
+                            &self.deployments_split,
+                            div().size_full().pt(GUTTER).pr(GUTTER).child(deployments),
+                            cx,
+                        ))
                 },
             )
             .child(drag_layer(&self.sidebar_split, cx))
@@ -1046,6 +1066,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.slide_sidebars(window, cx);
         let preview_drawn = self.site.is_some() && self.choice.is_none() && !self.fullscreen_editor;
         let covered = !preview_drawn
             || self.menu_open
@@ -1125,6 +1146,39 @@ impl Render for Workspace {
             }))
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
+}
+
+/// A sidebar as far as it's in the window. What's in it keeps its width and
+/// moves with the edge that isn't at the window's.
+fn sliding(
+    slide: &Slide,
+    split: &Entity<Split>,
+    content: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    let split = split.read(cx);
+    let shown = slide.shown();
+    let sidebar = div()
+        .relative()
+        .flex_none()
+        .h_full()
+        .overflow_hidden()
+        .bg(cx.theme().sidebar);
+    if shown == 1. {
+        return sidebar.w(split.width()).child(content);
+    }
+    sidebar.w(split.length() * shown).child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .map(|content| match split.sizes_right() {
+                true => content.left_0(),
+                false => content.right_0(),
+            })
+            .w(split.length())
+            .child(content),
+    )
 }
 
 /// Between a strip's buttons and the edge of the window.

@@ -31,8 +31,17 @@ impl Split {
         self
     }
 
+    pub fn sizes_right(&self) -> bool {
+        self.from_right
+    }
+
     pub fn width(&self) -> DefiniteLength {
         relative(self.percent / 100.)
+    }
+
+    /// The same in pixels, as of when the container was last drawn.
+    pub fn length(&self) -> Pixels {
+        self.container.size.width * (self.percent / 100.)
     }
 
     fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {

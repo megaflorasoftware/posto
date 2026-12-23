@@ -1,11 +1,11 @@
 //! How wide the previewed page is, to try a site at the sizes of other devices.
 
 use super::WebPreview;
-use crate::ui::icon_toggle;
+use crate::ui::{icon_toggle, Glide};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, *};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Page widths the edges catch on while dragging.
 const DEVICES: [(f32, &str); 3] = [(MOBILE, "Mobile"), (TABLET, "Tablet"), (1024., "Laptop")];
@@ -20,8 +20,6 @@ const CATCH: f32 = 14.;
 const BORDERS: f32 = 2.;
 /// Beside the window, as a page that is always on top would cover it there.
 const HANDLE_WIDTH: Pixels = px(9.);
-/// How long the page takes to get to a size that was clicked.
-const GLIDE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -35,14 +33,6 @@ struct Drag {
     grab: f32,
 }
 
-/// On the way to the chosen width.
-struct Glide {
-    from: f32,
-    started: Instant,
-    /// Where it was when last drawn.
-    width: f32,
-}
-
 /// The width chosen for the page. The window around it stays centered, so
 /// pulling on one side moves the other just as far.
 #[derive(Default)]
@@ -50,7 +40,10 @@ pub struct PageWidth {
     /// As wide as there is room for when `None`.
     chosen: Option<f32>,
     drag: Option<Drag>,
+    /// On the way to the chosen width.
     glide: Option<Glide>,
+    /// How much wider the container is about to get, or narrower if negative.
+    growth: f32,
     container: Bounds<Pixels>,
 }
 
@@ -68,18 +61,30 @@ impl PageWidth {
     /// The width the page is shown at.
     fn current(&self) -> f32 {
         match &self.glide {
-            Some(glide) => glide.width.min(self.available()),
+            Some(glide) => glide.value.min(self.available()),
             None => self.target(),
         }
+    }
+
+    /// Says how much wider the container will get in the next moments, or how
+    /// much narrower if negative.
+    pub fn expect_growth(&mut self, growth: Pixels) {
+        self.growth = f32::from(growth);
     }
 
     /// The width to lay the page out at while the window around it grows. The
     /// page takes a moment to follow each change, which would show as a gap.
     fn layout_width(&self) -> Option<f32> {
-        let target = self.target();
-        let growing = self.glide.is_some() && target > self.current();
+        let available = self.available() + self.growth;
+        let target = self.chosen.map_or(available, |width| width.min(available));
         // A page that is always on top isn't cut off at the window's edge.
-        (growing && !WebPreview::ALWAYS_ON_TOP).then_some(target)
+        (self.is_changing() && target > self.current() && !WebPreview::ALWAYS_ON_TOP)
+            .then_some(target)
+    }
+
+    /// Whether the page's width isn't the same from one frame to the next.
+    pub fn is_changing(&self) -> bool {
+        self.glide.is_some() || self.drag.is_some() || self.growth != 0.
     }
 
     /// Goes to a width from wherever the page is now, gradually if `glide`.
@@ -87,28 +92,24 @@ impl PageWidth {
         let from = self.current();
         self.chosen = width;
         self.drag = None;
-        self.glide = (glide && from != self.target()).then_some(Glide {
-            from,
-            started: now,
-            width: from,
+        let target = self.target();
+        self.glide = (glide && from != target).then(|| match target > from {
+            true => Glide::making_room(from, now),
+            false => Glide::new(from, now),
         });
     }
 
     /// Moves a glide along. Returns whether it needs another frame after this.
     pub fn advance(&mut self, now: Instant) -> bool {
         let target = self.target();
-        let Some(glide) = &mut self.glide else {
-            return false;
-        };
-        let elapsed = now.saturating_duration_since(glide.started);
-        let left = 1. - elapsed.as_secs_f32() / GLIDE.as_secs_f32();
-        if left <= 0. {
+        let moving = self
+            .glide
+            .as_mut()
+            .is_some_and(|glide| glide.advance(target, now));
+        if !moving {
             self.glide = None;
-            return false;
         }
-        // Fast at first, then slowing down into place.
-        glide.width = target + (glide.from - target) * left.powi(3);
-        true
+        moving
     }
 
     /// Whether the page takes all the room there is.
@@ -369,7 +370,8 @@ fn drag_layer(page_width: &Entity<PageWidth>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose, PageWidth, Side, GLIDE, MIN_WIDTH, MOBILE, TABLET};
+    use super::{choose, PageWidth, Side, MIN_WIDTH, MOBILE, TABLET};
+    use crate::ui::GLIDE;
     use gpui_kit::{point, px, size, Bounds};
     use std::time::Instant;
 
@@ -492,5 +494,18 @@ mod tests {
         width.grab(Side::Right, px(1100.));
         assert!(!width.advance(start + GLIDE));
         assert_eq!(width.current(), midway);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn lays_the_page_out_ahead_of_growth() {
+        let mut width = page_width();
+        width.expect_growth(px(300.));
+        assert_eq!(width.layout_width(), Some(1500.));
+        width.expect_growth(px(-300.));
+        assert_eq!(width.layout_width(), None);
+        width.expect_growth(px(300.));
+        width.chosen = Some(MOBILE);
+        assert_eq!(width.layout_width(), None);
     }
 }

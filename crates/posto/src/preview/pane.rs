@@ -82,6 +82,13 @@ impl PreviewPane {
         }
     }
 
+    /// Says how much wider this pane will get in the next moments, or narrower
+    /// if negative, for the page to be ready for it. Call it for each frame.
+    pub fn expect_growth(&self, growth: Pixels, cx: &mut App) {
+        self.page_width
+            .update(cx, |width, _| width.expect_growth(growth));
+    }
+
     /// Restarts the dev server, as after switching branches.
     pub fn restart_server(&mut self, cx: &mut Context<Self>) {
         self.server.update(cx, |server, cx| server.restart(cx));
@@ -507,6 +514,12 @@ impl Render for PreviewPane {
             .update(cx, |width, _| width.advance(Instant::now()));
         if gliding {
             window.request_animation_frame();
+        }
+        #[cfg(target_os = "macos")]
+        if self.page_width.read(cx).is_changing() {
+            if let Some(page) = &self.page {
+                page.update(cx, |page, cx| page.match_background(cx));
+            }
         }
         let content = match self.tab {
             PreviewTab::Site => self.render_page(cx),

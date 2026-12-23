@@ -113,6 +113,31 @@ impl WebPreview {
     pub fn set_background(&self, color: Hsla, cx: &mut App) {
         self.native.set_background(color, cx);
     }
+
+    /// Makes that the page's own background, which hides that the page is moved
+    /// a moment before what's drawn around it.
+    #[cfg(target_os = "macos")]
+    pub fn match_background(&self, cx: &mut App) {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{NSColor, NSColorSpace};
+        use wry::WebViewExtMacOS as _;
+
+        let page = self.page.webview();
+        // SAFETY: WebKit declares this property as an `NSColor` that may be nil.
+        let color: Option<Retained<NSColor>> =
+            unsafe { objc2::msg_send![&*page, underPageBackgroundColor] };
+        let color =
+            color.and_then(|color| color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()));
+        if let Some(color) = color.filter(|color| color.alphaComponent() == 1.) {
+            let color = Rgba {
+                r: color.redComponent() as f32,
+                g: color.greenComponent() as f32,
+                b: color.blueComponent() as f32,
+                a: 1.,
+            };
+            self.set_background(color.into(), cx);
+        }
+    }
 }
 
 impl Render for WebPreview {
