@@ -268,6 +268,13 @@ pub fn delete_library_asset(
         .image_path
         .as_ref()
         .ok_or_else(|| format!("{} has no image to delete.", asset.entry_id))?;
+    if !std::path::Path::new(image_path).exists() {
+        // An entry whose image is gone already.
+        return posto_backend::fs::delete_media_file(
+            library_root.to_string(),
+            asset.metadata_path.clone(),
+        );
+    }
     posto_backend::fs::delete_image_library_asset(
         library_root.to_string(),
         image_path.clone(),

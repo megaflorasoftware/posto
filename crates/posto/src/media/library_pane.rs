@@ -6,7 +6,9 @@ use super::columns::{Columns, DropTarget, Entry, Listing, Row, Step, LIST_PADDIN
 use super::grid::file_icon;
 use super::import::{import_into, Imported};
 use super::index::MediaIndex;
-use super::manage::{confirm_delete, labeled, metadata_form, new_folder, preview_box, Moving};
+use super::manage::{
+    confirm_delete, delete_media, labeled, metadata_form, new_folder, preview_box, Moving,
+};
 use super::{problem, MediaContext};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
@@ -14,7 +16,8 @@ use crate::ui::{icon_button, notify_error, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
@@ -143,6 +146,7 @@ pub struct LibraryPane {
     arriving: Option<Wanted>,
     /// A folder that was just created, to open once it's here.
     new_folder: Option<String>,
+    deleting: bool,
     /// Where files being dragged would go.
     drop_into: Option<DropTarget>,
     /// Opens the folder there.
@@ -203,6 +207,7 @@ impl LibraryPane {
             renamed: None,
             arriving: wanted,
             new_folder: None,
+            deleting: false,
             drop_into: None,
             spring: None,
             server,
@@ -407,6 +412,13 @@ impl LibraryPane {
             return self.go(&open, cx);
         }
         let gone = same.is_none() && shown.is_some();
+        if self.columns.selected().len() > 1 {
+            for key in self.columns.selected() {
+                if Some(key.as_str()) != shown && find(key).is_none() {
+                    cx.emit(LibraryEvent::Gone(key.clone()));
+                }
+            }
+        }
         // The one after it takes its place, or else the one before.
         let beside = || {
             let (column, row) = self.columns.find(shown?)?;
@@ -426,11 +438,14 @@ impl LibraryPane {
         }
         let Some((directory, entry)) = chosen else {
             self.go(&open, cx);
+            self.columns.forget_gone(None);
             return self.open_new_folder(cx);
         };
         let another = self.details.is_none();
         self.show(entry, &directory, window, cx);
         self.go(if another { &directory } else { &open }, cx);
+        let shown = self.details.as_ref().map(|details| details.entry.item.id());
+        self.columns.forget_gone(shown);
         self.open_new_folder(cx);
     }
 
@@ -452,7 +467,7 @@ impl LibraryPane {
         self.arriving = None;
         self.show(entry, &directory, window, cx);
         self.go(&directory, cx);
-        self.columns.scroll_to(&self.columns.at);
+        self.columns.scroll_to(self.columns.at());
         true
     }
 
@@ -503,7 +518,7 @@ impl LibraryPane {
             from: details.entry.item.id().to_string(),
             to: entry.item.id().to_string(),
         });
-        self.columns.at = entry.item.id().to_string();
+        self.columns.set_at(entry.item.id().to_string());
         let MediaItem::Asset(asset) = &entry.item else {
             details.entry = entry;
             return;
@@ -591,7 +606,7 @@ impl LibraryPane {
         };
         self.measure(&entry, cx);
         cx.emit(LibraryEvent::Shown);
-        self.columns.at = entry.item.id().to_string();
+        self.columns.set_at(entry.item.id().to_string());
         self.details = Some(Details {
             entry,
             folder: folder.to_string(),
@@ -798,23 +813,90 @@ impl LibraryPane {
         self.focus.focus(window, cx);
     }
 
+    /// Deletes the file shown, once that's confirmed.
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(details) = &self.details else { return };
         let deleting = Moving {
             items: vec![details.entry.item.id().to_string()],
             folders: Vec::new(),
         };
+        self.confirm(deleting, window, cx);
+    }
+
+    fn confirm(&mut self, deleting: Moving, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.place.clone();
-        confirm_delete(&self.context, place, deleting, |_, _| {}, window, cx);
+        let focus = self.focus.clone();
+        let deleted = move |window: &mut Window, cx: &mut App| {
+            // It stays open to say what went wrong.
+            if !window.has_active_dialog(cx) {
+                focus.focus(window, cx);
+            }
+        };
+        confirm_delete(&self.context, place, deleting, deleted, window, cx);
+    }
+
+    /// Deletes the files and folders chosen, `now` or once that's confirmed.
+    fn delete_chosen(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        let (items, folders) = self.columns.chosen();
+        let folders = folders.into_iter().map(|folder| format!("{root}/{folder}"));
+        let deleting = Moving {
+            items,
+            folders: folders.collect(),
+        };
+        let count = deleting.len();
+        if !self.editable || self.deleting || count == 0 || window.has_active_dialog(cx) {
+            return;
+        }
+        if !now {
+            return self.confirm(deleting, window, cx);
+        }
+        self.deleting = true;
+        let deleted = delete_media(&self.context, &self.place, deleting, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = deleted.await;
+            this.update_in(cx, |this, window, cx| {
+                this.deleting = false;
+                match outcome.error {
+                    Some(error) => notify_error(error, window, cx),
+                    None => {
+                        let what = if count == 1 { "item" } else { "items" };
+                        let message = format!("Deleted {count} {what}.");
+                        window.push_notification(Notification::success(message), cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// As in the Finder: up and down go through a column, right and left into a
     /// folder and back out.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
+        let modifiers = event.keystroke.modifiers;
+        let only = |other: Modifiers| modifiers == other;
+        let (plain, shift) = (!modifiers.modified(), only(Modifiers::shift()));
+        let command = only(Modifiers::secondary_key(cx));
         let step = match event.keystroke.key.as_str() {
+            "backspace" | "delete" if plain || command => {
+                cx.stop_propagation();
+                return self.delete_chosen(command, window, cx);
+            }
+            "a" if command => {
+                cx.stop_propagation();
+                return self.select_all(cx);
+            }
+            "escape" if plain => {
+                if self.columns.select_one() {
+                    cx.stop_propagation();
+                    self.show_chosen(window, cx);
+                }
+                return;
+            }
+            _ if !plain && !shift => return,
             "up" => Step::Up,
             "down" => Step::Down,
             "right" | "enter" => Step::In,
@@ -826,19 +908,44 @@ impl LibraryPane {
         cx.stop_propagation();
         let root = self.root(cx);
         if let Some(listing) = &self.listing {
-            self.columns.step(listing, &root, step);
+            match shift {
+                true => self.columns.extend(listing, &root, step),
+                false => self.columns.step(listing, &root, step),
+            }
         }
         self.show_chosen(window, cx);
-        self.columns.scroll_to(&self.columns.at);
+        self.columns.scroll_to(self.columns.at());
     }
 
-    fn press(&mut self, column: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(
+        &mut self,
+        column: usize,
+        row: usize,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         let root = self.root(cx);
         if let Some(listing) = &self.listing {
-            self.columns.press(listing, &root, column, row);
+            let columns = &mut self.columns;
+            if modifiers.shift {
+                columns.extend_to(listing, &root, column, row);
+            } else if modifiers.secondary(cx) {
+                columns.toggle(listing, &root, column, row);
+            } else {
+                columns.press(listing, &root, column, row);
+            }
         }
         self.show_chosen(window, cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        if let Some(listing) = &self.listing {
+            self.columns.select_all(listing, &root);
+        }
+        cx.notify();
     }
 
     fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -847,7 +954,7 @@ impl LibraryPane {
         if let Some(listing) = &self.listing {
             self.columns.go_up(listing, &root);
         }
-        self.columns.scroll_to(&self.columns.at);
+        self.columns.scroll_to(self.columns.at());
         cx.notify();
     }
 
@@ -855,7 +962,10 @@ impl LibraryPane {
     /// folder those shown stay.
     fn show_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let Some((column, row)) = self.columns.find(&self.columns.at) else {
+        if self.columns.selected().len() > 1 {
+            return;
+        }
+        let Some((column, row)) = self.columns.find(self.columns.at()) else {
             return;
         };
         let folder = self.columns.get(column).directory.clone();
@@ -950,16 +1060,16 @@ impl LibraryPane {
         let muted = theme.muted_foreground;
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         // Only one row stands out while files are dragged over them.
-        let at = row.key() == self.columns.at && self.drop_into.is_none();
+        let at = self.columns.is_selected(row.key()) && self.drop_into.is_none();
         let line = |name: &str| {
             list_row(("media-row", index), name, cx)
                 .map(|line| match at {
                     true => line.bg(selected),
                     false => line.hover(move |line| line.bg(hover)),
                 })
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.press(column, index, window, cx)),
-                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.press(column, index, event.modifiers(), window, cx)
+                }))
         };
         match row {
             Row::Folder { name, directory } => {
@@ -971,6 +1081,7 @@ impl LibraryPane {
                 };
                 line(name)
                     .aria_expanded(open)
+                    .aria_selected(at)
                     .when(open && !at, |line| line.bg(hover))
                     .when(self.drops_into(directory), |line| {
                         line.bg(cx.theme().primary.opacity(0.2))
@@ -998,7 +1109,7 @@ impl LibraryPane {
                     }
                 };
                 line(&entry.name)
-                    .aria_selected(shown)
+                    .aria_selected(at)
                     // Still what the details are of, with the keyboard at a folder.
                     .when(shown && !at, |row| row.bg(hover))
                     .child(row_face(face, cx))
@@ -1110,6 +1221,37 @@ impl LibraryPane {
             )
     }
 
+    /// In place of the details while several files or folders are chosen.
+    fn render_selection(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{count} items selected")),
+            )
+            .when(self.editable, |selection| {
+                selection.child(
+                    Button::new("delete-selected")
+                        .outline()
+                        .small()
+                        .icon(IconName::Trash)
+                        .label("Delete…")
+                        .disabled(self.deleting)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.delete_chosen(false, window, cx)
+                            }),
+                        ),
+                )
+            })
+    }
+
     /// Below the columns: what to do in the folder that's open.
     fn render_footer(&self, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
@@ -1190,7 +1332,6 @@ impl LibraryPane {
                 .font_weight(FontWeight::BOLD)
                 .child(details.entry.name.clone()),
         };
-        let deletable = self.editable && details.entry.problems.is_none();
         h_flex()
             .flex_none()
             .h(px(40.))
@@ -1200,7 +1341,7 @@ impl LibraryPane {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(name.flex_1().min_w_0())
-            .when(deletable, |toolbar| {
+            .when(self.editable, |toolbar| {
                 toolbar.child(
                     icon_button("delete-media", IconName::Trash, "Delete")
                         .text_color(muted)
@@ -1336,7 +1477,10 @@ impl Render for LibraryPane {
         }
         let border = cx.theme().border;
         let details = self.details.as_ref();
-        let details = details.map(|details| self.render_details(details, cx).into_any_element());
+        let details = match self.columns.selected().len() {
+            0 | 1 => details.map(|details| self.render_details(details, cx).into_any_element()),
+            count => Some(self.render_selection(count, cx).into_any_element()),
+        };
         let pane = cx.entity();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -1383,6 +1527,8 @@ impl Render for LibraryPane {
             .aria_label(self.label.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            // From the Edit menu.
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .flex_1()
             .min_h_0()
             .w_full()

@@ -269,6 +269,8 @@ struct DeleteDialog {
     context: MediaContext,
     place: Place,
     deleting: Moving,
+    /// Of the button that deletes, for Enter to press.
+    button: FocusHandle,
     deleted: Moved,
     error: Option<String>,
     busy: bool,
@@ -285,17 +287,44 @@ pub fn confirm_delete(
     cx: &mut App,
 ) {
     let title = delete_dialog_title(deleting.len());
+    let button = cx.focus_handle();
+    let before = window.focused(cx);
     let dialog = cx.new(|_| DeleteDialog {
         context: context.clone(),
+        button: button.clone(),
         place,
         deleting,
         deleted: std::rc::Rc::new(deleted),
         error: None,
         busy: false,
     });
+    let delete = button.clone();
     window.open_dialog(cx, move |frame, _, _| {
-        frame.title(title.clone()).w(px(380.)).child(dialog.clone())
+        let (confirmed, delete) = (dialog.clone(), delete.clone());
+        let before = before.clone();
+        frame
+            .title(title.clone())
+            .w(px(380.))
+            .child(dialog.clone())
+            // Enter comes here whatever button has the keyboard.
+            .on_ok(move |_, window, cx| {
+                if !delete.is_focused(window) {
+                    return true;
+                }
+                confirmed.update(cx, |dialog, cx| dialog.delete(window, cx));
+                false
+            })
+            // Which doesn't find the way back by itself after the Tab key.
+            .on_close(move |_, window, cx| {
+                let before = before.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(before) = before.filter(|_| !window.has_active_dialog(cx)) {
+                        before.focus(window, cx);
+                    }
+                });
+            })
     });
+    button.focus(window, cx);
 }
 
 impl DeleteDialog {
@@ -341,6 +370,7 @@ impl Render for DeleteDialog {
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("delete-items")
+                        .track_focus(&self.button)
                         .danger()
                         .small()
                         .icon(gpui_kit::assets::IconName::Trash)
@@ -352,7 +382,8 @@ impl Render for DeleteDialog {
     }
 }
 
-fn delete_media(
+/// Deletes without asking. What did go is gone, whatever failed after.
+pub fn delete_media(
     context: &MediaContext,
     place: &Place,
     deleting: Moving,

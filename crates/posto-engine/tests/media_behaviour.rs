@@ -593,6 +593,19 @@ fn published_images_preview_directly_and_delete_by_their_entry() {
 }
 
 #[test]
+fn an_entry_whose_image_is_gone_can_be_deleted() {
+    let site = Site::new();
+    let broken = asset(
+        &site,
+        "broken",
+        "image: ./gone.jpg\n",
+        json!({ "imagePath": site.abs("src/media/photos/gone.jpg") }),
+    );
+    delete_library_asset(&site.abs("src/media/photos"), &broken, None).expect("delete");
+    assert!(!site.exists("src/media/photos/broken.yml"));
+}
+
+#[test]
 fn deleting_a_folder_records_the_cdn_images_inside_it() {
     let site = Site::new();
     let url = "https://media.example.com/images/trips/boat-22222222.jpg";

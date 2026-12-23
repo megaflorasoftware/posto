@@ -172,7 +172,12 @@ pub struct Columns {
     /// From the top to the folder that's open. There's always the top.
     all: Vec<Column>,
     /// The row the keyboard is at: a file or a folder.
-    pub at: String,
+    at: String,
+    /// The rows chosen, all of one column. That's the one the keyboard is at,
+    /// unless there are more.
+    selected: Vec<String>,
+    /// Where a range of them starts.
+    anchor: String,
     /// How many there's room for.
     room: usize,
 }
@@ -182,8 +187,130 @@ impl Columns {
         Self {
             all: vec![column(String::new(), Vec::new(), &[])],
             at: String::new(),
+            selected: Vec::new(),
+            anchor: String::new(),
             room: 1,
         }
+    }
+
+    pub fn at(&self) -> &str {
+        &self.at
+    }
+
+    /// Puts the keyboard at a row, and chooses only that.
+    pub fn set_at(&mut self, key: String) {
+        self.selected = vec![key.clone()];
+        self.anchor = key.clone();
+        self.at = key;
+    }
+
+    pub fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    pub fn is_selected(&self, key: &str) -> bool {
+        self.selected.iter().any(|selected| selected == key)
+    }
+
+    /// The chosen files, and the chosen folders by their path from the top.
+    pub fn chosen(&self) -> (Vec<String>, Vec<String>) {
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for key in &self.selected {
+            let row = self
+                .find(key)
+                .and_then(|(column, row)| self.row(column, row));
+            match row {
+                Some(Row::Entry(_)) => files.push(key.clone()),
+                Some(Row::Folder { .. }) => folders.push(key.clone()),
+                None => {}
+            }
+        }
+        (files, folders)
+    }
+
+    /// Chooses the rows from where the last choice started to this one. In
+    /// another column that starts anew.
+    pub fn extend_to(&mut self, listing: &Listing, root: &str, column: usize, row: usize) {
+        let anchor = self.find(&self.anchor).filter(|(at, _)| *at == column);
+        let Some((_, from)) = anchor else {
+            return self.press(listing, root, column, row);
+        };
+        let rows = self.all[column].rows.clone();
+        let Some(to) = rows.get(row) else { return };
+        let range = from.min(row)..=from.max(row);
+        self.selected = rows[range]
+            .iter()
+            .map(|row| row.key().to_string())
+            .collect();
+        self.at = to.key().to_string();
+        self.close_after(listing, root, column);
+    }
+
+    /// Adds a row to those chosen, or takes it out again. There's always one.
+    pub fn toggle(&mut self, listing: &Listing, root: &str, column: usize, row: usize) {
+        let same = self.find(&self.anchor).is_some_and(|(at, _)| at == column);
+        let Some(key) = self.row(column, row).map(|row| row.key().to_string()) else {
+            return;
+        };
+        if !same {
+            return self.press(listing, root, column, row);
+        }
+        if !self.is_selected(&key) {
+            self.selected.push(key.clone());
+        } else if self.selected.len() > 1 {
+            self.selected.retain(|selected| *selected != key);
+        }
+        self.at = match self.is_selected(&key) {
+            true => key,
+            false => self.selected.last().cloned().unwrap_or_default(),
+        };
+        self.anchor = self.at.clone();
+        self.close_after(listing, root, column);
+    }
+
+    /// Chooses everything beside the row the keyboard is at.
+    pub fn select_all(&mut self, listing: &Listing, root: &str) {
+        let column = self
+            .find(&self.at)
+            .map_or(self.all.len() - 1, |(column, _)| column);
+        let rows = self.all[column].rows.clone();
+        self.selected = rows.iter().map(|row| row.key().to_string()).collect();
+        self.close_after(listing, root, column);
+    }
+
+    /// Chooses only the row the keyboard is at. Returns whether there were more.
+    pub fn select_one(&mut self) -> bool {
+        let more = self.selected.len() > 1;
+        self.set_at(self.at.clone());
+        more
+    }
+
+    /// Several folders can't show what's in them, so none does.
+    fn close_after(&mut self, listing: &Listing, root: &str, column: usize) {
+        let directory = self.all[column].directory.clone();
+        self.go(listing, root, &directory);
+    }
+
+    /// Lets go of what isn't there any more. Without any left, the keyboard goes
+    /// to `instead`, or to the folder that's open.
+    pub fn forget_gone(&mut self, instead: Option<&str>) {
+        let gone = |key: &String| self.find(key).is_none();
+        let kept = self.selected.iter().filter(|key| !gone(key));
+        let kept: Vec<_> = kept.cloned().collect();
+        if kept.len() == self.selected.len() {
+            return;
+        }
+        match kept.last() {
+            Some(last) if gone(&self.at) => self.at = last.clone(),
+            Some(_) => {}
+            None => {
+                let instead = instead.filter(|key| self.find(key).is_some());
+                return self.set_at(instead.unwrap_or(self.open()).to_string());
+            }
+        }
+        self.selected = kept;
+        self.anchor = self.at.clone();
     }
 
     /// The folder that's open, in the last column.
@@ -261,6 +388,22 @@ impl Columns {
         }
     }
 
+    /// Has the range of chosen rows reach as far as the keys lead.
+    pub fn extend(&mut self, listing: &Listing, root: &str, step: Step) {
+        let Some((column, row)) = self.find(&self.at) else {
+            return self.step(listing, root, step);
+        };
+        let last = self.all[column].rows.len().saturating_sub(1);
+        let to = match step {
+            Step::Up => row.saturating_sub(1),
+            Step::Down => (row + 1).min(last),
+            Step::First => 0,
+            Step::Last => last,
+            Step::In | Step::Out => return,
+        };
+        self.extend_to(listing, root, column, to);
+    }
+
     /// Chooses the row the keys lead to.
     pub fn step(&mut self, listing: &Listing, root: &str, step: Step) {
         let shown = self.shown();
@@ -292,7 +435,7 @@ impl Columns {
                 if let Some(above) = parent(&directory) {
                     let open = if self.room > 1 { &directory } else { above };
                     self.go(listing, root, open);
-                    self.at = directory;
+                    self.set_at(directory);
                 }
                 return;
             }
@@ -310,7 +453,8 @@ impl Columns {
             Row::Folder { directory, .. } if self.room > 1 => directory.clone(),
             _ => self.all[column].directory.clone(),
         };
-        self.at = chosen.key().to_string();
+        let key = chosen.key().to_string();
+        self.set_at(key);
         self.go(listing, root, &open);
     }
 
@@ -323,7 +467,8 @@ impl Columns {
             Row::Folder { directory, .. } => directory.clone(),
             Row::Entry(_) => self.all[column].directory.clone(),
         };
-        self.at = pressed.key().to_string();
+        let key = pressed.key().to_string();
+        self.set_at(key);
         self.go(listing, root, &open);
     }
 
@@ -333,7 +478,7 @@ impl Columns {
         self.go(listing, root, directory);
         let found = self.open() == directory;
         match found {
-            true => self.at = directory.to_string(),
+            true => self.set_at(directory.to_string()),
             false => self.go(listing, root, &before),
         }
         found
@@ -344,7 +489,7 @@ impl Columns {
         let open = self.open().to_string();
         if let Some(above) = parent(&open) {
             self.go(listing, root, above);
-            self.at = open;
+            self.set_at(open);
         }
     }
 
@@ -494,6 +639,63 @@ mod tests {
         assert_eq!(shown(&columns), [["a/", "none/", "z.png"]]);
         columns.go_up(&listing(), "/s");
         assert_eq!(columns.at, "a");
+    }
+
+    #[test]
+    fn chooses_several_rows_of_a_column() {
+        let mut columns = columns(3);
+        let chosen = |columns: &Columns| {
+            let (files, folders) = columns.chosen();
+            (files.join(" "), folders.join(" "))
+        };
+        let is = |files: &str, folders: &str| (files.to_string(), folders.to_string());
+        columns.press(&listing(), "/s", 0, 0);
+        assert_eq!(chosen(&columns), is("", "a"));
+        // Which closes the folder that was open.
+        columns.extend_to(&listing(), "/s", 0, 2);
+        assert_eq!(chosen(&columns), is("/s/z.png", "a none"));
+        assert_eq!(columns.open(), "");
+        columns.extend_to(&listing(), "/s", 0, 1);
+        assert_eq!(chosen(&columns), is("", "a none"));
+        columns.toggle(&listing(), "/s", 0, 2);
+        columns.toggle(&listing(), "/s", 0, 1);
+        assert_eq!(chosen(&columns), is("/s/z.png", "a"));
+        assert!(columns.select_one());
+        assert_eq!(chosen(&columns), is("/s/z.png", ""));
+        // The last one stays.
+        columns.toggle(&listing(), "/s", 0, 2);
+        assert_eq!(chosen(&columns), is("/s/z.png", ""));
+        columns.select_all(&listing(), "/s");
+        assert_eq!(columns.selected().len(), 3);
+        // Elsewhere it starts over.
+        columns.press(&listing(), "/s", 0, 0);
+        columns.extend_to(&listing(), "/s", 1, 1);
+        assert_eq!(chosen(&columns), is("/s/a/one.png", ""));
+    }
+
+    #[test]
+    fn keys_reach_further_from_where_they_started() {
+        let mut columns = columns(1);
+        columns.step(&listing(), "/s", Step::Last);
+        columns.extend(&listing(), "/s", Step::Up);
+        columns.extend(&listing(), "/s", Step::Up);
+        assert_eq!(columns.selected(), ["a", "none", "/s/z.png"]);
+        columns.extend(&listing(), "/s", Step::Down);
+        assert_eq!(columns.selected(), ["none", "/s/z.png"]);
+        columns.step(&listing(), "/s", Step::Up);
+        assert_eq!(columns.selected(), ["a"]);
+    }
+
+    #[test]
+    fn lets_go_of_what_was_deleted() {
+        let mut columns = columns(2);
+        columns.go(&listing(), "/s", "a");
+        columns.set_at("a/gone".into());
+        columns.forget_gone(Some("/s/a/one.png"));
+        assert_eq!(columns.selected(), ["/s/a/one.png"]);
+        columns.set_at("a/gone".into());
+        columns.forget_gone(None);
+        assert_eq!(columns.at(), "a");
     }
 
     #[test]
