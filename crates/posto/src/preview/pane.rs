@@ -2,6 +2,7 @@ use super::browser::{browser_window, BrowserToolbar};
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
+use crate::theme::GUTTER;
 use crate::ui::{icon_button, icon_toggle};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -15,9 +16,6 @@ use std::time::{Duration, Instant};
 /// How often to ask which page the preview is on. The page is in another
 /// process and can't be relied on to report moves within the site.
 const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
-
-/// Around the browser window.
-const PADDING: Pixels = px(12.);
 
 pub enum PreviewEvent {
     /// The user followed a link in the page.
@@ -341,7 +339,7 @@ impl PreviewPane {
         let window = browser_window(toolbar.render(cx), page, backdrop, cx);
         div()
             .size_full()
-            .p(PADDING)
+            .p(GUTTER)
             .bg(backdrop)
             .child(resizable(&self.page_width, window, cx))
     }

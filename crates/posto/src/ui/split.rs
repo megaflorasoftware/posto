@@ -50,13 +50,14 @@ impl Split {
 }
 
 /// The 1px line between two panes, with a wider area to grab. Put it inside the
-/// split's container, which it measures.
-pub fn divider(id: &'static str, split: &Entity<Split>, cx: &App) -> impl IntoElement {
+/// split's container, which it measures. In the panes' own `color` it only shows
+/// while it's used.
+pub fn divider(id: &'static str, split: &Entity<Split>, color: Hsla, cx: &App) -> impl IntoElement {
     let dragging = split.read(cx).dragging;
     let color = if dragging {
         cx.theme().drag_border
     } else {
-        cx.theme().border
+        color
     };
     let active = cx.theme().drag_border;
     div()

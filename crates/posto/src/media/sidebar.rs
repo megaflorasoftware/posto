@@ -400,7 +400,7 @@ impl MediaSidebar {
         Some(
             v_flex()
                 .flex_none()
-                .p_2()
+                .py_2()
                 .gap_2()
                 .border_t_1()
                 .border_color(cx.theme().border)
@@ -434,7 +434,7 @@ impl Render for MediaSidebar {
                         this.take_files(&browser, &files, &folder, window, cx);
                     }))
             })
-            .child(div().flex_none().px_2().pb_2().child(tabs(
+            .child(div().flex_none().pb_2().child(tabs(
                 known,
                 &selected,
                 move |tab, _, cx| {
@@ -446,7 +446,7 @@ impl Render for MediaSidebar {
                 },
                 cx,
             )))
-            .child(div().flex_1().min_h_0().px_2().child(browser))
+            .child(div().flex_1().min_h_0().child(browser))
             .children(footer)
     }
 }

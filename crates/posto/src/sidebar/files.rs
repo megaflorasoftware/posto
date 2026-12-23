@@ -382,7 +382,6 @@ impl FilesSidebar {
             .focusable()
             .tab_index(0)
             .flex_none()
-            .mx_2()
             .mb_2()
             .px_1()
             .py_1p5()
@@ -410,7 +409,7 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
         .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
         .label(label.clone())
         .accessibility_label(label.clone());
-    h_flex().flex_none().mx_2().mb_2().child(
+    h_flex().flex_none().mb_2().child(
         Popover::new("schema-notices")
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
@@ -566,7 +565,6 @@ impl Render for FilesSidebar {
                         )
                         .track_scroll(&self.scroll)
                         .flex_1()
-                        .px_2()
                         .pb_2(),
                     ),
             )

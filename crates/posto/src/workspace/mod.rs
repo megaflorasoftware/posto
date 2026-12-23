@@ -18,7 +18,7 @@ use crate::publish::{
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
-use crate::theme::{HEADER_HEIGHT, STRIP_WIDTH, TRAFFIC_LIGHT_INSET};
+use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
 use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Split};
 use gpui_kit::assets::IconName;
@@ -706,7 +706,7 @@ impl Workspace {
     /// The strip at the window's right edge, about the site's repository.
     fn render_git_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         strip(cx)
-            .border_l_1()
+            .pr(STRIP_PADDING)
             .child(self.git_action.clone())
             .child(self.branch_chooser.clone())
             .child(div().flex_1())
@@ -725,7 +725,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
         };
         strip(cx)
-            .border_r_1()
+            .pl(STRIP_PADDING)
             .child(tab(
                 "files-tab",
                 IconName::Files,
@@ -747,7 +747,8 @@ impl Workspace {
             .flex_none()
             .w(self.sidebar_split.read(cx).width())
             .h_full()
-            .pt_2()
+            .pt(GUTTER)
+            .pl_2()
             .overflow_hidden()
             .bg(cx.theme().sidebar)
             .map(|body| match &self.media {
@@ -803,6 +804,7 @@ impl Workspace {
                 body.child(self.render_sidebar(cx)).child(divider(
                     "sidebar-divider",
                     &self.sidebar_split,
+                    cx.theme().sidebar,
                     cx,
                 ))
             })
@@ -822,13 +824,28 @@ impl Workspace {
                                 .flex_none()
                                 .w(width)
                                 .h_full()
+                                .when(!fullscreen, |pane| {
+                                    pane.pt(GUTTER).pl(GUTTER).bg(cx.theme().sidebar)
+                                })
                                 .child(self.editor.clone()),
                         )
                     })
                     .when(!self.fullscreen_editor, |panes| {
                         panes
                             .when(editing, |panes| {
-                                panes.child(divider("editor-divider", &self.editor_split, cx))
+                                panes.child(
+                                    div()
+                                        .flex_none()
+                                        .h_full()
+                                        .pt(GUTTER)
+                                        .bg(cx.theme().sidebar)
+                                        .child(divider(
+                                            "editor-divider",
+                                            &self.editor_split,
+                                            cx.theme().border,
+                                            cx,
+                                        )),
+                                )
                             })
                             .child(
                                 div()
@@ -851,13 +868,19 @@ impl Workspace {
                 self.deployments.clone().filter(|_| !fullscreen),
                 |panes, deployments| {
                     panes
-                        .child(divider("deployments-divider", &self.deployments_split, cx))
+                        .child(divider(
+                            "deployments-divider",
+                            &self.deployments_split,
+                            cx.theme().sidebar,
+                            cx,
+                        ))
                         .child(
                             div()
                                 .flex_none()
                                 .w(self.deployments_split.read(cx).width())
                                 .h_full()
-                                .pt_3()
+                                .pt(GUTTER)
+                                .pr(GUTTER)
                                 .overflow_hidden()
                                 .bg(cx.theme().sidebar)
                                 .child(deployments),
@@ -878,7 +901,12 @@ impl Workspace {
             // The Mac window controls are in it. Fullscreen, they're in the
             // editor's own header.
             .when(OWN_TITLE_BAR && !fullscreen, |window| {
-                window.child(header("window-header", cx).bg(cx.theme().sidebar))
+                window.child(
+                    header("window-header", cx)
+                        .h(WINDOW_HEADER_HEIGHT)
+                        .border_b_0()
+                        .bg(cx.theme().sidebar),
+                )
             })
             .child(body)
     }
@@ -985,7 +1013,7 @@ impl Workspace {
                                 .child(Icon::new(icon).with_size(px(16.)))
                                 .child(label),
                         )
-                        .child(div().flex_1().min_h_0().child(content)),
+                        .child(div().flex_1().min_h_0().px_2().child(content)),
                 )
             })
             .into_any_element()
@@ -1099,17 +1127,17 @@ impl Render for Workspace {
     }
 }
 
+/// Between a strip's buttons and the edge of the window.
+const STRIP_PADDING: Pixels = px(9.);
+
 /// A narrow column of buttons at an edge of the window.
 fn strip(cx: &App) -> Div {
     v_flex()
         .flex_none()
-        .items_center()
         .gap_1()
-        .w(STRIP_WIDTH)
         .h_full()
-        .py_2()
+        .py(GUTTER)
         .bg(cx.theme().sidebar)
-        .border_color(cx.theme().sidebar_border)
 }
 
 /// An edge of the fullscreen editor where a sidebar appears.

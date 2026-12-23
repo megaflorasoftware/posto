@@ -100,8 +100,7 @@ impl Render for DeploymentPanel {
         let signed_in = self.github.read(cx).signed_in();
         v_flex()
             .size_full()
-            .px_3()
-            .pb_4()
+            .pb_3()
             .gap_4()
             .child(
                 div()
