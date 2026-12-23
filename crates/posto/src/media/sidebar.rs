@@ -7,7 +7,7 @@ use super::manage::{
     choose_destination, confirm_delete, edit_item, move_media, new_folder, validate_items, Moving,
 };
 use super::tabs::tabs;
-use super::{choose_files, media_changed, LibraryPane, MediaContext};
+use super::{choose_files, media_changed, LibraryPane, MediaContext, Wanted};
 use crate::backend::run;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -48,13 +48,14 @@ impl MediaSidebar {
     pub fn open_pane(
         &self,
         tab: MediaTab,
+        wanted: Option<Wanted>,
         server: Arc<DevServerSession>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<LibraryPane> {
         let place = self.place(&tab.value, cx);
         let context = self.context.clone();
-        cx.new(|cx| LibraryPane::new(context, place, tab, server, window, cx))
+        cx.new(|cx| LibraryPane::new(context, place, tab, wanted, server, window, cx))
     }
 
     fn library(&self, tab: &str, cx: &App) -> Option<MediaLibrary> {

@@ -11,7 +11,8 @@ use crate::backend::run;
 use crate::connections::ConnectionsPanel;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
-use crate::media::{import_dropped, MediaContext, MediaSidebar};
+use crate::form::MediaReference;
+use crate::media::{import_dropped, MediaContext, MediaSidebar, Wanted};
 use crate::preferences::{self, Preferences};
 use crate::preview::{PreviewEvent, PreviewPane, WebPreview};
 use crate::publish::{
@@ -638,18 +639,48 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows a media library or folder in the editor's pane.
-    fn open_library(&mut self, tab: MediaTab, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a media library or folder in the editor's pane, at one of its
+    /// files if that's wanted.
+    fn open_library(
+        &mut self,
+        tab: MediaTab,
+        wanted: Option<Wanted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.flyout.close();
         self.file_over_library = false;
         cx.notify();
-        let shown = self.editor.read(cx).library(cx) == Some(tab.value.as_str());
-        if let Some(media) = self.media.clone().filter(|_| !shown) {
+        if let Some(shown) = self.editor.read(cx).library_pane(&tab.value, cx) {
+            if let Some(wanted) = wanted {
+                shown.update(cx, |library, cx| library.choose(wanted, window, cx));
+            }
+            return;
+        }
+        if let Some(media) = self.media.clone() {
             let server = self.preview.read(cx).session(cx);
-            let library = media.update(cx, |media, cx| media.open_pane(tab, server, window, cx));
+            let library = media.update(cx, |media, cx| {
+                media.open_pane(tab, wanted, server, window, cx)
+            });
             self.editor
                 .update(cx, |editor, cx| editor.show_library(library, cx));
         }
+    }
+
+    /// Shows an image that a field refers to where it is in its library.
+    fn open_media(&mut self, image: &MediaReference, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(media) = &self.media else { return };
+        let mut tabs = media.read(cx).tabs(cx).into_iter();
+        let Some(tab) = tabs.find(|tab| tab.value == image.library) else {
+            return;
+        };
+        // What was just typed about it goes along.
+        if let Some(site) = &self.site {
+            let index = site.read(cx).media.clone();
+            index.update(cx, |index, cx| index.save_entries(cx));
+        }
+        let wanted = Wanted::Entry(image.entry.clone());
+        self.open_library(tab, Some(wanted), window, cx);
     }
 
     fn shows(&self, view: SidebarView) -> bool {

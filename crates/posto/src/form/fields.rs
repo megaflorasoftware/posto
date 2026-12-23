@@ -28,10 +28,21 @@ use std::rc::Rc;
 pub enum FormEvent {
     Changed(FormChange),
     PickImage(Box<ImageRequest>),
+    /// Show an image where it is in its library.
+    OpenMedia(MediaReference),
     /// Developer mode: edit the template that fills this field.
     EditTemplate(String),
     /// Developer mode: set how many rows this field has.
     EditRows(String),
+}
+
+/// An image of a library, as fields refer to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaReference {
+    /// The library's collection.
+    pub library: String,
+    /// The image's entry in it.
+    pub entry: String,
 }
 
 /// A field asking for an image from the site.
@@ -82,6 +93,8 @@ pub struct FieldForm {
     hints: HashMap<String, Hint>,
     /// Leave out the fields that Posto fills in itself.
     only_editable: bool,
+    /// Whether images can be shown in their library from here.
+    opens_media: bool,
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
@@ -116,6 +129,7 @@ impl FieldForm {
             layout,
             hints: HashMap::new(),
             only_editable: false,
+            opens_media: false,
             controls: HashMap::new(),
             previous: HashMap::new(),
             listings: HashMap::new(),
@@ -130,6 +144,12 @@ impl FieldForm {
     /// Shows only the fields the user can change.
     pub fn only_editable(mut self) -> Self {
         self.only_editable = true;
+        self
+    }
+
+    /// Offers to show images in their library, with [`FormEvent::OpenMedia`].
+    pub fn opens_media(mut self) -> Self {
+        self.opens_media = true;
         self
     }
 
@@ -240,6 +260,7 @@ impl FieldForm {
             .iter()
             .map(|action| self.action(row, &id, action, cx))
             .collect();
+        let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
         let theme = cx.theme();
         v_flex()
@@ -263,6 +284,7 @@ impl FieldForm {
                                 label.child(div().pl_0p5().text_color(theme.danger).child("*"))
                             }),
                     )
+                    .children(open.flatten())
                     .children(actions)
             }))
             .child(control)
@@ -278,6 +300,37 @@ impl FieldForm {
                     .map(|error| div().text_xs().text_color(theme.danger).child(error)),
             )
             .into_any_element()
+    }
+
+    /// A button that shows the image this field refers to in its library.
+    pub(super) fn open_media(
+        &self,
+        row: &FieldRow,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let Control::ImageLibraryReference { value, library } = &row.control else {
+            return None;
+        };
+        let entry = posto_engine::form_model::as_string(value.as_ref());
+        if !self.opens_media || entry.is_empty() {
+            return None;
+        }
+        let reference = MediaReference {
+            library: library.collection.clone(),
+            entry,
+        };
+        let label = "Show in media library";
+        let button = Button::new(SharedString::from(format!("open-media-{id}")))
+            .ghost()
+            .xsmall()
+            .icon(IconName::ExternalLink)
+            .tooltip(label)
+            .accessibility_label(label)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(FormEvent::OpenMedia(reference.clone()));
+            }));
+        Some(button)
     }
 
     fn action(

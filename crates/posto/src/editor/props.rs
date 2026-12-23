@@ -1,7 +1,7 @@
 //! Forms for what the body doesn't show as text: a component's props, and
 //! the source behind an inline chip.
 
-use crate::form::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest};
+use crate::form::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest, MediaReference};
 use crate::site::SiteSession;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{v_flex, ActiveTheme as _};
@@ -28,6 +28,7 @@ pub struct DocumentContext {
 pub enum PropsEvent {
     Changed(Vec<MdxProp>),
     PickImage(Box<ImageRequest>),
+    OpenMedia(MediaReference),
 }
 
 pub struct PropsForm {
@@ -43,10 +44,12 @@ impl EventEmitter<PropsEvent> for PropsForm {}
 impl PropsForm {
     pub fn new(document: &DocumentContext, layout: FormLayout, cx: &mut Context<Self>) -> Self {
         let form = Form::props(&document.path, Vec::new(), Map::new());
-        let form = cx.new(|cx| FieldForm::new(document.site.clone(), form, layout, cx));
+        let form =
+            cx.new(|cx| FieldForm::new(document.site.clone(), form, layout, cx).opens_media());
         cx.subscribe(&form, |this, _, event, cx| match event {
             FormEvent::Changed(_) => this.changed(cx),
             FormEvent::PickImage(request) => cx.emit(PropsEvent::PickImage(request.clone())),
+            FormEvent::OpenMedia(image) => cx.emit(PropsEvent::OpenMedia(image.clone())),
             FormEvent::EditTemplate(_) | FormEvent::EditRows(_) => {}
         })
         .detach();
@@ -129,6 +132,7 @@ pub enum ChipEvent {
     /// The chip's whole new source.
     Changed(String),
     PickImage(Box<ImageRequest>),
+    OpenMedia(MediaReference),
 }
 
 /// What an inline chip's popover edits.
@@ -189,6 +193,7 @@ impl ChipForm {
                     this.write(cx);
                 }
                 PropsEvent::PickImage(request) => cx.emit(ChipEvent::PickImage(request.clone())),
+                PropsEvent::OpenMedia(image) => cx.emit(ChipEvent::OpenMedia(image.clone())),
             })
             .detach();
             let slots = slot_texts(schema, block.children.as_deref())

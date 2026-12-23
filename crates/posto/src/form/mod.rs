@@ -10,4 +10,6 @@ mod library;
 mod lists;
 mod number;
 
-pub use fields::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget};
+pub use fields::{
+    FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget, MediaReference,
+};

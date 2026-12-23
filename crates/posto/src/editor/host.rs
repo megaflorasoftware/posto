@@ -154,6 +154,9 @@ impl NodeHost for BodyHost {
                     PropsEvent::PickImage(request) => {
                         Self::emit(&body, BodyEvent::PickFieldImage(request.clone()), cx)
                     }
+                    PropsEvent::OpenMedia(image) => {
+                        Self::emit(&body, BodyEvent::OpenMedia(image.clone()), cx)
+                    }
                 })
                 .detach();
                 form
@@ -209,6 +212,9 @@ impl NodeHost for BodyHost {
             }
             ChipEvent::PickImage(request) => {
                 Self::emit(&body, BodyEvent::PickFieldImage(request.clone()), cx)
+            }
+            ChipEvent::OpenMedia(image) => {
+                Self::emit(&body, BodyEvent::OpenMedia(image.clone()), cx)
             }
         })
         .detach();

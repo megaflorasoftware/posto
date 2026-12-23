@@ -141,7 +141,11 @@ impl FieldForm {
             (true, true) => h_flex()
                 .child(action("edit", IconName::Pencil, "Edit").on_click(expand))
                 .child(remove),
-            _ => h_flex().child(remove),
+            _ => {
+                let open = item.row.as_ref();
+                let open = open.and_then(|row| self.open_media(row, &id, cx));
+                h_flex().children(open).child(remove)
+            }
         };
 
         let dragged = DraggedRow {

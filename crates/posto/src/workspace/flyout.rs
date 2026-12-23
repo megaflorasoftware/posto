@@ -307,7 +307,7 @@ impl Workspace {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_library(tab.clone(), window, cx)
+                    this.open_library(tab.clone(), None, window, cx)
                 }))
             }))
             .into_any_element()

@@ -5,7 +5,7 @@ use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
-use crate::form::ImageRequest;
+use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
 use crate::site::{SiteEvent, SiteSession};
@@ -37,6 +37,8 @@ pub enum BodyEvent {
     ImportImages(Vec<String>, DropLocation),
     /// A component's prop wants an image.
     PickFieldImage(Box<ImageRequest>),
+    /// Show an image that a component's prop refers to in its library.
+    OpenMedia(MediaReference),
     /// Edit the image behind this node.
     EditImage(NodeRef),
 }

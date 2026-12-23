@@ -109,7 +109,7 @@ impl LibraryField {
                     .update(cx, |_, cx| cx.emit(FormEvent::PickImage(request)))
                     .ok();
             }
-            FormEvent::EditTemplate(_) | FormEvent::EditRows(_) => {}
+            FormEvent::OpenMedia(_) | FormEvent::EditTemplate(_) | FormEvent::EditRows(_) => {}
         })
         .detach();
         self.details = Some(Details {

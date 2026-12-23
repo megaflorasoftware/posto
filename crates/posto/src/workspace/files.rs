@@ -213,6 +213,7 @@ impl Workspace {
                 self.preview
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }
+            EditorEvent::OpenMedia(image) => self.open_media(image, window, cx),
             // The images took the preview along, so it goes back as well.
             EditorEvent::LibraryClosed => {
                 let file = self.session.read(cx).file();

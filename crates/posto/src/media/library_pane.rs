@@ -74,6 +74,24 @@ struct Details {
     finding_pages: bool,
 }
 
+/// A file for the pane to show once it knows of it.
+#[derive(Clone, Debug)]
+pub enum Wanted {
+    Path(String),
+    /// A library's entry, as documents refer to it.
+    Entry(String),
+}
+
+impl Wanted {
+    fn is(&self, entry: &Entry) -> bool {
+        match (self, &entry.item) {
+            (Self::Path(path), _) => entry.path() == Some(path),
+            (Self::Entry(id), MediaItem::Asset(asset)) => asset.entry_id == *id,
+            (Self::Entry(_), MediaItem::File(_)) => false,
+        }
+    }
+}
+
 pub enum LibraryEvent {
     /// Show one of the site's pages in the preview.
     OpenPage(SharedString),
@@ -108,8 +126,8 @@ pub struct LibraryPane {
     details: Option<Details>,
     /// The name a file is getting, to choose it again under that.
     renamed: Option<String>,
-    /// The path of a file that was just imported, to choose it once it's here.
-    arriving: Option<String>,
+    /// A file to choose once it's here, as it was just imported.
+    arriving: Option<Wanted>,
     /// Where files being dragged would go.
     drop_into: Option<DropTarget>,
     /// Opens the folder there.
@@ -132,6 +150,7 @@ impl LibraryPane {
         context: MediaContext,
         place: Place,
         tab: MediaTab,
+        wanted: Option<Wanted>,
         server: Arc<DevServerSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -167,7 +186,7 @@ impl LibraryPane {
             columns: Columns::new(),
             details: None,
             renamed: None,
-            arriving: None,
+            arriving: wanted,
             drop_into: None,
             spring: None,
             server,
@@ -349,15 +368,8 @@ impl LibraryPane {
         }
         let root = self.root(cx);
         let find = |id: &str| listing.find(&root, &|entry| entry.item.id() == id);
-        let arrived = self
-            .arriving
-            .as_deref()
-            .and_then(|path| listing.find(&root, &|entry| entry.path() == Some(path)));
-        if let Some((directory, entry)) = arrived {
-            self.arriving = None;
-            self.show(entry, &directory, window, cx);
-            self.go(&directory, cx);
-            return self.columns.scroll_to(&self.columns.at);
+        if self.arrive(window, cx) {
+            return;
         }
         if let Some((directory, entry)) = self.renamed.as_deref().and_then(find) {
             self.renamed = None;
@@ -395,6 +407,28 @@ impl LibraryPane {
         let another = self.details.is_none();
         self.show(entry, &directory, window, cx);
         self.go(if another { &directory } else { &open }, cx);
+    }
+
+    /// Shows this file, now or when it's here.
+    pub fn choose(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
+        self.arriving = Some(wanted);
+        self.arrive(window, cx);
+    }
+
+    /// Shows the file that was waited for. Returns whether it's here.
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let root = self.root(cx);
+        let wanted = self.arriving.as_ref().zip(self.listing.as_ref());
+        let found =
+            wanted.and_then(|(wanted, listing)| listing.find(&root, &|entry| wanted.is(entry)));
+        let Some((directory, entry)) = found else {
+            return false;
+        };
+        self.arriving = None;
+        self.show(entry, &directory, window, cx);
+        self.go(&directory, cx);
+        self.columns.scroll_to(&self.columns.at);
+        true
     }
 
     /// Opens a folder, with what's in it as last read.
@@ -832,7 +866,8 @@ impl LibraryPane {
                 Imported::Library { image_path, .. } => image_path,
                 Imported::Public(path) => path,
             });
-            pane.update(cx, |pane, _| pane.arriving = first).ok();
+            pane.update(cx, |pane, _| pane.arriving = first.map(Wanted::Path))
+                .ok();
         };
         import_into(
             &self.context,

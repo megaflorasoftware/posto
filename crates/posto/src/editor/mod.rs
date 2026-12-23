@@ -9,7 +9,7 @@ mod props;
 mod toolbar;
 
 use crate::file_session::FileSession;
-use crate::form::{FieldForm, FormEvent, FormLayout};
+use crate::form::{FieldForm, FormEvent, FormLayout, MediaReference};
 use crate::media::{self, LibraryEvent, LibraryPane, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
@@ -48,6 +48,8 @@ pub enum EditorEvent {
     PressChooser(SidebarView),
     /// Show a page an image is on.
     OpenPage(SharedString),
+    /// Show an image where it is in its library.
+    OpenMedia(MediaReference),
     /// The user is done with the media library.
     LibraryClosed,
 }
@@ -197,6 +199,14 @@ impl EditorPane {
         Some(self.library.as_ref()?.read(cx).value())
     }
 
+    /// The library shown, if it's this one.
+    pub fn library_pane(&self, value: &str, cx: &App) -> Option<Entity<LibraryPane>> {
+        let shown = self.library.as_ref();
+        shown
+            .filter(|library| library.read(cx).value() == value)
+            .cloned()
+    }
+
     /// The same with its schema, unless it's a folder.
     pub fn media_library(&self, cx: &App) -> Option<MediaLibrary> {
         self.library.as_ref()?.read(cx).library().cloned()
@@ -285,7 +295,8 @@ impl EditorPane {
         };
         let body = form.body().map(str::to_string);
         let frontmatter = form.values().clone();
-        let fields = cx.new(|cx| FieldForm::new(site.clone(), form, FormLayout::Page, cx));
+        let fields =
+            cx.new(|cx| FieldForm::new(site.clone(), form, FormLayout::Page, cx).opens_media());
         cx.subscribe_in(&fields, window, Self::on_form_event)
             .detach();
 
@@ -512,6 +523,7 @@ impl EditorPane {
                     media::pick_field_image(&context, request, window, cx);
                 }
             }
+            FormEvent::OpenMedia(image) => cx.emit(EditorEvent::OpenMedia(image.clone())),
             FormEvent::EditTemplate(field) => cx.emit(EditorEvent::EditTemplate(field.clone())),
             FormEvent::EditRows(field) => cx.emit(EditorEvent::EditRows(field.clone())),
         }
@@ -553,6 +565,7 @@ impl EditorPane {
             BodyEvent::PickFieldImage(request) => {
                 media::pick_field_image(&context, request, window, cx)
             }
+            BodyEvent::OpenMedia(image) => cx.emit(EditorEvent::OpenMedia(image.clone())),
             BodyEvent::EditImage(node) => {
                 let path = editor.read(cx).image_path(node, cx);
                 media::edit_image(&context, node.clone(), path, window, cx);
