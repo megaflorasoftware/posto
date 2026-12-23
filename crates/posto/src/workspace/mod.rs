@@ -1139,15 +1139,14 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Connections, cx)));
         let deployments = deployment_tab(&self.git, self.shows_git(GitView::Deployments), cx)
             .on_click(cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Deployments, cx)));
-        let shown = self.git_slide.shown();
-        let sidebar = self.git_split.read(cx).length() * shown;
+        let sidebar = self.git_split.read(cx).length() * self.git_slide.shown();
         h_flex()
             .flex_none()
             .w((STRIP_WIDTH + sidebar).max(HEADER_SIDE))
             .pr(STRIP_PADDING)
-            .child(div().flex_grow(1. - shown))
+            // They stay in the corner, whether the sidebar is open or not.
+            .justify_end()
             .child(controls().child(connections).child(deployments))
-            .child(div().flex_grow(shown))
     }
 
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
