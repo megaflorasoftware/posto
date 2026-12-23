@@ -1,6 +1,8 @@
 //! What media the site has, read once and shared by everything that shows it.
 
+use crate::ui::PublishedSizes;
 use gpui_kit::{prelude::*, *};
+use posto_core::project::media_library::image_srcset;
 use posto_core::{FileEntry, MediaLibrary};
 use posto_engine::current_file::AUTOSAVE_DELAY;
 use posto_engine::media::image_library_assets::{
@@ -127,6 +129,11 @@ impl MediaIndex {
                     loading: false,
                     ..this.stores.snapshot(&root, &library)
                 };
+                let sizes = &mut cx.default_global::<PublishedSizes>().0;
+                sizes.extend(snapshot.assets.iter().filter_map(|asset| {
+                    let srcset = image_srcset(&library, &asset.metadata)?;
+                    Some((asset.image_url.clone()?, srcset.to_string()))
+                }));
                 if let Some(state) = this.libraries.get_mut(&store_key(&root, &library)) {
                     state.snapshot = Arc::new(snapshot);
                 }

@@ -6,7 +6,7 @@ use posto_core::astro::collections::{
     build_astro_config, parse_collection_schema, parse_loader_config,
 };
 use posto_core::media::sources::{
-    cdn_object_for_url, cdn_object_key, cdn_object_url, derived_image_sizes,
+    cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
     media_source_annotation, parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
 };
 use posto_core::pagescms::config::media_input_path;
@@ -15,7 +15,7 @@ use posto_core::posto::config::{
     merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig,
 };
 use posto_core::project::media_library::{
-    discover_image_library_assets, image_detail_updates, image_dimension_fields,
+    discover_image_library_assets, image_detail_updates, image_dimension_fields, image_srcset,
     with_image_details, DetailUpdate, ImageDetails, ImageDimensionFields, ImageLibraryHealth,
     ImageLibraryMetadataFile, InitialFill,
 };
@@ -972,6 +972,20 @@ fn lists_sizes_as_a_srcset() {
 }
 
 #[test]
+fn picks_the_closest_size() {
+    let sizes =
+        "https://x/a-800w.webp 800w, https://x/a-480w.webp 480w, https://x/a-1600w.webp 1600w";
+    let closest = |width| closest_size(sizes, width);
+    assert_eq!(closest(64), Some("https://x/a-480w.webp"));
+    assert_eq!(closest(480), Some("https://x/a-480w.webp"));
+    assert_eq!(closest(481), Some("https://x/a-800w.webp"));
+    // Nothing is wide enough.
+    assert_eq!(closest(4000), Some("https://x/a-1600w.webp"));
+    assert_eq!(closest_size("", 64), None);
+    assert_eq!(closest_size("https://x/a.jpg 2x", 64), None);
+}
+
+#[test]
 fn srcset_and_placeholder_fields_take_their_values_from_the_details() {
     let from = |value: &str| {
         json!({ "defaultFrom": { "field": ["image"], "value": value, "locked": true } })
@@ -997,6 +1011,12 @@ fn srcset_and_placeholder_fields_take_their_values_from_the_details() {
         ],
         media_source: None,
     };
+    let recorded = json!({ "srcset": "https://x/b-480w.webp 480w" });
+    assert_eq!(
+        image_srcset(&library, recorded.as_object().unwrap()),
+        Some("https://x/b-480w.webp 480w")
+    );
+    assert_eq!(image_srcset(&library, &Default::default()), None);
     let details = ImageDetails {
         srcset: Some("https://x/a-480w-q80.webp 480w".into()),
         placeholder: Some("data:image/webp;base64,AAAA".into()),

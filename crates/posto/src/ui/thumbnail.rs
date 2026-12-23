@@ -3,7 +3,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_backend::fs::image_thumbnail;
-use posto_core::media::sources::is_remote_media_url;
+use posto_core::media::sources::{closest_size, is_remote_media_url};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -17,7 +18,8 @@ pub struct Thumbnail {
     path: Option<String>,
     /// The longest side to prepare, in image pixels.
     resolution: u32,
-    fit: ObjectFit,
+    /// Show the whole image instead of filling the space.
+    contain: bool,
     /// Said instead of the icon when there's no image to show.
     missing: Option<SharedString>,
 }
@@ -27,7 +29,7 @@ impl Thumbnail {
         Self {
             path,
             resolution,
-            fit: ObjectFit::Cover,
+            contain: false,
             missing: None,
         }
     }
@@ -41,9 +43,23 @@ impl Thumbnail {
 
     /// Shows the whole image instead of filling the space.
     pub fn contain(mut self) -> Self {
-        self.fit = ObjectFit::Contain;
+        self.contain = true;
         self
     }
+}
+
+/// The sizes published images were made in, each as a `srcset`, by the URLs of
+/// the originals.
+#[derive(Default)]
+pub struct PublishedSizes(pub HashMap<String, String>);
+
+impl Global for PublishedSizes {}
+
+/// Where to get a published image from to show it at this resolution, if there
+/// is anything smaller than the original.
+fn published_size(url: &str, resolution: u32, cx: &App) -> Option<SharedString> {
+    let sizes = cx.try_global::<PublishedSizes>()?.0.get(url)?;
+    closest_size(sizes, resolution).map(|size| size.to_string().into())
 }
 
 pub enum ImagePreview {
@@ -87,6 +103,10 @@ pub fn preview_image(
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let sized = self
+            .path
+            .as_ref()
+            .and_then(|path| published_size(path, self.resolution, cx));
         let preview = self
             .path
             .map(|path| preview_image(&path, self.resolution, window, cx));
@@ -106,12 +126,29 @@ impl RenderOnce for Thumbnail {
                 .child(face)
                 .into_any_element()
         };
-        match preview {
-            Some(ImagePreview::Ready(source)) => img(source)
+        let contain = self.contain;
+        let fit = move || match contain {
+            true => ObjectFit::Contain,
+            false => ObjectFit::Cover,
+        };
+        let whole = move |source: ImageSource| {
+            let missing = missing.clone();
+            img(source)
                 .size_full()
-                .object_fit(self.fit)
+                .object_fit(fit())
                 .with_fallback(move || placeholder(missing.clone()))
-                .into_any_element(),
+                .into_any_element()
+        };
+        match preview {
+            // Should that size be gone, the original may not be.
+            Some(ImagePreview::Ready(source)) => match sized {
+                Some(sized) => img(sized)
+                    .size_full()
+                    .object_fit(fit())
+                    .with_fallback(move || whole(source.clone()))
+                    .into_any_element(),
+                None => whole(source),
+            },
             Some(ImagePreview::Loading) => placeholder(None),
             Some(ImagePreview::Missing) | None => placeholder(missing_text),
         }

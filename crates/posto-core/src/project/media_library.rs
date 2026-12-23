@@ -493,6 +493,20 @@ pub fn image_dimension_fields(library: &MediaLibrary) -> Option<ImageDimensionFi
     (!width.is_empty() || !height.is_empty()).then_some(ImageDimensionFields { width, height })
 }
 
+/// The sizes of an entry's published image, as Publish recorded them.
+pub fn image_srcset<'a>(
+    library: &MediaLibrary,
+    metadata: &'a Map<String, Value>,
+) -> Option<&'a str> {
+    let fields = fields_with_default(
+        &library.fields,
+        FieldDefault::Srcset,
+        &library.image_field_path,
+    );
+    let mut values = fields.iter().filter_map(|path| value_at(metadata, path));
+    values.find_map(|value| value.as_str().filter(|sizes| !sizes.is_empty()))
+}
+
 fn empty_value(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => true,

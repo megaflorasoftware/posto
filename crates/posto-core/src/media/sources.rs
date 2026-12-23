@@ -97,6 +97,21 @@ pub fn srcset_for(public_url: &str, sizes: &[DerivedImageSize]) -> String {
         .join(", ")
 }
 
+/// The URL in a `srcset` for showing an image `width` pixels wide: the smallest
+/// size that's wide enough, or else the largest.
+pub fn closest_size(srcset: &str, width: u32) -> Option<&str> {
+    let sizes = srcset.split(',').filter_map(|size| {
+        let (url, size) = size.trim().rsplit_once(char::is_whitespace)?;
+        let size: u32 = size.strip_suffix('w')?.parse().ok()?;
+        Some((url.trim_end(), size))
+    });
+    let closest = sizes.min_by_key(|(_, size)| match *size >= width {
+        true => (false, *size),
+        false => (true, u32::MAX - *size),
+    });
+    closest.map(|(url, _)| url)
+}
+
 /// Reads `images`. Invalid widths are dropped; without any, there are no sizes.
 fn image_sizes(value: Option<&Value>) -> Option<CdnImageSizes> {
     let doc = value?.as_object()?;
