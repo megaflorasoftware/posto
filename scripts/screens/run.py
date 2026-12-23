@@ -206,8 +206,8 @@ def main():
     app.do("key escape", 'click "label:Switch branch (current: main)"', pause=1.5)
     app.picture("07-branch-menu")
     app.do("key escape", 'click "label:Deployment status"', pause=2)
-    app.picture("08-deployments-drawer")
-    app.do("key escape", f"key {MOD}-,", pause=1.5)
+    app.picture("08-deployments")
+    app.do('click "label:Deployment status"', f"key {MOD}-,", pause=1.5)
     app.picture("09-settings")
     app.do("key escape", f"key {MOD}-shift-f", pause=1.5)
     app.picture("10-fullscreen-editor")
@@ -215,7 +215,7 @@ def main():
     app.picture("10b-page-is-back")
     if sys.platform != "darwin":
         # Where the window draws its own menus, the page makes way for them.
-        app.do('click "label:Close editor"', 'click "label:Hide files"', "click 60 15", pause=1.5)
+        app.do('click "label:Close editor"', "click 60 15", pause=1.5)
         app.picture("10c-menu-over-the-page")
         app.do("key escape", pause=1.5)
         app.picture("10d-menu-closed")

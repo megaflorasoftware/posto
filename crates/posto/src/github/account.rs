@@ -1,4 +1,4 @@
-//! The sign-in half of the deployment drawer: "Connect GitHub", the device
+//! The sign-in half of the deployments sidebar: "Connect GitHub", the device
 //! code, and the signed-in account. Ported from `SignIn`, `Authorizing` and
 //! the footer in `DeploymentDrawer.tsx`.
 //!
@@ -15,9 +15,9 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_engine::github_session::AccountScreen;
 
-/// Everything above the drawer's footer while signed out: credential and
+/// Everything above the sidebar's footer while signed out: credential and
 /// sign-in errors, then "Connect GitHub" or the device code. Signed in, it
-/// shows only the errors, and the drawer adds its deployment status.
+/// shows only the errors, and the sidebar adds its deployment status.
 #[derive(IntoElement)]
 pub struct SignInPanel {
     github: Entity<GitHub>,
@@ -210,8 +210,8 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
         )
 }
 
-/// The signed-in account and "Sign out", for the drawer's footer. Nothing
-/// while signed out. Buttons the drawer adds go above "Sign out".
+/// The signed-in account and "Sign out", for the sidebar's footer. Nothing
+/// while signed out. Buttons the sidebar adds go above "Sign out".
 #[derive(IntoElement)]
 pub struct AccountFooter {
     github: Entity<GitHub>,

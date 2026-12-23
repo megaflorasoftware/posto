@@ -1,8 +1,7 @@
-//! The dialogs and the drawer, opened over the window.
+//! The dialogs, opened over the window.
 
 use super::controller::SiteGit;
 use super::dialog::PublishDialog;
-use super::drawer::DeploymentDrawer;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
@@ -105,17 +104,6 @@ impl SiteGit {
                                 }),
                         ),
                 )
-        });
-    }
-
-    pub fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let git = cx.entity();
-        let drawer = cx.new(|cx| DeploymentDrawer::new(git, cx));
-        window.open_sheet(cx, move |sheet, _, _| {
-            sheet
-                .title(posto_engine::publish::deployment::DRAWER_TITLE)
-                .size(px(360.))
-                .child(drawer.clone())
         });
     }
 }

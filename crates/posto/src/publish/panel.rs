@@ -1,4 +1,4 @@
-//! The deployment drawer (`DeploymentDrawer.tsx`): a shortcut to the live
+//! The deployments sidebar (`DeploymentDrawer.tsx`): a shortcut to the live
 //! site, GitHub sign-in when signed out, and the latest run once connected.
 
 use super::controller::SiteGit;
@@ -11,14 +11,14 @@ use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{v_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_core::github::deployment::DeploymentState;
-use posto_engine::publish::deployment::{ring_color, ring_percent, status_text};
+use posto_engine::publish::deployment::{ring_color, ring_percent, status_text, DRAWER_TITLE};
 
-pub struct DeploymentDrawer {
+pub struct DeploymentPanel {
     git: Entity<SiteGit>,
     github: Entity<GitHub>,
 }
 
-impl DeploymentDrawer {
+impl DeploymentPanel {
     pub fn new(git: Entity<SiteGit>, cx: &mut Context<Self>) -> Self {
         let github = github::session(cx);
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
@@ -43,7 +43,7 @@ impl DeploymentDrawer {
             .runs_request()
             .map_or_else(|| "main".to_string(), |request| request.branch);
         let live = deployment.live_site_url(git.site_url.as_deref());
-        let label = match (ring_mark(&ring, px(36.), cx), ring.state) {
+        let label = match (ring_mark(&ring, px(28.), cx), ring.state) {
             (Some(mark), _) => Some(mark),
             (None, DeploymentState::Running) => Some(
                 div()
@@ -58,8 +58,8 @@ impl DeploymentDrawer {
             .gap_4()
             .items_center()
             .child(
-                ProgressCircle::new("deployment-drawer-ring")
-                    .size(px(168.))
+                ProgressCircle::new("deployments-ring")
+                    .size(px(112.))
                     .value(ring.value as f32)
                     .color(ring_hsla(ring_color(ring.state), cx))
                     .accessibility_label(status_text(&ring))
@@ -92,7 +92,7 @@ impl DeploymentDrawer {
     }
 }
 
-impl Render for DeploymentDrawer {
+impl Render for DeploymentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let deployment = &self.git.read(cx).deployment;
         let error = deployment.error.clone();
@@ -100,11 +100,19 @@ impl Render for DeploymentDrawer {
         let signed_in = self.github.read(cx).signed_in();
         v_flex()
             .size_full()
+            .px_3()
             .pb_4()
             .gap_4()
             .child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(DRAWER_TITLE),
+            )
+            .child(
                 v_flex()
-                    .id("deployment-drawer-scroll")
+                    .id("deployments-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -113,7 +121,7 @@ impl Render for DeploymentDrawer {
                     .children(error.map(|error| Alert::error("deployment-error", error)))
                     .when(signed_in, |body| body.child(self.render_status(cx))),
             )
-            .when(signed_in, |drawer| {
+            .when(signed_in, |panel| {
                 let view_actions = Button::new("view-actions")
                     .outline()
                     .w_full()
@@ -125,7 +133,7 @@ impl Render for DeploymentDrawer {
                             cx.open_url(url);
                         }
                     });
-                drawer.child(
+                panel.child(
                     div()
                         .flex_none()
                         .pt_4()

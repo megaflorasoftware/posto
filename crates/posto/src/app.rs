@@ -180,7 +180,7 @@ pub fn open_window(open: Open, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
         titlebar: Some(TitlebarOptions {
             title: Some("Posto".into()),
             appears_transparent: OWN_TITLE_BAR,
-            traffic_light_position: Some(point(px(8.), px(15.))),
+            traffic_light_position: Some(point(px(14.), px(15.))),
         }),
         app_owns_titlebar_drag: OWN_TITLE_BAR,
         window_bounds: Some(WindowBounds::Windowed(bounds)),

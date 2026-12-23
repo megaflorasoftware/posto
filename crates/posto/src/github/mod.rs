@@ -1,5 +1,5 @@
 //! The GitHub session every window shares, and the screens that sign in to
-//! it. The deployment drawer shows them; see `DeploymentDrawer.tsx`.
+//! it. The deployments sidebar shows them; see `DeploymentDrawer.tsx`.
 //!
 //! The screens only read a [`GitHub`] entity, and the entity reaches the
 //! credential store only through [`AuthCalls`], so either can be tried with

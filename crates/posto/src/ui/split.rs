@@ -7,6 +7,8 @@ pub struct Split {
     pub percent: f32,
     min: f32,
     max: f32,
+    /// The share is of the pane right of the divider.
+    from_right: bool,
     dragging: bool,
     container: Bounds<Pixels>,
 }
@@ -17,9 +19,16 @@ impl Split {
             percent,
             min,
             max,
+            from_right: false,
             dragging: false,
             container: Bounds::default(),
         }
+    }
+
+    /// Sizes the pane right of the divider instead of the one left of it.
+    pub fn sizing_right(mut self) -> Self {
+        self.from_right = true;
+        self
     }
 
     pub fn width(&self) -> DefiniteLength {
@@ -30,7 +39,11 @@ impl Split {
         if self.container.size.width <= px(0.) {
             return;
         }
-        let share = (x - self.container.left()) / self.container.size.width * 100.;
+        let length = match self.from_right {
+            true => self.container.right() - x,
+            false => x - self.container.left(),
+        };
+        let share = length / self.container.size.width * 100.;
         self.percent = share.clamp(self.min, self.max);
         cx.notify();
     }

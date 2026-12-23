@@ -1,14 +1,15 @@
-//! The preview toolbar's git controls: the deployment ring, the branch
+//! The git controls at the window's right edge: the deployment ring, the branch
 //! chooser (`DeploymentControl.tsx`, `BranchChooser.tsx`) and the Publish
 //! or Fetch Changes button.
 
 use super::controller::SiteGit;
-use crate::ui::{header_button, icon_button};
+use crate::ui::{icon_button, plain_button, strip_button, ICON};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _,
 };
@@ -47,13 +48,9 @@ pub fn ring_mark(ring: &DeploymentRing, size: Pixels, cx: &App) -> Option<AnyEle
     })
 }
 
-const BRANCH_NAME_WIDTH: Pixels = px(140.);
-
 /// The branch, and a menu to switch to another.
 pub struct BranchChooser {
     git: Entity<SiteGit>,
-    /// How wide the branch's name may get. Without room there's just the icon.
-    name_width: Pixels,
     chooser_open: bool,
     query: Entity<InputState>,
 }
@@ -75,7 +72,6 @@ impl BranchChooser {
         .detach();
         Self {
             git,
-            name_width: BRANCH_NAME_WIDTH,
             chooser_open: false,
             query,
         }
@@ -86,11 +82,6 @@ impl BranchChooser {
             &self.query.read(cx).value(),
             &self.git.read(cx).branches.branches,
         )
-    }
-
-    /// Limits the branch's name to the room there is, from the next frame.
-    pub fn set_room(&mut self, room: Pixels) {
-        self.name_width = room.min(BRANCH_NAME_WIDTH);
     }
 
     /// Whether the branch menu, which hangs over the preview, is open.
@@ -124,24 +115,14 @@ impl BranchChooser {
         let switching = self.git.read(cx).branches.switching;
         let choices = self.choices(cx);
         let query = self.query.clone();
-        let trigger = Button::new("branch-chooser")
-            .ghost()
-            .text_color(cx.theme().muted_foreground)
-            .small()
-            .compact()
-            .icon(Icon::new(IconName::GitBranch).with_size(px(12.)))
-            .loading(switching)
-            .accessibility_label(chooser_label(&branch))
-            .tooltip(branch.clone())
-            .when(self.name_width >= px(20.), |trigger| {
-                trigger.child(
-                    div()
-                        .max_w(self.name_width)
-                        .truncate()
-                        .child(branch.clone()),
-                )
-            });
+        let button = icon_button(
+            "branch-chooser",
+            IconName::GitBranch,
+            chooser_label(&branch),
+        );
+        let trigger = strip_button(button, self.chooser_open, cx).disabled(switching);
         Popover::new("branch-chooser-popover")
+            .anchor(Anchor::TopRight)
             .open(self.chooser_open)
             .on_open_change({
                 let this = this.clone();
@@ -255,65 +236,48 @@ impl Render for BranchChooser {
         let branch = self.git.read(cx).branches.branch.clone();
         div()
             .flex_none()
-            // Clicks here use the control rather than moving the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(branch.map(|branch| self.render_branches(branch.into(), cx)))
     }
 }
 
-/// How the latest deployment is doing. Opens the list of them.
-pub struct DeploymentStatus {
-    git: Entity<SiteGit>,
-}
-
-impl DeploymentStatus {
-    pub fn new(git: Entity<SiteGit>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&git, |_, _, cx| cx.notify()).detach();
-        Self { git }
-    }
-}
-
-impl Render for DeploymentStatus {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let deployment = &self.git.read(cx).deployment;
-        let muted = cx.theme().muted_foreground;
-        let button = if deployment.has_ring() {
-            let ring = deployment.ring();
-            let color = ring_hsla(ring_color(ring.state), cx);
-            let tooltip = ring_tooltip(&ring);
-            // Finished ones look like the icons around them, unless they failed.
-            if ring.done && ring.success {
-                icon_button("deployment-ring", IconName::CircleCheck, tooltip).text_color(muted)
-            } else if ring.done {
-                icon_button("deployment-ring", IconName::CircleX, tooltip).text_color(color)
-            } else {
-                Button::new("deployment-ring")
-                    .ghost()
-                    .with_size(px(26.))
-                    .size(px(26.))
-                    .p_0()
-                    .tooltip(tooltip)
-                    .child(
-                        ProgressCircle::new("deployment-ring-progress")
-                            .size(px(16.))
-                            .value(ring.value as f32)
-                            .color(color),
-                    )
-            }
-        } else {
-            icon_button("deployment-status", IconName::CirclePlay, CONTROL_LABEL).text_color(muted)
-        };
-        div()
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                button
-                    .accessibility_label(CONTROL_LABEL)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.git.update(cx, |git, cx| git.open_drawer(window, cx))
-                    })),
+/// Shows how the latest deployment is doing, and is `on` while the sidebar
+/// with the rest is open.
+pub fn deployment_tab(git: &Entity<SiteGit>, on: bool, cx: &App) -> Button {
+    let deployment = &git.read(cx).deployment;
+    let button = if deployment.has_ring() {
+        let ring = deployment.ring();
+        let color = ring_hsla(ring_color(ring.state), cx);
+        let tooltip = ring_tooltip(&ring);
+        // Finished ones look like the icons around them, unless they failed.
+        if ring.done && ring.success {
+            strip_button(
+                icon_button("deployment-ring", IconName::CircleCheck, tooltip),
+                on,
+                cx,
             )
-    }
+        } else if ring.done {
+            strip_button(
+                icon_button("deployment-ring", IconName::CircleX, tooltip),
+                on,
+                cx,
+            )
+            .text_color(color)
+        } else {
+            strip_button(plain_button("deployment-ring", tooltip), on, cx).child(
+                ProgressCircle::new("deployment-ring-progress")
+                    .size(ICON)
+                    .value(ring.value as f32)
+                    .color(color),
+            )
+        }
+    } else {
+        strip_button(
+            icon_button("deployment-status", IconName::CirclePlay, CONTROL_LABEL),
+            on,
+            cx,
+        )
+    };
+    button.accessibility_label(CONTROL_LABEL)
 }
 
 /// Publish… while there's something to publish; Fetch Changes while
@@ -331,27 +295,39 @@ impl GitAction {
 
 impl Render for GitAction {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, icon, label, loading) = match self.git.read(cx).sync.header_action() {
+            HeaderAction::FetchChanges { loading } => (
+                "fetch-changes",
+                IconName::CloudDownload,
+                FETCH_LABEL,
+                loading,
+            ),
+            HeaderAction::Publish { loading, .. } => {
+                ("publish", IconName::CloudUpload, PUBLISH_LABEL, loading)
+            }
+        };
+        let button = match loading {
+            true => plain_button(id, label)
+                .child(Spinner::new().with_size(ICON))
+                .disabled(true),
+            false => icon_button(id, icon, label),
+        };
         let button = match self.git.read(cx).sync.header_action() {
             // Filled teal, as the old app's; the kit's success button is a tint.
-            HeaderAction::FetchChanges { loading } => header_button("fetch-changes", FETCH_LABEL)
+            HeaderAction::FetchChanges { .. } => button
                 .success()
                 .bg(cx.theme().success)
                 .text_color(cx.theme().success_foreground)
-                .loading(loading)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.git.update(cx, |git, cx| git.fetch_changes(window, cx))
                 })),
-            HeaderAction::Publish { loading, enabled } => header_button("publish", PUBLISH_LABEL)
+            HeaderAction::Publish { enabled, .. } => button
                 .primary()
-                .loading(loading)
-                .disabled(!enabled)
+                .disabled(!enabled || loading)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.git.update(cx, |git, cx| git.open_publish(window, cx))
                 })),
         };
-        div()
-            .flex_none()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button)
+        div().flex_none().child(button)
     }
 }

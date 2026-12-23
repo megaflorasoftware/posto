@@ -2,11 +2,12 @@
 
 mod controller;
 mod dialog;
-mod drawer;
 mod flow;
 mod header;
 mod overlays;
+mod panel;
 pub mod sources;
 
 pub use controller::{GitEvent, SiteGit};
-pub use header::{BranchChooser, DeploymentStatus, GitAction};
+pub use header::{deployment_tab, BranchChooser, GitAction};
+pub use panel::DeploymentPanel;

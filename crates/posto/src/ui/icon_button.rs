@@ -9,24 +9,21 @@ pub fn icon_button(
     icon: IconName,
     label: impl Into<SharedString>,
 ) -> Button {
-    sized(id, icon, label, px(26.), px(16.))
+    // Not as the button's `icon`, which it would draw at its own size.
+    plain_button(id, label).child(Icon::new(icon).with_size(ICON))
 }
 
-fn sized(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: impl Into<SharedString>,
-    size: Pixels,
-    icon_size: Pixels,
-) -> Button {
+/// The size of an [`icon_button`]'s icon.
+pub const ICON: Pixels = px(16.);
+
+/// An [`icon_button`] without its icon, for something else in its place.
+pub fn plain_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     Button::new(id)
         .ghost()
-        .with_size(size)
-        .size(size)
+        .with_size(px(26.))
+        .size(px(26.))
         .p_0()
-        // Not as its `icon`, which the button would draw at its own size.
-        .child(Icon::new(icon).with_size(icon_size))
         .accessibility_label(label.clone())
         .tooltip(label)
 }
@@ -42,21 +39,15 @@ pub fn icon_toggle(
     tinted(icon_button(id, icon, label), on, cx)
 }
 
-/// An [`icon_toggle`] for the window's main tabs.
-pub fn large_icon_toggle(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: impl Into<SharedString>,
-    on: bool,
-    cx: &App,
-) -> Button {
-    tinted(sized(id, icon, label, px(36.), px(20.)), on, cx)
-}
-
 fn tinted(button: Button, on: bool, cx: &App) -> Button {
     button.selected(on).toggled(on).when(on, |button| {
         button
             .bg(cx.theme().primary.opacity(0.14))
             .text_color(cx.theme().link)
     })
+}
+
+/// A button of the strips at the window's edges: muted unless it's `on`.
+pub fn strip_button(button: Button, on: bool, cx: &App) -> Button {
+    tinted(button.text_color(cx.theme().muted_foreground), on, cx)
 }

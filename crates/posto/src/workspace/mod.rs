@@ -11,14 +11,16 @@ use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{import_dropped, MediaContext, MediaDrag, MediaSidebar};
 use crate::preferences::{self, Preferences};
-use crate::preview::{GitControls, PreviewEvent, PreviewPane};
-use crate::publish::{BranchChooser, DeploymentStatus, GitAction, GitEvent, SiteGit};
+use crate::preview::{PreviewEvent, PreviewPane};
+use crate::publish::{
+    deployment_tab, BranchChooser, DeploymentPanel, GitAction, GitEvent, SiteGit,
+};
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
-use crate::theme::{HEADER_HEIGHT, TAB_STRIP_WIDTH, TRAFFIC_LIGHT_INSET};
+use crate::theme::{HEADER_HEIGHT, STRIP_WIDTH, TRAFFIC_LIGHT_INSET};
 use crate::ui::notify_error;
-use crate::ui::{divider, drag_layer, header, icon_button, large_icon_toggle, title_bar, Split};
+use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::AppMenuBar;
@@ -73,6 +75,11 @@ pub struct Workspace {
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
     branch_chooser: Entity<BranchChooser>,
+    /// The Publish button.
+    git_action: Entity<GitAction>,
+    /// The right sidebar, while it's open.
+    deployments: Option<Entity<DeploymentPanel>>,
+    deployments_split: Entity<Split>,
     fullscreen_editor: bool,
     /// Fullscreen, whether the sidebars float over the editor.
     fullscreen_sidebar_open: bool,
@@ -84,7 +91,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sidebar_split = cx.new(|_| Split::new(100. / 6., 10., 50.));
         let editor_split = cx.new(|_| Split::new(40., 15., 85.));
-        for split in [&sidebar_split, &editor_split] {
+        let deployments_split = cx.new(|_| Split::new(22., 15., 40.).sizing_right());
+        for split in [&sidebar_split, &editor_split, &deployments_split] {
             cx.observe(split, |_, _, cx| cx.notify()).detach();
         }
         let files = cx.new(|cx| FilesSidebar::new(window, cx));
@@ -113,15 +121,8 @@ impl Workspace {
         let git = cx.new(|cx| SiteGit::new(session.clone(), window, cx));
         cx.subscribe_in(&git, window, Self::on_git_event).detach();
         let branch = cx.new(|cx| BranchChooser::new(git.clone(), window, cx));
-        let deployment = cx.new(|cx| DeploymentStatus::new(git.clone(), cx));
         let action = cx.new(|cx| GitAction::new(git.clone(), cx));
-        preview.update(cx, |preview, _| {
-            preview.set_git_controls(GitControls {
-                branch: branch.clone(),
-                deployment: deployment.into(),
-                action: action.into(),
-            })
-        });
+        cx.observe(&git, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // What had the keyboard is gone, as when the open file closes. Without
@@ -174,7 +175,7 @@ impl Workspace {
             opening: None,
             recent: Vec::new(),
             has_sibling_projects: false,
-            sidebar_open: true,
+            sidebar_open: false,
             sidebar_view: SidebarView::Files,
             sidebar_split,
             editor_split,
@@ -186,6 +187,9 @@ impl Workspace {
             preview,
             git,
             branch_chooser: branch,
+            git_action: action,
+            deployments: None,
+            deployments_split,
             fullscreen_editor: false,
             fullscreen_sidebar_open: false,
             files_rail: Rail::new(cx),
@@ -688,27 +692,40 @@ impl Workspace {
             })
     }
 
+    fn toggle_deployments(&mut self, cx: &mut Context<Self>) {
+        self.deployments = match self.deployments {
+            Some(_) => None,
+            None => {
+                let git = self.git.clone();
+                Some(cx.new(|cx| DeploymentPanel::new(git, cx)))
+            }
+        };
+        cx.notify();
+    }
+
+    /// The strip at the window's right edge, about the site's repository.
+    fn render_git_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        strip(cx)
+            .border_l_1()
+            .child(self.git_action.clone())
+            .child(self.branch_chooser.clone())
+            .child(div().flex_1())
+            .child(
+                deployment_tab(&self.git, self.deployments.is_some(), cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_deployments(cx))),
+            )
+    }
+
     /// The strip at the window's left edge that the sidebar opens from.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id, icon, name: &str, view, cx: &mut Context<Self>| {
             let on = self.shows(view);
             let label = format!("{} {name}", if on { "Hide" } else { "Show" });
-            large_icon_toggle(id, icon, label, on, cx)
+            strip_button(icon_button(id, icon, label), on, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
         };
-        title_bar("tab-strip")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .w(TAB_STRIP_WIDTH)
-            .h_full()
-            // Below the window controls.
-            .pt(if OWN_TITLE_BAR { HEADER_HEIGHT } else { px(8.) })
-            .bg(cx.theme().sidebar)
+        strip(cx)
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
             .child(tab(
                 "files-tab",
                 IconName::Files,
@@ -830,11 +847,40 @@ impl Workspace {
                     })
                     .child(drag_layer(&self.editor_split, cx)),
             )
-            .child(drag_layer(&self.sidebar_split, cx));
-        h_flex()
-            .size_full()
+            .when_some(
+                self.deployments.clone().filter(|_| !fullscreen),
+                |panes, deployments| {
+                    panes
+                        .child(divider("deployments-divider", &self.deployments_split, cx))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(self.deployments_split.read(cx).width())
+                                .h_full()
+                                .pt_3()
+                                .overflow_hidden()
+                                .bg(cx.theme().sidebar)
+                                .child(deployments),
+                        )
+                },
+            )
+            .child(drag_layer(&self.sidebar_split, cx))
+            .child(drag_layer(&self.deployments_split, cx));
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .when(!fullscreen, |body| body.child(self.render_tab_strip(cx)))
             .child(panes)
+            .when(!fullscreen, |body| body.child(self.render_git_strip(cx)));
+        v_flex()
+            .size_full()
+            // The Mac window controls are in it. Fullscreen, they're in the
+            // editor's own header.
+            .when(OWN_TITLE_BAR && !fullscreen, |window| {
+                window.child(header("window-header", cx).bg(cx.theme().sidebar))
+            })
+            .child(body)
     }
 
     /// Fullscreen, files float over the editor's left edge and media over its
@@ -1051,6 +1097,19 @@ impl Render for Workspace {
             }))
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
+}
+
+/// A narrow column of buttons at an edge of the window.
+fn strip(cx: &App) -> Div {
+    v_flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .w(STRIP_WIDTH)
+        .h_full()
+        .py_2()
+        .bg(cx.theme().sidebar)
+        .border_color(cx.theme().sidebar_border)
 }
 
 /// An edge of the fullscreen editor where a sidebar appears.

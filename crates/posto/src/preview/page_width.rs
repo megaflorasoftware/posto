@@ -12,9 +12,7 @@ const DEVICES: [(f32, &str); 3] = [(MOBILE, "Mobile"), (TABLET, "Tablet"), (1024
 const MOBILE: f32 = 390.;
 const TABLET: f32 = 768.;
 /// Below this width the toolbar has no room for all of the address.
-const NARROW: f32 = 820.;
-/// Below this width the address doesn't fit beside the other controls.
-const TWO_ROWS: f32 = 680.;
+const NARROW: f32 = 560.;
 const MIN_WIDTH: f32 = 320.;
 /// How near a width has to be to catch.
 const CATCH: f32 = 14.;
@@ -125,15 +123,6 @@ impl PageWidth {
 
     pub fn is_narrow(&self) -> bool {
         self.current() < NARROW
-    }
-
-    pub fn is_very_narrow(&self) -> bool {
-        self.current() < TWO_ROWS
-    }
-
-    /// What's left of a toolbar row for the branch's name, beside `others`.
-    pub fn toolbar_room(&self, others: Pixels) -> Pixels {
-        px(self.current()) - others
     }
 
     /// Returns whether what depends on the container has to be drawn again.

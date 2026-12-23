@@ -1,9 +1,8 @@
-use super::browser::{browser_window, BrowserToolbar, TOOLBAR_HEIGHT};
+use super::browser::{browser_window, BrowserToolbar};
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
-use crate::publish::BranchChooser;
 use crate::seo::{SeoPreview, SeoSite};
-use crate::ui::{icon_button, icon_toggle, title_bar};
+use crate::ui::{icon_button, icon_toggle};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,9 +18,7 @@ const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
 
 /// Around the browser window.
 const PADDING: Pixels = px(12.);
-/// The width of everything but the branch's name in the toolbar's first row,
-/// with Fetch Changes for its widest button.
-const BESIDE_BRANCH: Pixels = px(315.);
+
 pub enum PreviewEvent {
     /// The user followed a link in the page.
     RouteOpened(String),
@@ -53,17 +50,8 @@ pub struct PreviewPane {
     covered: bool,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
-    git_controls: Option<GitControls>,
     route_check: Option<Task<()>>,
     following: Option<Task<()>>,
-}
-
-/// The toolbar's controls that are about the site's repository.
-pub struct GitControls {
-    pub branch: Entity<BranchChooser>,
-    pub deployment: AnyView,
-    /// The Publish button.
-    pub action: AnyView,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPane {}
@@ -91,14 +79,9 @@ impl PreviewPane {
             page_error: None,
             covered: false,
             logs: None,
-            git_controls: None,
             route_check: None,
             following: None,
         }
-    }
-
-    pub fn set_git_controls(&mut self, controls: GitControls) {
-        self.git_controls = Some(controls);
     }
 
     /// Restarts the dev server, as after switching branches.
@@ -134,7 +117,7 @@ impl PreviewPane {
         cx.notify();
     }
 
-    /// Whether a dialog, a drawer or a menu is open over the page, or the pane
+    /// Whether a dialog or a menu is open over the page, or the pane
     /// isn't in the window at all. Where the page is always on top it makes
     /// way, or what's there couldn't be seen or used.
     pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
@@ -345,43 +328,21 @@ impl PreviewPane {
                     .unwrap_or_else(|| self.route.clone()),
             ),
         };
-        let room = match page_width.is_very_narrow() {
-            true => page_width.toolbar_room(BESIDE_BRANCH),
-            false => Pixels::MAX,
-        };
-        if let Some(git) = &self.git_controls {
-            git.branch.update(cx, |branch, _| branch.set_room(room));
-        }
-        let git = self.git_controls.as_ref();
         let toolbar = BrowserToolbar {
-            branch: git.map(|git| git.branch.clone().into()),
             views: self.render_views(cx).into_any_element(),
             home: home.into_any_element(),
             host,
             route,
             refresh: refresh.into_any_element(),
-            deployment: git.map(|git| git.deployment.clone()),
             devices: device_buttons(&self.page_width, cx).into_any_element(),
-            action: git.map(|git| git.action.clone()),
-            two_rows: self.page_width.read(cx).is_very_narrow(),
         };
         let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;
         let window = browser_window(toolbar.render(cx), page, backdrop, cx);
         div()
-            .relative()
             .size_full()
             .p(PADDING)
             .bg(backdrop)
-            // Behind the toolbar, whose controls keep their clicks.
-            .child(
-                title_bar("preview-title-bar")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(PADDING + TOOLBAR_HEIGHT),
-            )
             .child(resizable(&self.page_width, window, cx))
     }
 
