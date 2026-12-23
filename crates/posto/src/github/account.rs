@@ -1,6 +1,6 @@
-//! The sign-in half of the deployments sidebar: "Connect GitHub", the device
-//! code, and the signed-in account. Ported from `SignIn`, `Authorizing` and
-//! the footer in `DeploymentDrawer.tsx`.
+//! Signing in to GitHub: "Connect GitHub", the device code, and the signed-in
+//! account. Ported from `SignIn`, `Authorizing` and the footer in
+//! `DeploymentDrawer.tsx`.
 //!
 //! Both elements read a [`GitHub`] entity; the view holding them observes it
 //! so they redraw when it changes.
@@ -15,9 +15,8 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_engine::github_session::AccountScreen;
 
-/// Everything above the sidebar's footer while signed out: credential and
-/// sign-in errors, then "Connect GitHub" or the device code. Signed in, it
-/// shows only the errors, and the sidebar adds its deployment status.
+/// Credential and sign-in errors, then "Connect GitHub" or the device code.
+/// Signed in, it shows only the errors.
 #[derive(IntoElement)]
 pub struct SignInPanel {
     github: Entity<GitHub>,
@@ -210,30 +209,19 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
         )
 }
 
-/// The signed-in account and "Sign out", for the sidebar's footer. Nothing
-/// while signed out. Buttons the sidebar adds go above "Sign out".
+/// The signed-in account and "Sign out". Nothing while signed out.
 #[derive(IntoElement)]
-pub struct AccountFooter {
+pub struct Account {
     github: Entity<GitHub>,
-    actions: Vec<AnyElement>,
 }
 
-impl AccountFooter {
+impl Account {
     pub fn new(github: Entity<GitHub>) -> Self {
-        Self {
-            github,
-            actions: Vec::new(),
-        }
-    }
-
-    /// Adds a button above Sign out.
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.actions.push(action.into_any_element());
-        self
+        Self { github }
     }
 }
 
-impl RenderOnce for AccountFooter {
+impl RenderOnce for Account {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let github = self.github.read(cx);
         let AccountScreen::SignedIn(user) = github.screen() else {
@@ -241,36 +229,46 @@ impl RenderOnce for AccountFooter {
         };
         let entity = self.github.clone();
         let muted = cx.theme().muted_foreground;
-        v_flex()
-            .gap_4()
+        h_flex()
+            .flex_wrap()
+            .gap_2()
             .children(user.map(|user| {
                 let avatar = Avatar::new()
                     .name(user.name.clone())
-                    .with_size(px(56.))
+                    .with_size(px(32.))
                     .when(!user.avatar_url.is_empty(), |avatar| {
                         avatar.src(SharedString::from(user.avatar_url.clone()))
                     });
-                v_flex()
-                    .gap_0p5()
-                    .items_center()
+                h_flex()
+                    .flex_1()
+                    .min_w(px(110.))
+                    .gap_2()
                     .child(avatar)
                     .child(
-                        div()
-                            .mt_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(user.name),
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(user.name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(user.login),
+                            ),
                     )
-                    .child(div().text_xs().text_color(muted).child(user.login))
             }))
             .child(
-                v_flex().gap_2().children(self.actions).child(
-                    Button::new("sign-out")
-                        .w_full()
-                        .icon(IconName::LogOut)
-                        .label("Sign out")
-                        .on_click(move |_, _, cx| entity.update(cx, GitHub::sign_out)),
-                ),
+                Button::new("sign-out")
+                    .outline()
+                    .small()
+                    .label("Sign out")
+                    .on_click(move |_, _, cx| entity.update(cx, GitHub::sign_out)),
             )
             .into_any_element()
     }

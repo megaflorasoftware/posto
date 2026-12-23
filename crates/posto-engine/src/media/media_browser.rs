@@ -381,6 +381,8 @@ pub fn thumbnail_source(path: Option<&str>, fallback: Option<&str>) -> Thumbnail
 pub enum CredentialPurpose {
     Upload,
     Browse,
+    /// Setting up the connection, for either.
+    Connect,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,6 +400,7 @@ pub fn credential_form(source: &CdnSource, purpose: CredentialPurpose) -> Creden
     let action = match purpose {
         CredentialPurpose::Upload => "upload images to",
         CredentialPurpose::Browse => "browse images on",
+        CredentialPurpose::Connect => "use",
     };
     let ask = if source.provider == CdnProvider::Bunny {
         format!(
@@ -421,6 +424,7 @@ pub fn credential_form(source: &CdnSource, purpose: CredentialPurpose) -> Creden
         submit_label: match purpose {
             CredentialPurpose::Upload => "Save and continue",
             CredentialPurpose::Browse => "Save and browse",
+            CredentialPurpose::Connect => "Save",
         },
     }
 }

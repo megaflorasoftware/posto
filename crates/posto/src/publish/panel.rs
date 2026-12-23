@@ -3,7 +3,7 @@
 
 use super::controller::SiteGit;
 use super::header::{ring_hsla, ring_mark};
-use crate::github::{self, AccountFooter, GitHub, SignInPanel};
+use crate::github::{self, GitHub, SignInPanel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
@@ -123,6 +123,7 @@ impl Render for DeploymentPanel {
             .when(signed_in, |panel| {
                 let view_actions = Button::new("view-actions")
                     .outline()
+                    .flex_none()
                     .w_full()
                     .label("View on GitHub Actions")
                     .icon(IconName::ExternalLink)
@@ -132,14 +133,7 @@ impl Render for DeploymentPanel {
                             cx.open_url(url);
                         }
                     });
-                panel.child(
-                    div()
-                        .flex_none()
-                        .pt_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(AccountFooter::new(self.github.clone()).action(view_actions)),
-                )
+                panel.child(view_actions)
             })
     }
 }

@@ -7,9 +7,9 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{ContentEntry, Diagnostic, FileEntry, FileGroup, PagesConfig};
 use posto_engine::sidebar_tree::{
-    can_create_file_in_group, orderable_collections, sidebar_display_tree, tree_cursor, tree_step,
-    visible_rows, DisplayGroup, DisplayGroupNode, OpenFolders, TreeKey, TreeRow, TreeRowContent,
-    TreeStep,
+    can_create_file_in_group, menu_rows, orderable_collections, sidebar_display_tree, tree_cursor,
+    tree_step, visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey,
+    TreeRow, TreeRowContent, TreeStep,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -99,6 +99,16 @@ impl FilesSidebar {
                 .unwrap_or_default(),
         );
         self.refresh_rows(cx);
+    }
+
+    /// What's in the folder that `path` leads to.
+    pub fn menu_rows(&self, path: &[usize]) -> Option<Vec<MenuRow>> {
+        menu_rows(&self.tree, path)
+    }
+
+    /// Key of the file being edited.
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
     }
 
     pub fn set_active(&mut self, key: Option<String>, cx: &mut Context<Self>) {

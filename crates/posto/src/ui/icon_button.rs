@@ -19,13 +19,17 @@ pub const ICON: Pixels = px(16.);
 /// An [`icon_button`] without its icon, for something else in its place.
 pub fn plain_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
+    quiet_button(id, label.clone()).tooltip(label)
+}
+
+/// A [`plain_button`] without a tooltip, for one that shows more on hover.
+pub fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id)
         .ghost()
         .with_size(px(26.))
         .size(px(26.))
         .p_0()
-        .accessibility_label(label.clone())
-        .tooltip(label)
+        .accessibility_label(label)
 }
 
 /// An icon button that stays tinted while `on`.

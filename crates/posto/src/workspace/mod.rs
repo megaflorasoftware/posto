@@ -1,12 +1,14 @@
 //! One window: the open site and how its panes are arranged.
 
 mod files;
+mod flyout;
 mod palettes;
 mod panes;
 mod schema;
 
 use crate::app::{self, *};
 use crate::backend::run;
+use crate::connections::ConnectionsPanel;
 use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{import_dropped, MediaContext, MediaSidebar};
@@ -20,14 +22,19 @@ use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
-use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Slide, Split, DIVIDER};
+use crate::ui::{
+    divider, drag_layer, header, icon_button, plain_button, quiet_button, strip_button, Slide,
+    Split, DIVIDER, ICON,
+};
+use flyout::Flyout;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use panes::{editor_margin, preview_frame, preview_margin, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
@@ -49,6 +56,35 @@ pub enum Open {
 struct ProjectChoice {
     repo_root: String,
     projects: Vec<ProjectCandidate>,
+}
+
+/// What the right sidebar shows.
+#[derive(Clone)]
+enum GitPanel {
+    Connections(Entity<ConnectionsPanel>),
+    Deployments(Entity<DeploymentPanel>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GitView {
+    Connections,
+    Deployments,
+}
+
+impl GitPanel {
+    fn view(&self) -> GitView {
+        match self {
+            Self::Connections(_) => GitView::Connections,
+            Self::Deployments(_) => GitView::Deployments,
+        }
+    }
+
+    fn render(&self) -> AnyElement {
+        match self {
+            Self::Connections(panel) => panel.clone().into_any_element(),
+            Self::Deployments(panel) => panel.clone().into_any_element(),
+        }
+    }
 }
 
 pub struct Workspace {
@@ -80,10 +116,12 @@ pub struct Workspace {
     /// The Publish button.
     git_action: Entity<GitAction>,
     /// What's in the right sidebar, while any of it shows.
-    deployments: Option<Entity<DeploymentPanel>>,
-    deployments_slide: Slide,
-    deployments_split: Entity<Split>,
+    git_panel: Option<GitPanel>,
+    git_slide: Slide,
+    git_split: Entity<Split>,
     panes: Panes,
+    /// Over the panes, while the pointer is on a tab of the left strip.
+    flyout: Flyout,
     /// Hold the focus of what's in each pane, to know which one is in use.
     editor_focus: FocusHandle,
     preview_focus: FocusHandle,
@@ -93,8 +131,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sidebar_split = cx.new(|_| Split::new(100. / 6., 10., 50.));
         let editor_split = cx.new(|_| Split::new(50., 15., 85.));
-        let deployments_split = cx.new(|_| Split::new(22., 15., 40.).sizing_right());
-        for split in [&sidebar_split, &editor_split, &deployments_split] {
+        let git_split = cx.new(|_| Split::new(22., 15., 40.).sizing_right());
+        for split in [&sidebar_split, &editor_split, &git_split] {
             cx.observe(split, |_, _, cx| cx.notify()).detach();
         }
         let files = cx.new(|cx| FilesSidebar::new(window, cx));
@@ -190,9 +228,10 @@ impl Workspace {
             git,
             branch_chooser: branch,
             git_action: action,
-            deployments: None,
-            deployments_slide: Slide::default(),
-            deployments_split,
+            git_panel: None,
+            flyout: Flyout::default(),
+            git_slide: Slide::default(),
+            git_split,
             panes: Panes::new(),
             editor_focus: cx.focus_handle(),
             preview_focus: cx.focus_handle(),
@@ -366,7 +405,11 @@ impl Workspace {
         self.git.update(cx, |git, cx| {
             git.open_site(Some(session.clone()), window, cx)
         });
-        self.site = Some(session);
+        self.site = Some(session.clone());
+        self.flyout.close();
+        if let Some(GitPanel::Connections(panel)) = &mut self.git_panel {
+            *panel = cx.new(|cx| ConnectionsPanel::new(session, cx));
+        }
         self.choice = None;
         self.opening = None;
         self.show_files(cx);
@@ -573,11 +616,28 @@ impl Workspace {
 
     /// Shows a tab's sidebar, or hides it if it's the one shown.
     fn press_tab(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        let open = !self.shows(view);
+        self.flyout.close();
+        match (view, self.shows(view)) {
+            // From the top, whatever was chosen there before.
+            (SidebarView::Media, false) => self.open_media(None, cx),
+            (_, shown) => self.set_sidebar(view, !shown, cx),
+        }
+    }
+
+    fn set_sidebar(&mut self, view: SidebarView, open: bool, cx: &mut Context<Self>) {
         self.sidebar
             .set_open(open, !cx.reduce_motion(), Instant::now());
         self.sidebar_view = view;
         cx.notify();
+    }
+
+    /// Opens the sidebar at a media library or folder, or at the first one.
+    fn open_media(&mut self, tab: Option<String>, cx: &mut Context<Self>) {
+        self.flyout.close();
+        if let Some(media) = &self.media {
+            media.update(cx, |media, cx| media.show(tab, cx));
+        }
+        self.set_sidebar(SidebarView::Media, true, cx);
     }
 
     fn shows(&self, view: SidebarView) -> bool {
@@ -710,14 +770,14 @@ impl Workspace {
         let now = Instant::now();
         let split = self.editor_split.read(cx).share();
         let left = self.sidebar.advance(now);
-        let right = self.deployments_slide.advance(now);
+        let right = self.git_slide.advance(now);
         let panes = self.panes.advance(split, now);
         let moving = left || right || panes;
         if moving {
             window.request_animation_frame();
         }
-        if !self.deployments_slide.is_open() && !right {
-            self.deployments = None;
+        if !self.git_slide.is_open() && !right {
+            self.git_panel = None;
         }
         // From what doesn't change on the way, as the rest is a frame behind.
         let sidebar = |slide: &Slide, split: &Entity<Split>| match slide.is_open() {
@@ -726,7 +786,7 @@ impl Workspace {
         };
         let room = self.sidebar_split.read(cx).room()
             - sidebar(&self.sidebar, &self.sidebar_split)
-            - sidebar(&self.deployments_slide, &self.deployments_split);
+            - sidebar(&self.git_slide, &self.git_split);
         let coming = moving.then(|| preview_frame(self.panes.target(split), split, room));
         let margin = preview_margin(self.panes.line(split), split);
         self.preview.update(cx, |preview, cx| {
@@ -735,15 +795,30 @@ impl Workspace {
         });
     }
 
-    fn toggle_deployments(&mut self, cx: &mut Context<Self>) {
-        let open = !self.deployments_slide.is_open();
-        if open && self.deployments.is_none() {
+    /// Shows a panel in the right sidebar, or hides it if it's the one shown.
+    fn press_git_tab(&mut self, view: GitView, cx: &mut Context<Self>) {
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        let open = !self.shows_git(view);
+        if open && self.git_panel.as_ref().map(GitPanel::view) != Some(view) {
             let git = self.git.clone();
-            self.deployments = Some(cx.new(|cx| DeploymentPanel::new(git, cx)));
+            self.git_panel = Some(match view {
+                GitView::Connections => {
+                    GitPanel::Connections(cx.new(|cx| ConnectionsPanel::new(site, cx)))
+                }
+                GitView::Deployments => {
+                    GitPanel::Deployments(cx.new(|cx| DeploymentPanel::new(git, cx)))
+                }
+            });
         }
-        self.deployments_slide
+        self.git_slide
             .set_open(open, !cx.reduce_motion(), Instant::now());
         cx.notify();
+    }
+
+    fn shows_git(&self, view: GitView) -> bool {
+        self.git_slide.is_open() && self.git_panel.as_ref().map(GitPanel::view) == Some(view)
     }
 
     /// The strip at the window's right edge, about the site's repository.
@@ -754,18 +829,41 @@ impl Workspace {
             .child(self.branch_chooser.clone())
             .child(div().flex_1())
             .child(
-                deployment_tab(&self.git, self.deployments_slide.is_open(), cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_deployments(cx))),
+                strip_button(
+                    icon_button("connections-tab", IconName::Plug, "Connections"),
+                    self.shows_git(GitView::Connections),
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Connections, cx)),
+                ),
+            )
+            .child(
+                deployment_tab(&self.git, self.shows_git(GitView::Deployments), cx).on_click(
+                    cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Deployments, cx)),
+                ),
             )
     }
 
     /// The strip at the window's left edge that the sidebar opens from.
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |id, icon, name: &str, view, cx: &mut Context<Self>| {
+        let tab = |id: &'static str, icon, name: &str, view, cx: &mut Context<Self>| {
             let on = self.shows(view);
             let label = format!("{} {name}", if on { "Hide" } else { "Show" });
-            strip_button(icon_button(id, icon, label), on, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
+            // Closed, it has a flyout instead of a tooltip.
+            let button = match on {
+                true => plain_button(id, label),
+                false => quiet_button(id, label),
+            };
+            let icon = Icon::new(icon).with_size(ICON);
+            let lit = on || self.flyout.view == Some(view);
+            let button = strip_button(button.child(icon), lit, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)));
+            // Around it, as the button's tooltip listens for this too.
+            div()
+                .id(SharedString::from(format!("{id}-hover")))
+                .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_tab(view, *on, cx)))
+                .child(button)
         };
         strip(cx)
             .pl(STRIP_PADDING)
@@ -887,7 +985,7 @@ impl Workspace {
                         .segmented()
                         .small()
                         .selected_index(selected.unwrap_or_default())
-                        .children(PaneView::ALL.map(|choice| Tab::new().label(choice.label())))
+                        .children(PaneView::ALL.map(pane_tab))
                         .on_click(cx.listener(|this, index: &usize, _, cx| {
                             this.show_panes(PaneView::ALL[*index], cx)
                         })),
@@ -895,7 +993,7 @@ impl Workspace {
             )
     }
 
-    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panes = h_flex()
             .relative()
             .flex_1()
@@ -911,30 +1009,36 @@ impl Workspace {
                 ))
             })
             .child(self.render_panes(cx))
-            .when_some(self.deployments.clone(), |panes, deployments| {
+            .when_some(self.git_panel.clone(), |panes, panel| {
                 panes
                     .child(divider(
-                        "deployments-divider",
-                        &self.deployments_split,
+                        "git-divider",
+                        &self.git_split,
                         cx.theme().sidebar,
                         cx,
                     ))
                     .child(sliding(
-                        &self.deployments_slide,
-                        &self.deployments_split,
-                        div().size_full().pt(GUTTER).pr(GUTTER).child(deployments),
+                        &self.git_slide,
+                        &self.git_split,
+                        div()
+                            .size_full()
+                            .pt(GUTTER)
+                            .pr(GUTTER)
+                            .child(panel.render()),
                         cx,
                     ))
             })
             .child(drag_layer(&self.sidebar_split, cx))
-            .child(drag_layer(&self.deployments_split, cx));
+            .child(drag_layer(&self.git_split, cx));
         let body = h_flex()
             .flex_1()
             .min_h_0()
             .w_full()
             .child(self.render_tab_strip(cx))
             .child(panes)
-            .child(self.render_git_strip(cx));
+            .child(self.render_git_strip(cx))
+            .relative()
+            .children(self.render_flyout(window, cx));
         v_flex()
             .size_full()
             .child(self.render_header(cx))
@@ -960,12 +1064,13 @@ impl Render for Workspace {
             || self.menu_open
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
-            || self.branch_chooser.read(cx).is_open();
+            || self.branch_chooser.read(cx).is_open()
+            || self.flyout.view.is_some();
         self.preview
             .update(cx, |preview, cx| preview.set_covered(covered, cx));
         let content = match (&self.choice, &self.site) {
             (Some(choice), _) => self.render_choice(choice, cx).into_any_element(),
-            (None, Some(_)) => self.render_body(cx).into_any_element(),
+            (None, Some(_)) => self.render_body(window, cx).into_any_element(),
             (None, None) => self.render_empty(cx).into_any_element(),
         };
         div()
@@ -1070,8 +1175,22 @@ fn sliding(
     )
 }
 
+fn pane_tab(view: PaneView) -> Tab {
+    let icon = match view {
+        PaneView::Editor => IconName::SquarePen,
+        PaneView::Combined => IconName::SquareSplitHorizontal,
+        PaneView::Preview => IconName::Globe,
+    };
+    Tab::new()
+        .aria_label(view.label())
+        .tooltip(move |window, cx| Tooltip::new(view.label()).build(window, cx))
+        .child(Icon::new(icon).with_size(px(15.)))
+}
+
 /// Between a strip's buttons and the edge of the window.
 const STRIP_PADDING: Pixels = px(9.);
+/// Of a strip, with its buttons.
+const STRIP_WIDTH: Pixels = px(35.);
 
 /// A narrow column of buttons at an edge of the window.
 fn strip(cx: &App) -> Div {

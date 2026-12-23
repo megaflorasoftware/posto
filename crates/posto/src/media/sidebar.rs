@@ -41,7 +41,14 @@ impl MediaSidebar {
         }
     }
 
-    fn tabs(&self, cx: &App) -> Vec<MediaTab> {
+    /// Shows a library or folder, or the first one there is.
+    pub fn show(&mut self, tab: Option<String>, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// The libraries and folders to choose between.
+    pub fn tabs(&self, cx: &App) -> Vec<MediaTab> {
         let config = self.context.config(cx);
         let source = config
             .media

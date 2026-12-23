@@ -397,6 +397,56 @@ fn push_files(display: &DisplayGroup, depth: usize, rows: &mut Vec<TreeRow>) {
     }));
 }
 
+/// One line of a menu that shows a folder at a time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuRow {
+    /// The folder's place among its siblings, to ask for its own rows.
+    Folder { label: String, index: usize },
+    File {
+        key: String,
+        label: String,
+        file: Arc<FileEntry>,
+    },
+}
+
+/// What's in the folder that `path` leads to, in the sidebar's order. An empty
+/// path is the root. `None` if there's no such folder any more.
+pub fn menu_rows(nodes: &[DisplayGroupNode], path: &[usize]) -> Option<Vec<MenuRow>> {
+    if let Some((index, rest)) = path.split_first() {
+        let node = nodes.get(*index)?;
+        if !rest.is_empty() {
+            return menu_rows(&node.children, rest);
+        }
+        let mut rows = menu_files(&node.display);
+        rows.extend(menu_rows(&node.children, &[])?);
+        return Some(rows);
+    }
+    let mut rows = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let label = &node.display.group.label;
+        if label.is_empty() {
+            rows.extend(menu_files(&node.display));
+        } else {
+            rows.push(MenuRow::Folder {
+                label: label.clone(),
+                index,
+            });
+        }
+    }
+    Some(rows)
+}
+
+fn menu_files(display: &DisplayGroup) -> Vec<MenuRow> {
+    let files = display.group.files.iter();
+    files
+        .map(|file| MenuRow::File {
+            key: file.key().to_string(),
+            label: sidebar_file_label(file, display.collection.as_deref()),
+            file: Arc::new(file.clone()),
+        })
+        .collect()
+}
+
 /// A key that moves through the tree, as Mantine's `Tree` handles them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeKey {
@@ -751,5 +801,28 @@ mod tests {
         assert_eq!(tree_cursor(&rows, Some("gone"), Some(a)), Some(6));
         assert_eq!(tree_cursor(&rows, None, None), Some(0));
         assert_eq!(tree_cursor(&[], None, Some(a)), None);
+    }
+
+    #[test]
+    fn a_menu_shows_one_folder_at_a_time() {
+        let groups = [
+            group("", "/site", &["about.md"]),
+            group("Posts", "/site/posts", &["first.md"]),
+            group("2024", "/site/posts/2024", &["old.md"]),
+        ];
+        let tree = sidebar_display_tree(&groups, Some(&PagesConfig::default()), "/site");
+        let labels = |path: &[usize]| -> Vec<String> {
+            let rows = menu_rows(&tree, path).unwrap();
+            rows.into_iter()
+                .map(|row| match row {
+                    MenuRow::Folder { label, index } => format!("{label}/{index}"),
+                    MenuRow::File { label, .. } => label,
+                })
+                .collect()
+        };
+        assert_eq!(labels(&[]), ["about.md", "posts/1"]);
+        assert_eq!(labels(&[1]), ["first.md", "2024/0"]);
+        assert_eq!(labels(&[1, 0]), ["old.md"]);
+        assert_eq!(menu_rows(&tree, &[1, 4]), None);
     }
 }

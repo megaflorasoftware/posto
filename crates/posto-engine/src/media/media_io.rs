@@ -189,6 +189,13 @@ pub trait MediaIo: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BackendMediaIo;
 
+impl BackendMediaIo {
+    /// Forgets the credential this device has for the source.
+    pub fn delete_credential(&self, source: &CdnSource) -> Result<(), String> {
+        posto_backend::media::media_credential_delete(source.into())
+    }
+}
+
 /// Converts through JSON, the contract the TypeScript and the backend share.
 fn convert<From: Serialize, To: DeserializeOwned>(value: &From) -> Result<To, String> {
     serde_json::to_value(value)

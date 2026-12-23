@@ -11,6 +11,7 @@ mod pickers;
 mod sidebar;
 mod tabs;
 
+pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use import::import_dropped;
 pub use index::MediaIndex;

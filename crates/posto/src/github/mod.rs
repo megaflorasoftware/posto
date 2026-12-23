@@ -1,5 +1,6 @@
 //! The GitHub session every window shares, and the screens that sign in to
-//! it. The deployments sidebar shows them; see `DeploymentDrawer.tsx`.
+//! it. The connections and deployments sidebars show them; see
+//! `DeploymentDrawer.tsx`.
 //!
 //! The screens only read a [`GitHub`] entity, and the entity reaches the
 //! credential store only through [`AuthCalls`], so either can be tried with
@@ -9,7 +10,7 @@ mod account;
 #[cfg(any(debug_assertions, feature = "driver"))]
 pub mod fake;
 
-pub use account::{AccountFooter, SignInPanel};
+pub use account::{Account, SignInPanel};
 
 use crate::backend::run;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Global, Task};

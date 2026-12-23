@@ -15,7 +15,7 @@ pub use frame::{pane_frame, pane_toolbar};
 pub use glide::GLIDE;
 pub use glide::{Glide, Slide};
 pub use header::header;
-pub use icon_button::{icon_button, icon_toggle, plain_button, strip_button, ICON};
+pub use icon_button::{icon_button, icon_toggle, plain_button, quiet_button, strip_button, ICON};
 pub use notice::notify_error;
 pub use palette::{DrawLeading, Palette};
 pub use split::{divider, drag_layer, Split, DIVIDER};

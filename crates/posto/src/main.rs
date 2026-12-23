@@ -6,6 +6,7 @@ extern crate gpui_kit as gpui;
 mod about;
 mod app;
 mod backend;
+mod connections;
 mod editor;
 mod file_session;
 mod form;
