@@ -10,7 +10,7 @@ mod toolbar;
 
 use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout};
-use crate::media::{self, LibraryPane, MediaContext, MediaTarget};
+use crate::media::{self, LibraryEvent, LibraryPane, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::sidebar::SidebarView;
@@ -46,6 +46,10 @@ pub enum EditorEvent {
     /// file or a media library, or off it.
     HoverChooser(SidebarView, bool),
     PressChooser(SidebarView),
+    /// Show a page an image is on.
+    OpenPage(SharedString),
+    /// The user is done with the media library.
+    LibraryClosed,
 }
 
 /// Before the blur, so that what loads right away doesn't flicker.
@@ -173,6 +177,10 @@ impl EditorPane {
 
     /// Shows a media library in the file's place.
     pub fn show_library(&mut self, library: Entity<LibraryPane>, cx: &mut Context<Self>) {
+        cx.subscribe(&library, |_, _, event, cx| match event {
+            LibraryEvent::OpenPage(route) => cx.emit(EditorEvent::OpenPage(route.clone())),
+        })
+        .detach();
         self.library = Some(library);
         cx.notify();
     }
@@ -192,6 +200,13 @@ impl EditorPane {
     /// The same with its schema, unless it's a folder.
     pub fn media_library(&self, cx: &App) -> Option<MediaLibrary> {
         self.library.as_ref()?.read(cx).library().cloned()
+    }
+
+    /// Says where the preview is, or that it isn't running.
+    pub fn set_page(&mut self, page: Option<SharedString>, cx: &mut App) {
+        if let Some(library) = &self.library {
+            library.update(cx, |library, cx| library.set_page(page, cx));
+        }
     }
 
     pub fn set_chooser(&mut self, open: Option<SidebarView>) {
@@ -664,8 +679,12 @@ impl EditorPane {
             .text_sm()
             .font_weight(FontWeight::BOLD)
             .child(library.read(cx).label());
-        let close = icon_button("close-library", IconName::X, "Close media library")
-            .on_click(cx.listener(|this, _, _, cx| this.close_library(cx)));
+        let close = icon_button("close-library", IconName::X, "Close media library").on_click(
+            cx.listener(|this, _, _, cx| {
+                this.close_library(cx);
+                cx.emit(EditorEvent::LibraryClosed);
+            }),
+        );
         pane_toolbar(self.render_choosers(cx), title, close, cx)
     }
 

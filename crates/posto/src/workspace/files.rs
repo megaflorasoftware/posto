@@ -208,6 +208,19 @@ impl Workspace {
             EditorEvent::EditRows(field) => self.edit_rows(field, window, cx),
             EditorEvent::HoverChooser(view, on) => self.hover_chooser(*view, *on, cx),
             EditorEvent::PressChooser(view) => self.press_chooser(*view, cx),
+            EditorEvent::OpenPage(route) => {
+                let route = route.clone();
+                self.preview
+                    .update(cx, |preview, cx| preview.open_page(route, window, cx));
+            }
+            // The images took the preview along, so it goes back as well.
+            EditorEvent::LibraryClosed => {
+                let file = self.session.read(cx).file();
+                if let Some(path) = file.file_path().map(str::to_string) {
+                    let content = file.content().to_string();
+                    self.show_page_for(&path, &content, window, cx);
+                }
+            }
         }
     }
 

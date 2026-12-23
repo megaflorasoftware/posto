@@ -15,6 +15,7 @@ pub mod media_browser;
 pub mod media_io;
 pub mod media_manage;
 pub mod media_moves;
+pub mod mentions;
 pub mod ordered_map;
 pub mod paths;
 pub mod public_media_files;

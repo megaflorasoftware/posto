@@ -10,7 +10,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_backend::devserver::DevServerSession;
 use posto_core::project::adapter::{routes_equal, FileRoute};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a page can take before it's no longer counted on. The page may have
@@ -276,6 +278,23 @@ impl PreviewPane {
                     .ok();
             }
         }));
+    }
+
+    /// Goes to one of the site's pages, unless it's there.
+    pub fn open_page(&mut self, route: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.route_check = None;
+        if !routes_equal(&route, &self.route) {
+            self.navigate(route, window, cx);
+        }
+    }
+
+    /// The route of the page shown, once there's a server for it.
+    pub fn page(&self) -> Option<SharedString> {
+        self.port.map(|_| self.route.clone())
+    }
+
+    pub fn session(&self, cx: &App) -> Arc<DevServerSession> {
+        self.server.read(cx).session().clone()
     }
 
     /// Where the user is going inside the page, until the page is there.

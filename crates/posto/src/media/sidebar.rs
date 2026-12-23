@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_backend::devserver::DevServerSession;
 use posto_core::MediaLibrary;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_selection::selected_library_assets;
@@ -22,6 +23,7 @@ use posto_engine::media::media_browser::{
 use posto_engine::media::public_media_files::import_public_media;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct MediaSidebar {
     context: MediaContext,
@@ -46,13 +48,13 @@ impl MediaSidebar {
     pub fn open_pane(
         &self,
         tab: MediaTab,
+        server: Arc<DevServerSession>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<LibraryPane> {
         let place = self.place(&tab.value, cx);
-        let editable = tab.value != SOURCE_MEDIA_TAB;
         let context = self.context.clone();
-        cx.new(|cx| LibraryPane::new(context, place, tab.value, tab.label, editable, window, cx))
+        cx.new(|cx| LibraryPane::new(context, place, tab, server, window, cx))
     }
 
     fn library(&self, tab: &str, cx: &App) -> Option<MediaLibrary> {

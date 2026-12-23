@@ -642,7 +642,8 @@ impl Workspace {
         cx.notify();
         let shown = self.editor.read(cx).library(cx) == Some(tab.value.as_str());
         if let Some(media) = self.media.clone().filter(|_| !shown) {
-            let library = media.update(cx, |media, cx| media.open_pane(tab, window, cx));
+            let server = self.preview.read(cx).session(cx);
+            let library = media.update(cx, |media, cx| media.open_pane(tab, server, window, cx));
             self.editor
                 .update(cx, |editor, cx| editor.show_library(library, cx));
         }
@@ -1053,9 +1054,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.waits_for_file(cx);
         let menu = self.flyout.view;
-        self.editor.update(cx, |editor, _| {
+        let page = self.preview.read(cx).page();
+        self.editor.update(cx, |editor, cx| {
             editor.set_waiting(waiting);
             editor.set_chooser(menu);
+            editor.set_page(page, cx);
         });
         self.advance_layout(window, cx);
         let split = self.editor_split.read(cx).share();

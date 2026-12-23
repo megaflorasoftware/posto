@@ -16,7 +16,7 @@ pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use import::import_dropped;
 pub use index::MediaIndex;
-pub use library_pane::LibraryPane;
+pub use library_pane::{LibraryEvent, LibraryPane};
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
 pub use sidebar::MediaSidebar;
 

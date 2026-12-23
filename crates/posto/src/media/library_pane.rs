@@ -8,16 +8,17 @@ use super::index::{FolderListing, MediaIndex};
 use super::manage::{confirm_delete, labeled, metadata_form, preview_box, Moving};
 use super::{problem, MediaContext};
 use crate::form::{FieldForm, FormEvent};
-use crate::site::SiteSession;
-use crate::ui::{notify_error, Thumbnail};
+use crate::site::{SiteEvent, SiteSession};
+use crate::ui::{icon_button, notify_error, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
+use posto_backend::devserver::DevServerSession;
+use posto_core::project::adapter::routes_equal;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::MediaLibrary;
 use posto_engine::form::Form;
@@ -25,23 +26,29 @@ use posto_engine::media::image_library_assets::LibrarySnapshot;
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
-use posto_engine::media::media_browser::{file_media_view, library_view};
+use posto_engine::media::media_browser::{
+    file_media_view, library_view, MediaTab, SOURCE_MEDIA_TAB,
+};
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
 use posto_engine::media::media_manage::{
     filename_error, library_filename_error, original_library_filename, rename_file_media_item,
     save_library_edit, LibraryEdit,
 };
+use posto_engine::media::mentions::{decoded, document_routes, static_routes, MentionedImage};
 use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const ROW_HEIGHT: Pixels = px(28.);
 const LIST_PADDING: Pixels = px(6.);
 const INDENT: f32 = 16.;
+/// Before an image's pages are looked for, which going through the list with
+/// the arrow keys shouldn't do for each.
+const PAGES_DELAY: Duration = Duration::from_millis(180);
 /// Before a closed folder opens for files held over it.
 const SPRING_DELAY: Duration = Duration::from_millis(700);
 /// A third of the pane the library opens in, within reason. From then on the
@@ -184,7 +191,18 @@ struct Details {
     about: Option<SharedString>,
     renaming: bool,
     error: Option<String>,
+    /// The routes of the pages it's on, as far as they're found.
+    pages: Vec<SharedString>,
+    finding_pages: bool,
 }
+
+pub enum LibraryEvent {
+    /// Show one of the site's pages in the preview.
+    OpenPage(SharedString),
+}
+
+/// Pages by their routes, as the preview's server last rendered them.
+type RenderedPages = Arc<Mutex<HashMap<String, Arc<str>>>>;
 
 impl Details {
     /// What the fields say, or while that isn't valid, what's saved.
@@ -196,6 +214,8 @@ impl Details {
         }
     }
 }
+
+impl EventEmitter<LibraryEvent> for LibraryPane {}
 
 pub struct LibraryPane {
     context: MediaContext,
@@ -219,6 +239,11 @@ pub struct LibraryPane {
     drop_into: Option<String>,
     /// Opens it.
     spring: Option<Task<()>>,
+    server: Arc<DevServerSession>,
+    /// The route the preview is at, once it's running.
+    page: Option<SharedString>,
+    rendered: RenderedPages,
+    finding: Option<Task<()>>,
     /// Where the pane and its list were last drawn.
     bounds: Bounds<Pixels>,
     list_bounds: Bounds<Pixels>,
@@ -232,9 +257,8 @@ impl LibraryPane {
     pub fn new(
         context: MediaContext,
         place: Place,
-        value: String,
-        label: String,
-        editable: bool,
+        tab: MediaTab,
+        server: Arc<DevServerSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -247,14 +271,24 @@ impl LibraryPane {
         cx.on_release(|this, cx| this.leave_details(cx)).detach();
         let site = context.site.clone();
         cx.observe_in(&site, window, Self::site_changed).detach();
+        cx.subscribe(&site, |this, _, event, cx| {
+            if let SiteEvent::FilesChanged(paths) = event {
+                let library = format!("{}/", this.root(cx));
+                if paths.iter().any(|path| !path.starts_with(&library)) {
+                    this.forget_pages();
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let mut pane = Self {
             context,
             place,
-            value,
-            label: label.into(),
-            editable,
+            // Only shown there, as in the sidebar.
+            editable: tab.value != SOURCE_MEDIA_TAB,
+            value: tab.value,
+            label: tab.label.into(),
             listing: None,
             open: HashSet::new(),
             rows: Rc::default(),
@@ -264,6 +298,10 @@ impl LibraryPane {
             arriving: None,
             drop_into: None,
             spring: None,
+            server,
+            page: None,
+            rendered: RenderedPages::default(),
+            finding: None,
             bounds: Bounds::default(),
             list_bounds: Bounds::default(),
             list_width: None,
@@ -292,6 +330,100 @@ impl LibraryPane {
 
     fn root(&self, cx: &App) -> String {
         self.place.root(&self.context.root(cx))
+    }
+
+    /// Says where the preview is, or that it isn't running.
+    pub fn set_page(&mut self, page: Option<SharedString>, cx: &mut Context<Self>) {
+        let started = self.page.is_none() && page.is_some();
+        self.page = page;
+        if started {
+            self.forget_pages();
+            self.find_pages(cx);
+        }
+    }
+
+    fn forget_pages(&mut self) {
+        // One that's still looking keeps its own.
+        self.rendered = RenderedPages::default();
+    }
+
+    /// Looks for the pages the image shown is on, and opens the first.
+    fn find_pages(&mut self, cx: &mut Context<Self>) {
+        self.finding = None;
+        let running = self.page.is_some();
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        details.pages.clear();
+        details.finding_pages = running;
+        if !running {
+            return;
+        }
+        let site = self.context.site.read(cx);
+        let (root, adapter) = (site.root(), site.data.adapter());
+        let groups = self.context.groups(cx);
+        let (entry_id, url) = match &details.entry.item {
+            MediaItem::Asset(asset) => (Some(asset.entry_id.clone()), asset.image_url.clone()),
+            MediaItem::File(_) => (None, None),
+        };
+        let image = MentionedImage {
+            root,
+            path: details.entry.path().map(str::to_string),
+            entry_id,
+            url,
+        };
+        let (server, rendered) = (self.server.clone(), self.rendered.clone());
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAGES_DELAY).await;
+            let (found, pages) = async_channel::unbounded();
+            let looking = cx.background_executor().spawn(async move {
+                for route in document_routes(&image, &groups, adapter) {
+                    if found.is_closed() {
+                        return;
+                    }
+                    if route.certain || server.fetch_page(route.route.clone()).is_ok() {
+                        found.try_send(route.route).ok();
+                    }
+                }
+                for route in static_routes(&image.root, adapter) {
+                    if found.is_closed() {
+                        return;
+                    }
+                    if rendered_page(&server, &rendered, &route)
+                        .is_some_and(|page| image.in_page(&page))
+                    {
+                        found.try_send(route).ok();
+                    }
+                }
+            });
+            while let Ok(route) = pages.recv().await {
+                this.update(cx, |this, cx| this.page_found(route.into(), cx))
+                    .ok();
+            }
+            looking.await;
+            this.update(cx, |this, cx| {
+                if let Some(details) = &mut this.details {
+                    details.finding_pages = false;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn page_found(&mut self, route: SharedString, cx: &mut Context<Self>) {
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        let pages = &mut details.pages;
+        if pages.iter().any(|known| routes_equal(known, &route)) {
+            return;
+        }
+        if pages.is_empty() {
+            cx.emit(LibraryEvent::OpenPage(route.clone()));
+        }
+        pages.push(route);
+        cx.notify();
     }
 
     /// The library's fields may be others now.
@@ -418,6 +550,8 @@ impl LibraryPane {
         let Some(details) = &mut self.details else {
             return;
         };
+        // They have it by its new name now.
+        self.rendered = RenderedPages::default();
         details.renaming = false;
         self.at = entry.item.id().to_string();
         let MediaItem::Asset(asset) = &entry.item else {
@@ -517,7 +651,10 @@ impl LibraryPane {
             about: None,
             renaming: false,
             error: None,
+            pages: Vec::new(),
+            finding_pages: false,
         });
+        self.find_pages(cx);
         cx.notify();
     }
 
@@ -1045,93 +1182,167 @@ impl LibraryPane {
         )
     }
 
-    fn render_details(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The file's name, which can be changed there, and what else to do with it.
+    fn render_details_toolbar(
+        &self,
+        details: &Details,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let published = matches!(
+            &details.entry.item,
+            MediaItem::Asset(asset) if asset.image_url.is_some()
+        );
+        let name = match self.editable && !published {
+            true => div()
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.reset_name(window, cx)))
+                .child(
+                    Input::new(&details.filename)
+                        .small()
+                        .appearance(false)
+                        .font_weight(FontWeight::BOLD)
+                        .disabled(details.renaming)
+                        .aria_label("Image filename"),
+                ),
+            // Where the field has its text.
+            false => div()
+                .px_2()
+                .truncate()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .child(details.entry.name.clone()),
+        };
+        let deletable = self.editable && details.entry.problems.is_none();
+        h_flex()
+            .flex_none()
+            .h(px(40.))
+            .w_full()
+            .px_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(name.flex_1().min_w_0())
+            .when(deletable, |toolbar| {
+                toolbar.child(
+                    icon_button("delete-media", IconName::Trash, "Delete")
+                        .text_color(muted)
+                        .disabled(details.renaming)
+                        .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                )
+            })
+    }
+
+    /// The pages the image is on, to open in the preview.
+    fn render_pages(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (plain, here) = (theme.foreground.opacity(0.07), theme.primary.opacity(0.14));
+        let (muted, link) = (theme.muted_foreground, theme.link);
+        let badges = details.pages.iter().enumerate().map(|(index, route)| {
+            let page = self.page.as_ref();
+            let shown = page.is_some_and(|page| routes_equal(page, route));
+            let open = route.clone();
+            div()
+                .id(("media-page", index))
+                .role(Role::Link)
+                .aria_label(route.clone())
+                .max_w_full()
+                .truncate()
+                .px_2()
+                .py(px(2.))
+                .rounded_full()
+                .text_xs()
+                .cursor_pointer()
+                .map(|badge| match shown {
+                    true => badge.bg(here).text_color(link),
+                    false => badge.bg(plain).hover(move |badge| badge.bg(here)),
+                })
+                .child(route.clone())
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(LibraryEvent::OpenPage(open.clone()))),
+                )
+        });
+        let note = match (details.pages.is_empty(), details.finding_pages) {
+            (false, _) => None,
+            (true, true) => Some("Finding its pages…"),
+            (true, false) if self.page.is_none() => Some("Its pages show once the preview runs."),
+            (true, false) => Some("Not found on any page."),
+        };
+        h_flex()
+            .flex_wrap()
+            .flex_none()
+            .w_full()
+            .min_h(px(22.))
+            .gap_1()
+            .children(badges.collect::<Vec<_>>())
+            .children(note.map(|note| div().text_xs().text_color(muted).child(note)))
+    }
+
+    fn render_details(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let url = match &details.entry.item {
             MediaItem::Asset(asset) => asset.image_url.clone(),
             MediaItem::File(_) => None,
         };
-        let plain = |text: String| div().text_sm().text_color(muted).child(text);
-        let name = match url {
-            Some(url) => labeled("CDN URL", plain(url).text_xs(), None, cx).into_any_element(),
-            None if !self.editable => {
-                labeled("Filename", plain(details.entry.name.clone()), None, cx).into_any_element()
-            }
-            None => {
-                let input = Input::new(&details.filename)
-                    .small()
-                    .disabled(details.renaming)
-                    .aria_label("Image filename");
-                div()
-                    .on_action(
-                        cx.listener(|this, _: &Escape, window, cx| this.reset_name(window, cx)),
-                    )
-                    .child(labeled("Filename", input, self.name_error(cx), cx))
-                    .into_any_element()
-            }
-        };
+        let url = url.map(|url| {
+            let url = div().text_xs().text_color(muted).child(url);
+            labeled("CDN URL", url, None, cx)
+        });
         let failure = self
             .context
             .index(cx)
             .read(cx)
             .entry_failure(details.entry.item.id())
             .map(|error| format!("Could not save image metadata: {error}"));
-        v_flex()
-            // Another file starts at the top.
-            .id(SharedString::from(format!(
-                "media-details:{}",
-                details.entry.item.id()
-            )))
-            .size_full()
-            .overflow_y_scroll()
-            .bg(cx.theme().muted)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(760.))
-                    .mx_auto()
-                    .p_3()
-                    .gap_3()
-                    .child(
-                        preview_box(details.entry.preview.clone(), cx)
-                            .h(px(260.))
-                            .bg(cx.theme().background),
-                    )
-                    .children(
-                        details.about.clone().map(|about| {
-                            div().text_xs().text_center().text_color(muted).child(about)
-                        }),
-                    )
-                    .children(
-                        details
-                            .error
-                            .clone()
-                            .or(failure)
-                            .map(|error| problem("media-error", error)),
-                    )
-                    .children(details.entry.problems.clone().map(|problems| {
-                        let message = format!("This entry can't be used: {problems}.");
-                        Alert::warning("media-problems", message).small()
-                    }))
-                    .child(name)
-                    .children(details.fields.clone())
-                    .when(self.editable && details.entry.problems.is_none(), |form| {
-                        form.child(
-                            h_flex().pt_1().child(
-                                Button::new("delete-media")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Trash)
-                                    .label("Delete")
-                                    .text_color(cx.theme().danger)
-                                    .disabled(details.renaming)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.delete(window, cx)),
-                                    ),
-                            ),
+        let name_error = self.name_error(cx).filter(|_| self.editable);
+        let page =
+            v_flex()
+                // Another file starts at the top.
+                .id(SharedString::from(format!(
+                    "media-details:{}",
+                    details.entry.item.id()
+                )))
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(760.))
+                        .mx_auto()
+                        .p_3()
+                        .pt_2()
+                        .gap_3()
+                        .children(
+                            name_error.map(|error| div().text_xs().text_color(danger).child(error)),
                         )
-                    }),
-            )
+                        .children(
+                            details
+                                .error
+                                .clone()
+                                .or(failure)
+                                .map(|error| problem("media-error", error)),
+                        )
+                        .child(self.render_pages(details, cx))
+                        .child(
+                            preview_box(details.entry.preview.clone(), cx)
+                                .h(px(260.))
+                                .bg(cx.theme().background),
+                        )
+                        .children(details.about.clone().map(|about| {
+                            div().text_xs().text_center().text_color(muted).child(about)
+                        }))
+                        .children(details.entry.problems.clone().map(|problems| {
+                            let message = format!("This entry can't be used: {problems}.");
+                            Alert::warning("media-problems", message).small()
+                        }))
+                        .children(url)
+                        .children(details.fields.clone()),
+                );
+        v_flex()
+            .size_full()
+            .child(self.render_details_toolbar(details, cx))
+            .child(page)
     }
 }
 
@@ -1187,6 +1398,21 @@ impl Render for LibraryPane {
             )
             .children(self.render_drop_note(cx))
     }
+}
+
+/// A page as the server renders it, or as it did before.
+fn rendered_page(
+    server: &DevServerSession,
+    rendered: &RenderedPages,
+    route: &str,
+) -> Option<Arc<str>> {
+    let pages = || rendered.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(page) = pages().get(route) {
+        return Some(page.clone());
+    }
+    let page: Arc<str> = decoded(&server.fetch_page(route.to_string()).ok()?).into();
+    pages().insert(route.to_string(), page.clone());
+    Some(page)
 }
 
 /// The first file that fits, and the folder it's in: files before folders, as
