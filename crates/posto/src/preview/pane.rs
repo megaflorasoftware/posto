@@ -2,7 +2,7 @@ use super::browser::{browser_toolbar, browser_window};
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
-use crate::ui::{header, header_button, icon_button};
+use crate::ui::{header, icon_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 /// process and can't be relied on to report moves within the site.
 const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
 
-/// Below this width the header's controls get shorter, so that Publish stays
+/// Below this width the header's tabs get shorter, so that Publish stays
 /// in the window. Leaves room for a long branch name.
-const COMPACT_WIDTH: Pixels = px(580.);
+const COMPACT_WIDTH: Pixels = px(530.);
 
 pub enum PreviewEvent {
     /// The user followed a link in the page.
@@ -55,7 +55,7 @@ pub struct PreviewPane {
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
     header_leading: Option<AnyElement>,
-    /// Git controls: before and after the header's own button.
+    /// Git controls: their status, and the header's last button.
     git_controls: Option<(AnyView, AnyView)>,
     route_check: Option<Task<()>>,
     following: Option<Task<()>>,
@@ -295,22 +295,11 @@ impl PreviewPane {
     }
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let in_setup = matches!(self.server.read(cx).status(), ServerStatus::Setup { .. });
         header("preview-header", cx)
             .children(self.header_leading.take())
             .child(self.render_tabs(cx))
             .child(div().flex_1())
             .children(self.git_controls.as_ref().map(|(status, _)| status.clone()))
-            .child(
-                match self.compact {
-                    true => icon_button("restart-preview", IconName::RotateCw, "Restart Preview"),
-                    false => header_button("restart-preview", "Restart Preview").outline(),
-                }
-                .disabled(in_setup)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.server.update(cx, |server, cx| server.restart(cx))
-                })),
-            )
             .children(self.git_controls.as_ref().map(|(_, action)| action.clone()))
     }
 
@@ -363,7 +352,16 @@ impl PreviewPane {
 
     /// The page in its browser window, with some room around it.
     fn render_site(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let in_setup = matches!(self.server.read(cx).status(), ServerStatus::Setup { .. });
+        let refresh = icon_button("restart-preview", IconName::RotateCw, "Restart Preview")
+            .text_color(muted)
+            .disabled(in_setup)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.server.update(cx, |server, cx| server.restart(cx))
+            }));
         let home = icon_button("preview-home", IconName::House, "Return to site root")
+            .text_color(muted)
             .disabled(self.port.is_none())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.served_route = Some("/".into());
@@ -382,7 +380,14 @@ impl PreviewPane {
                     .unwrap_or_else(|| self.route.clone()),
             ),
         };
-        let toolbar = browser_toolbar(home, host, route, device_buttons(&self.page_width, cx), cx);
+        let toolbar = browser_toolbar(
+            home,
+            refresh,
+            host,
+            route,
+            device_buttons(&self.page_width, cx),
+            cx,
+        );
         let page = self.render_page(cx);
         let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;

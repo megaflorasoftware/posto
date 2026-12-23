@@ -64,22 +64,25 @@ fn corners(backdrop: Hsla, border: Hsla) -> impl IntoElement {
         )
 }
 
-/// The window's toolbar: `home` at the start, the page's address centered, and
-/// `controls` at the end. The address is `route`, after `host` if there is one.
+/// The window's toolbar: the page's address centered between `home` and
+/// `refresh`, and `controls` at the end. The address is `route`, after `host`
+/// if there is one.
 pub fn browser_toolbar(
     home: impl IntoElement,
+    refresh: impl IntoElement,
     host: Option<SharedString>,
     route: SharedString,
     controls: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
-    // Both sides grow alike, which keeps the address in the middle.
-    let side = || {
+    // Both sides grow alike, which keeps the address in the middle, but only
+    // take what they need when there's little room.
+    let side = |min_width| {
         h_flex()
             .flex_1()
             .flex_basis(px(0.))
             .flex_shrink_0()
-            .min_w(px(90.))
+            .min_w(px(min_width))
     };
     h_flex()
         .flex_none()
@@ -92,31 +95,36 @@ pub fn browser_toolbar(
         .border_color(cx.theme().border)
         .bg(cx.theme().muted)
         .child(
-            side()
-                .gap_3()
-                .child(h_flex().flex_none().gap_2().children(
-                    TRAFFIC_LIGHTS.map(|color| div().size_3().rounded_full().bg(rgb(color))),
-                ))
-                .child(home),
+            side(52.).child(h_flex().flex_none().gap_2().children(
+                TRAFFIC_LIGHTS.map(|color| div().size_3().rounded_full().bg(rgb(color))),
+            )),
         )
         .child(
             h_flex()
                 .flex_shrink(1.)
                 .min_w_0()
-                .w(URL_WIDTH)
-                .h(px(26.))
-                .px_3()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().foreground.opacity(0.07))
-                .text_sm()
-                .children(host.map(|host| {
-                    div()
-                        .flex_none()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(host)
-                }))
-                .child(div().min_w_0().truncate().child(route)),
+                .gap_1()
+                .child(home)
+                .child(
+                    h_flex()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .w(URL_WIDTH)
+                        .h(px(26.))
+                        .px_2()
+                        .justify_center()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().foreground.opacity(0.07))
+                        .text_sm()
+                        .children(host.map(|host| {
+                            div()
+                                .flex_none()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(host)
+                        }))
+                        .child(div().min_w_0().truncate().child(route)),
+                )
+                .child(refresh),
         )
-        .child(side().justify_end().child(controls))
+        .child(side(82.).justify_end().child(controls))
 }
