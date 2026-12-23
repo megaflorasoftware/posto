@@ -33,6 +33,7 @@ impl WebPreview {
         // These must work while the page has the keyboard, whatever it does with them.
         native.reserve_action::<app::ToggleSidebar>();
         native.reserve_action::<app::ExpandPane>();
+        native.reserve_action::<app::ToggleFullScreen>();
         native.reserve_action::<app::OpenFile>();
         native.reserve_action::<app::OpenRecent>();
         native.reserve_action::<app::OpenSettings>();

@@ -1121,6 +1121,7 @@ impl Render for Workspace {
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
                 // After a key press nothing counts as under the pointer until
                 // the mouse moves, which files dragged in don't count as. They

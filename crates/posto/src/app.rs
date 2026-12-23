@@ -23,6 +23,7 @@ actions!(
         CloseWindow,
         ToggleSidebar,
         ExpandPane,
+        ToggleFullScreen,
         Find,
         FindNext,
         FindPrevious,
@@ -67,6 +68,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(shortcut!("shift-f"), ExpandPane, None),
         // Text fields would take it for replacing.
         KeyBinding::new(shortcut!("shift-f"), ExpandPane, Some("Input")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("f11", ToggleFullScreen, None),
         KeyBinding::new(shortcut!("f"), Find, None),
         KeyBinding::new(shortcut!("g"), FindNext, None),
         KeyBinding::new(shortcut!("shift-g"), FindPrevious, None),
@@ -290,6 +295,8 @@ pub fn set_menus(state: MenuState, cx: &mut App) {
     menus.push(Menu::new("View").items([
         MenuItem::action("Toggle Sidebar", ToggleSidebar).disabled(!state.has_site),
         MenuItem::action("Expand Pane", ExpandPane).disabled(!state.has_site),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Full Screen", ToggleFullScreen),
     ]));
     if cfg!(target_os = "macos") {
         menus.push(Menu::new("Window").items([
