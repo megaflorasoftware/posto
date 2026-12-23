@@ -128,8 +128,6 @@ pub struct Workspace {
     git_action: Entity<GitAction>,
     /// What's in the right sidebar, while any of it shows.
     git_panel: Option<GitPanel>,
-    /// What it shows, or did last.
-    git_view: GitView,
     git_slide: Slide,
     git_split: Entity<Split>,
     panes: Panes,
@@ -252,7 +250,6 @@ impl Workspace {
             branch_chooser: branch,
             git_action: action,
             git_panel: None,
-            git_view: GitView::Connections,
             flyout: Flyout::default(),
             git_slide: Slide::default(),
             git_split,
@@ -643,7 +640,9 @@ impl Workspace {
         self.show_panes(view, cx);
     }
 
-    fn set_sidebar(&mut self, view: SidebarView, open: bool, cx: &mut Context<Self>) {
+    /// Shows something in the left sidebar, or hides it if that's what it shows.
+    fn press_tab(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        let open = !self.shows(view);
         self.sidebar
             .set_open(open, !cx.reduce_motion(), Instant::now());
         self.sidebar_view = view;
@@ -877,13 +876,13 @@ impl Workspace {
         });
     }
 
-    /// Shows a panel in the right sidebar.
-    fn show_git(&mut self, view: GitView, cx: &mut Context<Self>) {
+    /// Shows a panel in the right sidebar, or hides it if it's the one shown.
+    fn press_git_tab(&mut self, view: GitView, cx: &mut Context<Self>) {
         let Some(site) = self.site.clone() else {
             return;
         };
-        self.git_view = view;
-        if self.git_panel.as_ref().map(GitPanel::view) != Some(view) {
+        let open = !self.shows_git(view);
+        if open && self.git_panel.as_ref().map(GitPanel::view) != Some(view) {
             let git = self.git.clone();
             self.git_panel = Some(match view {
                 GitView::Connections => {
@@ -895,16 +894,7 @@ impl Workspace {
             });
         }
         self.git_slide
-            .set_open(true, !cx.reduce_motion(), Instant::now());
-        cx.notify();
-    }
-
-    fn toggle_git(&mut self, cx: &mut Context<Self>) {
-        if !self.git_slide.is_open() {
-            return self.show_git(self.git_view, cx);
-        }
-        self.git_slide
-            .set_open(false, !cx.reduce_motion(), Instant::now());
+            .set_open(open, !cx.reduce_motion(), Instant::now());
         cx.notify();
     }
 
@@ -940,6 +930,15 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.open_file_palette(window, cx)),
                     ),
             )
+            .child({
+                let label = "Import images";
+                button("strip-import", IconName::ImagePlus, label, cx)
+                    .tooltip(label)
+                    .disabled(!has_library)
+                    .on_click(cx.listener(|this, _, window, cx| this.import(window, cx)))
+            })
+            .child(div().flex_1())
+            // Below are those that are about more than this site.
             .child(
                 button("strip-open-recent", IconName::FolderClock, open_recent, cx)
                     .tooltip_with_action(open_recent, &OpenRecent, None)
@@ -953,14 +952,6 @@ impl Workspace {
                     .tooltip(label)
                     .on_click(cx.listener(|this, _, window, cx| this.choose_repository(window, cx)))
             })
-            .child({
-                let label = "Import images";
-                button("strip-import", IconName::ImagePlus, label, cx)
-                    .tooltip(label)
-                    .disabled(!has_library)
-                    .on_click(cx.listener(|this, _, window, cx| this.import(window, cx)))
-            })
-            .child(div().flex_1())
             .child(
                 button("strip-settings", IconName::Settings, settings, cx)
                     .tooltip_with_action(settings, &OpenSettings, None)
@@ -1103,23 +1094,15 @@ impl Workspace {
             .child(self.render_git_controls(cx))
     }
 
-    /// The left sidebar's part of the header: what it can show, and the button
-    /// that opens and closes it, which stays at its edge.
+    /// The left sidebar's part of the header: what it can show.
     fn render_sidebar_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |id: &'static str, icon, label: &'static str, view, cx: &mut Context<Self>| {
-            strip_button(icon_button(id, icon, label), self.shows(view), cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_sidebar(view, true, cx)))
+        let tab = |id: &'static str, icon, name: &str, view, cx: &mut Context<Self>| {
+            let on = self.shows(view);
+            let label = format!("{} {name}", if on { "Hide" } else { "Show" });
+            strip_button(icon_button(id, icon, label), on, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
         };
-        let label = match self.sidebar.is_open() {
-            true => "Hide left sidebar",
-            false => "Show left sidebar",
-        };
-        let toggle = quiet_button("toggle-sidebar", label)
-            .child(Icon::new(IconName::PanelLeft).with_size(ICON))
-            .tooltip_with_action(label, &ToggleSidebar, None)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
-        let shown = self.sidebar.shown();
-        let sidebar = self.sidebar_split.read(cx).length() * shown;
+        let sidebar = self.sidebar_split.read(cx).length() * self.sidebar.shown();
         h_flex()
             .flex_none()
             .w((STRIP_WIDTH + sidebar).max(HEADER_SIDE))
@@ -1129,21 +1112,18 @@ impl Workspace {
                     .child(tab(
                         "files-tab",
                         IconName::Files,
-                        "Files",
+                        "files",
                         SidebarView::Files,
                         cx,
                     ))
                     .child(tab(
                         "media-tab",
                         IconName::Image,
-                        "Media library",
+                        "media library",
                         SidebarView::Media,
                         cx,
                     )),
             )
-            .child(div().flex_grow(shown).min_w(CONTROL_GAP))
-            .child(controls().child(strip_button(toggle, false, cx)))
-            .child(div().flex_grow(1. - shown))
     }
 
     /// The same for the right sidebar, and what to do with the site's
@@ -1151,15 +1131,9 @@ impl Workspace {
     fn render_git_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connections = icon_button("connections-tab", IconName::Plug, "Connections");
         let connections = strip_button(connections, self.shows_git(GitView::Connections), cx)
-            .on_click(cx.listener(|this, _, _, cx| this.show_git(GitView::Connections, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Connections, cx)));
         let deployments = deployment_tab(&self.git, self.shows_git(GitView::Deployments), cx)
-            .on_click(cx.listener(|this, _, _, cx| this.show_git(GitView::Deployments, cx)));
-        let label = match self.git_slide.is_open() {
-            true => "Hide right sidebar",
-            false => "Show right sidebar",
-        };
-        let toggle = icon_button("toggle-git-sidebar", IconName::PanelRight, label)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_git(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.press_git_tab(GitView::Deployments, cx)));
         let shown = self.git_slide.shown();
         let sidebar = self.git_split.read(cx).length() * shown;
         h_flex()
@@ -1172,8 +1146,7 @@ impl Workspace {
             .child(
                 controls()
                     .child(self.branch_chooser.clone())
-                    .child(self.git_action.clone())
-                    .child(strip_button(toggle, false, cx)),
+                    .child(self.git_action.clone()),
             )
     }
 
@@ -1445,7 +1418,7 @@ const STRIP_WIDTH: Pixels = px(35.);
 const CONTROL_GAP: Pixels = px(2.);
 /// What each side of the header takes at least, so that what's between them is
 /// in the middle of the window while the sidebars are closed.
-const HEADER_SIDE: Pixels = px(178.);
+const HEADER_SIDE: Pixels = px(144.);
 
 /// Buttons in the header. Pressing them must not move the window, as pressing
 /// the header does.
