@@ -116,13 +116,27 @@ impl PreviewPane {
 
     /// Starts over at the root of another site.
     pub fn open_site(&mut self, root: String, cx: &mut Context<Self>) {
-        self.route = "/".into();
-        self.served_route = None;
-        self.route_check = None;
+        self.leave_page(cx);
         self.server.update(cx, |server, cx| server.start(root, cx));
     }
 
+    /// Is done with the site's page. Every site is previewed at the same address,
+    /// so one left there would come back as soon as the next site's server is
+    /// up, at the route it had.
+    fn leave_page(&mut self, cx: &mut Context<Self>) {
+        self.route = "/".into();
+        self.served_route = None;
+        self.route_check = None;
+        self.following = None;
+        self.set_coming(None, cx);
+        self.page = None;
+        // The next page is loaded once there's a server for it.
+        self.port = None;
+        cx.notify();
+    }
+
     pub fn close_site(&mut self, cx: &mut Context<Self>) {
+        self.leave_page(cx);
         self.server.update(cx, |server, cx| server.stop(cx));
     }
 
