@@ -18,12 +18,23 @@ use posto_core::MediaLibrary;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_selection::selected_library_assets;
 use posto_engine::media::media_browser::{
-    media_library_tabs, CardModes, MediaTab, PUBLIC_MEDIA_TAB, SOURCE_MEDIA_TAB,
+    asset_name, media_library_tabs, CardModes, MediaTab, PUBLIC_MEDIA_TAB, SOURCE_MEDIA_TAB,
 };
+use posto_engine::media::media_manage::original_library_filename;
 use posto_engine::media::public_media_files::import_public_media;
-use std::collections::HashMap;
+use posto_engine::spotlight::SpotlightItem;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// A file of one of the libraries or folders.
+#[derive(Clone)]
+pub struct MediaFile {
+    pub tab: MediaTab,
+    /// As in [`LibraryPane::file`].
+    pub id: String,
+    pub preview: Option<String>,
+}
 
 pub struct MediaSidebar {
     context: MediaContext,
@@ -83,6 +94,60 @@ impl MediaSidebar {
             config.media_libraries.as_deref().unwrap_or_default(),
             source,
         )
+    }
+
+    /// Every file of them all by its name, to search, and whether some are still
+    /// being read.
+    pub fn search_items(&self, cx: &mut App) -> (Vec<SpotlightItem<MediaFile>>, bool) {
+        let root = self.context.root(cx);
+        let index = self.context.index(cx);
+        let mut items = Vec::new();
+        let mut loading = false;
+        // Those of a library are in `src` as well.
+        let mut listed = HashSet::new();
+        for tab in self.tabs(cx) {
+            let mut add = |id: &str, name: String, path: &str, preview: Option<String>| {
+                let path = path.strip_prefix(&root).unwrap_or(path);
+                items.push(SpotlightItem {
+                    id: format!("media:{}:{id}", tab.value),
+                    label: name,
+                    description: format!("{} · {}", tab.label, path.trim_start_matches('/')),
+                    target: MediaFile {
+                        tab: tab.clone(),
+                        id: id.to_string(),
+                        preview,
+                    },
+                });
+            };
+            match self.place(&tab.value, cx) {
+                Place::Library { library, .. } => {
+                    let library = MediaIndex::library(&index, &library, cx);
+                    loading |= library.loading;
+                    for asset in &library.assets {
+                        let path = asset.image_path.as_ref();
+                        listed.extend(path.cloned());
+                        let name = match path {
+                            Some(_) => original_library_filename(asset),
+                            None => asset_name(asset),
+                        };
+                        let preview = path.or(asset.image_url.as_ref()).cloned();
+                        let path = path.unwrap_or(&asset.metadata_path);
+                        add(&asset.metadata_path, name, path, preview);
+                    }
+                }
+                Place::Folder(folder) => {
+                    let folder = MediaIndex::folder(&index, folder, cx);
+                    loading |= !folder.loaded;
+                    for file in &folder.files {
+                        if !listed.contains(&file.path) {
+                            let preview = Some(file.path.clone());
+                            add(&file.path, file.name.clone(), &file.path, preview);
+                        }
+                    }
+                }
+            }
+        }
+        (items, loading)
     }
 
     /// The tab shown: the first until one is chosen, and `public` when the

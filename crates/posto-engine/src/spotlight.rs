@@ -18,6 +18,18 @@ pub struct SpotlightItem<T> {
     pub target: T,
 }
 
+impl<T> SpotlightItem<T> {
+    /// The same row, opening something else.
+    pub fn map<U>(self, change: impl FnOnce(T) -> U) -> SpotlightItem<U> {
+        SpotlightItem {
+            id: self.id,
+            label: self.label,
+            description: self.description,
+            target: change(self.target),
+        }
+    }
+}
+
 /// Items whose label contains the query, then those whose description does
 /// (ignoring case and surrounding spaces). An empty query keeps everything.
 pub fn spotlight_filter<'a, T>(
