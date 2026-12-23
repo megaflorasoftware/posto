@@ -7,12 +7,13 @@ use super::manage::{
     choose_destination, confirm_delete, edit_item, move_media, new_folder, validate_items, Moving,
 };
 use super::tabs::tabs;
-use super::{choose_files, media_changed, MediaContext};
+use super::{choose_files, media_changed, LibraryPane, MediaContext};
 use crate::backend::run;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_core::MediaLibrary;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_selection::selected_library_assets;
 use posto_engine::media::media_browser::{
@@ -41,10 +42,31 @@ impl MediaSidebar {
         }
     }
 
-    /// Shows a library or folder, or the first one there is.
-    pub fn show(&mut self, tab: Option<String>, cx: &mut Context<Self>) {
-        self.tab = tab;
-        cx.notify();
+    /// One of [`Self::tabs`] on its own, for the editor's place.
+    pub fn open_pane(
+        &self,
+        tab: MediaTab,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<LibraryPane> {
+        let place = self.place(&tab.value, cx);
+        let editable = tab.value != SOURCE_MEDIA_TAB;
+        let context = self.context.clone();
+        cx.new(|cx| LibraryPane::new(context, place, tab.value, tab.label, editable, window, cx))
+    }
+
+    fn library(&self, tab: &str, cx: &App) -> Option<MediaLibrary> {
+        let config = self.context.config(cx);
+        let mut libraries = config.media_libraries.iter().flatten();
+        libraries.find(|library| library.collection == tab).cloned()
+    }
+
+    fn place(&self, tab: &str, cx: &App) -> Place {
+        match self.library(tab, cx) {
+            Some(library) => Place::library(library),
+            None if tab == SOURCE_MEDIA_TAB => Place::Folder(MediaFolder::Source),
+            None => Place::Folder(MediaFolder::Public),
+        }
     }
 
     /// The libraries and folders to choose between.
@@ -79,27 +101,14 @@ impl MediaSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<MediaBrowser> {
-        let libraries = self
-            .context
-            .config(cx)
-            .media_libraries
-            .clone()
-            .unwrap_or_default();
-        let library = libraries
-            .into_iter()
-            .find(|library| library.collection == tab);
         if let Some(browser) = self.browsers.get(tab).cloned() {
             // Its schema may have changed.
-            if let Some(library) = library {
+            if let Some(library) = self.library(tab, cx) {
                 browser.update(cx, |browser, _| browser.place = Place::library(library));
             }
             return browser;
         }
-        let place = match library {
-            Some(library) => Place::library(library),
-            None if tab == SOURCE_MEDIA_TAB => Place::Folder(MediaFolder::Source),
-            None => Place::Folder(MediaFolder::Public),
-        };
+        let place = self.place(tab, cx);
         let editable = tab != SOURCE_MEDIA_TAB;
         let modes = CardModes {
             inline_selection: editable,

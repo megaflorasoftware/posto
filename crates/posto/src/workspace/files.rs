@@ -40,9 +40,25 @@ impl Workspace {
     /// preview that led here.
     pub(super) fn open_file(&mut self, file: FileEntry, show_page: bool, cx: &mut Context<Self>) {
         self.show_opened_page = show_page;
+        // The preview's own way through the site leaves a library where it is.
+        if show_page {
+            let open = self.session.read(cx).file();
+            self.file_over_library = true;
+            if !open.is_opening() && open.active_key() == Some(file.key()) {
+                self.leave_library(cx);
+            }
+        }
         self.session.update(cx, |session, cx| {
             session.update_file(cx, |open| open.open_file(file))
         });
+    }
+
+    /// Makes way for a file the user chose.
+    fn leave_library(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.file_over_library) {
+            self.editor
+                .update(cx, |editor, cx| editor.close_library(cx));
+        }
     }
 
     pub(super) fn on_session_event(
@@ -54,6 +70,7 @@ impl Workspace {
     ) {
         match event {
             FileEvent::Opened { path, content, .. } => {
+                self.leave_library(cx);
                 if self.show_opened_page {
                     self.show_page_for(path, content, window, cx);
                 }
@@ -189,6 +206,8 @@ impl Workspace {
             }
             EditorEvent::EditTemplate(field) => self.edit_template(field, window, cx),
             EditorEvent::EditRows(field) => self.edit_rows(field, window, cx),
+            EditorEvent::HoverChooser(view, on) => self.hover_chooser(*view, *on, cx),
+            EditorEvent::PressChooser(view) => self.press_chooser(*view, cx),
         }
     }
 

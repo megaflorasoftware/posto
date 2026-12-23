@@ -1,19 +1,18 @@
-//! What a tab of the left strip shows while the pointer is on it: the site's
-//! files, a folder at a time, or its media libraries. Choosing something there
-//! leaves the sidebar alone, unless it's what shows it.
+//! The menus of the editor pane's two buttons, which choose what it shows: one
+//! of the site's files, a folder at a time, or a media library.
 
-use super::{Workspace, STRIP_WIDTH};
+use super::Workspace;
 use crate::sidebar::SidebarView;
-use crate::theme::{GUTTER, WINDOW_HEADER_HEIGHT};
+use crate::theme::GUTTER;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_engine::sidebar_tree::MenuRow;
 use std::time::Duration;
 
-/// Before it shows, so that passing over a tab doesn't.
+/// Before it shows, so that passing over a button doesn't.
 const OPEN_DELAY: Duration = Duration::from_millis(120);
-/// Before it goes, for the pointer to get from the tab to it.
+/// Before it goes, for the pointer to get from the button to it.
 const CLOSE_DELAY: Duration = Duration::from_millis(220);
 /// Before another folder takes the place of the one shown, for the pointer to
 /// get to that one across the rows between.
@@ -31,7 +30,7 @@ pub struct Flyout {
     path: Vec<usize>,
     /// Where the pointer is. Going from one to the other, it may be on the new
     /// one before it's off the old one.
-    over_tab: Option<SidebarView>,
+    over_button: Option<SidebarView>,
     over_flyout: bool,
     /// Opens or closes it.
     toggling: Option<Task<()>>,
@@ -40,11 +39,11 @@ pub struct Flyout {
 }
 
 impl Flyout {
-    /// Shows a tab's flyout, or none.
+    /// Shows a button's menu, or none.
     fn show(&mut self, view: Option<SidebarView>) {
         *self = Self {
             view,
-            over_tab: self.over_tab,
+            over_button: self.over_button,
             ..Self::default()
         };
     }
@@ -61,9 +60,9 @@ impl Flyout {
 }
 
 impl Workspace {
-    /// The pointer went onto a tab, or off it.
-    pub(super) fn hover_tab(&mut self, view: SidebarView, on: bool, cx: &mut Context<Self>) {
-        let over = &mut self.flyout.over_tab;
+    /// The pointer went onto a button, or off it.
+    pub(super) fn hover_chooser(&mut self, view: SidebarView, on: bool, cx: &mut Context<Self>) {
+        let over = &mut self.flyout.over_button;
         if on {
             *over = Some(view);
         } else if *over == Some(view) {
@@ -72,17 +71,22 @@ impl Workspace {
         self.follow_pointer(cx);
     }
 
+    pub(super) fn press_chooser(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        if self.flyout.view != Some(view) {
+            self.flyout.show(Some(view));
+            cx.notify();
+        }
+    }
+
     /// Opens or closes the flyout for where the pointer is now, in a moment.
     fn follow_pointer(&mut self, cx: &mut Context<Self>) {
         self.flyout.toggling = None;
-        // A sidebar that's open has it all already.
-        let tab = self.flyout.over_tab;
-        let wanted = tab.filter(|tab| !self.shows(*tab));
+        let wanted = self.flyout.over_button;
         let shown = self.flyout.view;
-        let delay = match (shown, tab) {
+        let delay = match (shown, wanted) {
             _ if self.flyout.over_flyout || shown == wanted => return,
             (None, _) => OPEN_DELAY,
-            // From one tab to the other there's nothing to wait for.
+            // From one button to the other there's nothing to wait for.
             (Some(_), Some(_)) => {
                 self.flyout.show(wanted);
                 return cx.notify();
@@ -147,55 +151,52 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let view = self.flyout.view?;
-        // Level with its tab.
-        let top = match view {
-            SidebarView::Files => GUTTER,
-            SidebarView::Media => GUTTER + px(30.),
-        };
-        let below = window.viewport_size().height - WINDOW_HEADER_HEIGHT - top - GUTTER;
-        let left = STRIP_WIDTH + px(4.);
+        let window_size = window.viewport_size();
+        // Under its button.
+        let button = self.editor.read(cx).chooser_bounds(view);
+        let position = point(button.left(), button.bottom() + px(6.));
+        let below = window_size.height - position.y - GUTTER;
         let columns = match view {
             SidebarView::Files => self.file_columns(below, cx),
             SidebarView::Media => vec![self.media_column(cx)],
         };
         let border = cx.theme().border;
-        Some(
-            h_flex()
-                .id("flyout")
-                .role(Role::Menu)
-                .aria_label(match view {
-                    SidebarView::Files => "Files",
-                    SidebarView::Media => "Media libraries",
-                })
-                .absolute()
-                .top(top)
-                .left(left)
-                .max_w(window.viewport_size().width - left - GUTTER)
-                .items_start()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(border)
-                .bg(cx.theme().popover)
-                .text_color(cx.theme().popover_foreground)
-                .shadow_lg()
-                .overflow_hidden()
-                .occlude()
-                .on_hover(cx.listener(|this, on: &bool, _, cx| {
-                    this.flyout.over_flyout = *on;
-                    this.follow_pointer(cx);
-                }))
-                .children(columns.into_iter().enumerate().map(|(index, column)| {
-                    div()
-                        .flex_shrink(1.)
-                        .w(COLUMN_WIDTH)
-                        .min_w(MIN_COLUMN_WIDTH)
-                        // The columns are as tall as the tallest.
-                        .self_stretch()
-                        .p(PADDING)
-                        .when(index > 0, |column| column.border_l_1().border_color(border))
-                        .child(column)
-                })),
-        )
+        let menu = h_flex()
+            .id("flyout")
+            .role(Role::Menu)
+            .aria_label(match view {
+                SidebarView::Files => "Files",
+                SidebarView::Media => "Media libraries",
+            })
+            .max_w(window_size.width - GUTTER * 2.)
+            .items_start()
+            .rounded(cx.theme().radius_lg)
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .shadow_lg()
+            .overflow_hidden()
+            .occlude()
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.flyout.over_flyout = *on;
+                this.follow_pointer(cx);
+            }))
+            .children(columns.into_iter().enumerate().map(|(index, column)| {
+                div()
+                    .flex_shrink(1.)
+                    .w(COLUMN_WIDTH)
+                    .min_w(MIN_COLUMN_WIDTH)
+                    // The columns are as tall as the tallest.
+                    .self_stretch()
+                    .p(PADDING)
+                    .when(index > 0, |column| column.border_l_1().border_color(border))
+                    .child(column)
+            }));
+        let place = anchored().position(position);
+        Some(deferred(
+            place.snap_to_window_with_margin(GUTTER).child(menu),
+        ))
     }
 
     fn file_columns(&self, room: Pixels, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -293,21 +294,21 @@ impl Workspace {
 
     fn media_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.media.as_ref().map(|media| media.read(cx).tabs(cx));
+        let shown = self.editor.read(cx).library(cx).map(str::to_string);
         let rows = tabs.unwrap_or_default().into_iter().enumerate();
         v_flex()
             .w_full()
             .children(rows.map(|(index, tab)| {
-                let label = tab.label.into();
                 row(
                     ("flyout-library", index),
                     Some(IconName::Images),
-                    label,
-                    false,
+                    tab.label.clone().into(),
+                    shown.as_deref() == Some(tab.value.as_str()),
                     cx,
                 )
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.open_media(Some(tab.value.clone()), cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_library(tab.clone(), window, cx)
+                }))
             }))
             .into_any_element()
     }

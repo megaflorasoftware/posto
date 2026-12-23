@@ -10,17 +10,18 @@ mod toolbar;
 
 use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout};
-use crate::media::{self, MediaContext, MediaTarget};
+use crate::media::{self, LibraryPane, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
+use crate::sidebar::SidebarView;
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, Slide};
+use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, quiet_button, Slide, ICON};
 use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
 use posto_core::{ContentEntry, DataEntryRef, FileEntry, ValuePath};
@@ -41,6 +42,10 @@ pub enum EditorEvent {
     /// Developer mode: edit the template behind a field, or `filename`.
     EditTemplate(String),
     EditRows(String),
+    /// The pointer went onto the button that chooses what this pane shows, a
+    /// file or a media library, or off it.
+    HoverChooser(SidebarView, bool),
+    PressChooser(SidebarView),
 }
 
 /// Before the blur, so that what loads right away doesn't flicker.
@@ -64,6 +69,13 @@ pub struct EditorPane {
     opening: u8,
     /// Blurs what's here while another file is about to take its place.
     waiting: Slide,
+    /// A media library in the file's place, which stays open behind it.
+    library: Option<Entity<LibraryPane>>,
+    /// The button whose menu is open.
+    chooser: Option<SidebarView>,
+    /// Where the buttons were last drawn, for their menus.
+    files_chooser: Bounds<Pixels>,
+    media_chooser: Bounds<Pixels>,
     _site: Option<Subscription>,
 }
 
@@ -139,6 +151,10 @@ impl EditorPane {
             scroll: ScrollHandle::new(),
             opening: 0,
             waiting: Slide::default(),
+            library: None,
+            chooser: None,
+            files_chooser: Bounds::default(),
+            media_chooser: Bounds::default(),
             _site: None,
         }
     }
@@ -151,7 +167,37 @@ impl EditorPane {
         }));
         self.site = Some(site);
         self.file = None;
+        self.library = None;
         cx.notify();
+    }
+
+    /// Shows a media library in the file's place.
+    pub fn show_library(&mut self, library: Entity<LibraryPane>, cx: &mut Context<Self>) {
+        self.library = Some(library);
+        cx.notify();
+    }
+
+    /// Back to the file, if one is open.
+    pub fn close_library(&mut self, cx: &mut Context<Self>) {
+        if self.library.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Which of the site's libraries is shown.
+    pub fn library<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        Some(self.library.as_ref()?.read(cx).value())
+    }
+
+    pub fn set_chooser(&mut self, open: Option<SidebarView>) {
+        self.chooser = open;
+    }
+
+    pub fn chooser_bounds(&self, view: SidebarView) -> Bounds<Pixels> {
+        match view {
+            SidebarView::Files => self.files_chooser,
+            SidebarView::Media => self.media_chooser,
+        }
     }
 
     pub fn path(&self) -> Option<&str> {
@@ -165,6 +211,7 @@ impl EditorPane {
 
     /// Whether another file is about to take the place of this one.
     pub fn set_waiting(&mut self, waiting: bool) {
+        let waiting = waiting && self.library.is_none();
         let delay = match waiting {
             true => WAITING_DELAY,
             false => Duration::ZERO,
@@ -321,7 +368,8 @@ impl EditorPane {
 
     /// Searches what is shown: the raw file or the body.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &self.file else { return };
+        let file = self.file.as_ref().filter(|_| self.library.is_none());
+        let Some(file) = file else { return };
         if let Some(raw) = &file.raw {
             raw.update(cx, |raw, cx| raw.open_search(false, cx));
         } else if let Some(Body::Formatted(editor)) = &file.body {
@@ -331,7 +379,8 @@ impl EditorPane {
 
     /// Goes to the next match, or the one before.
     pub fn find_again(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &self.file else { return };
+        let file = self.file.as_ref().filter(|_| self.library.is_none());
+        let Some(file) = file else { return };
         if let Some(raw) = &file.raw {
             raw.update(cx, |raw, cx| {
                 match (raw.search_session().is_active(), forward) {
@@ -548,6 +597,73 @@ impl EditorPane {
         )
     }
 
+    /// The buttons that choose what this pane shows. Their menus are the
+    /// window's, as they can reach past this pane.
+    fn render_choosers(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = cx.entity();
+        let chooser =
+            |id: &'static str, icon, label: &'static str, view, cx: &mut Context<Self>| {
+                let pane = pane.clone();
+                let measure = canvas(
+                    move |bounds, _, cx| {
+                        pane.update(cx, |pane, _| match view {
+                            SidebarView::Files => pane.files_chooser = bounds,
+                            SidebarView::Media => pane.media_chooser = bounds,
+                        })
+                    },
+                    |_, _, _, _| {},
+                );
+                let button = quiet_button(id, label)
+                    .child(Icon::new(icon).with_size(ICON))
+                    .selected(self.chooser == Some(view))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::PressChooser(view))),
+                    );
+                div()
+                    .id(SharedString::from(format!("{id}-hover")))
+                    .relative()
+                    .on_hover(cx.listener(move |_, on: &bool, _, cx| {
+                        cx.emit(EditorEvent::HoverChooser(view, *on))
+                    }))
+                    .child(button)
+                    .child(measure.absolute().inset_0())
+            };
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(chooser(
+                "choose-file",
+                IconName::Files,
+                "Choose a file",
+                SidebarView::Files,
+                cx,
+            ))
+            .child(chooser(
+                "choose-library",
+                IconName::Image,
+                "Choose a media library",
+                SidebarView::Media,
+                cx,
+            ))
+    }
+
+    fn render_library_toolbar(
+        &self,
+        library: &Entity<LibraryPane>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let title = div()
+            .flex_shrink(1.)
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .child(library.read(cx).label());
+        let close = icon_button("close-library", IconName::X, "Close media library")
+            .on_click(cx.listener(|this, _, _, cx| this.close_library(cx)));
+        pane_toolbar(self.render_choosers(cx), title, close, cx)
+    }
+
     fn render_toolbar(
         &mut self,
         state: &EditorHeader,
@@ -584,6 +700,7 @@ impl EditorPane {
         let start = h_flex()
             .flex_none()
             .gap_0p5()
+            .child(self.render_choosers(cx))
             .children(tab.map(|(icon, label, tab)| {
                 icon_button("switch-tab", icon, label)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
@@ -753,6 +870,11 @@ fn language(path: &str) -> &'static str {
 
 impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(library) = self.library.clone() {
+            let toolbar = self.render_library_toolbar(&library, cx).into_any_element();
+            let backdrop = cx.theme().sidebar;
+            return pane_frame(toolbar, library.into_any_element(), backdrop, true, cx);
+        }
         let state = self.header(cx);
         let schemas = self
             .site
@@ -772,7 +894,7 @@ impl Render for EditorPane {
             editor.update(cx, |editor, cx| editor.set_blur(BLUR * blur, cx));
         }
         let left = 1. - (1. - DIMMED) * blur;
-        let toolbar = self.render_toolbar(&state, window, cx);
+        let toolbar = self.render_toolbar(&state, window, cx).into_any_element();
         let content = v_flex()
             .size_full()
             .children(notice.map(|notice| {
@@ -797,6 +919,12 @@ impl Render for EditorPane {
                         content.child(div().absolute().inset_0().block_mouse_except_scroll())
                     }),
             );
-        pane_frame(toolbar, content, cx.theme().sidebar, true, cx)
+        pane_frame(
+            toolbar,
+            content.into_any_element(),
+            cx.theme().sidebar,
+            true,
+            cx,
+        )
     }
 }

@@ -22,10 +22,7 @@ use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
-use crate::ui::{
-    divider, drag_layer, header, icon_button, plain_button, quiet_button, strip_button, Slide,
-    Split, DIVIDER, ICON,
-};
+use crate::ui::{divider, drag_layer, header, icon_button, strip_button, Slide, Split, DIVIDER};
 use flyout::Flyout;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -41,6 +38,7 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
+use posto_engine::media::media_browser::MediaTab;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -110,6 +108,8 @@ pub struct Workspace {
     editor: Entity<EditorPane>,
     /// Whether the file being opened takes the preview to its page.
     show_opened_page: bool,
+    /// Whether it takes the place of the media library shown, once it's there.
+    file_over_library: bool,
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
     branch_chooser: Entity<BranchChooser>,
@@ -120,7 +120,8 @@ pub struct Workspace {
     git_slide: Slide,
     git_split: Entity<Split>,
     panes: Panes,
-    /// Over the panes, while the pointer is on a tab of the left strip.
+    /// The menu of the editor's button for a file or a library, while the
+    /// pointer is there.
     flyout: Flyout,
     /// Hold the focus of what's in each pane, to know which one is in use.
     editor_focus: FocusHandle,
@@ -224,6 +225,7 @@ impl Workspace {
             session,
             editor,
             show_opened_page: true,
+            file_over_library: false,
             preview,
             git,
             branch_chooser: branch,
@@ -617,12 +619,7 @@ impl Workspace {
 
     /// Shows a tab's sidebar, or hides it if it's the one shown.
     fn press_tab(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        self.flyout.close();
-        match (view, self.shows(view)) {
-            // From the top, whatever was chosen there before.
-            (SidebarView::Media, false) => self.open_media(None, cx),
-            (_, shown) => self.set_sidebar(view, !shown, cx),
-        }
+        self.set_sidebar(view, !self.shows(view), cx);
     }
 
     fn set_sidebar(&mut self, view: SidebarView, open: bool, cx: &mut Context<Self>) {
@@ -632,13 +629,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the sidebar at a media library or folder, or at the first one.
-    fn open_media(&mut self, tab: Option<String>, cx: &mut Context<Self>) {
+    /// Shows a media library or folder in the editor's pane.
+    fn open_library(&mut self, tab: MediaTab, window: &mut Window, cx: &mut Context<Self>) {
         self.flyout.close();
-        if let Some(media) = &self.media {
-            media.update(cx, |media, cx| media.show(tab, cx));
+        self.file_over_library = false;
+        cx.notify();
+        let shown = self.editor.read(cx).library(cx) == Some(tab.value.as_str());
+        if let Some(media) = self.media.clone().filter(|_| !shown) {
+            let library = media.update(cx, |media, cx| media.open_pane(tab, window, cx));
+            self.editor
+                .update(cx, |editor, cx| editor.show_library(library, cx));
         }
-        self.set_sidebar(SidebarView::Media, true, cx);
     }
 
     fn shows(&self, view: SidebarView) -> bool {
@@ -851,20 +852,8 @@ impl Workspace {
         let tab = |id: &'static str, icon, name: &str, view, cx: &mut Context<Self>| {
             let on = self.shows(view);
             let label = format!("{} {name}", if on { "Hide" } else { "Show" });
-            // Closed, it has a flyout instead of a tooltip.
-            let button = match on {
-                true => plain_button(id, label),
-                false => quiet_button(id, label),
-            };
-            let icon = Icon::new(icon).with_size(ICON);
-            let lit = on || self.flyout.view == Some(view);
-            let button = strip_button(button.child(icon), lit, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)));
-            // Around it, as the button's tooltip listens for this too.
-            div()
-                .id(SharedString::from(format!("{id}-hover")))
-                .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_tab(view, *on, cx)))
-                .child(button)
+            strip_button(icon_button(id, icon, label), on, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
         };
         strip(cx)
             .pl(STRIP_PADDING)
@@ -1038,7 +1027,6 @@ impl Workspace {
             .child(self.render_tab_strip(cx))
             .child(panes)
             .child(self.render_git_strip(cx))
-            .relative()
             .children(self.render_flyout(window, cx));
         v_flex()
             .size_full()
@@ -1056,8 +1044,11 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.waits_for_file(cx);
-        self.editor
-            .update(cx, |editor, _| editor.set_waiting(waiting));
+        let menu = self.flyout.view;
+        self.editor.update(cx, |editor, _| {
+            editor.set_waiting(waiting);
+            editor.set_chooser(menu);
+        });
         self.advance_layout(window, cx);
         let split = self.editor_split.read(cx).share();
         let line = self.panes.line(split);
@@ -1084,6 +1075,13 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.flyout.view.is_some() {
+                    this.flyout.close();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.choose_repository(window, cx)
             }))
@@ -1193,8 +1191,6 @@ fn pane_tab(view: PaneView) -> Tab {
 
 /// Between a strip's buttons and the edge of the window.
 const STRIP_PADDING: Pixels = px(9.);
-/// Of a strip, with its buttons.
-const STRIP_WIDTH: Pixels = px(35.);
 
 /// A narrow column of buttons at an edge of the window.
 fn strip(cx: &App) -> Div {
