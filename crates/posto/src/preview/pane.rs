@@ -1,5 +1,5 @@
 use super::browser::{browser_toolbar, browser_window};
-use super::page_width::{resizable, PageWidth};
+use super::page_width::{device_buttons, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
 use crate::ui::{header, header_button, icon_button};
@@ -370,16 +370,19 @@ impl PreviewPane {
                 this.navigate("/".into(), window, cx)
             }));
         // During a resize, the address makes way for the page's size.
-        let (host, route) = match self.page_width.read(cx).dragged_size() {
+        let page_width = self.page_width.read(cx);
+        let (host, route) = match page_width.dragged_size() {
             Some(size) => (None, size),
             None => (
-                self.port.map(|port| format!("localhost:{port}").into()),
+                self.port
+                    .filter(|_| !page_width.is_narrow())
+                    .map(|port| format!("localhost:{port}").into()),
                 self.served_route
                     .clone()
                     .unwrap_or_else(|| self.route.clone()),
             ),
         };
-        let toolbar = browser_toolbar(home, host, route, cx);
+        let toolbar = browser_toolbar(home, host, route, device_buttons(&self.page_width, cx), cx);
         let page = self.render_page(cx);
         let backdrop = cx.theme().sidebar;
         div()

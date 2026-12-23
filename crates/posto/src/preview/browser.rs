@@ -64,16 +64,23 @@ fn corners(backdrop: Hsla, border: Hsla) -> impl IntoElement {
         )
 }
 
-/// The window's toolbar: `home` at the start and the page's address centered.
-/// The address is `host`, once there is one, followed by `route`.
+/// The window's toolbar: `home` at the start, the page's address centered, and
+/// `controls` at the end. The address is `route`, after `host` if there is one.
 pub fn browser_toolbar(
     home: impl IntoElement,
     host: Option<SharedString>,
     route: SharedString,
+    controls: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
     // Both sides grow alike, which keeps the address in the middle.
-    let side = || h_flex().flex_1().flex_basis(px(0.)).flex_shrink_0();
+    let side = || {
+        h_flex()
+            .flex_1()
+            .flex_basis(px(0.))
+            .flex_shrink_0()
+            .min_w(px(90.))
+    };
     h_flex()
         .flex_none()
         .h(TOOLBAR_HEIGHT)
@@ -86,7 +93,6 @@ pub fn browser_toolbar(
         .bg(cx.theme().muted)
         .child(
             side()
-                .min_w(px(90.))
                 .gap_3()
                 .child(h_flex().flex_none().gap_2().children(
                     TRAFFIC_LIGHTS.map(|color| div().size_3().rounded_full().bg(rgb(color))),
@@ -112,5 +118,5 @@ pub fn browser_toolbar(
                 }))
                 .child(div().min_w_0().truncate().child(route)),
         )
-        .child(side())
+        .child(side().justify_end().child(controls))
 }

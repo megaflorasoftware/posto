@@ -1,10 +1,16 @@
 //! How wide the previewed page is, to try a site at the sizes of other devices.
 
-use gpui_kit::component::ActiveTheme as _;
+use crate::ui::icon_toggle;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, *};
 
 /// Page widths the edges catch on while dragging.
-const DEVICES: [(f32, &str); 3] = [(390., "Mobile"), (768., "Tablet"), (1024., "Laptop")];
+const DEVICES: [(f32, &str); 3] = [(MOBILE, "Mobile"), (TABLET, "Tablet"), (1024., "Laptop")];
+const MOBILE: f32 = 390.;
+const TABLET: f32 = 768.;
+/// Below this width the toolbar has no room for all of the address.
+const NARROW: f32 = 560.;
 const MIN_WIDTH: f32 = 320.;
 /// How near a width has to be to catch.
 const CATCH: f32 = 14.;
@@ -43,6 +49,37 @@ impl PageWidth {
     fn current(&self) -> f32 {
         let available = self.available();
         self.chosen.map_or(available, |width| width.min(available))
+    }
+
+    /// Whether the page takes all the room there is.
+    fn fills(&self) -> bool {
+        self.chosen.is_none_or(|width| width >= self.available())
+    }
+
+    /// Whether there is room to show the page at `width`.
+    fn fits(&self, width: f32) -> bool {
+        width < self.available()
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.current() < NARROW
+    }
+
+    /// What the toolbar shows that depends on the container.
+    fn toolbar_state(&self) -> [bool; 4] {
+        [
+            self.fits(MOBILE),
+            self.fits(TABLET),
+            self.fills(),
+            self.is_narrow(),
+        ]
+    }
+
+    /// Returns whether the toolbar has to be drawn again.
+    fn measured(&mut self, container: Bounds<Pixels>) -> bool {
+        let before = self.toolbar_state();
+        self.container = container;
+        self.toolbar_state() != before
     }
 
     /// From the middle of the container out to `x`, on this side.
@@ -105,7 +142,12 @@ pub fn resizable(
         .justify_center()
         .child(
             canvas(
-                move |bounds, _, cx| measured.update(cx, |width, _| width.container = bounds),
+                move |bounds, _, cx| {
+                    if measured.update(cx, |width, _| width.measured(bounds)) {
+                        // Not while the window is being drawn.
+                        cx.defer(move |cx| measured.update(cx, |_, cx| cx.notify()));
+                    }
+                },
                 |_, _, _, _| {},
             )
             .absolute()
@@ -126,6 +168,42 @@ pub fn resizable(
                 .child(handle(page_width, Side::Right, cx)),
         )
         .when(dragging, |area| area.child(drag_layer(page_width)))
+}
+
+/// Buttons for the common sizes. Those there is no room for are disabled.
+pub fn device_buttons(page_width: &Entity<PageWidth>, cx: &App) -> impl IntoElement {
+    let state = page_width.read(cx);
+    let button = |id, icon, label, width: Option<f32>| {
+        let on = match width {
+            Some(_) => state.chosen == width && !state.fills(),
+            None => state.fills(),
+        };
+        let page_width = page_width.clone();
+        icon_toggle(id, icon, label, on, cx)
+            .disabled(width.is_some_and(|width| !state.fits(width)))
+            .on_click(move |_, _, cx| {
+                page_width.update(cx, |page_width, cx| {
+                    page_width.chosen = width;
+                    cx.notify();
+                })
+            })
+    };
+    h_flex()
+        .flex_none()
+        .gap_0p5()
+        .child(button(
+            "page-mobile",
+            IconName::Smartphone,
+            "Mobile",
+            Some(MOBILE),
+        ))
+        .child(button(
+            "page-tablet",
+            IconName::Tablet,
+            "Tablet",
+            Some(TABLET),
+        ))
+        .child(button("page-desktop", IconName::Monitor, "Desktop", None))
 }
 
 fn handle(page_width: &Entity<PageWidth>, side: Side, cx: &App) -> impl IntoElement {
@@ -222,7 +300,7 @@ fn drag_layer(page_width: &Entity<PageWidth>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose, PageWidth, Side, MIN_WIDTH};
+    use super::{choose, PageWidth, Side, MIN_WIDTH, MOBILE, TABLET};
     use gpui_kit::{point, px, size, Bounds};
 
     /// A container from 100 to 1302, which leaves 1200 for the page.
@@ -289,5 +367,18 @@ mod tests {
         assert_eq!(width.dragged_size(), Some("Tablet · 768 px".into()));
         width.chosen = Some(700.);
         assert_eq!(width.dragged_size(), Some("700 px".into()));
+    }
+
+    #[test]
+    fn a_size_without_room_for_it_fills() {
+        let mut width = page_width();
+        width.chosen = Some(TABLET);
+        assert!(width.fits(TABLET) && !width.fills());
+
+        let mut container = width.container;
+        container.size.width = px(700.);
+        assert!(width.measured(container));
+        assert!(width.fits(MOBILE) && !width.fits(TABLET) && width.fills());
+        assert!(!width.measured(container));
     }
 }
