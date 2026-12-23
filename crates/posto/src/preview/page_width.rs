@@ -1,0 +1,293 @@
+//! How wide the previewed page is, to try a site at the sizes of other devices.
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{prelude::*, *};
+
+/// Page widths the edges catch on while dragging.
+const DEVICES: [(f32, &str); 3] = [(390., "Mobile"), (768., "Tablet"), (1024., "Laptop")];
+const MIN_WIDTH: f32 = 320.;
+/// How near a width has to be to catch.
+const CATCH: f32 = 14.;
+/// The window's border, which isn't part of the page.
+const BORDERS: f32 = 2.;
+/// Beside the window, as a page that is always on top would cover it there.
+const HANDLE_WIDTH: Pixels = px(9.);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+struct Drag {
+    side: Side,
+    /// From the window's edge to where it was grabbed, so it doesn't jump there.
+    grab: f32,
+}
+
+/// The width chosen for the page. The window around it stays centered, so
+/// pulling on one side moves the other just as far.
+#[derive(Default)]
+pub struct PageWidth {
+    /// As wide as there is room for when `None`.
+    chosen: Option<f32>,
+    drag: Option<Drag>,
+    container: Bounds<Pixels>,
+}
+
+impl PageWidth {
+    fn available(&self) -> f32 {
+        (f32::from(self.container.size.width) - BORDERS).max(0.)
+    }
+
+    fn current(&self) -> f32 {
+        let available = self.available();
+        self.chosen.map_or(available, |width| width.min(available))
+    }
+
+    /// From the middle of the container out to `x`, on this side.
+    fn reach(&self, side: Side, x: Pixels) -> f32 {
+        let right = f32::from(x - self.container.center().x);
+        match side {
+            Side::Left => -right,
+            Side::Right => right,
+        }
+    }
+
+    fn grab(&mut self, side: Side, x: Pixels) {
+        let grab = self.reach(side, x) - (self.current() + BORDERS) / 2.;
+        self.drag = Some(Drag { side, grab });
+    }
+
+    fn drag_to(&mut self, x: Pixels) {
+        let Some(drag) = &self.drag else { return };
+        let width = (self.reach(drag.side, x) - drag.grab) * 2. - BORDERS;
+        self.chosen = choose(width, self.available());
+    }
+
+    /// The page's width and the device it's typical of, during a drag.
+    pub fn dragged_size(&self) -> Option<SharedString> {
+        self.drag.as_ref()?;
+        let width = self.current().round();
+        let device = DEVICES.iter().find(|(device, _)| *device == width);
+        Some(match device {
+            Some((_, name)) => format!("{name} · {width} px").into(),
+            None => format!("{width} px").into(),
+        })
+    }
+}
+
+/// The width to use when an edge is pulled to `width`, or `None` to fill.
+fn choose(width: f32, available: f32) -> Option<f32> {
+    if width >= available - CATCH || available <= MIN_WIDTH {
+        return None;
+    }
+    let device = DEVICES
+        .iter()
+        .map(|(device, _)| *device)
+        .find(|device| (device - width).abs() <= CATCH && *device < available);
+    Some(device.unwrap_or_else(|| width.round().max(MIN_WIDTH)))
+}
+
+/// Centers the page's `window` at the chosen width, with a handle on each side.
+pub fn resizable(
+    page_width: &Entity<PageWidth>,
+    window: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    let state = page_width.read(cx);
+    let measured = page_width.clone();
+    let dragging = state.drag.is_some();
+    div()
+        .relative()
+        .size_full()
+        .flex()
+        .justify_center()
+        .child(
+            canvas(
+                move |bounds, _, cx| measured.update(cx, |width, _| width.container = bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .h_full()
+                .max_w_full()
+                .map(|frame| match state.chosen {
+                    Some(width) => frame.w(px(width + BORDERS)),
+                    None => frame.w_full(),
+                })
+                .child(window)
+                .child(handle(page_width, Side::Left, cx))
+                .child(handle(page_width, Side::Right, cx)),
+        )
+        .when(dragging, |area| area.child(drag_layer(page_width)))
+}
+
+fn handle(page_width: &Entity<PageWidth>, side: Side, cx: &App) -> impl IntoElement {
+    let dragging = page_width
+        .read(cx)
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.side == side);
+    let id = match side {
+        Side::Left => "page-width-left",
+        Side::Right => "page-width-right",
+    };
+    let active = cx.theme().drag_border;
+    let color = if dragging { active } else { cx.theme().input };
+    let page_width = page_width.clone();
+    div()
+        .id(id)
+        .group(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(HANDLE_WIDTH)
+        .map(|handle| match side {
+            Side::Left => handle.left(-HANDLE_WIDTH),
+            Side::Right => handle.right(-HANDLE_WIDTH),
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_col_resize()
+        .occlude()
+        .child(
+            div()
+                .w(px(4.))
+                .h(px(40.))
+                .rounded_full()
+                .bg(color)
+                .group_hover(id, move |bar| bar.bg(active)),
+        )
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            page_width.update(cx, |width, cx| {
+                if event.click_count == 2 {
+                    width.chosen = None;
+                    width.drag = None;
+                } else {
+                    width.grab(side, event.position.x);
+                }
+                cx.notify();
+            })
+        })
+}
+
+/// Follows the pointer anywhere in the window during a drag. It also covers the
+/// page, which would keep the motion to itself.
+fn drag_layer(page_width: &Entity<PageWidth>) -> impl IntoElement {
+    let page_width = page_width.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .cursor_col_resize()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let moved = page_width.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        moved.update(cx, |width, cx| {
+                            if event.dragging() {
+                                width.drag_to(event.position.x);
+                            } else {
+                                // Released where the window wasn't told of it.
+                                width.drag = None;
+                            }
+                            cx.notify();
+                        })
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            page_width.update(cx, |width, cx| {
+                                width.drag = None;
+                                cx.notify();
+                            })
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose, PageWidth, Side, MIN_WIDTH};
+    use gpui_kit::{point, px, size, Bounds};
+
+    /// A container from 100 to 1302, which leaves 1200 for the page.
+    fn page_width() -> PageWidth {
+        PageWidth {
+            container: Bounds::new(point(px(100.), px(0.)), size(px(1202.), px(800.))),
+            ..PageWidth::default()
+        }
+    }
+
+    #[test]
+    fn either_side_narrows_the_page_twice_as_far() {
+        let mut width = page_width();
+        width.grab(Side::Left, px(95.));
+        width.drag_to(px(195.));
+        assert_eq!(width.current(), 1000.);
+
+        let mut width = page_width();
+        width.grab(Side::Left, px(95.));
+        width.drag_to(px(245.));
+        assert_eq!(width.current(), 900.);
+
+        let mut width = page_width();
+        width.grab(Side::Right, px(1307.));
+        width.drag_to(px(1157.));
+        assert_eq!(width.current(), 900.);
+    }
+
+    #[test]
+    fn grabbing_an_edge_does_not_move_it() {
+        let mut width = page_width();
+        width.chosen = Some(900.);
+        width.grab(Side::Right, px(1157.));
+        width.drag_to(px(1157.));
+        assert_eq!(width.current(), 900.);
+    }
+
+    #[test]
+    fn catches_on_devices_and_on_filling() {
+        assert_eq!(choose(380., 1200.), Some(390.));
+        assert_eq!(choose(775., 1200.), Some(768.));
+        assert_eq!(choose(600.4, 1200.), Some(600.));
+        assert_eq!(choose(1190., 1200.), None);
+        assert_eq!(choose(1500., 1200.), None);
+    }
+
+    #[test]
+    fn stays_usable_when_pulled_past_the_middle_or_out_of_room() {
+        assert_eq!(choose(-200., 1200.), Some(MIN_WIDTH));
+        assert_eq!(choose(100., 300.), None);
+
+        let mut width = page_width();
+        width.chosen = Some(768.);
+        width.container.size.width = px(502.);
+        assert_eq!(width.current(), 500.);
+    }
+
+    #[test]
+    fn names_the_size_only_during_a_drag() {
+        let mut width = page_width();
+        width.chosen = Some(768.);
+        assert_eq!(width.dragged_size(), None);
+        width.grab(Side::Left, px(300.));
+        assert_eq!(width.dragged_size(), Some("Tablet · 768 px".into()));
+        width.chosen = Some(700.);
+        assert_eq!(width.dragged_size(), Some("700 px".into()));
+    }
+}
