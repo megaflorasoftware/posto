@@ -2,9 +2,10 @@
 //! and beside it the chosen one with its details, which save as they're typed.
 
 use super::browser::{MediaItem, Place};
+use super::columns::{Columns, DropTarget, Entry, Listing, Row, Step, LIST_PADDING, ROW_HEIGHT};
 use super::grid::file_icon;
 use super::import::{import_into, Imported};
-use super::index::{FolderListing, MediaIndex};
+use super::index::MediaIndex;
 use super::manage::{confirm_delete, labeled, metadata_form, preview_box, Moving};
 use super::{problem, MediaContext};
 use crate::form::{FieldForm, FormEvent};
@@ -22,157 +23,33 @@ use posto_core::project::adapter::routes_equal;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::MediaLibrary;
 use posto_engine::form::Form;
-use posto_engine::media::image_library_assets::LibrarySnapshot;
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
-use posto_engine::media::media_browser::{
-    file_media_view, library_view, MediaTab, SOURCE_MEDIA_TAB,
-};
+use posto_engine::media::media_browser::{MediaTab, SOURCE_MEDIA_TAB};
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
 use posto_engine::media::media_manage::{
-    filename_error, library_filename_error, original_library_filename, rename_file_media_item,
-    save_library_edit, LibraryEdit,
+    filename_error, library_filename_error, rename_file_media_item, save_library_edit, LibraryEdit,
 };
 use posto_engine::media::mentions::{decoded, document_routes, static_routes, MentionedImage};
 use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const ROW_HEIGHT: Pixels = px(28.);
-const LIST_PADDING: Pixels = px(6.);
-const INDENT: f32 = 16.;
 /// Before an image's pages are looked for, which going through the list with
 /// the arrow keys shouldn't do for each.
 const PAGES_DELAY: Duration = Duration::from_millis(180);
 /// Before a closed folder opens for files held over it.
 const SPRING_DELAY: Duration = Duration::from_millis(700);
 /// A third of the pane the library opens in, within reason. From then on the
-/// list keeps its width, and the details take what's left.
-const LIST_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(360.);
-
-/// What was last read of the library or folder.
-#[derive(Clone)]
-enum Listing {
-    Library(Arc<LibrarySnapshot>),
-    Folder(Arc<FolderListing>),
-}
-
-impl Listing {
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Library(one), Self::Library(two)) => Arc::ptr_eq(one, two),
-            (Self::Folder(one), Self::Folder(two)) => Arc::ptr_eq(one, two),
-            _ => false,
-        }
-    }
-
-    fn loading(&self) -> bool {
-        match self {
-            Self::Library(library) => library.loading,
-            Self::Folder(folder) => !folder.loaded,
-        }
-    }
-
-    fn error(&self) -> Option<&String> {
-        match self {
-            Self::Library(library) => library.error.as_ref(),
-            Self::Folder(folder) => folder.error.as_ref(),
-        }
-    }
-
-    /// A folder's folders, by name and path from the top, and its files.
-    fn inside(&self, root: &str, directory: &str) -> (Vec<(String, String)>, Vec<Entry>) {
-        let (folders, entries) = match self {
-            Self::Library(library) => {
-                let view = library_view(root, directory, &library.directories, &library.assets);
-                let entries = view.assets.into_iter().map(|card| Entry {
-                    name: match card.asset.image_path {
-                        Some(_) => original_library_filename(&card.asset),
-                        None => card.name,
-                    },
-                    preview: card.preview,
-                    problems: card.problems,
-                    item: MediaItem::Asset(card.asset),
-                });
-                (view.folders, entries.collect())
-            }
-            Self::Folder(folder) => {
-                let view = file_media_view(root, directory, &folder.directories, &folder.files);
-                let entries = view.files.into_iter().map(|file| Entry {
-                    name: file.name.clone(),
-                    preview: Some(file.path.clone()),
-                    problems: None,
-                    item: MediaItem::File(file),
-                });
-                (view.folders, entries.collect())
-            }
-        };
-        let folders = folders
-            .into_iter()
-            .map(|folder| (folder.name, folder.directory));
-        (folders.collect(), entries)
-    }
-}
-
-impl Entry {
-    /// The file itself, if it's one of the site's.
-    fn path(&self) -> Option<&str> {
-        match &self.item {
-            MediaItem::File(file) => Some(&file.path),
-            MediaItem::Asset(asset) => asset.image_path.as_deref(),
-        }
-    }
-}
-
-/// A file of the list.
-#[derive(Clone)]
-struct Entry {
-    item: MediaItem,
-    name: String,
-    preview: Option<String>,
-    /// What's wrong with a library entry that can't be used.
-    problems: Option<String>,
-}
-
-enum RowKind {
-    Folder {
-        name: String,
-        /// Its path from the top.
-        directory: String,
-        open: bool,
-    },
-    Entry(Box<Entry>),
-}
-
-struct Row {
-    depth: usize,
-    /// The folder it's in, by its path from the top.
-    parent: String,
-    kind: RowKind,
-}
-
-impl Row {
-    /// What tells it from the other rows.
-    fn key(&self) -> &str {
-        match &self.kind {
-            RowKind::Folder { directory, .. } => directory,
-            RowKind::Entry(entry) => entry.item.id(),
-        }
-    }
-
-    /// Where files dropped on it go.
-    fn folder(&self) -> &str {
-        match &self.kind {
-            RowKind::Folder { directory, .. } => directory,
-            RowKind::Entry(_) => &self.parent,
-        }
-    }
-}
+/// columns keep their width, and the details take what's left.
+const COLUMN_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(240.);
+/// What another column has to leave the details.
+const DETAILS_WIDTH: Pixels = px(320.);
 
 /// The chosen file, as far as it can be changed.
 struct Details {
@@ -226,30 +103,26 @@ pub struct LibraryPane {
     /// Whether its files can be renamed and deleted.
     editable: bool,
     listing: Option<Listing>,
-    open: HashSet<String>,
-    rows: Rc<Vec<Row>>,
+    columns: Columns,
     details: Option<Details>,
-    /// The row the keyboard is at: the file shown, or a folder.
-    at: String,
     /// The name a file is getting, to choose it again under that.
     renamed: Option<String>,
     /// The path of a file that was just imported, to choose it once it's here.
     arriving: Option<String>,
-    /// The folder that files being dragged would go into.
-    drop_into: Option<String>,
-    /// Opens it.
+    /// Where files being dragged would go.
+    drop_into: Option<DropTarget>,
+    /// Opens the folder there.
     spring: Option<Task<()>>,
     server: Arc<DevServerSession>,
     /// The route the preview is at, once it's running.
     page: Option<SharedString>,
     rendered: RenderedPages,
     finding: Option<Task<()>>,
-    /// Where the pane and its list were last drawn.
+    /// Where the pane and the row that leads up were last drawn.
     bounds: Bounds<Pixels>,
-    list_bounds: Bounds<Pixels>,
+    up_bounds: Bounds<Pixels>,
     /// Known once it has been drawn.
-    list_width: Option<Pixels>,
-    scroll: UniformListScrollHandle,
+    column_width: Option<Pixels>,
     focus: FocusHandle,
 }
 
@@ -290,10 +163,8 @@ impl LibraryPane {
             value: tab.value,
             label: tab.label.into(),
             listing: None,
-            open: HashSet::new(),
-            rows: Rc::default(),
+            columns: Columns::new(),
             details: None,
-            at: String::new(),
             renamed: None,
             arriving: None,
             drop_into: None,
@@ -303,9 +174,8 @@ impl LibraryPane {
             rendered: RenderedPages::default(),
             finding: None,
             bounds: Bounds::default(),
-            list_bounds: Bounds::default(),
-            list_width: None,
-            scroll: UniformListScrollHandle::new(),
+            up_bounds: Bounds::default(),
+            column_width: None,
             focus,
         };
         pane.refresh(window, cx);
@@ -330,6 +200,14 @@ impl LibraryPane {
 
     fn root(&self, cx: &App) -> String {
         self.place.root(&self.context.root(cx))
+    }
+
+    /// Returns whether there's room for another number of columns now.
+    fn measured(&mut self, bounds: Bounds<Pixels>) -> bool {
+        self.bounds = bounds;
+        let third = (bounds.size.width / 3.).clamp(*COLUMN_WIDTH.start(), *COLUMN_WIDTH.end());
+        let column = *self.column_width.get_or_insert(third);
+        self.columns.set_room(columns_in(bounds.size.width, column))
     }
 
     /// Says where the preview is, or that it isn't running.
@@ -465,38 +343,39 @@ impl LibraryPane {
             return;
         }
         let root = self.root(cx);
-        let find = |id: &str| find_entry(&listing, &root, "", &|entry| entry.item.id() == id);
+        let find = |id: &str| listing.find(&root, &|entry| entry.item.id() == id);
         let arrived = self
             .arriving
             .as_deref()
-            .and_then(|path| find_entry(&listing, &root, "", &|entry| entry.path() == Some(path)));
+            .and_then(|path| listing.find(&root, &|entry| entry.path() == Some(path)));
         if let Some((directory, entry)) = arrived {
             self.arriving = None;
-            self.reveal(&directory);
             self.show(entry, &directory, window, cx);
-            self.rebuild(cx);
-            return self.scroll_to_row();
+            self.go(&directory, cx);
+            return self.columns.scroll_to(&self.columns.at);
         }
         if let Some((directory, entry)) = self.renamed.as_deref().and_then(find) {
-            self.reveal(&directory);
             self.renamed = None;
             self.follow(entry, cx);
-            return self.rebuild(cx);
+            return self.go(&directory, cx);
         }
+        // Whatever else there is now, the folder open stays so if it can.
+        let open = self.columns.open().to_string();
         let shown = self.details.as_ref().map(|details| details.entry.item.id());
         let same = shown.and_then(find);
         if same.is_none() && self.renamed.is_some() {
             // Read before the renaming was done.
-            return self.rebuild(cx);
+            return self.go(&open, cx);
         }
         let gone = same.is_none() && shown.is_some();
         // The one after it takes its place, or else the one before.
         let beside = || {
-            let (before, after) = self.rows.split_at(self.row_of(shown?)?);
+            let (column, row) = self.columns.find(shown?)?;
+            let (before, after) = self.columns.get(column).rows.split_at(row);
             let mut rows = after.iter().chain(before.iter().rev());
             rows.find_map(|row| find(row.key()))
         };
-        let first = || find_entry(&listing, &root, "", &|_| true);
+        let first = || listing.find(&root, &|_| true);
         let chosen = same.or_else(beside).or_else(first);
         if gone {
             // Saving it would bring it back.
@@ -505,44 +384,21 @@ impl LibraryPane {
                 index.update(cx, |index, _| index.drop_entry_edit(id));
             }
         }
-        if let Some((directory, entry)) = chosen {
-            if gone || self.details.is_none() {
-                self.reveal(&directory);
-            }
-            self.show(entry, &directory, window, cx);
-        }
-        self.rebuild(cx);
-    }
-
-    /// Opens the folders that lead to this one, and it.
-    fn reveal(&mut self, directory: &str) {
-        let mut end = 0;
-        for part in directory.split('/').filter(|part| !part.is_empty()) {
-            end += part.len() + usize::from(end > 0);
-            self.open.insert(directory[..end].to_string());
-        }
-    }
-
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let mut rows = Vec::new();
-        if let Some(listing) = &self.listing {
-            let root = self.root(cx);
-            add_rows(listing, &root, "", 0, &self.open, &mut rows);
-        }
-        self.rows = Rc::new(rows);
-        cx.notify();
-    }
-
-    fn set_open(&mut self, directory: &str, open: bool, cx: &mut Context<Self>) {
-        match open {
-            true => self.open.insert(directory.to_string()),
-            false => self.open.remove(directory),
+        let Some((directory, entry)) = chosen else {
+            return self.go(&open, cx);
         };
-        self.rebuild(cx);
+        let another = self.details.is_none();
+        self.show(entry, &directory, window, cx);
+        self.go(if another { &directory } else { &open }, cx);
     }
 
-    fn row_of(&self, key: &str) -> Option<usize> {
-        self.rows.iter().position(|row| row.key() == key)
+    /// Opens a folder, with what's in it as last read.
+    fn go(&mut self, directory: &str, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        if let Some(listing) = &self.listing {
+            self.columns.go(listing, &root, directory);
+        }
+        cx.notify();
     }
 
     /// Keeps to the file shown under its new name, with anything typed since.
@@ -553,7 +409,7 @@ impl LibraryPane {
         // They have it by its new name now.
         self.rendered = RenderedPages::default();
         details.renaming = false;
-        self.at = entry.item.id().to_string();
+        self.columns.at = entry.item.id().to_string();
         let MediaItem::Asset(asset) = &entry.item else {
             details.entry = entry;
             return;
@@ -640,7 +496,7 @@ impl LibraryPane {
             _ => None,
         };
         self.measure(&entry, cx);
-        self.at = entry.item.id().to_string();
+        self.columns.at = entry.item.id().to_string();
         self.details = Some(Details {
             entry,
             folder: folder.to_string(),
@@ -857,69 +713,80 @@ impl LibraryPane {
         confirm_delete(&self.context, place, deleting, |_, _| {}, window, cx);
     }
 
-    /// As in the Finder: up and down go through the rows, right and left open
-    /// and close folders.
+    /// As in the Finder: up and down go through a column, right and left into a
+    /// folder and back out.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() || self.rows.is_empty() {
+        if event.keystroke.modifiers.modified() {
             return;
         }
-        let rows = self.rows.clone();
-        let at = self.row_of(&self.at);
-        let row = at.map(|at| &rows[at]);
-        let folder = row.and_then(|row| match &row.kind {
-            RowKind::Folder {
-                directory, open, ..
-            } => Some((directory, *open)),
-            RowKind::Entry(_) => None,
-        });
-        let next = match (event.keystroke.key.as_str(), folder) {
-            ("right", Some((directory, false))) => {
-                self.set_open(directory, true, cx);
-                None
-            }
-            ("left", Some((directory, true))) => {
-                self.set_open(directory, false, cx);
-                None
-            }
-            // To the folder it's in.
-            ("left", _) => at.and_then(|at| {
-                let depth = rows[at].depth;
-                (0..at).rev().find(|index| rows[*index].depth < depth)
-            }),
-            ("down", _) | ("right", Some(_)) => Some(at.map_or(0, |at| at + 1)),
-            ("up", _) => Some(at.unwrap_or(rows.len()).saturating_sub(1)),
-            ("home", _) => Some(0),
-            ("end", _) => Some(rows.len() - 1),
+        let step = match event.keystroke.key.as_str() {
+            "up" => Step::Up,
+            "down" => Step::Down,
+            "right" | "enter" => Step::In,
+            "left" => Step::Out,
+            "home" => Step::First,
+            "end" => Step::Last,
             _ => return,
         };
         cx.stop_propagation();
-        if let Some(row) = next.and_then(|next| rows.get(next)) {
-            self.go_to(row, window, cx);
-            self.scroll_to_row();
+        let root = self.root(cx);
+        if let Some(listing) = &self.listing {
+            self.columns.step(listing, &root, step);
+        }
+        self.show_chosen(window, cx);
+        self.columns.scroll_to(&self.columns.at);
+    }
+
+    fn press(&mut self, column: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let root = self.root(cx);
+        if let Some(listing) = &self.listing {
+            self.columns.press(listing, &root, column, row);
+        }
+        self.show_chosen(window, cx);
+    }
+
+    fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let root = self.root(cx);
+        if let Some(listing) = &self.listing {
+            self.columns.go_up(listing, &root);
+        }
+        self.columns.scroll_to(&self.columns.at);
+        cx.notify();
+    }
+
+    /// Shows the details of the row the keyboard is at, if it's a file. With a
+    /// folder those shown stay.
+    fn show_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some((column, row)) = self.columns.find(&self.columns.at) else {
+            return;
+        };
+        let folder = self.columns.get(column).directory.clone();
+        if let Some(Row::Entry(entry)) = self.columns.row(column, row) {
+            let entry = (**entry).clone();
+            self.arriving = None;
+            self.show(entry, &folder, window, cx);
         }
     }
 
-    fn scroll_to_row(&self) {
-        if let Some(at) = self.row_of(&self.at) {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-        }
-    }
-
-    /// The folder that files dropped at `position` go into: the one there, or
-    /// the one of the file there. Beside the list that's the file shown, and
-    /// below the rows it's the top.
-    fn folder_at(&self, position: Point<Pixels>) -> Option<&str> {
+    /// Where files dropped at `position` go. Beside the columns that's with the
+    /// file shown.
+    fn drop_target(&self, position: Point<Pixels>) -> Option<DropTarget> {
         if !self.editable || !self.bounds.contains(&position) {
             return None;
         }
-        if !self.list_bounds.contains(&position) {
+        let above = self.columns.drop_above();
+        let above = above.filter(|_| self.up_bounds.contains(&position));
+        let target = above.or_else(|| self.columns.drop_target(position));
+        Some(target.unwrap_or_else(|| {
             let shown = self.details.as_ref();
-            return Some(shown.map_or("", |details| &details.folder));
-        }
-        let scrolled = self.scroll.0.borrow().base_handle.offset().y;
-        let y = position.y - self.list_bounds.top() - LIST_PADDING - scrolled;
-        let row = (y >= px(0.)).then(|| self.rows.get((y / ROW_HEIGHT) as usize));
-        Some(row.flatten().map_or("", Row::folder))
+            DropTarget {
+                folder: shown.map_or_else(String::new, |details| details.folder.clone()),
+                opens: None,
+            }
+        }))
     }
 
     fn drag_files(
@@ -928,20 +795,19 @@ impl LibraryPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let into = self.folder_at(event.event.position).map(str::to_string);
+        let into = self.drop_target(event.event.position);
         let into = into.filter(|_| !window.has_active_dialog(cx));
         if self.drop_into == into {
             return;
         }
-        self.drop_into = into.clone();
-        let closed = into.filter(|into| !into.is_empty() && !self.open.contains(into));
-        self.spring = closed.map(|folder| {
+        let opens = into.as_ref().and_then(|into| into.opens.clone());
+        self.drop_into = into;
+        self.spring = opens.map(|folder| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SPRING_DELAY).await;
                 this.update(cx, |this, cx| {
                     if cx.has_active_drag() {
-                        this.reveal(&folder);
-                        this.rebuild(cx);
+                        this.go(&folder, cx);
                     }
                 })
                 .ok();
@@ -951,8 +817,7 @@ impl LibraryPane {
     }
 
     fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.folder_at(window.mouse_position());
-        let Some(folder) = folder.map(str::to_string) else {
+        let Some(target) = self.drop_target(window.mouse_position()) else {
             return;
         };
         cx.stop_propagation();
@@ -967,7 +832,7 @@ impl LibraryPane {
         import_into(
             &self.context,
             &self.place,
-            folder,
+            target.folder,
             files.paths(),
             Rc::new(imported),
             window,
@@ -976,84 +841,56 @@ impl LibraryPane {
         cx.notify();
     }
 
-    fn go_to(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        self.at = row.key().to_string();
-        if let RowKind::Entry(entry) = &row.kind {
-            self.arriving = None;
-            self.show((**entry).clone(), &row.parent, window, cx);
-        }
-        cx.notify();
+    fn drops_into(&self, folder: &str) -> bool {
+        let into = self.drop_into.as_ref();
+        into.is_some_and(|into| into.folder == folder)
     }
 
-    fn press(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-        let rows = self.rows.clone();
-        let Some(row) = rows.get(row) else { return };
-        self.go_to(row, window, cx);
-        if let RowKind::Folder {
-            directory, open, ..
-        } = &row.kind
-        {
-            self.set_open(directory, !open, cx);
-        }
-    }
-
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let row = &self.rows[index];
+    fn render_row(&self, column: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.columns.row(column, index) else {
+            return div().into_any_element();
+        };
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
-        let target = theme.primary.opacity(0.2);
         // Only one row stands out while files are dragged over them.
-        let at = row.key() == self.at && self.drop_into.is_none();
+        let at = row.key() == self.columns.at && self.drop_into.is_none();
         let line = |name: &str| {
-            h_flex()
-                .id(("media-row", index))
-                .role(Role::TreeItem)
-                .aria_label(name.to_string())
-                .w_full()
-                .h(ROW_HEIGHT)
-                .pl(px(4. + INDENT * row.depth as f32))
-                .pr_2()
-                .gap_1p5()
-                .rounded(theme.radius)
-                .text_size(px(13.))
-                .cursor_pointer()
+            list_row(("media-row", index), name, cx)
                 .map(|line| match at {
                     true => line.bg(selected),
                     false => line.hover(move |line| line.bg(hover)),
                 })
-                .on_click(cx.listener(move |this, _, window, cx| this.press(index, window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.press(column, index, window, cx)),
+                )
         };
-        let label = |name: &str| div().flex_1().min_w_0().truncate().child(name.to_string());
-        match &row.kind {
-            RowKind::Folder { name, open, .. } => {
-                let (turned, icon) = match open {
-                    true => (IconName::ChevronDown, IconName::FolderOpen),
-                    false => (IconName::ChevronRight, IconName::Folder),
+        match row {
+            Row::Folder { name, directory } => {
+                let open = self.columns.leads_to(directory);
+                let icon = if open {
+                    IconName::FolderOpen
+                } else {
+                    IconName::Folder
                 };
                 line(name)
-                    .aria_expanded(*open)
-                    .when(self.drop_into.as_deref() == Some(row.key()), |line| {
-                        line.bg(target)
+                    .aria_expanded(open)
+                    .when(open && !at, |line| line.bg(hover))
+                    .when(self.drops_into(directory), |line| {
+                        line.bg(cx.theme().primary.opacity(0.2))
                     })
-                    .child(Icon::new(turned).with_size(px(12.)).text_color(muted))
+                    .child(row_face(Icon::new(icon).with_size(px(15.)), cx))
+                    .child(row_label(name))
                     .child(
-                        div()
-                            .flex_none()
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .child(Icon::new(icon).with_size(px(15.)).text_color(muted)),
+                        Icon::new(IconName::ChevronRight)
+                            .with_size(px(12.))
+                            .text_color(muted),
                     )
-                    .child(label(name))
                     .into_any_element()
             }
-            RowKind::Entry(entry) => {
-                let chosen = self
-                    .details
-                    .as_ref()
-                    .is_some_and(|details| details.entry.item.id() == entry.item.id());
+            Row::Entry(entry) => {
+                let shown = self.details.as_ref();
+                let shown = shown.is_some_and(|details| details.entry.item.id() == entry.item.id());
                 let picture = entry.preview.clone().filter(|path| {
                     path.starts_with("http") || media_kind(path) == MediaKind::Image
                 });
@@ -1065,24 +902,11 @@ impl LibraryPane {
                     }
                 };
                 line(&entry.name)
-                    .aria_selected(chosen)
+                    .aria_selected(shown)
                     // Still what the details are of, with the keyboard at a folder.
-                    .when(chosen && !at, |row| row.bg(hover))
-                    // Where a folder has its triangle.
-                    .child(div().flex_none().w(px(12.)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .rounded(px(3.))
-                            .text_color(muted)
-                            .child(face),
-                    )
-                    .child(label(&entry.name))
+                    .when(shown && !at, |row| row.bg(hover))
+                    .child(row_face(face, cx))
+                    .child(row_label(&entry.name))
                     .when(entry.problems.is_some(), |row| {
                         row.child(
                             Icon::new(IconName::TriangleAlert)
@@ -1095,56 +919,95 @@ impl LibraryPane {
         }
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let listing = self.listing.as_ref();
-        let loading = listing.is_none_or(Listing::loading);
-        let error = listing.and_then(Listing::error).cloned();
-        let empty = self.rows.is_empty() && error.is_none();
+    /// The way out of the first column, when the one before has no room.
+    fn render_up(&self, above: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = cx.entity();
         let measure = canvas(
-            move |bounds, _, cx| pane.update(cx, |pane, _| pane.list_bounds = bounds),
+            move |bounds, _, cx| pane.update(cx, |pane, _| pane.up_bounds = bounds),
             |_, _, _, _| {},
         );
+        let name = match above.rsplit('/').next() {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => self.label.to_string(),
+        };
+        let theme = cx.theme();
+        let (hover, target) = (theme.list_hover, theme.primary.opacity(0.2));
+        div()
+            .flex_none()
+            .relative()
+            .w_full()
+            .p(LIST_PADDING)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(measure.absolute().inset_0())
+            .child(
+                list_row("media-up", &format!("Up to {name}"), cx)
+                    .text_color(theme.muted_foreground)
+                    .map(|line| match self.drops_into(above) {
+                        true => line.bg(target),
+                        false => line.hover(move |line| line.bg(hover)),
+                    })
+                    .child(row_face(
+                        Icon::new(IconName::FolderUp).with_size(px(15.)),
+                        cx,
+                    ))
+                    .child(row_label(&name))
+                    .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
+            )
+    }
+
+    fn render_column(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let column = self.columns.get(index);
+        let first = index == self.columns.shown().start;
+        let above = self.columns.above().filter(|_| first);
+        let listing = self.listing.as_ref();
+        let loading = listing.is_none_or(Listing::loading);
+        let error = listing.and_then(Listing::error).filter(|_| first).cloned();
+        let empty = column.rows.is_empty() && error.is_none();
+        let directory = column.directory.clone();
+        let id = SharedString::from(format!("media-column:{directory}"));
+        let into = self.drops_into(&directory);
         let target = cx.theme().primary.opacity(0.08);
+        let pane = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                pane.update(cx, |pane, _| pane.columns.set_bounds(&directory, bounds))
+            },
+            |_, _, _, _| {},
+        );
         v_flex()
             .size_full()
-            .when(self.drop_into.as_deref() == Some(""), |list| {
-                list.bg(target)
-            })
+            .when(into, |list| list.bg(target))
+            .children(above.map(|above| self.render_up(above, cx)))
             .children(error.map(|error| div().p_2().child(problem("library-error", error))))
-            .when(empty, |list| {
-                let message = match loading {
-                    true => "Loading…",
-                    false => "There's nothing here yet.",
-                };
-                list.child(
-                    div()
-                        .p_3()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message),
-                )
-            })
             .child(
                 v_flex()
-                    .id("media-list")
-                    .role(Role::Tree)
-                    .aria_label(self.label.clone())
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::on_key))
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(measure.absolute().inset_0())
+                    .when(empty, |list| {
+                        let message = match loading {
+                            true => "Loading…",
+                            false => "There's nothing here yet.",
+                        };
+                        list.child(
+                            div()
+                                .p_3()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(message),
+                        )
+                    })
                     .child(
                         uniform_list(
-                            "media-rows",
-                            self.rows.len(),
-                            cx.processor(|this, range: Range<usize>, _, cx| {
-                                range.map(|index| this.render_row(index, cx)).collect()
+                            id,
+                            column.rows.len(),
+                            cx.processor(move |this, range: Range<usize>, _, cx| {
+                                range.map(|row| this.render_row(index, row, cx)).collect()
                             }),
                         )
-                        .track_scroll(&self.scroll)
+                        .track_scroll(&column.scroll)
                         .flex_1()
                         .p(LIST_PADDING),
                     ),
@@ -1153,8 +1016,8 @@ impl LibraryPane {
 
     /// Says where the files being dragged would go.
     fn render_drop_note(&self, cx: &App) -> Option<impl IntoElement> {
-        let folder = self.drop_into.as_deref()?;
-        let place = match folder {
+        let into = self.drop_into.as_ref()?;
+        let place = match into.folder.as_str() {
             "" => self.label.to_string(),
             folder => format!("{}/{folder}", self.label),
         };
@@ -1358,16 +1221,29 @@ impl Render for LibraryPane {
         let pane = cx.entity();
         let measure = canvas(
             move |bounds, _, cx| {
-                pane.update(cx, |pane, _| {
-                    pane.bounds = bounds;
-                    let third =
-                        (bounds.size.width / 3.).clamp(*LIST_WIDTH.start(), *LIST_WIDTH.end());
-                    pane.list_width.get_or_insert(third);
-                })
+                if pane.update(cx, |pane, _| pane.measured(bounds)) {
+                    // Not while the window is being drawn.
+                    cx.defer(move |cx| pane.update(cx, |_, cx| cx.notify()));
+                }
             },
             |_, _, _, _| {},
         );
-        let list = div().flex_none().h_full().border_r_1().border_color(border);
+        // A narrow pane has the details take half of it.
+        let half = self.bounds.size.width / 2.;
+        let width = self.column_width.map(|width| width.min(half));
+        let columns = self.columns.shown().map(|index| {
+            div()
+                .flex_none()
+                .h_full()
+                .border_r_1()
+                .border_color(border)
+                .map(|column| match width {
+                    Some(width) => column.w(width),
+                    None => column.w_full(),
+                })
+                .child(self.render_column(index, cx))
+        });
+        let columns = columns.collect::<Vec<_>>();
         h_flex()
             .id("library-pane")
             .relative()
@@ -1379,14 +1255,23 @@ impl Render for LibraryPane {
             })
             .child(measure.absolute().inset_0())
             .child(
-                list.map(|list| match self.list_width {
-                    Some(width) => list.w(width).max_w(relative(0.5)),
-                    None => list
-                        .w(relative(1. / 3.))
-                        .min_w(*LIST_WIDTH.start())
-                        .max_w(*LIST_WIDTH.end()),
-                })
-                .child(self.render_list(cx)),
+                h_flex()
+                    .id("media-columns")
+                    .role(Role::Tree)
+                    .aria_label(self.label.clone())
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .flex_none()
+                    .h_full()
+                    // What the width comes to once it's known.
+                    .when(width.is_none(), |columns| {
+                        columns
+                            .w(relative(1. / 3.))
+                            .min_w(*COLUMN_WIDTH.start())
+                            .max_w(*COLUMN_WIDTH.end())
+                    })
+                    .items_start()
+                    .children(columns),
             )
             .child(
                 div()
@@ -1415,55 +1300,41 @@ fn rendered_page(
     Some(page)
 }
 
-/// The first file that fits, and the folder it's in: files before folders, as
-/// far down as it takes.
-fn find_entry(
-    listing: &Listing,
-    root: &str,
-    directory: &str,
-    fits: &dyn Fn(&Entry) -> bool,
-) -> Option<(String, Entry)> {
-    let (folders, entries) = listing.inside(root, directory);
-    let here = entries.into_iter().find(|entry| fits(entry));
-    here.map(|entry| (directory.to_string(), entry))
-        .or_else(|| {
-            let mut folders = folders.into_iter();
-            folders.find_map(|(_, directory)| find_entry(listing, root, &directory, fits))
-        })
+/// A row of a column, for its icon and name.
+fn list_row(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .role(Role::TreeItem)
+        .aria_label(name.to_string())
+        .w_full()
+        .h(ROW_HEIGHT)
+        .px_1p5()
+        .gap_1p5()
+        .rounded(cx.theme().radius)
+        .text_size(px(13.))
+        .cursor_pointer()
 }
 
-/// A folder's lines, with those of the folders open inside it.
-fn add_rows(
-    listing: &Listing,
-    root: &str,
-    directory: &str,
-    depth: usize,
-    open: &HashSet<String>,
-    rows: &mut Vec<Row>,
-) {
-    let (folders, entries) = listing.inside(root, directory);
-    let parent = directory;
-    for (name, directory) in folders {
-        let is_open = open.contains(&directory);
-        let kind = RowKind::Folder {
-            name,
-            directory: directory.clone(),
-            open: is_open,
-        };
-        rows.push(Row {
-            depth,
-            parent: parent.to_string(),
-            kind,
-        });
-        if is_open {
-            add_rows(listing, root, &directory, depth + 1, open, rows);
-        }
-    }
-    rows.extend(entries.into_iter().map(|entry| Row {
-        depth,
-        parent: parent.to_string(),
-        kind: RowKind::Entry(Box::new(entry)),
-    }));
+fn row_face(face: impl IntoElement, cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(px(3.))
+        .text_color(cx.theme().muted_foreground)
+        .child(face)
+}
+
+fn row_label(name: &str) -> impl IntoElement {
+    div().flex_1().min_w_0().truncate().child(name.to_string())
+}
+
+/// How many columns a pane has room for, beside the details.
+fn columns_in(pane: Pixels, column: Pixels) -> usize {
+    (((pane - DETAILS_WIDTH) / column).floor() as usize).max(1)
 }
 
 fn alt(metadata: &Map<String, Value>) -> Option<String> {
@@ -1507,73 +1378,16 @@ fn describe(dimensions: Option<(u32, u32)>, bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     // Not everything, as that would have GPUI's `test` with it.
-    use super::{add_rows, describe, find_entry, renamed_id};
-    use super::{FolderListing, Listing, MediaItem, Row, RowKind};
+    use super::{columns_in, describe, renamed_id, MediaItem};
+    use gpui_kit::px;
     use posto_core::FileEntry;
-    use std::sync::Arc;
-
-    fn listing() -> Listing {
-        let file = |path: &str| FileEntry {
-            name: path.rsplit('/').next().unwrap().to_string(),
-            path: path.to_string(),
-            ..FileEntry::default()
-        };
-        Listing::Folder(Arc::new(FolderListing {
-            files: vec![
-                file("/s/a/b/deep.png"),
-                file("/s/a/one.png"),
-                file("/s/z.png"),
-            ],
-            directories: vec!["/s/a".into(), "/s/a/b".into(), "/s/none".into()],
-            error: None,
-            loaded: true,
-        }))
-    }
-
-    fn names(open: &[&str]) -> Vec<String> {
-        let open = open.iter().map(|open| open.to_string()).collect();
-        let mut rows = Vec::new();
-        add_rows(&listing(), "/s", "", 0, &open, &mut rows);
-        let name = |row: &Row| match &row.kind {
-            RowKind::Folder { name, open, .. } => {
-                format!(
-                    "{}{}{name}",
-                    "  ".repeat(row.depth),
-                    if *open { "v " } else { "> " }
-                )
-            }
-            RowKind::Entry(entry) => format!("{}{}", "  ".repeat(row.depth), entry.name),
-        };
-        rows.iter().map(name).collect()
-    }
 
     #[test]
-    fn folders_open_in_place() {
-        assert_eq!(names(&[]), ["> a", "> none", "z.png"]);
-        assert_eq!(
-            names(&["a"]),
-            ["v a", "  > b", "  one.png", "> none", "z.png"]
-        );
-        // Open inside one that's closed.
-        assert_eq!(names(&["a/b"]), ["> a", "> none", "z.png"]);
-    }
-
-    #[test]
-    fn a_drop_goes_into_the_folder_or_the_files_own() {
-        let open = ["a".to_string(), "a/b".to_string()].into();
-        let mut rows = Vec::new();
-        add_rows(&listing(), "/s", "", 0, &open, &mut rows);
-        let folders: Vec<_> = rows.iter().map(Row::folder).collect();
-        // a, a/b, deep.png, one.png, none and z.png.
-        assert_eq!(folders, ["a", "a/b", "a/b", "a", "none", ""]);
-    }
-
-    #[test]
-    fn finds_the_first_file_and_its_folder() {
-        let first = find_entry(&listing(), "/s", "", &|_| true).unwrap();
-        assert_eq!((first.0.as_str(), first.1.name.as_str()), ("", "z.png"));
-        let deep = find_entry(&listing(), "/s", "", &|entry| entry.name == "deep.png").unwrap();
-        assert_eq!(deep.0, "a/b");
+    fn columns_leave_room_for_the_details() {
+        assert_eq!(columns_in(px(300.), px(180.)), 1);
+        assert_eq!(columns_in(px(690.), px(230.)), 1);
+        assert_eq!(columns_in(px(800.), px(240.)), 2);
+        assert_eq!(columns_in(px(1430.), px(230.)), 4);
     }
 
     #[test]

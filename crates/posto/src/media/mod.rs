@@ -1,6 +1,7 @@
 //! Browsing, choosing and managing the site's images and other media.
 
 mod browser;
+mod columns;
 mod credential;
 mod drag;
 mod grid;
