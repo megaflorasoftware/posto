@@ -207,7 +207,7 @@ def main():
     app.picture("07-branch-menu")
     app.do("key escape", 'click "label:Deployment status"', pause=2)
     app.picture("08-deployments")
-    app.do('click "label:Deployment status"', f"key {MOD}-,", pause=1.5)
+    app.do('click "label:Hide right sidebar"', f"key {MOD}-,", pause=1.5)
     app.picture("09-settings")
     app.do("key escape", f"key {MOD}-shift-f", pause=1.5)
     app.picture("10-editor-only")

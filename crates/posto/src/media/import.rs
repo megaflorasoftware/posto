@@ -161,9 +161,28 @@ pub fn import_dropped(
     cx: &mut App,
 ) {
     let sources = dropped_image_paths(&path_strings(paths));
-    if sources.is_empty() {
-        return;
+    if !sources.is_empty() {
+        import_somewhere(context, open, sources, window, cx);
     }
+}
+
+/// The same for images yet to be chosen.
+pub fn import_chosen(
+    context: &MediaContext,
+    open: Option<MediaLibrary>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    import_somewhere(context, open, Vec::new(), window, cx);
+}
+
+fn import_somewhere(
+    context: &MediaContext,
+    open: Option<MediaLibrary>,
+    sources: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let libraries = context.config(cx).media_libraries.clone();
     let first = || libraries.unwrap_or_default().into_iter().next();
     let Some(library) = open.or_else(first) else {

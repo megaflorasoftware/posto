@@ -16,7 +16,7 @@ mod tabs;
 pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use grid::file_icon;
-pub use import::import_dropped;
+pub use import::{import_chosen, import_dropped};
 pub use index::MediaIndex;
 pub use library_pane::{LibraryEvent, LibraryPane, Wanted};
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
