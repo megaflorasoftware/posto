@@ -33,7 +33,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use panes::{editor_margin, preview_frame, preview_margin, PaneView, Panes};
+use panes::{editor_margin, preview_frame, preview_margin, shade_width, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
 use posto_core::project::detect::ProjectType;
@@ -898,18 +898,20 @@ impl Workspace {
             if shown >= least {
                 return slot.child(content);
             }
-            slot.overflow_hidden().child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .map(|pane| match from_right {
-                        true => pane.right_0(),
-                        false => pane.left_0(),
-                    })
-                    .w(room * least)
-                    .child(content),
-            )
+            slot.overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .map(|pane| match from_right {
+                            true => pane.right_0(),
+                            false => pane.left_0(),
+                        })
+                        .w(room * least)
+                        .child(content),
+                )
+                .child(shade(shown / least, from_right, backdrop))
         };
         let editor = (line > 0.).then(|| {
             let margin = editor_margin(line, share);
@@ -1175,18 +1177,38 @@ fn sliding(
     if shown == 1. {
         return sidebar.w(split.width()).child(content);
     }
-    sidebar.w(split.length() * shown).child(
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .map(|content| match split.sizes_right() {
-                true => content.left_0(),
-                false => content.right_0(),
-            })
-            .w(split.length())
-            .child(content),
-    )
+    sidebar
+        .w(split.length() * shown)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .map(|content| match split.sizes_right() {
+                    true => content.left_0(),
+                    false => content.right_0(),
+                })
+                .w(split.length())
+                .child(content),
+        )
+        .child(shade(shown, !split.sizes_right(), cx.theme().sidebar))
+}
+
+/// Lets what slides out look as if it goes under the sidebar beside it, at the
+/// left or the right, instead of being cut off there.
+fn shade(shown: f32, at_left: bool, color: Hsla) -> impl IntoElement {
+    let angle = if at_left { 90. } else { 270. };
+    let clear = linear_color_stop(color.opacity(0.), 1.);
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .map(|shade| match at_left {
+            true => shade.left_0(),
+            false => shade.right_0(),
+        })
+        .w(shade_width(shown))
+        .bg(linear_gradient(angle, linear_color_stop(color, 0.), clear))
 }
 
 fn pane_tab(view: PaneView) -> Tab {

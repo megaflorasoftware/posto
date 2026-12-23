@@ -108,6 +108,17 @@ fn half_to_whole(alone: f32) -> Pixels {
     GUTTER * (0.5 + 0.5 * alone.clamp(0., 1.))
 }
 
+/// How far the sidebars' color reaches over what slides out beside them.
+const SHADE: Pixels = px(44.);
+
+/// The same for something of which `shown`, from 0 to 1, is still there. In
+/// place there's none, so it covers nothing that isn't moving.
+pub fn shade_width(shown: f32) -> Pixels {
+    // It's there in full for all but the ends of the way.
+    let near = shown.min(1. - shown).max(0.);
+    SHADE * (near * 8.).min(1.)
+}
+
 /// How wide the preview's frame is. A pane keeps the width it has beside the
 /// other while it slides out, rather than getting squeezed.
 pub fn preview_frame(line: f32, split: f32, room: Pixels) -> Pixels {
@@ -137,6 +148,14 @@ mod tests {
             preview_frame(1., 0.5, px(1000.)),
             preview_frame(0.5, 0.5, px(1000.))
         );
+    }
+
+    #[test]
+    fn shades_only_what_is_on_its_way() {
+        assert_eq!(shade_width(0.), px(0.));
+        assert_eq!(shade_width(1.), px(0.));
+        assert_eq!(shade_width(0.5), SHADE);
+        assert!(shade_width(0.05) < SHADE && shade_width(0.95) > px(0.));
     }
 
     #[test]
