@@ -9,6 +9,13 @@ use std::rc::Rc;
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
 pub const HEADER_HEIGHT: Pixels = px(44.);
+/// Width of the strip with the sidebar's tabs, which has the macOS window
+/// controls in the middle of its top.
+pub const TAB_STRIP_WIDTH: Pixels = if cfg!(target_os = "macos") {
+    px(76.)
+} else {
+    px(48.)
+};
 /// Room the macOS window controls need in the leftmost header.
 pub const TRAFFIC_LIGHT_INSET: Pixels = if cfg!(target_os = "macos") {
     px(80.)

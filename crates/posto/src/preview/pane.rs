@@ -3,7 +3,7 @@ use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::publish::BranchChooser;
 use crate::seo::{SeoPreview, SeoSite};
-use crate::ui::{header, icon_button, icon_toggle, title_bar};
+use crate::ui::{icon_button, icon_toggle, title_bar};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -53,8 +53,6 @@ pub struct PreviewPane {
     covered: bool,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
-    /// What's in the header, for the next frame. Without it there's no header.
-    header: Option<AnyElement>,
     git_controls: Option<GitControls>,
     route_check: Option<Task<()>>,
     following: Option<Task<()>>,
@@ -93,17 +91,10 @@ impl PreviewPane {
             page_error: None,
             covered: false,
             logs: None,
-            header: None,
             git_controls: None,
             route_check: None,
             following: None,
         }
-    }
-
-    /// Gives this pane a header for the next frame. It needs one only when the
-    /// window's controls are over it.
-    pub fn set_header(&mut self, content: Option<impl IntoElement>) {
-        self.header = content.map(IntoElement::into_any_element);
     }
 
     pub fn set_git_controls(&mut self, controls: GitControls) {
@@ -377,33 +368,21 @@ impl PreviewPane {
         let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;
         let window = browser_window(toolbar.render(cx), page, backdrop, cx);
-        // Plain, so the browser window's toolbar stands out as the pane's own.
-        let header = self.header.take().map(|content| {
-            header("preview-header", cx)
-                .border_color(transparent_black())
-                .child(content)
-        });
-        let has_header = header.is_some();
-        v_flex().size_full().bg(backdrop).children(header).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .p(PADDING)
-                .when(has_header, |area| area.pt_0())
-                // Behind the toolbar, whose controls keep their clicks.
-                .when(!has_header, |area| {
-                    area.child(
-                        title_bar("preview-title-bar")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(PADDING + TOOLBAR_HEIGHT),
-                    )
-                })
-                .child(resizable(&self.page_width, window, cx)),
-        )
+        div()
+            .relative()
+            .size_full()
+            .p(PADDING)
+            .bg(backdrop)
+            // Behind the toolbar, whose controls keep their clicks.
+            .child(
+                title_bar("preview-title-bar")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(PADDING + TOOLBAR_HEIGHT),
+            )
+            .child(resizable(&self.page_width, window, cx))
     }
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {

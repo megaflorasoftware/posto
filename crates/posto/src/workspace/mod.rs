@@ -4,6 +4,7 @@ mod files;
 mod palettes;
 mod schema;
 
+use crate::app::OWN_TITLE_BAR;
 use crate::app::{self, *};
 use crate::backend::run;
 use crate::editor::EditorPane;
@@ -15,9 +16,9 @@ use crate::publish::{BranchChooser, DeploymentStatus, GitAction, GitEvent, SiteG
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
-use crate::theme::{HEADER_HEIGHT, TRAFFIC_LIGHT_INSET};
+use crate::theme::{HEADER_HEIGHT, TAB_STRIP_WIDTH, TRAFFIC_LIGHT_INSET};
 use crate::ui::notify_error;
-use crate::ui::{divider, drag_layer, header, icon_button, icon_toggle, Split};
+use crate::ui::{divider, drag_layer, header, icon_button, large_icon_toggle, title_bar, Split};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::AppMenuBar;
@@ -555,9 +556,15 @@ impl Workspace {
         }
     }
 
-    fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+    /// Shows a tab's sidebar, or hides it if it's the one shown.
+    fn press_tab(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.shows(view);
         self.sidebar_view = view;
         cx.notify();
+    }
+
+    fn shows(&self, view: SidebarView) -> bool {
+        self.sidebar_open && self.sidebar_view == view
     }
 
     fn render_choice(&self, choice: &ProjectChoice, cx: &mut Context<Self>) -> impl IntoElement {
@@ -681,59 +688,58 @@ impl Workspace {
             })
     }
 
+    /// The strip at the window's left edge that the sidebar opens from.
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id, icon, name: &str, view, cx: &mut Context<Self>| {
+            let on = self.shows(view);
+            let label = format!("{} {name}", if on { "Hide" } else { "Show" });
+            large_icon_toggle(id, icon, label, on, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.press_tab(view, cx)))
+        };
+        title_bar("tab-strip")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .w(TAB_STRIP_WIDTH)
+            .h_full()
+            // Below the window controls.
+            .pt(if OWN_TITLE_BAR { HEADER_HEIGHT } else { px(8.) })
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            .child(tab(
+                "files-tab",
+                IconName::Files,
+                "files",
+                SidebarView::Files,
+                cx,
+            ))
+            .child(tab(
+                "media-tab",
+                IconName::Image,
+                "media library",
+                SidebarView::Media,
+                cx,
+            ))
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.sidebar_view;
-        v_flex()
+        div()
             .flex_none()
             .w(self.sidebar_split.read(cx).width())
             .h_full()
+            .pt_2()
             .overflow_hidden()
             .bg(cx.theme().sidebar)
-            .child(
-                header("sidebar-header", cx)
-                    .pl(TRAFFIC_LIGHT_INSET)
-                    .border_color(transparent_black())
-                    .child(
-                        icon_toggle(
-                            "show-files",
-                            IconName::Files,
-                            "Show files",
-                            view == SidebarView::Files,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.show(SidebarView::Files, cx))),
-                    )
-                    .child(
-                        icon_toggle(
-                            "show-media",
-                            IconName::Image,
-                            "Show media library",
-                            view == SidebarView::Media,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.show(SidebarView::Media, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        icon_button("hide-sidebar", IconName::PanelLeftClose, "Hide sidebar")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().map(|body| match &self.media {
-                Some(media) if view == SidebarView::Media => body.child(media.clone()),
+            .map(|body| match &self.media {
+                Some(media) if self.sidebar_view == SidebarView::Media => body.child(media.clone()),
                 _ => body.child(self.files.clone()),
-            }))
+            })
     }
 
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // With the sidebar hidden, the next pane's header makes room for the
-        // window controls and the button that brings the sidebar back.
-        let reopen = (!self.sidebar_open && !self.fullscreen_editor).then(|| {
-            h_flex().flex_none().pl(TRAFFIC_LIGHT_INSET - px(8.)).child(
-                icon_button("show-sidebar", IconName::PanelLeftOpen, "Show sidebar")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-            )
-        });
         let editing = self.fullscreen_editor || self.editor.read(cx).path().is_some();
         let fullscreen = self.fullscreen_editor;
         if fullscreen {
@@ -766,16 +772,15 @@ impl Workspace {
         } else if editing {
             self.editor.update(cx, |editor, _| {
                 editor.set_fullscreen(false);
-                editor.set_header_leading(reopen);
+                editor.set_header_leading(None::<Div>);
             });
-        } else {
-            self.preview
-                .update(cx, |preview, _| preview.set_header(reopen));
         }
 
-        h_flex()
+        let panes = h_flex()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .items_start()
             .when(self.sidebar_open && !self.fullscreen_editor, |body| {
                 body.child(self.render_sidebar(cx)).child(divider(
@@ -825,7 +830,11 @@ impl Workspace {
                     })
                     .child(drag_layer(&self.editor_split, cx)),
             )
-            .child(drag_layer(&self.sidebar_split, cx))
+            .child(drag_layer(&self.sidebar_split, cx));
+        h_flex()
+            .size_full()
+            .when(!fullscreen, |body| body.child(self.render_tab_strip(cx)))
+            .child(panes)
     }
 
     /// Fullscreen, files float over the editor's left edge and media over its

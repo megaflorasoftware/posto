@@ -9,14 +9,24 @@ pub fn icon_button(
     icon: IconName,
     label: impl Into<SharedString>,
 ) -> Button {
+    sized(id, icon, label, px(26.), px(16.))
+}
+
+fn sized(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    size: Pixels,
+    icon_size: Pixels,
+) -> Button {
     let label = label.into();
     Button::new(id)
         .ghost()
-        .with_size(px(26.))
-        .size(px(26.))
+        .with_size(size)
+        .size(size)
         .p_0()
         // Not as its `icon`, which the button would draw at its own size.
-        .child(Icon::new(icon).with_size(px(16.)))
+        .child(Icon::new(icon).with_size(icon_size))
         .accessibility_label(label.clone())
         .tooltip(label)
 }
@@ -29,12 +39,24 @@ pub fn icon_toggle(
     on: bool,
     cx: &App,
 ) -> Button {
-    icon_button(id, icon, label)
-        .selected(on)
-        .toggled(on)
-        .when(on, |button| {
-            button
-                .bg(cx.theme().primary.opacity(0.14))
-                .text_color(cx.theme().link)
-        })
+    tinted(icon_button(id, icon, label), on, cx)
+}
+
+/// An [`icon_toggle`] for the window's main tabs.
+pub fn large_icon_toggle(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Button {
+    tinted(sized(id, icon, label, px(36.), px(20.)), on, cx)
+}
+
+fn tinted(button: Button, on: bool, cx: &App) -> Button {
+    button.selected(on).toggled(on).when(on, |button| {
+        button
+            .bg(cx.theme().primary.opacity(0.14))
+            .text_color(cx.theme().link)
+    })
 }

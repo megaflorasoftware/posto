@@ -215,7 +215,7 @@ def main():
     app.picture("10b-page-is-back")
     if sys.platform != "darwin":
         # Where the window draws its own menus, the page makes way for them.
-        app.do('click "label:Close editor"', 'click "label:Hide sidebar"', "click 60 15", pause=1.5)
+        app.do('click "label:Close editor"', 'click "label:Hide files"', "click 60 15", pause=1.5)
         app.picture("10c-menu-over-the-page")
         app.do("key escape", pause=1.5)
         app.picture("10d-menu-closed")
