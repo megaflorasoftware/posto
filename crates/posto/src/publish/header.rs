@@ -1,4 +1,4 @@
-//! The preview header's git controls: the deployment ring, the branch
+//! The preview toolbar's git controls: the deployment ring, the branch
 //! chooser (`DeploymentControl.tsx`, `BranchChooser.tsx`) and the Publish
 //! or Fetch Changes button.
 
@@ -47,14 +47,18 @@ pub fn ring_mark(ring: &DeploymentRing, size: Pixels, cx: &App) -> Option<AnyEle
     })
 }
 
-/// The deployment ring and the branch chooser.
-pub struct GitStatus {
+const BRANCH_NAME_WIDTH: Pixels = px(140.);
+
+/// The branch, and a menu to switch to another.
+pub struct BranchChooser {
     git: Entity<SiteGit>,
+    /// How wide the branch's name may get. Without room there's just the icon.
+    name_width: Pixels,
     chooser_open: bool,
     query: Entity<InputState>,
 }
 
-impl GitStatus {
+impl BranchChooser {
     pub fn new(git: Entity<SiteGit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(CHOOSER_PLACEHOLDER));
@@ -71,6 +75,7 @@ impl GitStatus {
         .detach();
         Self {
             git,
+            name_width: BRANCH_NAME_WIDTH,
             chooser_open: false,
             query,
         }
@@ -81,6 +86,11 @@ impl GitStatus {
             &self.query.read(cx).value(),
             &self.git.read(cx).branches.branches,
         )
+    }
+
+    /// Limits the branch's name to the room there is, from the next frame.
+    pub fn set_room(&mut self, room: Pixels) {
+        self.name_width = room.min(BRANCH_NAME_WIDTH);
     }
 
     /// Whether the branch menu, which hangs over the preview, is open.
@@ -109,48 +119,28 @@ impl GitStatus {
         }
     }
 
-    fn render_deployment(&self, cx: &mut Context<Self>) -> AnyElement {
-        let deployment = &self.git.read(cx).deployment;
-        let open = cx.listener(|this, _, window, cx| {
-            this.git.update(cx, |git, cx| git.open_drawer(window, cx))
-        });
-        if !deployment.has_ring() {
-            return icon_button("deployment-status", IconName::CirclePlay, CONTROL_LABEL)
-                .on_click(open)
-                .into_any_element();
-        }
-        let ring = deployment.ring();
-        let color = ring_hsla(ring_color(ring.state), cx);
-        Button::new("deployment-ring")
-            .ghost()
-            .with_size(px(26.))
-            .accessibility_label(CONTROL_LABEL)
-            .tooltip(ring_tooltip(&ring))
-            .on_click(open)
-            .child(
-                ProgressCircle::new("deployment-ring-progress")
-                    .size(px(22.))
-                    .value(ring.value as f32)
-                    .color(color)
-                    .children(ring_mark(&ring, px(10.), cx)),
-            )
-            .into_any_element()
-    }
-
     fn render_branches(&self, branch: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let switching = self.git.read(cx).branches.switching;
         let choices = self.choices(cx);
         let query = self.query.clone();
         let trigger = Button::new("branch-chooser")
-            .outline()
+            .ghost()
+            .text_color(cx.theme().muted_foreground)
             .small()
             .compact()
             .icon(Icon::new(IconName::GitBranch).with_size(px(12.)))
             .loading(switching)
             .accessibility_label(chooser_label(&branch))
             .tooltip(branch.clone())
-            .child(div().max_w(px(140.)).truncate().child(branch.clone()));
+            .when(self.name_width >= px(20.), |trigger| {
+                trigger.child(
+                    div()
+                        .max_w(self.name_width)
+                        .truncate()
+                        .child(branch.clone()),
+                )
+            });
         Popover::new("branch-chooser-popover")
             .open(self.chooser_open)
             .on_open_change({
@@ -260,16 +250,69 @@ impl GitStatus {
     }
 }
 
-impl Render for GitStatus {
+impl Render for BranchChooser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let branch = self.git.read(cx).branches.branch.clone();
-        h_flex()
+        div()
             .flex_none()
-            .gap_1p5()
-            // Clicks here use the controls rather than moving the window.
+            // Clicks here use the control rather than moving the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.render_deployment(cx))
             .children(branch.map(|branch| self.render_branches(branch.into(), cx)))
+    }
+}
+
+/// How the latest deployment is doing. Opens the list of them.
+pub struct DeploymentStatus {
+    git: Entity<SiteGit>,
+}
+
+impl DeploymentStatus {
+    pub fn new(git: Entity<SiteGit>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&git, |_, _, cx| cx.notify()).detach();
+        Self { git }
+    }
+}
+
+impl Render for DeploymentStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let deployment = &self.git.read(cx).deployment;
+        let muted = cx.theme().muted_foreground;
+        let button = if deployment.has_ring() {
+            let ring = deployment.ring();
+            let color = ring_hsla(ring_color(ring.state), cx);
+            let tooltip = ring_tooltip(&ring);
+            // Finished ones look like the icons around them, unless they failed.
+            if ring.done && ring.success {
+                icon_button("deployment-ring", IconName::CircleCheck, tooltip).text_color(muted)
+            } else if ring.done {
+                icon_button("deployment-ring", IconName::CircleX, tooltip).text_color(color)
+            } else {
+                Button::new("deployment-ring")
+                    .ghost()
+                    .with_size(px(26.))
+                    .size(px(26.))
+                    .p_0()
+                    .tooltip(tooltip)
+                    .child(
+                        ProgressCircle::new("deployment-ring-progress")
+                            .size(px(16.))
+                            .value(ring.value as f32)
+                            .color(color),
+                    )
+            }
+        } else {
+            icon_button("deployment-status", IconName::CirclePlay, CONTROL_LABEL).text_color(muted)
+        };
+        div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                button
+                    .accessibility_label(CONTROL_LABEL)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.git.update(cx, |git, cx| git.open_drawer(window, cx))
+                    })),
+            )
     }
 }
 

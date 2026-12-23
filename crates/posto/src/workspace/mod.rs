@@ -10,8 +10,8 @@ use crate::editor::EditorPane;
 use crate::file_session::FileSession;
 use crate::media::{import_dropped, MediaContext, MediaDrag, MediaSidebar};
 use crate::preferences::{self, Preferences};
-use crate::preview::{PreviewEvent, PreviewPane};
-use crate::publish::{GitAction, GitEvent, GitStatus, SiteGit};
+use crate::preview::{GitControls, PreviewEvent, PreviewPane};
+use crate::publish::{BranchChooser, DeploymentStatus, GitAction, GitEvent, SiteGit};
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
@@ -71,7 +71,7 @@ pub struct Workspace {
     show_opened_page: bool,
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
-    git_status: Entity<GitStatus>,
+    branch_chooser: Entity<BranchChooser>,
     fullscreen_editor: bool,
     /// Fullscreen, whether the sidebars float over the editor.
     fullscreen_sidebar_open: bool,
@@ -111,10 +111,15 @@ impl Workspace {
             .detach();
         let git = cx.new(|cx| SiteGit::new(session.clone(), window, cx));
         cx.subscribe_in(&git, window, Self::on_git_event).detach();
-        let status = cx.new(|cx| GitStatus::new(git.clone(), window, cx));
+        let branch = cx.new(|cx| BranchChooser::new(git.clone(), window, cx));
+        let deployment = cx.new(|cx| DeploymentStatus::new(git.clone(), cx));
         let action = cx.new(|cx| GitAction::new(git.clone(), cx));
         preview.update(cx, |preview, _| {
-            preview.set_git_controls(status.clone().into(), action.into())
+            preview.set_git_controls(GitControls {
+                branch: branch.clone(),
+                deployment: deployment.into(),
+                action: action.into(),
+            })
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -179,7 +184,7 @@ impl Workspace {
             show_opened_page: true,
             preview,
             git,
-            git_status: status,
+            branch_chooser: branch,
             fullscreen_editor: false,
             fullscreen_sidebar_open: false,
             files_rail: Rail::new(cx),
@@ -765,7 +770,7 @@ impl Workspace {
             });
         } else {
             self.preview
-                .update(cx, |preview, _| preview.set_header_leading(reopen));
+                .update(cx, |preview, _| preview.set_header(reopen));
         }
 
         h_flex()
@@ -963,7 +968,7 @@ impl Render for Workspace {
             || self.menu_open
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
-            || self.git_status.read(cx).is_open();
+            || self.branch_chooser.read(cx).is_open();
         self.preview
             .update(cx, |preview, cx| preview.set_covered(covered, cx));
         let content = match (&self.choice, &self.site) {

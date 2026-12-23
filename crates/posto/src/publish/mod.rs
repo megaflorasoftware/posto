@@ -9,4 +9,4 @@ mod overlays;
 pub mod sources;
 
 pub use controller::{GitEvent, SiteGit};
-pub use header::{GitAction, GitStatus};
+pub use header::{BranchChooser, DeploymentStatus, GitAction};

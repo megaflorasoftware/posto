@@ -8,7 +8,7 @@ mod split;
 mod sticky;
 mod thumbnail;
 
-pub use header::{header, header_button, header_title};
+pub use header::{header, header_button, header_title, title_bar};
 pub use icon_button::{icon_button, icon_toggle};
 pub use notice::notify_error;
 pub use palette::{DrawLeading, Palette};

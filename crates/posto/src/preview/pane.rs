@@ -1,13 +1,13 @@
-use super::browser::{browser_toolbar, browser_window};
+use super::browser::{browser_window, BrowserToolbar, TOOLBAR_HEIGHT};
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
+use crate::publish::BranchChooser;
 use crate::seo::{SeoPreview, SeoSite};
-use crate::ui::{header, icon_button};
+use crate::ui::{header, icon_button, icon_toggle, title_bar};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::{routes_equal, FileRoute};
@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 /// process and can't be relied on to report moves within the site.
 const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
 
-/// Below this width the header's tabs get shorter, so that Publish stays
-/// in the window. Leaves room for a long branch name.
-const COMPACT_WIDTH: Pixels = px(530.);
-
+/// Around the browser window.
+const PADDING: Pixels = px(12.);
+/// The width of everything but the branch's name in the toolbar's first row,
+/// with Fetch Changes for its widest button.
+const BESIDE_BRANCH: Pixels = px(315.);
 pub enum PreviewEvent {
     /// The user followed a link in the page.
     RouteOpened(String),
@@ -43,8 +44,6 @@ pub struct PreviewPane {
     served_route: Option<SharedString>,
     page: Option<Entity<WebPreview>>,
     page_width: Entity<PageWidth>,
-    /// The pane is narrower than [`COMPACT_WIDTH`].
-    compact: bool,
     #[cfg(target_os = "windows")]
     creating_page: Option<Task<()>>,
     seo: Entity<SeoPreview>,
@@ -54,11 +53,19 @@ pub struct PreviewPane {
     covered: bool,
     /// The failed server's output, once asked for.
     logs: Option<SharedString>,
-    header_leading: Option<AnyElement>,
-    /// Git controls: their status, and the header's last button.
-    git_controls: Option<(AnyView, AnyView)>,
+    /// What's in the header, for the next frame. Without it there's no header.
+    header: Option<AnyElement>,
+    git_controls: Option<GitControls>,
     route_check: Option<Task<()>>,
     following: Option<Task<()>>,
+}
+
+/// The toolbar's controls that are about the site's repository.
+pub struct GitControls {
+    pub branch: Entity<BranchChooser>,
+    pub deployment: AnyView,
+    /// The Publish button.
+    pub action: AnyView,
 }
 
 impl EventEmitter<PreviewEvent> for PreviewPane {}
@@ -80,28 +87,27 @@ impl PreviewPane {
             served_route: None,
             page: None,
             page_width,
-            compact: false,
             #[cfg(target_os = "windows")]
             creating_page: None,
             seo,
             page_error: None,
             covered: false,
             logs: None,
-            header_leading: None,
+            header: None,
             git_controls: None,
             route_check: None,
             following: None,
         }
     }
 
-    /// Controls the window puts at the start of this header for the next frame.
-    pub fn set_header_leading(&mut self, leading: Option<impl IntoElement>) {
-        self.header_leading = leading.map(IntoElement::into_any_element);
+    /// Gives this pane a header for the next frame. It needs one only when the
+    /// window's controls are over it.
+    pub fn set_header(&mut self, content: Option<impl IntoElement>) {
+        self.header = content.map(IntoElement::into_any_element);
     }
 
-    /// The deployment and branch controls, and the Publish button.
-    pub fn set_git_controls(&mut self, status: AnyView, action: AnyView) {
-        self.git_controls = Some((status, action));
+    pub fn set_git_controls(&mut self, controls: GitControls) {
+        self.git_controls = Some(controls);
     }
 
     /// Restarts the dev server, as after switching branches.
@@ -294,64 +300,32 @@ impl PreviewPane {
         }));
     }
 
-    fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        header("preview-header", cx)
-            .children(self.header_leading.take())
-            .child(self.render_tabs(cx))
-            .child(div().flex_1())
-            .children(self.git_controls.as_ref().map(|(status, _)| status.clone()))
-            .children(self.git_controls.as_ref().map(|(_, action)| action.clone()))
+    fn render_views(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = |id, icon, label, tab, cx: &mut Context<Self>| {
+            icon_toggle(id, icon, label, self.tab == tab, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
+        };
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(view(
+                "show-site",
+                IconName::Eye,
+                "Preview",
+                PreviewTab::Site,
+                cx,
+            ))
+            .child(view(
+                "show-seo",
+                IconName::Search,
+                "Search/Socials",
+                PreviewTab::Seo,
+                cx,
+            ))
     }
 
-    /// Finds out whether the pane has become narrow or wide.
-    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let was_compact = self.compact;
-        canvas(
-            move |bounds, _, cx| {
-                let compact = bounds.size.width < COMPACT_WIDTH;
-                if compact != was_compact {
-                    // Not while the window is being drawn.
-                    cx.defer(move |cx| {
-                        this.update(cx, |this, cx| {
-                            this.compact = compact;
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-    }
-
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Pressing a tab must not move the window, as pressing the header does.
-        div().flex_none().occlude().child(
-            TabBar::new("preview-tabs")
-                .segmented()
-                .small()
-                .selected_index(self.tab as usize)
-                .child(Tab::new().label("Preview"))
-                .child(Tab::new().label(match self.compact {
-                    true => "SEO",
-                    false => "Search/Socials",
-                }))
-                .on_click(cx.listener(|this, index: &usize, _, cx| {
-                    let tab = if *index == 0 {
-                        PreviewTab::Site
-                    } else {
-                        PreviewTab::Seo
-                    };
-                    this.set_tab(tab, cx);
-                })),
-        )
-    }
-
-    /// The page in its browser window, with some room around it.
-    fn render_site(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The browser window around `page`, with some room around it.
+    fn render_window(&mut self, page: AnyElement, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let in_setup = matches!(self.server.read(cx).status(), ServerStatus::Setup { .. });
         let refresh = icon_button("restart-preview", IconName::RotateCw, "Restart Preview")
@@ -367,8 +341,8 @@ impl PreviewPane {
                 this.served_route = Some("/".into());
                 this.navigate("/".into(), window, cx)
             }));
-        // During a resize, the address makes way for the page's size.
         let page_width = self.page_width.read(cx);
+        // During a resize, the address makes way for the page's size.
         let (host, route) = match page_width.dragged_size() {
             Some(size) => (None, size),
             None => (
@@ -380,27 +354,56 @@ impl PreviewPane {
                     .unwrap_or_else(|| self.route.clone()),
             ),
         };
-        let toolbar = browser_toolbar(
-            home,
-            refresh,
+        let room = match page_width.is_very_narrow() {
+            true => page_width.toolbar_room(BESIDE_BRANCH),
+            false => Pixels::MAX,
+        };
+        if let Some(git) = &self.git_controls {
+            git.branch.update(cx, |branch, _| branch.set_room(room));
+        }
+        let git = self.git_controls.as_ref();
+        let toolbar = BrowserToolbar {
+            branch: git.map(|git| git.branch.clone().into()),
+            views: self.render_views(cx).into_any_element(),
+            home: home.into_any_element(),
             host,
             route,
-            device_buttons(&self.page_width, cx),
-            cx,
-        );
-        let page = self.render_page(cx);
+            refresh: refresh.into_any_element(),
+            deployment: git.map(|git| git.deployment.clone()),
+            devices: device_buttons(&self.page_width, cx).into_any_element(),
+            action: git.map(|git| git.action.clone()),
+            two_rows: self.page_width.read(cx).is_very_narrow(),
+        };
         let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;
-        div()
-            .size_full()
-            .p_3()
-            .bg(backdrop)
-            .child(resizable(
-                &self.page_width,
-                browser_window(toolbar, page, backdrop, cx),
-                cx,
-            ))
-            .into_any_element()
+        let window = browser_window(toolbar.render(cx), page, backdrop, cx);
+        // Plain, so the browser window's toolbar stands out as the pane's own.
+        let header = self.header.take().map(|content| {
+            header("preview-header", cx)
+                .border_color(transparent_black())
+                .child(content)
+        });
+        let has_header = header.is_some();
+        v_flex().size_full().bg(backdrop).children(header).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .p(PADDING)
+                .when(has_header, |area| area.pt_0())
+                // Behind the toolbar, whose controls keep their clicks.
+                .when(!has_header, |area| {
+                    area.child(
+                        title_bar("preview-title-bar")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(PADDING + TOOLBAR_HEIGHT),
+                    )
+                })
+                .child(resizable(&self.page_width, window, cx)),
+        )
     }
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -568,7 +571,7 @@ impl Render for PreviewPane {
             window.request_animation_frame();
         }
         let content = match self.tab {
-            PreviewTab::Site => self.render_site(cx),
+            PreviewTab::Site => self.render_page(cx),
             PreviewTab::Seo if self.port.is_some() => self.seo.clone().into_any_element(),
             PreviewTab::Seo => placeholder()
                 .text_sm()
@@ -581,11 +584,6 @@ impl Render for PreviewPane {
             .filter(|_| self.tab == PreviewTab::Seo)
             .map(|port| (self.route.clone(), port));
         self.seo.update(cx, |seo, cx| seo.show(seo_page, cx));
-        v_flex()
-            .relative()
-            .size_full()
-            .child(self.measure(cx))
-            .child(self.render_header(cx))
-            .child(div().flex_1().min_h_0().child(content))
+        self.render_window(content, cx)
     }
 }
