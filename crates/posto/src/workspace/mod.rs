@@ -2,6 +2,7 @@
 
 mod files;
 mod flyout;
+mod history;
 mod palettes;
 mod panes;
 mod schema;
@@ -34,6 +35,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use history::History;
+pub use history::Place;
 use panes::{editor_margin, preview_frame, preview_margin, shade_width, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
@@ -111,6 +114,10 @@ pub struct Workspace {
     show_opened_page: bool,
     /// Whether it takes the place of the media library shown, once it's there.
     file_over_library: bool,
+    /// What the editor's pane has shown.
+    history: History,
+    /// The user closed the open file, which may take a save.
+    closing: bool,
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
     branch_chooser: Entity<BranchChooser>,
@@ -233,6 +240,8 @@ impl Workspace {
             editor,
             show_opened_page: true,
             file_over_library: false,
+            history: History::default(),
+            closing: false,
             preview,
             git,
             branch_chooser: branch,
@@ -404,6 +413,7 @@ impl Workspace {
         self.preview
             .update(cx, |preview, cx| preview.open_site(root, cx));
         self.leave_file(cx);
+        self.history.clear();
         self.editor
             .update(cx, |editor, cx| editor.set_site(session.clone(), cx));
         let context = MediaContext {
@@ -514,13 +524,13 @@ impl Workspace {
         &mut self,
         _: &Entity<PreviewPane>,
         event: &PreviewEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             PreviewEvent::RouteOpened(route) => {
                 if let Some(file) = self.file_for_route(route, cx) {
-                    self.open_file(file, false, cx);
+                    self.open_file(file, false, window, cx);
                 }
             }
             PreviewEvent::Leaving => cx.notify(),
@@ -655,7 +665,7 @@ impl Workspace {
             if let Some(wanted) = wanted {
                 shown.update(cx, |library, cx| library.choose(wanted, window, cx));
             }
-            return;
+            return self.visit_library(cx);
         }
         if let Some(media) = self.media.clone() {
             let server = self.preview.read(cx).session(cx);
@@ -664,6 +674,34 @@ impl Workspace {
             });
             self.editor
                 .update(cx, |editor, cx| editor.show_library(library, cx));
+            self.visit_library(cx);
+        }
+    }
+
+    /// Notes what's shown of the media library.
+    fn visit_library(&mut self, cx: &App) {
+        if let Some(place) = self.editor.read(cx).library_place(cx) {
+            self.history.visit(place, Instant::now());
+        }
+    }
+
+    /// Shows what the editor's pane showed before, or after that.
+    fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let place = match back {
+            true => self.history.go_back(),
+            false => self.history.go_forward(),
+        };
+        cx.notify();
+        match place {
+            Some(Place::File(file)) => self.open_file(file, true, window, cx),
+            Some(Place::Library { library, file }) => {
+                let tabs = self.media.as_ref().map(|media| media.read(cx).tabs(cx));
+                let mut tabs = tabs.into_iter().flatten();
+                if let Some(tab) = tabs.find(|tab| tab.value == library) {
+                    self.open_library(tab, file.map(Wanted::Id), window, cx);
+                }
+            }
+            None => {}
         }
     }
 
@@ -1089,9 +1127,11 @@ impl Render for Workspace {
         let waiting = self.waits_for_file(cx);
         let menu = self.flyout.view;
         let page = self.preview.read(cx).page();
+        let (back, forward) = (self.history.can_go_back(), self.history.can_go_forward());
         self.editor.update(cx, |editor, cx| {
             editor.set_waiting(waiting);
             editor.set_chooser(menu);
+            editor.set_can_go(back, forward);
             editor.set_page(page, cx);
         });
         self.advance_layout(window, cx);

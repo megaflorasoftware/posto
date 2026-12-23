@@ -80,19 +80,31 @@ pub enum Wanted {
     Path(String),
     /// A library's entry, as documents refer to it.
     Entry(String),
+    /// As in [`LibraryPane::file`].
+    Id(String),
 }
 
 impl Wanted {
     fn is(&self, entry: &Entry) -> bool {
         match (self, &entry.item) {
             (Self::Path(path), _) => entry.path() == Some(path),
+            (Self::Id(id), item) => item.id() == id,
             (Self::Entry(id), MediaItem::Asset(asset)) => asset.entry_id == *id,
             (Self::Entry(_), MediaItem::File(_)) => false,
         }
     }
 }
 
+#[derive(Clone)]
 pub enum LibraryEvent {
+    /// Another file is shown.
+    Shown,
+    Renamed {
+        from: String,
+        to: String,
+    },
+    /// A file that was shown is no more.
+    Gone(String),
     /// Show one of the site's pages in the preview.
     OpenPage(SharedString),
 }
@@ -204,6 +216,12 @@ impl LibraryPane {
 
     pub fn value(&self) -> &str {
         &self.value
+    }
+
+    /// What identifies the file shown.
+    pub fn file(&self) -> Option<&str> {
+        let details = self.details.as_ref()?;
+        Some(details.entry.item.id())
     }
 
     /// The library shown, unless it's a folder.
@@ -399,6 +417,7 @@ impl LibraryPane {
             if let Some(details) = self.details.take() {
                 let id = details.entry.item.id();
                 index.update(cx, |index, _| index.drop_entry_edit(id));
+                cx.emit(LibraryEvent::Gone(id.to_string()));
             }
         }
         let Some((directory, entry)) = chosen else {
@@ -448,6 +467,10 @@ impl LibraryPane {
         // They have it by its new name now.
         self.rendered = RenderedPages::default();
         details.renaming = false;
+        cx.emit(LibraryEvent::Renamed {
+            from: details.entry.item.id().to_string(),
+            to: entry.item.id().to_string(),
+        });
         self.columns.at = entry.item.id().to_string();
         let MediaItem::Asset(asset) = &entry.item else {
             details.entry = entry;
@@ -535,6 +558,7 @@ impl LibraryPane {
             _ => None,
         };
         self.measure(&entry, cx);
+        cx.emit(LibraryEvent::Shown);
         self.columns.at = entry.item.id().to_string();
         self.details = Some(Details {
             entry,

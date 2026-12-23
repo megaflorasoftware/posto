@@ -16,12 +16,15 @@ use crate::rich_text::DropLocation;
 use crate::sidebar::SidebarView;
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, quiet_button, Slide, ICON};
+use crate::workspace::Place;
 use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+};
 use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
 use posto_core::{ContentEntry, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
@@ -46,8 +49,11 @@ pub enum EditorEvent {
     /// file or a media library, or off it.
     HoverChooser(SidebarView, bool),
     PressChooser(SidebarView),
-    /// Show a page an image is on.
-    OpenPage(SharedString),
+    /// From the media library shown.
+    Library(LibraryEvent),
+    /// Show what this pane showed before, or after that.
+    GoBack,
+    GoForward,
     /// Show an image where it is in its library.
     OpenMedia(MediaReference),
     /// The user is done with the media library.
@@ -77,6 +83,8 @@ pub struct EditorPane {
     waiting: Slide,
     /// A media library in the file's place, which stays open behind it.
     library: Option<Entity<LibraryPane>>,
+    /// Whether there is anything to go back and forward to.
+    can_go: (bool, bool),
     /// The button whose menu is open.
     chooser: Option<SidebarView>,
     /// Where the buttons were last drawn, for their menus.
@@ -158,6 +166,7 @@ impl EditorPane {
             opening: 0,
             waiting: Slide::default(),
             library: None,
+            can_go: (false, false),
             chooser: None,
             files_chooser: Bounds::default(),
             media_chooser: Bounds::default(),
@@ -179,8 +188,8 @@ impl EditorPane {
 
     /// Shows a media library in the file's place.
     pub fn show_library(&mut self, library: Entity<LibraryPane>, cx: &mut Context<Self>) {
-        cx.subscribe(&library, |_, _, event, cx| match event {
-            LibraryEvent::OpenPage(route) => cx.emit(EditorEvent::OpenPage(route.clone())),
+        cx.subscribe(&library, |_, _, event, cx| {
+            cx.emit(EditorEvent::Library(event.clone()));
         })
         .detach();
         self.library = Some(library);
@@ -197,6 +206,15 @@ impl EditorPane {
     /// Which of the site's libraries is shown.
     pub fn library<'a>(&self, cx: &'a App) -> Option<&'a str> {
         Some(self.library.as_ref()?.read(cx).value())
+    }
+
+    /// What's shown of a media library, if one is.
+    pub fn library_place(&self, cx: &App) -> Option<Place> {
+        let library = self.library.as_ref()?.read(cx);
+        Some(Place::Library {
+            library: library.value().to_string(),
+            file: library.file().map(str::to_string),
+        })
     }
 
     /// The library shown, if it's this one.
@@ -217,6 +235,10 @@ impl EditorPane {
         if let Some(library) = &self.library {
             library.update(cx, |library, cx| library.set_page(page, cx));
         }
+    }
+
+    pub fn set_can_go(&mut self, back: bool, forward: bool) {
+        self.can_go = (back, forward);
     }
 
     pub fn set_chooser(&mut self, open: Option<SidebarView>) {
@@ -680,6 +702,24 @@ impl EditorPane {
             ))
     }
 
+    /// The buttons that go through what this pane has shown.
+    fn render_history(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (back, forward) = self.can_go;
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                icon_button("go-back", IconName::ChevronLeft, "Back")
+                    .disabled(!back)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::GoBack))),
+            )
+            .child(
+                icon_button("go-forward", IconName::ChevronRight, "Forward")
+                    .disabled(!forward)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::GoForward))),
+            )
+    }
+
     fn render_library_toolbar(
         &self,
         library: &Entity<LibraryPane>,
@@ -698,7 +738,12 @@ impl EditorPane {
                 cx.emit(EditorEvent::LibraryClosed);
             }),
         );
-        pane_toolbar(self.render_choosers(cx), title, close, cx)
+        let end = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(self.render_history(cx))
+            .child(close);
+        pane_toolbar(self.render_choosers(cx), title, end, cx)
     }
 
     fn render_toolbar(
@@ -777,6 +822,7 @@ impl EditorPane {
                     cx.emit(EditorEvent::RegenerateFilename(template.clone()));
                 }))
             }))
+            .child(self.render_history(cx))
             .when(open, |end| {
                 end.child(
                     icon_button("close-editor", IconName::X, "Close editor")

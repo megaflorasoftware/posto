@@ -33,9 +33,11 @@ impl Workspace {
             "Open a file…",
             "No recognized files found",
             items,
-            move |file: &FileEntry, _, cx| {
-                this.update(cx, |this, cx| this.open_file(file.clone(), true, cx))
-                    .ok();
+            move |file: &FileEntry, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.open_file(file.clone(), true, window, cx)
+                })
+                .ok();
             },
         )
         .search_label("Search recognized files")

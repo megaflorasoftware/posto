@@ -1,8 +1,9 @@
 //! Opening, saving, renaming, creating and deleting files.
 
-use super::Workspace;
+use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
+use crate::media::LibraryEvent;
 use crate::sidebar::FilesEvent;
 use crate::ui::notify_error;
 use gpui_kit::component::button::ButtonVariant;
@@ -16,6 +17,7 @@ use posto_engine::file_actions::{
     create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
+use std::time::Instant;
 
 impl Workspace {
     pub(super) fn on_files_event(
@@ -26,7 +28,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FilesEvent::Open(file) => self.open_file((**file).clone(), true, cx),
+            FilesEvent::Open(file) => self.open_file((**file).clone(), true, window, cx),
             FilesEvent::Delete(file) => self.delete_file((**file).clone(), cx),
             FilesEvent::NewFile(group) => self.create_file(group.clone(), window, cx),
             FilesEvent::CollectionSettings(collection, files) => {
@@ -38,19 +40,58 @@ impl Workspace {
 
     /// `show_page` moves the preview to the file's page, unless it was the
     /// preview that led here.
-    pub(super) fn open_file(&mut self, file: FileEntry, show_page: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_file(
+        &mut self,
+        file: FileEntry,
+        show_page: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_opened_page = show_page;
         // The preview's own way through the site leaves a library where it is.
         if show_page {
             let open = self.session.read(cx).file();
             self.file_over_library = true;
+            // It's there already, if behind a library.
             if !open.is_opening() && open.active_key() == Some(file.key()) {
                 self.leave_library(cx);
+                self.show_open_page(window, cx);
+                self.visit_file(cx);
             }
         }
         self.session.update(cx, |session, cx| {
             session.update_file(cx, |open| open.open_file(file))
         });
+    }
+
+    /// The file that's open.
+    fn open_entry(&self, cx: &App) -> Option<FileEntry> {
+        let file = self.session.read(cx).file();
+        let (path, key) = (file.file_path()?, file.active_key());
+        let site = self.site.as_ref()?.read(cx);
+        let mut files = site.data.groups.iter().flat_map(|group| &group.files);
+        let listed = files.find(|file| Some(file.key()) == key).cloned();
+        Some(listed.unwrap_or_else(|| self.listed_file(path, cx)))
+    }
+
+    /// Notes the open file as what's shown, unless a library covers it.
+    fn visit_file(&mut self, cx: &App) {
+        if self.editor.read(cx).library_place(cx).is_some() {
+            return;
+        }
+        if let Some(file) = self.open_entry(cx) {
+            self.history.visit(Place::File(file), Instant::now());
+            self.closing = false;
+        }
+    }
+
+    /// Takes the preview to the open file's page.
+    fn show_open_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.session.read(cx).file();
+        if let Some(path) = file.file_path().map(str::to_string) {
+            let content = file.content().to_string();
+            self.show_page_for(&path, &content, window, cx);
+        }
     }
 
     /// Makes way for a file the user chose.
@@ -71,13 +112,22 @@ impl Workspace {
         match event {
             FileEvent::Opened { path, content, .. } => {
                 self.leave_library(cx);
+                self.visit_file(cx);
                 if self.show_opened_page {
                     self.show_page_for(path, content, window, cx);
                 }
             }
-            FileEvent::OpenFailed { error, .. } | FileEvent::SaveFailed { error, .. } => {
+            FileEvent::OpenFailed { path, error } => {
+                self.file_over_library = false;
+                self.history
+                    .remove(&Place::File(self.listed_file(path, cx)));
+                let editor = self.editor.read(cx);
+                let shown = editor.library_place(cx);
+                let shown = shown.or_else(|| self.open_entry(cx).map(Place::File));
+                self.history.stay(shown);
                 notify_error(error.clone(), window, cx)
             }
+            FileEvent::SaveFailed { error, .. } => notify_error(error.clone(), window, cx),
             FileEvent::SaveConflict { path } => self.settle_conflict(path, window, cx),
             FileEvent::Saved { path, content } => {
                 if let Some(site) = &self.site {
@@ -87,8 +137,11 @@ impl Workspace {
                     .update(cx, |preview, cx| preview.file_saved(cx));
                 self.rename_for_template(path, content, window, cx);
             }
-            FileEvent::RenameFinished { to, result, .. } => match result {
+            FileEvent::RenameFinished {
+                from, to, result, ..
+            } => match result {
                 Ok(()) => {
+                    self.history.file_renamed(from, to);
                     let content = session.read(cx).file().content().to_string();
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
@@ -106,6 +159,7 @@ impl Workspace {
             } => self.confirm_discard(window, cx),
             FileEvent::DeleteFinished { file, result, .. } => match result {
                 Ok(()) => {
+                    self.history.remove(&Place::File(file.clone()));
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([file.path.clone()], cx));
                     }
@@ -127,6 +181,10 @@ impl Workspace {
     pub(super) fn follow_open_file(&mut self, cx: &mut Context<Self>) {
         let file = self.session.read(cx).file();
         let key = file.active_key().map(str::to_string);
+        // Closed by the user, it starts over.
+        if key.is_none() && std::mem::take(&mut self.closing) {
+            self.history.clear();
+        }
         self.files.update(cx, |files, cx| files.set_active(key, cx));
         cx.notify();
     }
@@ -196,6 +254,7 @@ impl Workspace {
     ) {
         match event {
             EditorEvent::Close => {
+                self.closing = true;
                 self.session.update(cx, |session, cx| {
                     session.update_file(cx, |file| file.close_file_after_save());
                 });
@@ -208,21 +267,42 @@ impl Workspace {
             EditorEvent::EditRows(field) => self.edit_rows(field, window, cx),
             EditorEvent::HoverChooser(view, on) => self.hover_chooser(*view, *on, cx),
             EditorEvent::PressChooser(view) => self.press_chooser(*view, cx),
-            EditorEvent::OpenPage(route) => {
+            EditorEvent::Library(event) => self.on_library_event(event, window, cx),
+            EditorEvent::GoBack => self.travel(true, window, cx),
+            EditorEvent::GoForward => self.travel(false, window, cx),
+            EditorEvent::OpenMedia(image) => self.open_media(image, window, cx),
+            // The images took the preview along, so it goes back as well.
+            EditorEvent::LibraryClosed => {
+                self.history.clear();
+                self.visit_file(cx);
+                self.show_open_page(window, cx);
+            }
+        }
+    }
+
+    fn on_library_event(
+        &mut self,
+        event: &LibraryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            LibraryEvent::OpenPage(route) => {
                 let route = route.clone();
                 self.preview
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }
-            EditorEvent::OpenMedia(image) => self.open_media(image, window, cx),
-            // The images took the preview along, so it goes back as well.
-            EditorEvent::LibraryClosed => {
-                let file = self.session.read(cx).file();
-                if let Some(path) = file.file_path().map(str::to_string) {
-                    let content = file.content().to_string();
-                    self.show_page_for(&path, &content, window, cx);
+            LibraryEvent::Shown => self.visit_library(cx),
+            LibraryEvent::Renamed { from, to } => self.history.media_renamed(from, to),
+            LibraryEvent::Gone(file) => {
+                if let Some(Place::Library { library, .. }) = self.editor.read(cx).library_place(cx)
+                {
+                    let file = Some(file.clone());
+                    self.history.remove(&Place::Library { library, file });
                 }
             }
         }
+        cx.notify();
     }
 
     /// After a save, keeps a name that a template derives from the
@@ -303,15 +383,15 @@ impl Workspace {
                 }
             };
             site.update(cx, |site, cx| site.refresh_now(cx)).await;
-            this.update(cx, |this, cx| match created {
+            this.update_in(cx, |this, window, cx| match created {
                 CreatedFile::File { path, .. } => {
                     let file = this.listed_file(&path, cx);
-                    this.open_file(file, true, cx);
+                    this.open_file(file, true, window, cx);
                 }
                 CreatedFile::DataEntry { collection, id } => {
                     let groups = site.read(cx).data.groups.clone();
                     if let Some(file) = find_data_entry(&groups, &collection, &id) {
-                        this.open_file(file, true, cx);
+                        this.open_file(file, true, window, cx);
                     }
                 }
             })

@@ -282,9 +282,9 @@ impl Workspace {
                 .on_hover(
                     cx.listener(move |this, on: &bool, _, cx| this.point_at(place, None, *on, cx)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.flyout.close();
-                    this.open_file((*file).clone(), true, cx);
+                    this.open_file((*file).clone(), true, window, cx);
                     cx.notify();
                 }))
                 .into_any_element()
