@@ -1119,13 +1119,25 @@ impl Render for Workspace {
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After a key press nothing counts as under the pointer until
+                // the mouse moves, which files dragged in don't count as. They
+                // would be dropped on nothing.
+                if window.last_input_was_keyboard() {
+                    let moved = PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 if let Some(site) = &this.site {
                     let context = MediaContext {
                         site: site.clone(),
                         session: this.session.clone(),
                     };
-                    import_dropped(&context, files.paths(), window, cx);
+                    let open = this.editor.read(cx).media_library(cx);
+                    import_dropped(&context, open, files.paths(), window, cx);
                 }
             }))
             .flex()

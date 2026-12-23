@@ -3,6 +3,7 @@
 
 use super::browser::{MediaItem, Place};
 use super::grid::file_icon;
+use super::import::{import_into, Imported};
 use super::index::{FolderListing, MediaIndex};
 use super::manage::{confirm_delete, labeled, metadata_form, preview_box, Moving};
 use super::{problem, MediaContext};
@@ -13,9 +14,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::serialize_image_library_metadata;
+use posto_core::MediaLibrary;
 use posto_engine::form::Form;
 use posto_engine::media::image_library_assets::LibrarySnapshot;
 use posto_engine::media::image_library_metadata::{
@@ -33,9 +37,13 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 const ROW_HEIGHT: Pixels = px(28.);
+const LIST_PADDING: Pixels = px(6.);
 const INDENT: f32 = 16.;
+/// Before a closed folder opens for files held over it.
+const SPRING_DELAY: Duration = Duration::from_millis(700);
 /// A third of the pane the library opens in, within reason. From then on the
 /// list keeps its width, and the details take what's left.
 const LIST_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(360.);
@@ -104,6 +112,16 @@ impl Listing {
     }
 }
 
+impl Entry {
+    /// The file itself, if it's one of the site's.
+    fn path(&self) -> Option<&str> {
+        match &self.item {
+            MediaItem::File(file) => Some(&file.path),
+            MediaItem::Asset(asset) => asset.image_path.as_deref(),
+        }
+    }
+}
+
 /// A file of the list.
 #[derive(Clone)]
 struct Entry {
@@ -126,6 +144,8 @@ enum RowKind {
 
 struct Row {
     depth: usize,
+    /// The folder it's in, by its path from the top.
+    parent: String,
     kind: RowKind,
 }
 
@@ -137,11 +157,21 @@ impl Row {
             RowKind::Entry(entry) => entry.item.id(),
         }
     }
+
+    /// Where files dropped on it go.
+    fn folder(&self) -> &str {
+        match &self.kind {
+            RowKind::Folder { directory, .. } => directory,
+            RowKind::Entry(_) => &self.parent,
+        }
+    }
 }
 
 /// The chosen file, as far as it can be changed.
 struct Details {
     entry: Entry,
+    /// The folder it's in, by its path from the top.
+    folder: String,
     filename: Entity<InputState>,
     /// A library image's own fields.
     fields: Option<Entity<FieldForm>>,
@@ -183,6 +213,15 @@ pub struct LibraryPane {
     at: String,
     /// The name a file is getting, to choose it again under that.
     renamed: Option<String>,
+    /// The path of a file that was just imported, to choose it once it's here.
+    arriving: Option<String>,
+    /// The folder that files being dragged would go into.
+    drop_into: Option<String>,
+    /// Opens it.
+    spring: Option<Task<()>>,
+    /// Where the pane and its list were last drawn.
+    bounds: Bounds<Pixels>,
+    list_bounds: Bounds<Pixels>,
     /// Known once it has been drawn.
     list_width: Option<Pixels>,
     scroll: UniformListScrollHandle,
@@ -222,6 +261,11 @@ impl LibraryPane {
             details: None,
             at: String::new(),
             renamed: None,
+            arriving: None,
+            drop_into: None,
+            spring: None,
+            bounds: Bounds::default(),
+            list_bounds: Bounds::default(),
             list_width: None,
             scroll: UniformListScrollHandle::new(),
             focus,
@@ -232,6 +276,14 @@ impl LibraryPane {
 
     pub fn value(&self) -> &str {
         &self.value
+    }
+
+    /// The library shown, unless it's a folder.
+    pub fn library(&self) -> Option<&MediaLibrary> {
+        match &self.place {
+            Place::Library { library, .. } => Some(library),
+            Place::Folder(_) => None,
+        }
     }
 
     pub fn label(&self) -> SharedString {
@@ -282,6 +334,17 @@ impl LibraryPane {
         }
         let root = self.root(cx);
         let find = |id: &str| find_entry(&listing, &root, "", &|entry| entry.item.id() == id);
+        let arrived = self
+            .arriving
+            .as_deref()
+            .and_then(|path| find_entry(&listing, &root, "", &|entry| entry.path() == Some(path)));
+        if let Some((directory, entry)) = arrived {
+            self.arriving = None;
+            self.reveal(&directory);
+            self.show(entry, &directory, window, cx);
+            self.rebuild(cx);
+            return self.scroll_to_row();
+        }
         if let Some((directory, entry)) = self.renamed.as_deref().and_then(find) {
             self.reveal(&directory);
             self.renamed = None;
@@ -314,7 +377,7 @@ impl LibraryPane {
             if gone || self.details.is_none() {
                 self.reveal(&directory);
             }
-            self.show(entry, window, cx);
+            self.show(entry, &directory, window, cx);
         }
         self.rebuild(cx);
     }
@@ -390,7 +453,7 @@ impl LibraryPane {
     }
 
     /// Shows a file's details, or brings those already shown up to date.
-    fn show(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, entry: Entry, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         let metadata = match &entry.item {
             MediaItem::Asset(asset) => asset.metadata.clone(),
             MediaItem::File(_) => Map::new(),
@@ -446,6 +509,7 @@ impl LibraryPane {
         self.at = entry.item.id().to_string();
         self.details = Some(Details {
             entry,
+            folder: folder.to_string(),
             filename,
             fields,
             alt: alt(&metadata),
@@ -694,16 +758,92 @@ impl LibraryPane {
         cx.stop_propagation();
         if let Some(row) = next.and_then(|next| rows.get(next)) {
             self.go_to(row, window, cx);
-            if let Some(at) = self.row_of(&self.at) {
-                self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-            }
+            self.scroll_to_row();
         }
+    }
+
+    fn scroll_to_row(&self) {
+        if let Some(at) = self.row_of(&self.at) {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The folder that files dropped at `position` go into: the one there, or
+    /// the one of the file there. Beside the list that's the file shown, and
+    /// below the rows it's the top.
+    fn folder_at(&self, position: Point<Pixels>) -> Option<&str> {
+        if !self.editable || !self.bounds.contains(&position) {
+            return None;
+        }
+        if !self.list_bounds.contains(&position) {
+            let shown = self.details.as_ref();
+            return Some(shown.map_or("", |details| &details.folder));
+        }
+        let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+        let y = position.y - self.list_bounds.top() - LIST_PADDING - scrolled;
+        let row = (y >= px(0.)).then(|| self.rows.get((y / ROW_HEIGHT) as usize));
+        Some(row.flatten().map_or("", Row::folder))
+    }
+
+    fn drag_files(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let into = self.folder_at(event.event.position).map(str::to_string);
+        let into = into.filter(|_| !window.has_active_dialog(cx));
+        if self.drop_into == into {
+            return;
+        }
+        self.drop_into = into.clone();
+        let closed = into.filter(|into| !into.is_empty() && !self.open.contains(into));
+        self.spring = closed.map(|folder| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SPRING_DELAY).await;
+                this.update(cx, |this, cx| {
+                    if cx.has_active_drag() {
+                        this.reveal(&folder);
+                        this.rebuild(cx);
+                    }
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+
+    fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.folder_at(window.mouse_position());
+        let Some(folder) = folder.map(str::to_string) else {
+            return;
+        };
+        cx.stop_propagation();
+        let pane = cx.weak_entity();
+        let imported = move |landed: Vec<Imported>, _: &mut Window, cx: &mut App| {
+            let first = landed.into_iter().next().map(|imported| match imported {
+                Imported::Library { image_path, .. } => image_path,
+                Imported::Public(path) => path,
+            });
+            pane.update(cx, |pane, _| pane.arriving = first).ok();
+        };
+        import_into(
+            &self.context,
+            &self.place,
+            folder,
+            files.paths(),
+            Rc::new(imported),
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     fn go_to(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         self.at = row.key().to_string();
         if let RowKind::Entry(entry) = &row.kind {
-            self.show((**entry).clone(), window, cx);
+            self.arriving = None;
+            self.show((**entry).clone(), &row.parent, window, cx);
         }
         cx.notify();
     }
@@ -726,7 +866,9 @@ impl LibraryPane {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
-        let at = row.key() == self.at;
+        let target = theme.primary.opacity(0.2);
+        // Only one row stands out while files are dragged over them.
+        let at = row.key() == self.at && self.drop_into.is_none();
         let line = |name: &str| {
             h_flex()
                 .id(("media-row", index))
@@ -755,6 +897,9 @@ impl LibraryPane {
                 };
                 line(name)
                     .aria_expanded(*open)
+                    .when(self.drop_into.as_deref() == Some(row.key()), |line| {
+                        line.bg(target)
+                    })
                     .child(Icon::new(turned).with_size(px(12.)).text_color(muted))
                     .child(
                         div()
@@ -818,8 +963,17 @@ impl LibraryPane {
         let loading = listing.is_none_or(Listing::loading);
         let error = listing.and_then(Listing::error).cloned();
         let empty = self.rows.is_empty() && error.is_none();
+        let pane = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| pane.update(cx, |pane, _| pane.list_bounds = bounds),
+            |_, _, _, _| {},
+        );
+        let target = cx.theme().primary.opacity(0.08);
         v_flex()
             .size_full()
+            .when(self.drop_into.as_deref() == Some(""), |list| {
+                list.bg(target)
+            })
             .children(error.map(|error| div().p_2().child(problem("library-error", error))))
             .when(empty, |list| {
                 let message = match loading {
@@ -841,8 +995,10 @@ impl LibraryPane {
                     .aria_label(self.label.clone())
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
+                    .relative()
                     .flex_1()
                     .min_h_0()
+                    .child(measure.absolute().inset_0())
                     .child(
                         uniform_list(
                             "media-rows",
@@ -853,9 +1009,40 @@ impl LibraryPane {
                         )
                         .track_scroll(&self.scroll)
                         .flex_1()
-                        .p(px(6.)),
+                        .p(LIST_PADDING),
                     ),
             )
+    }
+
+    /// Says where the files being dragged would go.
+    fn render_drop_note(&self, cx: &App) -> Option<impl IntoElement> {
+        let folder = self.drop_into.as_deref()?;
+        let place = match folder {
+            "" => self.label.to_string(),
+            folder => format!("{}/{folder}", self.label),
+        };
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_3()
+                .left_0()
+                .right_0()
+                .px_3()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .text_sm()
+                        .child(format!("Import into {place}")),
+                ),
+        )
     }
 
     fn render_details(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
@@ -950,6 +1137,10 @@ impl LibraryPane {
 
 impl Render for LibraryPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drop_into = None;
+            self.spring = None;
+        }
         let border = cx.theme().border;
         let details = self.details.as_ref();
         let details = details.map(|details| self.render_details(details, cx).into_any_element());
@@ -957,6 +1148,7 @@ impl Render for LibraryPane {
         let measure = canvas(
             move |bounds, _, cx| {
                 pane.update(cx, |pane, _| {
+                    pane.bounds = bounds;
                     let third =
                         (bounds.size.width / 3.).clamp(*LIST_WIDTH.start(), *LIST_WIDTH.end());
                     pane.list_width.get_or_insert(third);
@@ -966,9 +1158,14 @@ impl Render for LibraryPane {
         );
         let list = div().flex_none().h_full().border_r_1().border_color(border);
         h_flex()
+            .id("library-pane")
             .relative()
             .size_full()
             .items_start()
+            .when(self.editable, |pane| {
+                pane.on_drag_move(cx.listener(Self::drag_files))
+                    .on_drop(cx.listener(Self::drop_files))
+            })
             .child(measure.absolute().inset_0())
             .child(
                 list.map(|list| match self.list_width {
@@ -988,6 +1185,7 @@ impl Render for LibraryPane {
                     .bg(cx.theme().muted)
                     .children(details),
             )
+            .children(self.render_drop_note(cx))
     }
 }
 
@@ -1018,6 +1216,7 @@ fn add_rows(
     rows: &mut Vec<Row>,
 ) {
     let (folders, entries) = listing.inside(root, directory);
+    let parent = directory;
     for (name, directory) in folders {
         let is_open = open.contains(&directory);
         let kind = RowKind::Folder {
@@ -1025,13 +1224,18 @@ fn add_rows(
             directory: directory.clone(),
             open: is_open,
         };
-        rows.push(Row { depth, kind });
+        rows.push(Row {
+            depth,
+            parent: parent.to_string(),
+            kind,
+        });
         if is_open {
             add_rows(listing, root, &directory, depth + 1, open, rows);
         }
     }
     rows.extend(entries.into_iter().map(|entry| Row {
         depth,
+        parent: parent.to_string(),
         kind: RowKind::Entry(Box::new(entry)),
     }));
 }
@@ -1126,6 +1330,16 @@ mod tests {
         );
         // Open inside one that's closed.
         assert_eq!(names(&["a/b"]), ["> a", "> none", "z.png"]);
+    }
+
+    #[test]
+    fn a_drop_goes_into_the_folder_or_the_files_own() {
+        let open = ["a".to_string(), "a/b".to_string()].into();
+        let mut rows = Vec::new();
+        add_rows(&listing(), "/s", "", 0, &open, &mut rows);
+        let folders: Vec<_> = rows.iter().map(Row::folder).collect();
+        // a, a/b, deep.png, one.png, none and z.png.
+        assert_eq!(folders, ["a", "a/b", "a/b", "a", "none", ""]);
     }
 
     #[test]

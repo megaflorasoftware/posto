@@ -24,7 +24,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, Text
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
-use posto_core::{ContentEntry, DataEntryRef, FileEntry, ValuePath};
+use posto_core::{ContentEntry, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
 use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
@@ -187,6 +187,11 @@ impl EditorPane {
     /// Which of the site's libraries is shown.
     pub fn library<'a>(&self, cx: &'a App) -> Option<&'a str> {
         Some(self.library.as_ref()?.read(cx).value())
+    }
+
+    /// The same with its schema, unless it's a folder.
+    pub fn media_library(&self, cx: &App) -> Option<MediaLibrary> {
+        self.library.as_ref()?.read(cx).library().cloned()
     }
 
     pub fn set_chooser(&mut self, open: Option<SidebarView>) {

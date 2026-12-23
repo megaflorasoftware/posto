@@ -8,6 +8,7 @@ use super::tabs::tabs;
 use super::{choose_files, media_changed, path_strings, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent};
+use crate::ui::notify_error;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -81,9 +82,80 @@ struct ImportDialog {
     busy: bool,
 }
 
+/// Imports files dropped on a folder of a library or of `public`, which is where
+/// they go. A library asks for each image's details first.
+pub fn import_into(
+    context: &MediaContext,
+    place: &Place,
+    folder: String,
+    paths: &[PathBuf],
+    on_imported: OnImported,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let paths = path_strings(paths);
+    let Place::Library { library, .. } = place else {
+        return import_files(context, folder, paths, on_imported, window, cx);
+    };
+    let sources = match usable_images(&paths) {
+        Ok(sources) => sources,
+        Err(error) => return notify_error(error, window, cx),
+    };
+    if sources.is_empty() {
+        return;
+    }
+    let request = ImportRequest {
+        library: library.clone(),
+        anywhere: true,
+        sources,
+        folder,
+        folder_chosen: true,
+        on_imported,
+    };
+    import_images(context, request, window, cx);
+}
+
+/// Copies files into a folder of `public`.
+fn import_files(
+    context: &MediaContext,
+    folder: String,
+    paths: Vec<String>,
+    on_imported: OnImported,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let root = context.root(cx);
+    let work = run(cx, move |backend| {
+        let mut landed = Vec::new();
+        let result = import_public_media(&backend, &root, &folder, &paths, &mut |path| {
+            landed.push(Imported::Public(path.to_string()))
+        });
+        (landed, result.err())
+    });
+    let context = context.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let (landed, error) = work.await;
+            cx.update(|window, cx| {
+                if !landed.is_empty() {
+                    context.refresh(cx);
+                    on_imported(landed, window, cx);
+                    media_changed(window, cx);
+                }
+                if let Some(error) = error {
+                    notify_error(error, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+}
+
 /// Imports images dropped on a part of the window that has no use for them.
+/// Where to is asked, starting from `open` if a library is.
 pub fn import_dropped(
     context: &MediaContext,
+    open: Option<MediaLibrary>,
     paths: &[PathBuf],
     window: &mut Window,
     cx: &mut App,
@@ -93,7 +165,8 @@ pub fn import_dropped(
         return;
     }
     let libraries = context.config(cx).media_libraries.clone();
-    let Some(library) = libraries.unwrap_or_default().into_iter().next() else {
+    let first = || libraries.unwrap_or_default().into_iter().next();
+    let Some(library) = open.or_else(first) else {
         let message = "This project has no editable media library.";
         window.push_notification(Notification::error(message), cx);
         return;
