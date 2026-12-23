@@ -1,9 +1,11 @@
 //! How wide the previewed page is, to try a site at the sizes of other devices.
 
+use super::WebPreview;
 use crate::ui::icon_toggle;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{prelude::*, *};
+use std::time::{Duration, Instant};
 
 /// Page widths the edges catch on while dragging.
 const DEVICES: [(f32, &str); 3] = [(MOBILE, "Mobile"), (TABLET, "Tablet"), (1024., "Laptop")];
@@ -18,6 +20,8 @@ const CATCH: f32 = 14.;
 const BORDERS: f32 = 2.;
 /// Beside the window, as a page that is always on top would cover it there.
 const HANDLE_WIDTH: Pixels = px(9.);
+/// How long the page takes to get to a size that was clicked.
+const GLIDE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -31,6 +35,14 @@ struct Drag {
     grab: f32,
 }
 
+/// On the way to the chosen width.
+struct Glide {
+    from: f32,
+    started: Instant,
+    /// Where it was when last drawn.
+    width: f32,
+}
+
 /// The width chosen for the page. The window around it stays centered, so
 /// pulling on one side moves the other just as far.
 #[derive(Default)]
@@ -38,6 +50,7 @@ pub struct PageWidth {
     /// As wide as there is room for when `None`.
     chosen: Option<f32>,
     drag: Option<Drag>,
+    glide: Option<Glide>,
     container: Bounds<Pixels>,
 }
 
@@ -46,9 +59,56 @@ impl PageWidth {
         (f32::from(self.container.size.width) - BORDERS).max(0.)
     }
 
-    fn current(&self) -> f32 {
+    /// The chosen width, as far as there is room for it.
+    fn target(&self) -> f32 {
         let available = self.available();
         self.chosen.map_or(available, |width| width.min(available))
+    }
+
+    /// The width the page is shown at.
+    fn current(&self) -> f32 {
+        match &self.glide {
+            Some(glide) => glide.width.min(self.available()),
+            None => self.target(),
+        }
+    }
+
+    /// The width to lay the page out at while the window around it grows. The
+    /// page takes a moment to follow each change, which would show as a gap.
+    fn layout_width(&self) -> Option<f32> {
+        let target = self.target();
+        let growing = self.glide.is_some() && target > self.current();
+        // A page that is always on top isn't cut off at the window's edge.
+        (growing && !WebPreview::ALWAYS_ON_TOP).then_some(target)
+    }
+
+    /// Goes to a width from wherever the page is now, gradually if `glide`.
+    fn go_to(&mut self, width: Option<f32>, glide: bool, now: Instant) {
+        let from = self.current();
+        self.chosen = width;
+        self.drag = None;
+        self.glide = (glide && from != self.target()).then_some(Glide {
+            from,
+            started: now,
+            width: from,
+        });
+    }
+
+    /// Moves a glide along. Returns whether it needs another frame after this.
+    pub fn advance(&mut self, now: Instant) -> bool {
+        let target = self.target();
+        let Some(glide) = &mut self.glide else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(glide.started);
+        let left = 1. - elapsed.as_secs_f32() / GLIDE.as_secs_f32();
+        if left <= 0. {
+            self.glide = None;
+            return false;
+        }
+        // Fast at first, then slowing down into place.
+        glide.width = target + (glide.from - target) * left.powi(3);
+        true
     }
 
     /// Whether the page takes all the room there is.
@@ -93,6 +153,11 @@ impl PageWidth {
 
     fn grab(&mut self, side: Side, x: Pixels) {
         let grab = self.reach(side, x) - (self.current() + BORDERS) / 2.;
+        // The page stays at the width it had got to.
+        if self.glide.is_some() {
+            self.chosen = Some(self.current());
+            self.glide = None;
+        }
         self.drag = Some(Drag { side, grab });
     }
 
@@ -160,6 +225,7 @@ pub fn resizable(
                 .h_full()
                 .max_w_full()
                 .map(|frame| match state.chosen {
+                    _ if state.glide.is_some() => frame.w(px(state.current() + BORDERS)),
                     Some(width) => frame.w(px(width + BORDERS)),
                     None => frame.w_full(),
                 })
@@ -168,6 +234,20 @@ pub fn resizable(
                 .child(handle(page_width, Side::Right, cx)),
         )
         .when(dragging, |area| area.child(drag_layer(page_width)))
+}
+
+/// The page as it goes inside the window.
+pub fn fitted(page_width: &Entity<PageWidth>, page: impl IntoElement, cx: &App) -> Div {
+    let width = page_width.read(cx).layout_width();
+    div().size_full().overflow_hidden().child(
+        div()
+            .h_full()
+            .map(|area| match width {
+                Some(width) => area.w(px(width)),
+                None => area.w_full(),
+            })
+            .child(page),
+    )
 }
 
 /// Buttons for the common sizes. Those there is no room for are disabled.
@@ -183,7 +263,7 @@ pub fn device_buttons(page_width: &Entity<PageWidth>, cx: &App) -> impl IntoElem
             .disabled(width.is_some_and(|width| !state.fits(width)))
             .on_click(move |_, _, cx| {
                 page_width.update(cx, |page_width, cx| {
-                    page_width.chosen = width;
+                    page_width.go_to(width, !cx.reduce_motion(), Instant::now());
                     cx.notify();
                 })
             })
@@ -246,8 +326,7 @@ fn handle(page_width: &Entity<PageWidth>, side: Side, cx: &App) -> impl IntoElem
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             page_width.update(cx, |width, cx| {
                 if event.click_count == 2 {
-                    width.chosen = None;
-                    width.drag = None;
+                    width.go_to(None, !cx.reduce_motion(), Instant::now());
                 } else {
                     width.grab(side, event.position.x);
                 }
@@ -300,8 +379,9 @@ fn drag_layer(page_width: &Entity<PageWidth>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose, PageWidth, Side, MIN_WIDTH, MOBILE, TABLET};
+    use super::{choose, PageWidth, Side, GLIDE, MIN_WIDTH, MOBILE, TABLET};
     use gpui_kit::{point, px, size, Bounds};
+    use std::time::Instant;
 
     /// A container from 100 to 1302, which leaves 1200 for the page.
     fn page_width() -> PageWidth {
@@ -380,5 +460,47 @@ mod tests {
         assert!(width.measured(container));
         assert!(width.fits(MOBILE) && !width.fits(TABLET) && width.fills());
         assert!(!width.measured(container));
+    }
+
+    #[test]
+    fn glides_to_a_clicked_size() {
+        let start = Instant::now();
+        let mut width = page_width();
+        width.go_to(Some(MOBILE), true, start);
+        assert_eq!(width.current(), 1200.);
+
+        let mut last = 1200.;
+        for step in 1..10 {
+            assert!(width.advance(start + GLIDE * step / 10));
+            assert!(width.current() < last && width.current() > MOBILE);
+            last = width.current();
+        }
+        assert!(!width.advance(start + GLIDE));
+        assert_eq!(width.current(), MOBILE);
+        assert_eq!(width.layout_width(), None);
+
+        width.go_to(None, false, start);
+        assert_eq!(width.current(), 1200.);
+    }
+
+    #[test]
+    fn a_glide_can_be_turned_around_or_grabbed_midway() {
+        let start = Instant::now();
+        let mut width = page_width();
+        width.go_to(Some(MOBILE), true, start);
+        width.advance(start + GLIDE / 4);
+        let midway = width.current();
+
+        width.go_to(None, true, start + GLIDE / 4);
+        assert_eq!(width.current(), midway);
+        width.advance(start + GLIDE / 2);
+        assert!(width.current() > midway);
+        #[cfg(target_os = "macos")]
+        assert_eq!(width.layout_width(), Some(1200.));
+
+        let midway = width.current();
+        width.grab(Side::Right, px(1100.));
+        assert!(!width.advance(start + GLIDE));
+        assert_eq!(width.current(), midway);
     }
 }

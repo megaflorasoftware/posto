@@ -1,5 +1,5 @@
 use super::browser::{browser_toolbar, browser_window};
-use super::page_width::{device_buttons, resizable, PageWidth};
+use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
 use crate::ui::{header, header_button, icon_button};
@@ -11,7 +11,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::{routes_equal, FileRoute};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often to ask which page the preview is on. The page is in another
 /// process and can't be relied on to report moves within the site.
@@ -384,6 +384,7 @@ impl PreviewPane {
         };
         let toolbar = browser_toolbar(home, host, route, device_buttons(&self.page_width, cx), cx);
         let page = self.render_page(cx);
+        let page = fitted(&self.page_width, page, cx);
         let backdrop = cx.theme().sidebar;
         div()
             .size_full()
@@ -554,7 +555,13 @@ fn placeholder() -> Div {
 }
 
 impl Render for PreviewPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let gliding = self
+            .page_width
+            .update(cx, |width, _| width.advance(Instant::now()));
+        if gliding {
+            window.request_animation_frame();
+        }
         let content = match self.tab {
             PreviewTab::Site => self.render_site(cx),
             PreviewTab::Seo if self.port.is_some() => self.seo.clone().into_any_element(),
