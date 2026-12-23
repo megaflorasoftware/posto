@@ -48,8 +48,9 @@ const SPRING_DELAY: Duration = Duration::from_millis(700);
 /// A third of the pane the library opens in, within reason. From then on the
 /// columns keep their width, and the details take what's left.
 const COLUMN_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(240.);
-/// What another column has to leave the details.
-const DETAILS_WIDTH: Pixels = px(320.);
+/// The least the details get beside the columns. Without room for that they go
+/// below them.
+const DETAILS_WIDTH: Pixels = px(400.);
 
 /// The chosen file, as far as it can be changed.
 struct Details {
@@ -202,12 +203,16 @@ impl LibraryPane {
         self.place.root(&self.context.root(cx))
     }
 
-    /// Returns whether there's room for another number of columns now.
+    /// Returns whether what fits is something else now.
     fn measured(&mut self, bounds: Bounds<Pixels>) -> bool {
-        self.bounds = bounds;
-        let third = (bounds.size.width / 3.).clamp(*COLUMN_WIDTH.start(), *COLUMN_WIDTH.end());
+        let width = bounds.size.width;
+        let first = self.column_width.is_none();
+        let third = (width / 3.).clamp(*COLUMN_WIDTH.start(), *COLUMN_WIDTH.end());
         let column = *self.column_width.get_or_insert(third);
-        self.columns.set_room(columns_in(bounds.size.width, column))
+        let was_stacked = is_stacked(self.bounds.size.width);
+        self.bounds = bounds;
+        let room = self.columns.set_room(columns_in(width, column));
+        first || room || was_stacked != is_stacked(width)
     }
 
     /// Says where the preview is, or that it isn't running.
@@ -1137,7 +1142,7 @@ impl LibraryPane {
             .min_h(px(22.))
             .gap_1()
             .children(badges.collect::<Vec<_>>())
-            .children(note.map(|note| div().text_xs().text_color(muted).child(note)))
+            .children(note.map(|note| div().w_full().text_xs().text_color(muted).child(note)))
     }
 
     fn render_details(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1189,7 +1194,11 @@ impl LibraryPane {
                         .child(self.render_pages(details, cx))
                         .child(
                             preview_box(details.entry.preview.clone(), cx)
-                                .h(px(260.))
+                                .h(px(if is_stacked(self.bounds.size.width) {
+                                    160.
+                                } else {
+                                    260.
+                                }))
                                 .bg(cx.theme().background),
                         )
                         .children(details.about.clone().map(|about| {
@@ -1228,23 +1237,7 @@ impl Render for LibraryPane {
             },
             |_, _, _, _| {},
         );
-        // A narrow pane has the details take half of it.
-        let half = self.bounds.size.width / 2.;
-        let width = self.column_width.map(|width| width.min(half));
-        let columns = self.columns.shown().map(|index| {
-            div()
-                .flex_none()
-                .h_full()
-                .border_r_1()
-                .border_color(border)
-                .map(|column| match width {
-                    Some(width) => column.w(width),
-                    None => column.w_full(),
-                })
-                .child(self.render_column(index, cx))
-        });
-        let columns = columns.collect::<Vec<_>>();
-        h_flex()
+        let pane = h_flex()
             .id("library-pane")
             .relative()
             .size_full()
@@ -1253,34 +1246,57 @@ impl Render for LibraryPane {
                 pane.on_drag_move(cx.listener(Self::drag_files))
                     .on_drop(cx.listener(Self::drop_files))
             })
-            .child(measure.absolute().inset_0())
-            .child(
-                h_flex()
-                    .id("media-columns")
-                    .role(Role::Tree)
-                    .aria_label(self.label.clone())
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::on_key))
-                    .flex_none()
-                    .h_full()
-                    // What the width comes to once it's known.
-                    .when(width.is_none(), |columns| {
-                        columns
-                            .w(relative(1. / 3.))
-                            .min_w(*COLUMN_WIDTH.start())
-                            .max_w(*COLUMN_WIDTH.end())
-                    })
-                    .items_start()
-                    .children(columns),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .bg(cx.theme().muted)
-                    .children(details),
-            )
+            .child(measure.absolute().inset_0());
+        // Nothing until it's known what fits, which is right after.
+        let Some(column_width) = self.column_width else {
+            return pane;
+        };
+        let stacked = is_stacked(self.bounds.size.width);
+        let width = column_width.min(self.bounds.size.width - DETAILS_WIDTH);
+        let shown = self.columns.shown();
+        let last = shown.end - 1;
+        let columns = shown.map(|index| {
+            div()
+                .h_full()
+                .border_color(border)
+                .map(|column| match stacked {
+                    true => column.flex_1().min_w_0(),
+                    false => column.flex_none().w(width),
+                })
+                .when(!stacked || index < last, |column| column.border_r_1())
+                .child(self.render_column(index, cx))
+        });
+        let columns = columns.collect::<Vec<_>>();
+        let columns = h_flex()
+            .id("media-columns")
+            .role(Role::Tree)
+            .aria_label(self.label.clone())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .flex_none()
+            .items_start()
+            .children(columns)
+            .map(|columns| match stacked {
+                true => columns
+                    .w_full()
+                    .h(relative(0.5))
+                    .border_b_1()
+                    .border_color(border),
+                false => columns.h_full(),
+            });
+        let details = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().muted)
+            .map(|side| match stacked {
+                true => side.w_full(),
+                false => side.h_full(),
+            })
+            .children(details);
+        pane.when(stacked, |pane| pane.flex_col())
+            .child(columns)
+            .child(details)
             .children(self.render_drop_note(cx))
     }
 }
@@ -1332,9 +1348,19 @@ fn row_label(name: &str) -> impl IntoElement {
     div().flex_1().min_w_0().truncate().child(name.to_string())
 }
 
-/// How many columns a pane has room for, beside the details.
+/// Whether a pane this wide has its details below the columns.
+fn is_stacked(pane: Pixels) -> bool {
+    pane < *COLUMN_WIDTH.start() + DETAILS_WIDTH
+}
+
+/// How many columns a pane has room for.
 fn columns_in(pane: Pixels, column: Pixels) -> usize {
-    (((pane - DETAILS_WIDTH) / column).floor() as usize).max(1)
+    let count = match is_stacked(pane) {
+        // They share all of it.
+        true => pane / *COLUMN_WIDTH.start(),
+        false => (pane - DETAILS_WIDTH) / column,
+    };
+    (count.floor() as usize).max(1)
 }
 
 fn alt(metadata: &Map<String, Value>) -> Option<String> {
@@ -1378,15 +1404,18 @@ fn describe(dimensions: Option<(u32, u32)>, bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     // Not everything, as that would have GPUI's `test` with it.
-    use super::{columns_in, describe, renamed_id, MediaItem};
+    use super::{columns_in, describe, is_stacked, renamed_id, MediaItem};
     use gpui_kit::px;
     use posto_core::FileEntry;
 
     #[test]
     fn columns_leave_room_for_the_details() {
+        // Beside each other these would leave too little.
+        assert!(is_stacked(px(500.)) && !is_stacked(px(600.)));
         assert_eq!(columns_in(px(300.), px(180.)), 1);
+        assert_eq!(columns_in(px(500.), px(180.)), 2);
         assert_eq!(columns_in(px(690.), px(230.)), 1);
-        assert_eq!(columns_in(px(800.), px(240.)), 2);
+        assert_eq!(columns_in(px(900.), px(240.)), 2);
         assert_eq!(columns_in(px(1430.), px(230.)), 4);
     }
 
