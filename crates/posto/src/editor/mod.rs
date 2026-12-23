@@ -42,6 +42,9 @@ pub enum EditorEvent {
     EditRows(String),
 }
 
+/// See [`EditorPane::opening`].
+const OPENING_FRAMES: u8 = 4;
+
 pub struct EditorPane {
     session: Entity<FileSession>,
     site: Option<Entity<SiteSession>>,
@@ -49,6 +52,9 @@ pub struct EditorPane {
     tab: EditorTab,
     filename: Entity<Filename>,
     scroll: ScrollHandle,
+    /// For how many more frames the page is put at the start of the body. Fields
+    /// can take a few to get their height.
+    opening: u8,
     _site: Option<Subscription>,
 }
 
@@ -122,6 +128,7 @@ impl EditorPane {
             tab: EditorTab::Content,
             filename,
             scroll: ScrollHandle::new(),
+            opening: 0,
             _site: None,
         }
     }
@@ -183,6 +190,7 @@ impl EditorPane {
         let data_entry = file.and_then(|file| file.data_entry.clone());
         let entry = self.matching_entry(path, data_entry.as_ref(), cx);
         self.scroll.set_offset(Point::default());
+        self.opening = OPENING_FRAMES;
         self.tab = default_editor_tab_for_file(path, data_entry.as_ref());
 
         let form = match (&data_entry, &entry) {
@@ -604,6 +612,20 @@ impl EditorPane {
         pane_toolbar(start, title, end, cx)
     }
 
+    /// Opens a file at its body, with the fields above it, out of view. Without
+    /// a body it opens at the fields.
+    fn start_at_body(&mut self, window: &Window, cx: &App) {
+        if self.opening == 0 {
+            return;
+        }
+        self.opening -= 1;
+        window.request_animation_frame();
+        let Some(file) = &self.file else { return };
+        if file.body.is_some() && !file.fields.read(cx).is_empty() {
+            self.scroll.scroll_to_top_of_item(1);
+        }
+    }
+
     fn render_content(&self, content: PaneContent, cx: &App) -> AnyElement {
         let Some(file) = self
             .file
@@ -638,7 +660,10 @@ impl EditorPane {
                 let fields = has_fields.then(|| {
                     div()
                         .w_full()
-                        .when(file.body.is_none(), |fields| fields.min_h_full())
+                        .map(|fields| match file.body {
+                            Some(_) => fields.border_b_1().border_color(cx.theme().border),
+                            None => fields.min_h_full(),
+                        })
                         .bg(cx.theme().muted)
                         .child(column().p_3().child(file.fields.clone()))
                 });
@@ -648,7 +673,9 @@ impl EditorPane {
                         .min_h_full()
                         .child(editor.clone())
                         .into_any_element(),
+                    // As tall as the page, or it couldn't be scrolled to its top.
                     Body::Plain(area) => column()
+                        .min_h_full()
                         .p_3()
                         .gap_1()
                         .child(
@@ -712,6 +739,7 @@ impl Render for EditorPane {
         let notice = schemas.filter(|_| self.file.is_some()).and_then(|schemas| {
             config_error_notice(schemas.error.as_deref(), schemas.has_derived())
         });
+        self.start_at_body(window, cx);
         let toolbar = self.render_toolbar(&state, window, cx);
         let content = v_flex()
             .size_full()

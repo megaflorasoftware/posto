@@ -134,7 +134,7 @@ impl BodyEditor {
             .h(TOOLBAR_HEIGHT)
             .w_full()
             .bg(cx.theme().background)
-            .border_y_1()
+            .border_b_1()
             .border_color(cx.theme().border)
             // Clicks here must not reach the text underneath.
             .occlude()
