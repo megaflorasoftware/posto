@@ -100,7 +100,7 @@ impl LibraryField {
             asset.metadata.clone(),
         );
         let site = self.site.clone();
-        let fields = cx.new(|cx| FieldForm::new(site, form, FormLayout::Page, cx));
+        let fields = cx.new(|cx| FieldForm::new(site, form, FormLayout::Page, cx).only_editable());
         cx.subscribe(&fields, |this, _, event, cx| match event {
             FormEvent::Changed(_) => this.edited(cx),
             FormEvent::PickImage(request) => {

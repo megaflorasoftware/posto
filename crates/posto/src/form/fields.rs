@@ -80,6 +80,8 @@ pub struct FieldForm {
     rows: Rc<[FieldRow]>,
     layout: FormLayout,
     hints: HashMap<String, Hint>,
+    /// Leave out the fields that Posto fills in itself.
+    only_editable: bool,
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
@@ -113,6 +115,7 @@ impl FieldForm {
             rows: Rc::new([]),
             layout,
             hints: HashMap::new(),
+            only_editable: false,
             controls: HashMap::new(),
             previous: HashMap::new(),
             listings: HashMap::new(),
@@ -122,6 +125,12 @@ impl FieldForm {
         this.refresh(cx);
         this.list_references(cx);
         this
+    }
+
+    /// Shows only the fields the user can change.
+    pub fn only_editable(mut self) -> Self {
+        self.only_editable = true;
+        self
     }
 
     pub fn form(&self) -> &Form {
@@ -613,6 +622,10 @@ impl Render for FieldForm {
         let rows = self.rows.clone();
         let children: Vec<_> = rows
             .iter()
+            .filter(|row| !self.only_editable || !is_fixed(row))
+            .collect();
+        let children: Vec<_> = children
+            .into_iter()
             .map(|row| self.row(row, row.key.clone(), window, cx))
             .collect();
         // What nothing claimed belonged to a field that's gone.
@@ -628,6 +641,18 @@ impl Render for FieldForm {
                 .children(children),
         }
     }
+}
+
+/// Whether a field can't be changed, unless something is wrong with it, which
+/// has to be seen.
+fn is_fixed(row: &FieldRow) -> bool {
+    let disabled = match &row.control {
+        Control::Text { disabled, .. }
+        | Control::Number { disabled, .. }
+        | Control::Date { disabled, .. } => *disabled,
+        _ => false,
+    };
+    disabled && row.error.is_none()
 }
 
 /// What a field's buttons call it: its label, else its name.
