@@ -514,6 +514,7 @@ impl Workspace {
                     self.open_file(file, false, cx);
                 }
             }
+            PreviewEvent::Leaving => cx.notify(),
         }
     }
 
@@ -1054,6 +1055,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.waits_for_file(cx);
+        self.editor
+            .update(cx, |editor, _| editor.set_waiting(waiting));
         self.advance_layout(window, cx);
         let split = self.editor_split.read(cx).share();
         let line = self.panes.line(split);

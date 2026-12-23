@@ -48,6 +48,8 @@ pub struct Frame<'a> {
     pub ids: &'a NodeIds,
     /// Cards whose props are hidden.
     pub folded: &'a HashSet<NodeId>,
+    /// How far out of focus to draw the text.
+    pub blur: Pixels,
 }
 
 #[derive(Clone)]
@@ -378,7 +380,7 @@ impl Frame<'_> {
             }
             position += size;
         }
-        TextBlock::new(start, style.metrics, content, decorations, self.boxes)
+        TextBlock::new(start, style.metrics, content, decorations, self.boxes).blurred(self.blur)
     }
 
     /// Adds text, underlining the part still being composed.

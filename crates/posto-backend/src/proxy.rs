@@ -18,7 +18,126 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct PreviewProxy {
     listener: Mutex<Option<ProxyListener>>,
     pub(crate) upstream_port: Arc<Mutex<u16>>,
-    pub(crate) last_route: Arc<Mutex<Option<String>>>,
+    pub(crate) routes: Arc<Routes>,
+}
+
+/// Where the preview is, and where it's going.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreviewRoutes {
+    /// The page it shows, once it has shown one.
+    pub shown: Option<String>,
+    /// The page it's loading.
+    pub coming: Option<String>,
+}
+
+#[derive(Default)]
+struct RouteState {
+    routes: PreviewRoutes,
+    /// Tells one load from the next, so an old one doesn't end a newer one.
+    load: u64,
+    /// When the page last said where it is, by its own clock. Its messages can
+    /// overtake each other.
+    reported: f64,
+}
+
+/// Follows the preview from page to page, and says so as it happens.
+#[derive(Default)]
+pub(crate) struct Routes {
+    state: Mutex<RouteState>,
+    changed: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl Routes {
+    pub(crate) fn get(&self) -> PreviewRoutes {
+        lock(&self.state).routes.clone()
+    }
+
+    pub(crate) fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.changed) = Some(Box::new(changed));
+    }
+
+    pub(crate) fn reset(&self) {
+        self.update(|state| state.routes = PreviewRoutes::default());
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut RouteState) -> T) -> T {
+        let mut state = lock(&self.state);
+        let before = state.routes.clone();
+        let result = change(&mut state);
+        let changed = state.routes != before;
+        drop(state);
+        if changed {
+            if let Some(notify) = &*lock(&self.changed) {
+                notify();
+            }
+        }
+        result
+    }
+
+    /// The browser asked for a page to show. Pass what this returns to
+    /// [`Self::finish`].
+    fn start(&self, path: String) -> u64 {
+        self.update(|state| {
+            state.load += 1;
+            state.routes.coming = Some(path);
+            state.load
+        })
+    }
+
+    /// The page that was asked for was sent, or couldn't be. Without an answer
+    /// to show, the preview stays where it was.
+    fn finish(&self, load: u64, outcome: Relayed) {
+        self.update(|state| {
+            if state.load != load {
+                return;
+            }
+            match outcome {
+                // The browser asks for the other page next.
+                Relayed::Redirect => {}
+                Relayed::Answer => {
+                    let coming = state.routes.coming.take();
+                    state.routes.shown = coming.or(state.routes.shown.take());
+                }
+                Relayed::Nothing => state.routes.coming = None,
+            }
+        })
+    }
+
+    /// The page says it's going somewhere, at `time`.
+    fn page_leaves(&self, path: String, time: f64) {
+        self.update(|state| {
+            if time >= state.reported {
+                state.load += 1;
+                state.routes.coming = Some(path);
+            }
+        })
+    }
+
+    /// The page says where it is, at `time`.
+    fn page_shows(&self, path: String, time: f64) {
+        self.update(|state| {
+            let routes = &state.routes;
+            let left = routes.coming.is_some() && routes.shown.as_ref() == Some(&path);
+            if left && routes.coming.as_ref() != Some(&path) {
+                // The page being left, which speaks up when it's scrolled too.
+                return;
+            }
+            state.load += 1;
+            state.reported = state.reported.max(time);
+            state.routes = PreviewRoutes {
+                shown: Some(path),
+                coming: None,
+            };
+        })
+    }
+}
+
+/// What came of a request for a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relayed {
+    Answer,
+    Redirect,
+    Nothing,
 }
 
 /// The accepting thread, and how to stop it.
@@ -81,9 +200,9 @@ const REPORT_PATH: &str = "/__posto_route";
 /// Spliced into every served HTML page. Does two jobs:
 ///
 /// 1. Reports the document's real location to the proxy on load, on history
-///    changes (client-side routers), and on Astro's post-swap event.
-///    Prefetched documents are downloaded but never executed, so prefetches
-///    can't produce reports.
+///    changes (client-side routers), and on Astro's post-swap event, and where
+///    Astro's router is going as it sets out. Prefetched documents are
+///    downloaded but never executed, so prefetches can't produce reports.
 /// 2. Persists scroll position across dev-server full reloads. Astro (and
 ///    other SSGs) can't hot-swap page HTML, so editing content triggers a
 ///    full `location.reload()`. A normal browser restores scroll for that via
@@ -92,13 +211,16 @@ const REPORT_PATH: &str = "/__posto_route";
 ///    page) and restore it after reload when the path is unchanged.
 const REPORTER: &str = concat!(
     "<script>(()=>{",
-    "const r=()=>{fetch('/__posto_route?p='+encodeURIComponent(location.pathname))",
+    "const s=(k,p)=>{fetch('/__posto_route?'+k+'='+encodeURIComponent(p)+'&t='+Date.now())",
     ".catch(()=>{})};",
+    "const r=()=>s('p',location.pathname);",
+    // Astro sends its events to the document, and they don't bubble.
+    "document.addEventListener('astro:before-preparation',e=>{if(e.to)s('n',e.to.pathname)});",
     "for(const f of['pushState','replaceState']){",
     "const o=history[f].bind(history);",
     "history[f]=(...a)=>{const v=o(...a);setTimeout(r,0);return v};}",
     "addEventListener('popstate',r);",
-    "addEventListener('astro:page-load',r);",
+    "document.addEventListener('astro:page-load',r);",
     // Scroll persistence. Keyed on pathname so only a same-page reload
     // restores; a real navigation (new path) falls through to scroll-to-top.
     "const K='__posto_scroll';",
@@ -163,7 +285,7 @@ fn inject_reporter(body: &[u8]) -> Vec<u8> {
 /// page, buffer the body (the upstream was told Connection: close), splice in
 /// the reporter script, and fix Content-Length. Anything else streams through
 /// untouched.
-fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io::Result<()> {
+fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io::Result<Relayed> {
     use std::io::{Read, Write};
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -171,7 +293,7 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
         let n = upstream.read(&mut chunk)?;
         if n == 0 {
             client.write_all(&buf)?;
-            return Ok(());
+            return Ok(Relayed::Nothing);
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -180,7 +302,7 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
         if buf.len() > 64 * 1024 {
             client.write_all(&buf)?;
             std::io::copy(upstream, client)?;
-            return Ok(());
+            return Ok(Relayed::Answer);
         }
     };
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
@@ -191,7 +313,12 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
     if !is_html_page {
         client.write_all(&buf)?;
         std::io::copy(upstream, client)?;
-        return Ok(());
+        let redirect =
+            lower.contains("\nlocation:") && lower.lines().next().is_some_and(|l| l.contains(" 3"));
+        return Ok(match redirect {
+            true => Relayed::Redirect,
+            false => Relayed::Answer,
+        });
     }
     let mut body = buf[header_end..].to_vec();
     let content_length = lower
@@ -232,7 +359,7 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
     new_head.push_str(&format!("\r\nContent-Length: {}\r\n\r\n", body.len()));
     client.write_all(new_head.as_bytes())?;
     client.write_all(&body)?;
-    Ok(())
+    Ok(Relayed::Answer)
 }
 
 pub(crate) fn connect_localhost(port: u16) -> std::io::Result<TcpStream> {
@@ -250,7 +377,7 @@ pub(crate) fn connect_localhost(port: u16) -> std::io::Result<TcpStream> {
 fn handle_proxy_conn(
     mut client: TcpStream,
     upstream_port: std::sync::Arc<Mutex<u16>>,
-    last_route: std::sync::Arc<Mutex<Option<String>>>,
+    routes: Arc<Routes>,
 ) -> std::io::Result<()> {
     use std::io::{Read, Write};
     // Read the first request head.
@@ -275,13 +402,18 @@ fn handle_proxy_conn(
     // server never sees these.
     if let Some(query) = head.strip_prefix(&format!("GET {REPORT_PATH}?")) {
         let query = query.split_whitespace().next().unwrap_or("");
-        for pair in query.split('&') {
-            if let Some(value) = pair.strip_prefix("p=") {
-                let path = percent_decode(value);
-                if path.starts_with('/') {
-                    *lock(&last_route) = Some(path);
-                }
-            }
+        let value = |name: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                .map(percent_decode)
+        };
+        let time = value("t").and_then(|time| time.parse().ok()).unwrap_or(0.);
+        let route = |name| value(name).filter(|path| path.starts_with('/'));
+        if let Some(path) = route("p") {
+            routes.page_shows(path, time);
+        } else if let Some(path) = route("n") {
+            routes.page_leaves(path, time);
         }
         client.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
         return Ok(());
@@ -292,10 +424,11 @@ fn handle_proxy_conn(
     // reporter script, which prefetched documents never execute, can tell
     // where the iframe actually went.
     let mut inject = false;
+    let mut load = None;
     if let Some(req) = parse_request_head(&head) {
         if req.is_get && is_page_route(&req.path) {
             if req.navigate && !req.prefetch {
-                *lock(&last_route) = Some(req.path);
+                load = Some(routes.start(req.path));
             }
             inject = true;
         }
@@ -332,19 +465,44 @@ fn handle_proxy_conn(
         bytes
     };
     let port = *lock(&upstream_port);
+    // Also when it doesn't get that far.
+    let mut done = load.map(|load| move |relayed| routes.finish(load, relayed));
+    let result = relay(client, port, &forwarded, inject, |relayed| {
+        if let Some(done) = done.take() {
+            done(relayed);
+        }
+    });
+    if let Some(done) = done {
+        done(Relayed::Nothing);
+    }
+    result
+}
+
+/// Sends a request on, and the answer back. Calls `sent` once the browser has it
+/// all, which is before it closes the connection.
+fn relay(
+    mut client: TcpStream,
+    port: u16,
+    request: &[u8],
+    inject: bool,
+    sent: impl FnOnce(Relayed),
+) -> std::io::Result<()> {
+    use std::io::Write;
     let mut upstream = connect_localhost(port)?;
-    upstream.write_all(&forwarded)?;
+    upstream.write_all(request)?;
     let mut client_reader = client.try_clone()?;
     let mut upstream_writer = upstream.try_clone()?;
     let uploader = std::thread::spawn(move || {
         let _ = std::io::copy(&mut client_reader, &mut upstream_writer);
         let _ = upstream_writer.shutdown(std::net::Shutdown::Write);
     });
-    if inject {
-        let _ = inject_and_relay(&mut upstream, &mut client);
+    let relayed = if inject {
+        inject_and_relay(&mut upstream, &mut client).unwrap_or(Relayed::Nothing)
     } else {
         let _ = std::io::copy(&mut upstream, &mut client);
-    }
+        Relayed::Answer
+    };
+    sent(relayed);
     let _ = client.shutdown(std::net::Shutdown::Write);
     let _ = uploader.join();
     Ok(())
@@ -365,7 +523,7 @@ impl PreviewProxy {
             .map_err(|e| format!("Failed to start preview proxy: {e}"))?
             .port();
         let upstream = self.upstream_port.clone();
-        let last_route = self.last_route.clone();
+        let routes = self.routes.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -376,20 +534,15 @@ impl PreviewProxy {
                         break;
                     }
                     let upstream = upstream.clone();
-                    let last_route = last_route.clone();
+                    let routes = routes.clone();
                     std::thread::spawn(move || {
-                        let _ = handle_proxy_conn(conn, upstream, last_route);
+                        let _ = handle_proxy_conn(conn, upstream, routes);
                     });
                 }
             })
             .map_err(|e| format!("Failed to start preview proxy: {e}"))?;
         *guard = Some(ProxyListener { port, stopped });
         Ok(port)
-    }
-
-    /// The page the preview shows, as last reported.
-    pub(crate) fn last_route(&self) -> Option<String> {
-        lock(&self.last_route).clone()
     }
 }
 
@@ -500,17 +653,14 @@ mod tests {
 
         let resp = send(b"GET /about HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\n\r\n");
         assert!(resp.ends_with("ok"), "proxy should forward the response");
-        assert_eq!(
-            state.last_route.lock().unwrap().clone(),
-            Some("/about".to_string())
-        );
+        assert_eq!(state.routes.get().shown, Some("/about".to_string()));
 
         let resp = send(
             b"GET /now HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\nSec-Purpose: prefetch\r\n\r\n",
         );
         assert!(resp.ends_with("ok"));
         assert_eq!(
-            state.last_route.lock().unwrap().clone(),
+            state.routes.get().shown,
             Some("/about".to_string()),
             "prefetch must not update the route"
         );
@@ -532,7 +682,7 @@ mod tests {
         );
         assert!(body.ends_with("</html>"));
         assert_eq!(
-            state.last_route.lock().unwrap().clone(),
+            state.routes.get().shown,
             Some("/about".to_string()),
             "a page fetch alone (possibly a prefetch) must not move the route"
         );
@@ -541,10 +691,87 @@ mod tests {
         let resp = send(b"GET /__posto_route?p=%2Fblog%2Fsome-page HTTP/1.1\r\nHost: x\r\n\r\n");
         assert!(resp.starts_with("HTTP/1.1 204"));
         assert_eq!(
-            state.last_route.lock().unwrap().clone(),
+            state.routes.get().shown,
             Some("/blog/some-page".to_string()),
             "the reporter endpoint must record the served route"
         );
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    fn routes(shown: Option<&str>, coming: Option<&str>) -> PreviewRoutes {
+        PreviewRoutes {
+            shown: shown.map(str::to_string),
+            coming: coming.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_page_is_coming_until_it_was_sent() {
+        let state = Routes::default();
+        let load = state.start("/a".into());
+        assert_eq!(state.get(), routes(None, Some("/a")));
+        state.finish(load, Relayed::Answer);
+        assert_eq!(state.get(), routes(Some("/a"), None));
+
+        // A server that doesn't answer leaves the page that's there.
+        let load = state.start("/b".into());
+        state.finish(load, Relayed::Nothing);
+        assert_eq!(state.get(), routes(Some("/a"), None));
+
+        // A redirect is still on its way.
+        let load = state.start("/old".into());
+        state.finish(load, Relayed::Redirect);
+        assert_eq!(state.get(), routes(Some("/a"), Some("/old")));
+        let load = state.start("/new".into());
+        state.finish(load, Relayed::Answer);
+        assert_eq!(state.get(), routes(Some("/new"), None));
+    }
+
+    #[test]
+    fn an_older_load_does_not_end_a_newer_one() {
+        let state = Routes::default();
+        let slow = state.start("/slow".into());
+        let next = state.start("/next".into());
+        state.finish(slow, Relayed::Answer);
+        assert_eq!(state.get(), routes(None, Some("/next")));
+        state.finish(next, Relayed::Answer);
+        assert_eq!(state.get(), routes(Some("/next"), None));
+    }
+
+    #[test]
+    fn a_router_says_where_it_goes_and_where_it_got() {
+        let state = Routes::default();
+        state.page_leaves("/a".into(), 1.);
+        assert_eq!(state.get(), routes(None, Some("/a")));
+        state.page_shows("/a".into(), 2.);
+        assert_eq!(state.get(), routes(Some("/a"), None));
+
+        // The page being left says it's still there, as when it's scrolled.
+        state.page_leaves("/b".into(), 3.);
+        state.page_shows("/a".into(), 3.5);
+        assert_eq!(state.get(), routes(Some("/a"), Some("/b")));
+
+        // Setting out, heard of only after having arrived.
+        state.page_shows("/b".into(), 5.);
+        state.page_leaves("/b".into(), 4.);
+        assert_eq!(state.get(), routes(Some("/b"), None));
+    }
+
+    #[test]
+    fn says_so_when_something_changed() {
+        use std::sync::atomic::AtomicUsize;
+        let (state, count) = (Routes::default(), Arc::new(AtomicUsize::new(0)));
+        let counted = count.clone();
+        state.on_change(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        state.page_shows("/a".into(), 1.);
+        state.page_shows("/a".into(), 2.);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 }
 

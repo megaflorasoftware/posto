@@ -99,6 +99,8 @@ pub struct RichText {
     composing: Option<Range<usize>>,
     composition: u64,
     caret_shown: bool,
+    /// See [`Self::set_blur`].
+    blur: Pixels,
     blink: Option<Task<()>>,
     host: Rc<dyn NodeHost>,
     ids: NodeIds,
@@ -119,6 +121,11 @@ pub struct RichText {
 impl EventEmitter<RichTextEvent> for RichText {}
 
 impl RichText {
+    /// Draws the text out of focus by this much, from the next frame.
+    pub fn set_blur(&mut self, blur: Pixels) {
+        self.blur = blur;
+    }
+
     pub fn new(
         doc: Arc<Node>,
         config: EditorConfig,
@@ -157,6 +164,7 @@ impl RichText {
             composing: None,
             composition: 0,
             caret_shown: true,
+            blur: px(0.),
             blink: None,
             host,
             ids,
@@ -1040,6 +1048,7 @@ impl Render for RichText {
             host: self.host.clone(),
             ids: &self.ids,
             folded: &self.folded,
+            blur: self.blur,
         };
         let document = render_document(&frame, window, cx);
         let editor = cx.entity();

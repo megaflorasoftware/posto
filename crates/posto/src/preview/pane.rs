@@ -13,13 +13,15 @@ use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::{routes_equal, FileRoute};
 use std::time::{Duration, Instant};
 
-/// How often to ask which page the preview is on. The page is in another
-/// process and can't be relied on to report moves within the site.
-const ROUTE_INTERVAL: Duration = Duration::from_millis(700);
+/// How long a page can take before it's no longer counted on. The page may have
+/// given up without saying so.
+const LOADING_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub enum PreviewEvent {
     /// The user followed a link in the page.
     RouteOpened(String),
+    /// [`PreviewPane::leaving_for`] changed.
+    Leaving,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,10 @@ pub struct PreviewPane {
     route: SharedString,
     /// The route the page is really on, once the dev server has served one.
     served_route: Option<SharedString>,
+    /// The route it's loading.
+    coming: Option<String>,
+    /// Stops counting on it.
+    giving_up: Option<Task<()>>,
     page: Option<Entity<WebPreview>>,
     page_width: Entity<PageWidth>,
     /// The empty space left of the frame.
@@ -71,6 +77,8 @@ impl PreviewPane {
             tab: PreviewTab::Site,
             route: "/".into(),
             served_route: None,
+            coming: None,
+            giving_up: None,
             page: None,
             page_width,
             margin: GUTTER,
@@ -258,28 +266,58 @@ impl PreviewPane {
         }));
     }
 
-    /// Notices when the user moves around inside the page.
+    /// Where the user is going inside the page, until the page is there.
+    pub fn leaving_for(&self) -> Option<&str> {
+        let coming = self.coming.as_deref()?;
+        // Otherwise it was sent there, or is only reloading.
+        (!routes_equal(coming, &self.route)).then_some(coming)
+    }
+
+    fn set_coming(&mut self, coming: Option<String>, cx: &mut Context<Self>) {
+        if self.coming == coming {
+            return;
+        }
+        self.giving_up = coming.is_some().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOADING_TIMEOUT).await;
+                this.update(cx, |this, cx| {
+                    this.coming = None;
+                    cx.emit(PreviewEvent::Leaving);
+                })
+                .ok();
+            })
+        });
+        self.coming = coming;
+        cx.emit(PreviewEvent::Leaving);
+    }
+
+    /// Notices when the user moves around inside the page. It's in another
+    /// process, but gets its pages through the server's proxy.
     fn follow_page(&mut self, cx: &mut Context<Self>) {
         let session = self.server.read(cx).session().clone();
+        // One waiting is enough to look again.
+        let (changed, changes) = async_channel::bounded(1);
+        session.on_route_change(move || {
+            changed.try_send(()).ok();
+        });
+        self.set_coming(None, cx);
         self.following = Some(cx.spawn(async move |this, cx| {
             let mut last = None;
             loop {
-                cx.background_executor().timer(ROUTE_INTERVAL).await;
-                let route = session.get_last_route();
-                if route == last {
-                    continue;
-                }
-                last = route.clone();
-                let Some(route) = route else { continue };
+                let routes = session.routes();
                 let handled = this.update(cx, |this, cx| {
-                    this.served_route = Some(route.clone().into());
-                    if !routes_equal(&route, &this.route) {
-                        this.route = route.clone().into();
-                        cx.emit(PreviewEvent::RouteOpened(route));
+                    if let Some(route) = routes.shown.clone().filter(|_| routes.shown != last) {
+                        this.served_route = Some(route.clone().into());
+                        if !routes_equal(&route, &this.route) {
+                            this.route = route.clone().into();
+                            cx.emit(PreviewEvent::RouteOpened(route));
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                    this.set_coming(routes.coming, cx);
                 });
-                if handled.is_err() {
+                last = routes.shown;
+                if handled.is_err() || changes.recv().await.is_err() {
                     return;
                 }
             }

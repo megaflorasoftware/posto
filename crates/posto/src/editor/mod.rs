@@ -14,7 +14,7 @@ use crate::media::{self, MediaContext, MediaTarget};
 use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar};
+use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, Slide};
 use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
@@ -30,6 +30,7 @@ use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
 use posto_engine::form::{Form, FormChange};
 use posto_richtext::markdown::MarkdownOptions;
 use props::DocumentContext;
+use std::time::{Duration, Instant};
 
 pub enum EditorEvent {
     Close,
@@ -41,6 +42,12 @@ pub enum EditorEvent {
     EditTemplate(String),
     EditRows(String),
 }
+
+/// Before the blur, so that what loads right away doesn't flicker.
+const WAITING_DELAY: Duration = Duration::from_millis(90);
+/// How far the text is blurred, and how much of the rest is left.
+const BLUR: Pixels = px(2.2);
+const DIMMED: f32 = 0.45;
 
 /// See [`EditorPane::opening`].
 const OPENING_FRAMES: u8 = 4;
@@ -55,6 +62,8 @@ pub struct EditorPane {
     /// For how many more frames the page is put at the start of the body. Fields
     /// can take a few to get their height.
     opening: u8,
+    /// Blurs what's here while another file is about to take its place.
+    waiting: Slide,
     _site: Option<Subscription>,
 }
 
@@ -129,6 +138,7 @@ impl EditorPane {
             filename,
             scroll: ScrollHandle::new(),
             opening: 0,
+            waiting: Slide::default(),
             _site: None,
         }
     }
@@ -151,6 +161,15 @@ impl EditorPane {
     /// The collection the open file belongs to.
     pub fn entry(&self) -> Option<&ContentEntry> {
         self.file.as_ref()?.entry.as_ref()
+    }
+
+    /// Whether another file is about to take the place of this one.
+    pub fn set_waiting(&mut self, waiting: bool) {
+        let delay = match waiting {
+            true => WAITING_DELAY,
+            false => Duration::ZERO,
+        };
+        self.waiting.set_open_after(delay, waiting, Instant::now());
     }
 
     /// The name on disk didn't change after all.
@@ -553,6 +572,7 @@ impl EditorPane {
             .w(px(420.))
             .text_sm()
             .font_weight(FontWeight::BOLD)
+            .opacity(1. - (1. - DIMMED) * self.waiting.shown())
             .children(title);
         let tab = if state.show_raw_action {
             Some((IconName::CodeXml, "Show raw file", EditorTab::Raw))
@@ -740,6 +760,16 @@ impl Render for EditorPane {
             config_error_notice(schemas.error.as_deref(), schemas.has_derived())
         });
         self.start_at_body(window, cx);
+        if self.waiting.advance(Instant::now()) {
+            window.request_animation_frame();
+        }
+        let blur = self.waiting.shown();
+        if let Some(Body::Formatted(editor)) =
+            self.file.as_ref().and_then(|file| file.body.as_ref())
+        {
+            editor.update(cx, |editor, cx| editor.set_blur(BLUR * blur, cx));
+        }
+        let left = 1. - (1. - DIMMED) * blur;
         let toolbar = self.render_toolbar(&state, window, cx);
         let content = v_flex()
             .size_full()
@@ -753,7 +783,17 @@ impl Render for EditorPane {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_content(state.content, cx)),
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .opacity(left)
+                            .child(self.render_content(state.content, cx)),
+                    )
+                    // What's pressed here now would be meant for the other file.
+                    .when(self.waiting.is_open() && blur > 0., |content| {
+                        content.child(div().absolute().inset_0().occlude())
+                    }),
             );
         pane_frame(toolbar, content, cx.theme().sidebar, true, cx)
     }

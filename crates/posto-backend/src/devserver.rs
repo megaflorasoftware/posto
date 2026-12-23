@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::env::setup_path;
+pub use crate::proxy::PreviewRoutes;
 use crate::proxy::{connect_localhost, dechunk, lock, PreviewProxy};
 use crate::Backend;
 
@@ -93,7 +94,7 @@ impl DevServerSession {
         }
         let pid_file = write_pid_file(&self.backend, child.id());
 
-        *lock(&self.proxy.last_route) = None;
+        self.proxy.routes.reset();
         *lock(&self.proxy.upstream_port) = port;
         let server = DevServer {
             child,
@@ -168,9 +169,16 @@ impl DevServerSession {
         fetch_page_from(port, &route)
     }
 
-    /// The page the preview last showed, as a path (`/blog/post`).
-    pub fn get_last_route(&self) -> Option<String> {
-        self.proxy.last_route()
+    /// The page the preview shows and the one it's loading, as paths
+    /// (`/blog/post`).
+    pub fn routes(&self) -> PreviewRoutes {
+        self.proxy.routes.get()
+    }
+
+    /// Calls `changed` whenever [`Self::routes`] does, from any thread, in place
+    /// of what was given before.
+    pub fn on_route_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        self.proxy.routes.on_change(changed);
     }
 }
 

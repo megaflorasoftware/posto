@@ -39,12 +39,18 @@ pub struct Decorations {
     pub placeholder: Option<(SharedString, TextRun)>,
 }
 
+/// How often blurred text is drawn, each time a bit further off.
+const BLUR_COPIES: usize = 40;
+/// How strong each copy is. Where they all overlap it's nearly solid.
+const BLUR_STRENGTH: f32 = 0.075;
+
 pub struct TextBlock {
     start: usize,
     metrics: TextMetrics,
     content: Vec<InlineContent>,
     decorations: Decorations,
     boxes: TextBoxes,
+    blur: Pixels,
 }
 
 impl TextBlock {
@@ -62,8 +68,56 @@ impl TextBlock {
             content,
             decorations,
             boxes: boxes.clone(),
+            blur: px(0.),
         }
     }
+
+    /// Draws the text out of focus, with this for the blur's deviation, and nothing of the caret or
+    /// what else marks it.
+    pub fn blurred(mut self, blur: Pixels) -> Self {
+        if blur <= px(0.) {
+            return self;
+        }
+        self.blur = blur;
+        for content in &mut self.content {
+            if let InlineContent::Text(_, run, _) = content {
+                soften(run);
+            }
+        }
+        if let Some((_, run)) = &mut self.decorations.placeholder {
+            soften(run);
+        }
+        self.decorations = Decorations {
+            code: std::mem::take(&mut self.decorations.code),
+            code_color: self.decorations.code_color,
+            placeholder: self.decorations.placeholder.take(),
+            ..Decorations::default()
+        };
+        self
+    }
+
+    /// Where to draw the text, relative to where it is.
+    fn copies(&self) -> impl Iterator<Item = Point<Pixels>> {
+        let blur = self.blur;
+        let count = if blur > px(0.) { BLUR_COPIES } else { 1 };
+        // Around the middle as seeds in a sunflower are, but fewer further out,
+        // which is what makes it soft.
+        (0..count).map(move |index| {
+            let inside = (index as f32 + 0.5) / count as f32;
+            let distance = blur * (-2. * (1. - inside).ln()).sqrt();
+            let angle = index as f32 * 2.399_963;
+            point(distance * angle.cos(), distance * angle.sin())
+        })
+    }
+}
+
+/// Makes text one of many copies.
+fn soften(run: &mut TextRun) {
+    run.color = run.color.opacity(BLUR_STRENGTH);
+    for line in [&mut run.underline].into_iter().flatten() {
+        line.color = line.color.map(|color| color.opacity(BLUR_STRENGTH));
+    }
+    run.strikethrough = None;
 }
 
 /// Shapes once, then wraps at whatever width layout settles on.
@@ -190,6 +244,10 @@ impl Element for TextBlock {
         cx: &mut App,
     ) {
         let origin = bounds.origin;
+        // Drawing it many times over only pays where it can be seen.
+        if self.blur > px(0.) && bounds.intersect(&window.content_mask().bounds).is_empty() {
+            return;
+        }
         let decorations = &self.decorations;
         for range in &decorations.code {
             for mut rect in layout.rects(range.clone(), px(0.)) {
@@ -221,10 +279,15 @@ impl Element for TextBlock {
                 std::slice::from_ref(run),
                 None,
             );
-            line.paint(origin, line_height, TextAlign::Left, None, window, cx)
-                .ok();
+            for offset in self.copies() {
+                let origin = origin + offset;
+                line.paint(origin, line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
         }
-        layout.paint(origin, window, cx);
+        for offset in self.copies() {
+            layout.paint(origin + offset, window, cx);
+        }
         for range in &decorations.misspelled {
             for rect in layout.rects(range.clone(), px(0.)) {
                 let rect = rect + origin;

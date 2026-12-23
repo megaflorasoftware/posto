@@ -369,6 +369,13 @@ impl BodyEditor {
     }
 }
 
+impl BodyEditor {
+    /// See [`RichText::set_blur`].
+    pub fn set_blur(&mut self, blur: Pixels, cx: &mut Context<Self>) {
+        self.rich.update(cx, |rich, _| rich.set_blur(blur));
+    }
+}
+
 impl Render for BodyEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find = self.render_find(cx).map(IntoElement::into_any_element);

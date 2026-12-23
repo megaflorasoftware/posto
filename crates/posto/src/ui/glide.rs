@@ -66,6 +66,15 @@ impl Slide {
         }
     }
 
+    /// Opens or closes it gradually, but not before `delay`.
+    pub fn set_open_after(&mut self, delay: Duration, open: bool, now: Instant) {
+        if self.open != open {
+            let from = self.shown();
+            self.open = open;
+            self.glide = Some(Glide::new(from, now + delay));
+        }
+    }
+
     /// Moves it along. Returns whether it needs another frame after this.
     pub fn advance(&mut self, now: Instant) -> bool {
         let target = self.target();
@@ -98,7 +107,7 @@ impl Slide {
 #[cfg(test)]
 mod tests {
     use super::{Slide, GLIDE};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn slides_in_and_back_out() {
@@ -114,6 +123,18 @@ mod tests {
         slide.set_open(false, true, start + GLIDE / 2);
         assert_eq!(slide.shown(), midway);
         assert!(!slide.advance(start + GLIDE * 2));
+        assert_eq!(slide.shown(), 0.);
+    }
+
+    #[test]
+    fn what_ends_within_the_delay_never_shows() {
+        let start = Instant::now();
+        let mut slide = Slide::default();
+        slide.set_open_after(GLIDE, true, start);
+        assert!(slide.advance(start + GLIDE / 2));
+        assert_eq!(slide.shown(), 0.);
+        slide.set_open_after(Duration::ZERO, false, start + GLIDE / 2);
+        slide.advance(start + GLIDE);
         assert_eq!(slide.shown(), 0.);
     }
 

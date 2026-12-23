@@ -139,6 +139,21 @@ impl Workspace {
         }
     }
 
+    /// Whether the editor still shows one file while another is sure to follow:
+    /// it's being opened, or the preview is on its way to its page. A page
+    /// nobody knows the file of brings none, so it's not one to wait for.
+    pub(super) fn waits_for_file(&self, cx: &App) -> bool {
+        let file = self.session.read(cx).file();
+        if file.is_opening() {
+            return true;
+        }
+        let preview = self.preview.read(cx);
+        let next = preview
+            .leaving_for()
+            .and_then(|route| self.file_for_route(route, cx));
+        next.is_some_and(|next| file.active_key() != Some(next.key()))
+    }
+
     /// The file whose page is at `route`.
     pub(super) fn file_for_route(&self, route: &str, cx: &App) -> Option<FileEntry> {
         let site = self.site.as_ref()?.read(cx);
