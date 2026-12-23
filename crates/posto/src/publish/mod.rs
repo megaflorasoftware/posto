@@ -9,5 +9,5 @@ mod panel;
 pub mod sources;
 
 pub use controller::{GitEvent, SiteGit};
-pub use header::{deployment_tab, BranchChooser, GitAction};
+pub use header::{branch_button, deployment_tab, GitAction};
 pub use panel::DeploymentPanel;

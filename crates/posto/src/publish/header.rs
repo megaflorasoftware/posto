@@ -1,26 +1,24 @@
-//! The git controls at the window's right edge: the deployment ring, the branch
+//! The git controls at the window's right: the deployment ring, the branch
 //! chooser (`DeploymentControl.tsx`, `BranchChooser.tsx`) and the Publish
 //! or Fetch Changes button.
 
 use super::controller::SiteGit;
-use crate::ui::{icon_button, plain_button, strip_button, ICON};
+use crate::ui::{icon_button, plain_button, strip_button, Palette, ICON};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
+use posto_backend::git::BranchInfo;
 use posto_core::github::deployment::DeploymentRing;
 use posto_engine::publish::branches::{
-    branch_choices, branch_title, chooser_label, create_label, pick_switches, BranchPick,
-    CHOOSER_PLACEHOLDER, NO_BRANCHES,
+    branch_choices, chooser_label, create_label, pick_switches, BranchPick, CHOOSER_PLACEHOLDER,
+    NO_BRANCHES,
 };
 use posto_engine::publish::deployment::{ring_color, ring_tooltip, RingColor, CONTROL_LABEL};
 use posto_engine::publish::git_sync::{HeaderAction, FETCH_LABEL, PUBLISH_LABEL};
+use posto_engine::spotlight::SpotlightItem;
 
 /// A ring color as the theme draws it.
 pub fn ring_hsla(color: RingColor, cx: &App) -> Hsla {
@@ -48,196 +46,83 @@ pub fn ring_mark(ring: &DeploymentRing, size: Pixels, cx: &App) -> Option<AnyEle
     })
 }
 
-/// The branch, and a menu to switch to another.
-pub struct BranchChooser {
-    git: Entity<SiteGit>,
-    chooser_open: bool,
-    query: Entity<InputState>,
+/// Opens the dialog to switch branches. There's none without a branch.
+pub fn branch_button(git: &Entity<SiteGit>, cx: &App) -> Option<Button> {
+    let branches = &git.read(cx).branches;
+    let label = chooser_label(branches.branch.as_ref()?);
+    let button = icon_button("branch-chooser", IconName::GitBranch, label);
+    let git = git.clone();
+    Some(
+        strip_button(button, false, cx)
+            .disabled(branches.switching)
+            .on_click(move |_, window, cx| choose_branch(&git, window, cx)),
+    )
 }
 
-impl BranchChooser {
-    pub fn new(git: Entity<SiteGit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&git, |_, _, cx| cx.notify()).detach();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(CHOOSER_PLACEHOLDER));
-        cx.subscribe_in(&query, window, |this, _, event, window, cx| match event {
-            InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => {
-                let pick = this.choices(cx).on_enter();
-                if let Some(pick) = pick {
-                    this.choose(pick, window, cx);
+/// A branch to switch to, and the icon it has in the dialog.
+type BranchRow = (BranchPick, IconName);
+
+fn branch_rows(git: &Entity<SiteGit>, cx: &App) -> Vec<SpotlightItem<BranchRow>> {
+    let branches = &git.read(cx).branches.branches;
+    let row = |branch: &BranchInfo| {
+        let (description, icon) = match (branch.current, branch.local) {
+            (true, _) => ("Current branch", IconName::Check),
+            (false, true) => ("On this device", IconName::Laptop),
+            (false, false) => ("On GitHub only", IconName::Cloud),
+        };
+        let pick = BranchPick {
+            name: branch.name.clone(),
+            create: false,
+        };
+        SpotlightItem {
+            id: branch.name.clone(),
+            label: branch.name.clone(),
+            description: description.to_string(),
+            target: (pick, icon),
+        }
+    };
+    branches.iter().map(row).collect()
+}
+
+fn choose_branch(git: &Entity<SiteGit>, window: &mut Window, cx: &mut App) {
+    let rows = branch_rows(git, cx);
+    let known = !rows.is_empty();
+    let picked = git.clone();
+    let listed = git.clone();
+    let palette = Palette::build(
+        CHOOSER_PLACEHOLDER,
+        NO_BRANCHES,
+        rows,
+        move |(pick, _): &BranchRow, window, cx| {
+            picked.update(cx, |git, cx| {
+                if pick_switches(git.branches.branch.as_deref(), pick) {
+                    git.select_branch(pick.clone(), window, cx);
                 }
-            }
-            _ => {}
+            })
+        },
+    )
+    .icon(|(_, icon)| *icon)
+    .create(move |query, cx| {
+        let name = branch_choices(query, &listed.read(cx).branches.branches).create?;
+        Some(SpotlightItem {
+            id: format!("create:{name}"),
+            label: create_label(&name),
+            description: "From the current branch".to_string(),
+            target: (BranchPick { name, create: true }, IconName::Plus),
+        })
+    });
+    let palette = match known {
+        true => palette,
+        false => palette.loading(),
+    };
+    let palette = palette.open(window, cx);
+    palette.update(cx, |_, cx| {
+        cx.observe(git, |palette, git, cx| {
+            palette.set_items(branch_rows(&git, cx), cx)
         })
         .detach();
-        Self {
-            git,
-            chooser_open: false,
-            query,
-        }
-    }
-
-    fn choices(&self, cx: &App) -> posto_engine::publish::branches::BranchChoices {
-        branch_choices(
-            &self.query.read(cx).value(),
-            &self.git.read(cx).branches.branches,
-        )
-    }
-
-    /// Whether the branch menu, which hangs over the preview, is open.
-    pub fn is_open(&self) -> bool {
-        self.chooser_open
-    }
-
-    fn set_chooser_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.chooser_open = open;
-        if open {
-            self.query
-                .update(cx, |query, cx| query.set_value("", window, cx));
-            self.query.update(cx, |query, cx| query.focus(window, cx));
-            self.git.update(cx, |git, cx| git.load_branches(cx));
-        }
-        cx.notify();
-    }
-
-    fn choose(&mut self, pick: BranchPick, window: &mut Window, cx: &mut Context<Self>) {
-        self.chooser_open = false;
-        cx.notify();
-        let current = self.git.read(cx).branches.branch.clone();
-        if pick_switches(current.as_deref(), &pick) {
-            self.git
-                .update(cx, |git, cx| git.select_branch(pick, window, cx));
-        }
-    }
-
-    fn render_branches(&self, branch: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let switching = self.git.read(cx).branches.switching;
-        let choices = self.choices(cx);
-        let query = self.query.clone();
-        let button = icon_button(
-            "branch-chooser",
-            IconName::GitBranch,
-            chooser_label(&branch),
-        );
-        let trigger = strip_button(button, self.chooser_open, cx).disabled(switching);
-        Popover::new("branch-chooser-popover")
-            .anchor(Anchor::TopRight)
-            .open(self.chooser_open)
-            .on_open_change({
-                let this = this.clone();
-                move |open, window, cx| {
-                    let open = *open;
-                    this.update(cx, |this, cx| this.set_chooser_open(open, window, cx))
-                        .ok();
-                }
-            })
-            .trigger(trigger)
-            .content(move |_, _, cx| {
-                let muted = cx.theme().muted_foreground;
-                let row = |id: ElementId| {
-                    h_flex()
-                        .id(id)
-                        .role(Role::ListBoxOption)
-                        .w_full()
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .text_sm()
-                        .rounded(cx.theme().radius)
-                        .cursor_pointer()
-                        .hover(|row| row.bg(cx.theme().accent))
-                };
-                let rows = choices.shown.iter().enumerate().map(|(index, info)| {
-                    let pick = BranchPick {
-                        name: info.name.clone(),
-                        create: false,
-                    };
-                    let this = this.clone();
-                    let icon = if info.local {
-                        IconName::Laptop
-                    } else {
-                        IconName::Cloud
-                    };
-                    row(("branch", index).into())
-                        .aria_label(branch_title(info))
-                        .aria_selected(info.current)
-                        .tooltip({
-                            let title = SharedString::from(branch_title(info));
-                            move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(title.clone())
-                                    .build(window, cx)
-                            }
-                        })
-                        .child(Icon::new(icon).with_size(px(13.)).text_color(muted))
-                        .child(div().flex_1().min_w_0().truncate().child(info.name.clone()))
-                        .when(info.current, |row| {
-                            row.child(Icon::new(IconName::Check).with_size(px(13.)))
-                        })
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.choose(pick.clone(), window, cx))
-                                .ok();
-                        })
-                });
-                let create = choices.create.clone().map(|name| {
-                    let this = this.clone();
-                    let pick = BranchPick {
-                        name: name.clone(),
-                        create: true,
-                    };
-                    row("create-branch".into())
-                        .role(Role::Button)
-                        .aria_label(create_label(&name))
-                        .child(
-                            Icon::new(IconName::Plus)
-                                .with_size(px(13.))
-                                .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(create_label(&name)),
-                        )
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.choose(pick.clone(), window, cx))
-                                .ok();
-                        })
-                });
-                let empty = (choices.shown.is_empty() && choices.create.is_none()).then(|| {
-                    div()
-                        .px_2()
-                        .py_1p5()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(NO_BRANCHES)
-                });
-                v_flex()
-                    .w(px(280.))
-                    .gap_1()
-                    .child(Input::new(&query).aria_label(CHOOSER_PLACEHOLDER))
-                    .child(
-                        v_flex()
-                            .id("branch-options")
-                            .role(Role::ListBox)
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .children(rows)
-                            .children(create)
-                            .children(empty),
-                    )
-            })
-    }
-}
-
-impl Render for BranchChooser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let branch = self.git.read(cx).branches.branch.clone();
-        div()
-            .flex_none()
-            .children(branch.map(|branch| self.render_branches(branch.into(), cx)))
-    }
+    });
+    git.update(cx, |git, cx| git.load_branches(cx));
 }
 
 /// Shows how the latest deployment is doing, and is `on` while the sidebar

@@ -12,6 +12,9 @@ pub type DrawLeading = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// What starts each row: given a row's target, how to draw its start.
 type Leading<T> = Rc<dyn Fn(&T) -> DrawLeading>;
 
+/// Makes a row of what was searched for, when that can be had as well.
+type Create<T> = Rc<dyn Fn(&str, &App) -> Option<SpotlightItem<T>>>;
+
 /// A searchable list over the window, to open or insert something by name.
 pub struct Palette<T: 'static> {
     items: Vec<SpotlightItem<T>>,
@@ -19,6 +22,7 @@ pub struct Palette<T: 'static> {
     search_label: Option<SharedString>,
     nothing_found: SharedString,
     leading: Leading<T>,
+    create: Option<Create<T>>,
     on_pick: OnPick<T>,
     command: Entity<CommandState>,
     query: String,
@@ -33,6 +37,7 @@ pub struct PaletteBuilder<T: 'static> {
     search_label: Option<SharedString>,
     nothing_found: SharedString,
     leading: Leading<T>,
+    create: Option<Create<T>>,
     on_pick: OnPick<T>,
     loading: bool,
 }
@@ -50,9 +55,22 @@ impl<T: 'static> Palette<T> {
             search_label: None,
             nothing_found: nothing_found.into(),
             leading: Rc::new(|_| Rc::new(|_, _| div().into_any_element())),
+            create: None,
             on_pick: Rc::new(on_pick),
             loading: false,
         }
+    }
+
+    /// The items that match, and after them what could be made of the search.
+    /// Only names count then, as the search may be a new one.
+    fn found(&self, cx: &App) -> (Vec<&SpotlightItem<T>>, Option<SpotlightItem<T>>) {
+        let mut found = spotlight_filter(&self.query, &self.items);
+        let Some(create) = &self.create else {
+            return (found, None);
+        };
+        let query = self.query.trim().to_lowercase();
+        found.retain(|item| item.label.to_lowercase().contains(&query));
+        (found, create(&self.query, cx))
     }
 
     /// Replaces what it lists, as when they have been read.
@@ -74,6 +92,15 @@ impl<T: 'static> PaletteBuilder<T> {
     /// it has matches; [`Palette::set_items`] brings the rest.
     pub fn loading(mut self) -> Self {
         self.loading = true;
+        self
+    }
+
+    /// Offers to make something of what's searched for, below what matches.
+    pub fn create(
+        mut self,
+        create: impl Fn(&str, &App) -> Option<SpotlightItem<T>> + 'static,
+    ) -> Self {
+        self.create = Some(Rc::new(create));
         self
     }
 
@@ -104,6 +131,7 @@ impl<T: 'static> PaletteBuilder<T> {
             search_label: self.search_label,
             nothing_found: self.nothing_found,
             leading: self.leading,
+            create: self.create,
             on_pick: self.on_pick,
             command: command.clone(),
             query: String::new(),
@@ -126,8 +154,8 @@ impl<T: 'static> PaletteBuilder<T> {
 
 impl<T: 'static> Render for Palette<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let found = spotlight_filter(&self.query, &self.items);
-        let rows = found.iter().map(|item| {
+        let (found, created) = self.found(cx);
+        let rows = found.into_iter().chain(&created).map(|item| {
             let leading = (self.leading)(&item.target);
             let (label, description) = (item.label.clone(), item.description.clone());
             // The query's place in the label is marked, as Mantine's
@@ -209,13 +237,13 @@ impl<T: 'static> Render for Palette<T> {
                     window.defer(cx, move |window, cx| {
                         let on_pick = this.read(cx).on_pick.clone();
                         this.update(cx, |this, cx| {
-                            let picked = spotlight_filter(&this.query, &this.items)
-                                .get(index.row)
-                                .and_then(|picked| {
-                                    this.items.iter().position(|item| item.id == picked.id)
-                                });
-                            if let Some(picked) = picked {
-                                let item = this.items.swap_remove(picked);
+                            let (found, created) = this.found(cx);
+                            let picked = found.get(index.row).map(|picked| picked.id.clone());
+                            let picked = picked.and_then(|id| {
+                                let at = this.items.iter().position(|item| item.id == id)?;
+                                Some(this.items.swap_remove(at))
+                            });
+                            if let Some(item) = picked.or(created) {
                                 cx.defer_in(window, move |_, window, cx| {
                                     on_pick(&item.target, window, cx)
                                 });

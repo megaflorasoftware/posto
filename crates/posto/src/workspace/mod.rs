@@ -17,7 +17,7 @@ use crate::media::{import_chosen, import_dropped, MediaContext, MediaSidebar, Wa
 use crate::preferences::{self, Preferences};
 use crate::preview::{PreviewEvent, PreviewPane, WebPreview};
 use crate::publish::{
-    deployment_tab, BranchChooser, DeploymentPanel, GitAction, GitEvent, SiteGit,
+    branch_button, deployment_tab, DeploymentPanel, GitAction, GitEvent, SiteGit,
 };
 use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
@@ -123,7 +123,6 @@ pub struct Workspace {
     closing: bool,
     preview: Entity<PreviewPane>,
     git: Entity<SiteGit>,
-    branch_chooser: Entity<BranchChooser>,
     /// The Publish button.
     git_action: Entity<GitAction>,
     /// What's in the right sidebar, while any of it shows.
@@ -172,7 +171,6 @@ impl Workspace {
             .detach();
         let git = cx.new(|cx| SiteGit::new(session.clone(), window, cx));
         cx.subscribe_in(&git, window, Self::on_git_event).detach();
-        let branch = cx.new(|cx| BranchChooser::new(git.clone(), window, cx));
         let action = cx.new(|cx| GitAction::new(git.clone(), cx));
         cx.observe(&git, |this, git, cx| {
             let host = git.read(cx).site_host.clone();
@@ -247,7 +245,6 @@ impl Workspace {
             closing: false,
             preview,
             git,
-            branch_chooser: branch,
             git_action: action,
             git_panel: None,
             flyout: Flyout::default(),
@@ -959,6 +956,19 @@ impl Workspace {
             )
     }
 
+    /// The strip at the window's right edge, about the site's repository.
+    fn render_git_strip(&self, cx: &App) -> impl IntoElement {
+        v_flex()
+            .flex_none()
+            .w(STRIP_WIDTH)
+            .h_full()
+            .gap_1()
+            .py(GUTTER)
+            .bg(cx.theme().sidebar)
+            .child(self.git_action.clone())
+            .children(branch_button(&self.git, cx))
+    }
+
     /// Asks for images to import, starting from the library shown.
     fn import(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(site) = &self.site {
@@ -989,8 +999,6 @@ impl Workspace {
         let (share, room) = (split.share(), split.room());
         let line = self.panes.line(share);
         let backdrop = cx.theme().sidebar;
-        // At the right it's the window that ends there, unless a sidebar is open.
-        let right_sidebar = self.git_slide.shown() > 0.;
         // Smaller than beside the other one, a pane is on its way out. It keeps
         // its width then, and moves with the line.
         let slot = |shown: f32, least: f32, from_right: bool, content: AnyElement| {
@@ -1011,9 +1019,7 @@ impl Workspace {
                         .w(room * least)
                         .child(content),
                 )
-                .when(from_right || right_sidebar, |slot| {
-                    slot.child(shade(shown / least, from_right, backdrop))
-                })
+                .child(shade(shown / least, from_right, backdrop))
         };
         let editor = (line > 0.).then(|| {
             let margin = editor_margin(line, share);
@@ -1126,8 +1132,7 @@ impl Workspace {
             )
     }
 
-    /// The same for the right sidebar, and what to do with the site's
-    /// repository.
+    /// The same for the right sidebar.
     fn render_git_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connections = icon_button("connections-tab", IconName::Plug, "Connections");
         let connections = strip_button(connections, self.shows_git(GitView::Connections), cx)
@@ -1138,16 +1143,11 @@ impl Workspace {
         let sidebar = self.git_split.read(cx).length() * shown;
         h_flex()
             .flex_none()
-            .w(sidebar.max(HEADER_SIDE))
+            .w((STRIP_WIDTH + sidebar).max(HEADER_SIDE))
             .pr(STRIP_PADDING)
             .child(div().flex_grow(1. - shown))
             .child(controls().child(connections).child(deployments))
-            .child(div().flex_grow(shown).min_w(CONTROL_GAP))
-            .child(
-                controls()
-                    .child(self.branch_chooser.clone())
-                    .child(self.git_action.clone()),
-            )
+            .child(div().flex_grow(shown))
     }
 
     fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1193,6 +1193,7 @@ impl Workspace {
             .w_full()
             .child(self.render_strip(cx))
             .child(panes)
+            .child(self.render_git_strip(cx))
             .children(self.render_flyout(window, cx));
         v_flex()
             .size_full()
@@ -1229,7 +1230,6 @@ impl Render for Workspace {
             || self.menu_open
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
-            || self.branch_chooser.read(cx).is_open()
             || self.flyout.view.is_some();
         self.preview
             .update(cx, |preview, cx| preview.set_covered(covered, cx));
@@ -1371,10 +1371,7 @@ fn sliding(
                 .w(split.length())
                 .child(content),
         )
-        // The strip is only at the left.
-        .when(!split.sizes_right(), |sidebar| {
-            sidebar.child(shade(shown, true, cx.theme().sidebar))
-        })
+        .child(shade(shown, !split.sizes_right(), cx.theme().sidebar))
 }
 
 /// Lets what slides out look as if it goes under the sidebar beside it, at the
@@ -1412,7 +1409,7 @@ fn pane_tab(view: PaneView) -> Tab {
 
 /// Between the buttons at an edge of the window and that edge.
 const STRIP_PADDING: Pixels = px(9.);
-/// Of the strip, with its buttons.
+/// Of a strip, with its buttons.
 const STRIP_WIDTH: Pixels = px(35.);
 /// Between the buttons of the header.
 const CONTROL_GAP: Pixels = px(2.);
