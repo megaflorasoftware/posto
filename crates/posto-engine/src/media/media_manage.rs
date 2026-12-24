@@ -8,8 +8,8 @@
 
 use super::image_library_metadata::{edit_value_at_path, metadata_extension};
 use super::image_library_references::{
-    apply_image_library_reference_updates, plan_image_library_reference_updates,
-    plan_markdown_media_reference_updates, ImageLibraryReferenceUpdatePlan, ImageLibraryRelocation,
+    apply_image_library_reference_updates, plan_file_media_reference_updates,
+    plan_image_library_reference_updates, ImageLibraryReferenceUpdatePlan, ImageLibraryRelocation,
     MediaRelocation,
 };
 use super::media_moves::{markdown_reference_replacements, metadata_alt};
@@ -149,12 +149,12 @@ pub fn filename_error(original: &str, filename: &str) -> Option<String> {
     invalid.then(|| format!("Use a visible filename ending in .{original_extension}"))
 }
 
-/// Renames a file in a file media root and rewrites Markdown references to
-/// it. Returns false when the name didn't change, which the dialog closes on.
+/// Renames a file in a file media root and rewrites the references to it. Returns false when the name didn't change, which the dialog closes on.
 /// A failure moves the file back.
 pub fn rename_file_media_item(
     root: &str,
     media_root: &str,
+    config: &PagesConfig,
     groups: &[FileGroup],
     file_path: &str,
     filename: &str,
@@ -172,10 +172,11 @@ pub fn rename_file_media_item(
         from: source_path.clone(),
         to: target_path.clone(),
     }];
-    let plan = plan_markdown_media_reference_updates(
+    let plan = plan_file_media_reference_updates(
+        root,
+        config,
         groups,
         &markdown_reference_replacements(root, &relocations),
-        Some(root),
         &relocations,
     )?;
     posto_backend::fs::rename_media_file(

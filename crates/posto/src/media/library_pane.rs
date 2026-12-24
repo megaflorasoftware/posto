@@ -713,10 +713,18 @@ impl LibraryPane {
         let saved = match (&entry.item, &self.place) {
             (MediaItem::File(file), place) => {
                 let (path, media_root) = (file.path.clone(), place.root(&root));
+                let config = self.context.config(cx);
                 self.context.change(
                     move |_| {
-                        rename_file_media_item(&root, &media_root, &groups, &path, &filename)
-                            .map(drop)
+                        rename_file_media_item(
+                            &root,
+                            &media_root,
+                            &config,
+                            &groups,
+                            &path,
+                            &filename,
+                        )
+                        .map(drop)
                     },
                     cx,
                 )

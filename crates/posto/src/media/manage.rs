@@ -96,6 +96,7 @@ pub fn move_media(
                     .collect();
                 prepare_file_media_move(FileMediaMoveInput {
                     root,
+                    config: (*config).clone(),
                     media_root,
                     groups: groups.to_vec(),
                     directories: listed.directories,
@@ -644,10 +645,18 @@ impl EditDialog {
                     return;
                 }
                 let (path, media_root) = (file.path.clone(), place.root(&root));
+                let config = self.context.config(cx);
                 self.context.change(
                     move |_| {
-                        rename_file_media_item(&root, &media_root, &groups, &path, &filename)
-                            .map(drop)
+                        rename_file_media_item(
+                            &root,
+                            &media_root,
+                            &config,
+                            &groups,
+                            &path,
+                            &filename,
+                        )
+                        .map(drop)
                     },
                     cx,
                 )

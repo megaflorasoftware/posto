@@ -64,6 +64,97 @@ const KNOWN_DIFFERENCES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// References the TypeScript leaves broken when a library's images move, which
+/// the port has follow them: links, `src` attributes, and image fields with a
+/// path from the document. Each is (case, file, the TypeScript's, the port's),
+/// and one reference.
+const FOLLOWED: &[(&str, &str, &str, &str)] = &[
+    (
+        "public library entries move to another folder",
+        "src/content/posts/hello.md",
+        "[Link to photo](/images/old/photo.jpg)",
+        "[Link to photo](/images/archive/photo.jpg)",
+    ),
+    (
+        "public library entries move to another folder",
+        "src/content/posts/hello.md",
+        "<img src=\"/images/old/photo.jpg\"",
+        "<img src=\"/images/archive/photo.jpg\"",
+    ),
+    (
+        "public library entries move to another folder",
+        "src/content/posts/nested/deep/post.mdx",
+        "<Figure src=\"/images/old/photo.jpg\"",
+        "<Figure src=\"/images/archive/photo.jpg\"",
+    ),
+    (
+        "library entries and folders move together",
+        "src/content/posts/hello.md",
+        "[Link to photo](/images/old/photo.jpg)",
+        "[Link to photo](/images/archive/photo.jpg)",
+    ),
+    (
+        "library entries and folders move together",
+        "src/content/posts/hello.md",
+        "<img src=\"/images/old/photo.jpg\"",
+        "<img src=\"/images/archive/photo.jpg\"",
+    ),
+    (
+        "library entries and folders move together",
+        "src/content/posts/nested/deep/post.mdx",
+        "<Figure src=\"/images/old/photo.jpg\"",
+        "<Figure src=\"/images/archive/photo.jpg\"",
+    ),
+    (
+        "relative library images follow at every depth",
+        "src/content/posts/one.md",
+        "cover: ../photos/trips/harbor.jpg",
+        "cover: \"../photos/archive/harbor.jpg\"",
+    ),
+    (
+        "relative library images follow at every depth",
+        "src/content/posts/2026/nested/two.mdx",
+        "cover: ../../../photos/trips/old/dock.jpg",
+        "cover: \"../../../photos/archive/old/dock.jpg\"",
+    ),
+    (
+        "relative library images follow at every depth",
+        "src/content/posts/2026/nested/two.mdx",
+        "<img src=\"../../../photos/trips/harbor.jpg\"",
+        "<img src=\"../../../photos/archive/harbor.jpg\"",
+    ),
+    (
+        "relative library entries move",
+        "src/content/posts/one.md",
+        "cover: ../photos/trips/harbor.jpg",
+        "cover: \"../photos/archive/harbor.jpg\"",
+    ),
+    (
+        "relative library entries move",
+        "src/content/posts/2026/nested/two.mdx",
+        "cover: ../../../photos/trips/old/dock.jpg",
+        "cover: \"../../../photos/archive/old/dock.jpg\"",
+    ),
+    (
+        "relative library entries move",
+        "src/content/posts/2026/nested/two.mdx",
+        "<img src=\"../../../photos/trips/harbor.jpg\"",
+        "<img src=\"../../../photos/archive/harbor.jpg\"",
+    ),
+    (
+        "renaming a relative library image",
+        "src/content/posts/one.md",
+        "cover: ../photos/trips/harbor.jpg",
+        "cover: \"../photos/trips/port.jpg\"",
+    ),
+    (
+        "renaming a relative library image",
+        "src/content/posts/2026/nested/two.mdx",
+        "<img src=\"../../../photos/trips/harbor.jpg\"",
+        "<img src=\"../../../photos/trips/port.jpg\"",
+    ),
+];
+
 /// Cases whose error comes from the YAML parser, whose wording differs from
 /// npm `yaml`'s. The text before the parser's message must match.
 const PARSER_ERRORS: &[&str] = &[
@@ -228,6 +319,7 @@ fn run(case: &Case) -> Result<Value, String> {
             let moving_files: Vec<FileEntry> = parse(&input["movingFiles"]);
             let prepared = prepare_file_media_move(FileMediaMoveInput {
                 root: root.to_string(),
+                config: case.config.clone(),
                 media_root: parse(&input["mediaRoot"]),
                 groups: case.groups.clone(),
                 directories: parse(&input["directories"]),
@@ -277,6 +369,7 @@ fn run(case: &Case) -> Result<Value, String> {
             rename_file_media_item(
                 root,
                 input["mediaRoot"].as_str().unwrap_or_default(),
+                &case.config,
                 &case.groups,
                 input["file"].as_str().unwrap_or_default(),
                 input["filename"].as_str().unwrap_or_default(),
@@ -388,6 +481,30 @@ fn known_difference(case: &str, path: &str) -> bool {
     })
 }
 
+/// Has the references of [`FOLLOWED`] follow in what was recorded, so all the
+/// rest still has to match.
+fn follow(case: &mut Case) {
+    for (_, file, theirs, ours) in FOLLOWED.iter().filter(|(name, ..)| *name == case.name) {
+        let content = &mut case.recorded["files"][*file];
+        let before = content.as_str().unwrap_or_default().to_string();
+        assert_eq!(before.matches(theirs).count(), 1, "{}: {file}", case.name);
+        let after = before.replace(theirs, ours);
+        *content = json!(after);
+        let result = &mut case.recorded["result"];
+        if result.is_null() {
+            continue;
+        }
+        result["replacements"] = json!(result["replacements"].as_u64().unwrap_or(0) + 1);
+        let path = format!("/site/{file}");
+        let writes = result["writes"].as_array_mut().expect("writes");
+        match writes.iter_mut().find(|write| write["path"] == path) {
+            Some(write) => write["content"] = json!(after),
+            // It had nothing else to write there. That's the last document.
+            None => writes.push(json!({ "path": path, "previous": before, "content": after })),
+        }
+    }
+}
+
 /// What a file says rather than how: its values, and its Markdown body.
 fn meaning(path: &str, content: &str) -> Value {
     if let Some(format) = data_document_format(path) {
@@ -491,7 +608,8 @@ fn reconcile_blockers(actual: &Value, expected: &mut Value) {
 #[test]
 fn media_writes_match_the_typescript() {
     let mut failures = Vec::new();
-    for case in cases() {
+    for mut case in cases() {
+        follow(&mut case);
         let root = case.site.root.clone();
         let outcome = run(&case);
         let error = unrooted(&error_text(&outcome), &root);

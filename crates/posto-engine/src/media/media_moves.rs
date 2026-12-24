@@ -9,8 +9,8 @@
 //! moves everything already moved back.
 
 use super::image_library_references::{
-    apply_image_library_reference_updates, plan_image_library_reference_updates,
-    plan_markdown_media_reference_updates, ImageLibraryRelocation, MediaRelocation,
+    apply_image_library_reference_updates, plan_file_media_reference_updates,
+    plan_image_library_reference_updates, ImageLibraryRelocation, MediaRelocation,
 };
 use super::ordered_map::OrderedMap;
 use super::paths::{
@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 /// Old and new site-root URLs of moved public files, with and without the
-/// leading slash, for rewriting Markdown references.
+/// leading slash, for rewriting references. Values may have them unescaped.
 pub fn markdown_reference_replacements(
     root: &str,
     relocations: &[MediaRelocation],
@@ -45,6 +45,13 @@ pub fn markdown_reference_replacements(
             from.strip_prefix('/').unwrap_or(&from).to_string(),
             to.strip_prefix('/').unwrap_or(&to).to_string(),
         );
+        let public = format!("{}/public", normalize_directory(root));
+        let plain = |path: &str| path.strip_prefix(&public).map(str::to_string);
+        if let (Some(from), Some(to)) = (plain(&relocation.from), plain(&relocation.to)) {
+            if !replacements.contains_key(&from) {
+                replacements.set(from, to);
+            }
+        }
     }
     replacements
 }
@@ -61,6 +68,7 @@ pub(crate) fn metadata_alt(metadata: &Map<String, Value>) -> Option<String> {
 #[derive(Clone, Debug, Default)]
 pub struct FileMediaMoveInput {
     pub root: String,
+    pub config: PagesConfig,
     pub media_root: String,
     pub groups: Vec<FileGroup>,
     /// Every folder below the media root.
@@ -209,10 +217,11 @@ impl FileMediaMove {
     /// rewrites. Call after saving open edits.
     pub fn execute(&self) -> Result<(), String> {
         let relocations = self.relocations();
-        let plan = plan_markdown_media_reference_updates(
+        let plan = plan_file_media_reference_updates(
+            &self.input.root,
+            &self.input.config,
             &self.input.groups,
             &markdown_reference_replacements(&self.input.root, &relocations),
-            Some(&self.input.root),
             &relocations,
         )?;
         let media_root = &self.input.media_root;

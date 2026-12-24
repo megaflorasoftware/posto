@@ -5,15 +5,18 @@
 //! can't be parsed stops the operation instead of leaving a broken reference.
 
 use super::ordered_map::OrderedMap;
+use posto_core::js::encode_uri_component;
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::pagescms::config::{
-    expand_media_entry, media_input_path, media_output_path, resolve_media_for_value,
+    expand_media_entry, media_input_path, media_output_path, relative_media_path,
+    resolve_media_for_value, resolve_relative_media_path,
 };
 use posto_core::pagescms::frontmatter::{parse_file, serialize_file, set_value, SetOptions};
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document, serialize_data_document,
     set_data_value, DataDocumentFormat,
 };
+use posto_core::project::entry_ids::path_entry_id;
 use posto_core::{
     ContentEntry, DataFormat, EntryType, Field, FileGroup, MediaEntry, MediaLibrary, PagesConfig,
     PathSegment,
@@ -235,14 +238,50 @@ fn output_replacement(
     config: &PagesConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
+    document_path: &str,
 ) -> Option<String> {
     let media = resolve_media_for_value(config, field, current, Some(entry), values)
         .unwrap_or_else(|| default_library_media(library));
-    let old_absolute = media_input_path(root, &media, current, None)?;
-    let relocation = relocations
+    let by_source = || {
+        let old_absolute = media_input_path(root, &media, current, None)?;
+        let relocation = relocations
+            .iter()
+            .find(|candidate| candidate.old_image_path == old_absolute)?;
+        media_output_path(root, &media, &relocation.new_image_path, None)
+    };
+    // As Astro's own `image()` has it, by a path from the document.
+    by_source().or_else(|| relocated_address(document_path, current, image_moves(relocations)))
+}
+
+/// The images that have another path now, by the old one and the new.
+fn image_moves(relocations: &[ImageLibraryRelocation]) -> impl Iterator<Item = (&str, &str)> {
+    relocations
         .iter()
-        .find(|candidate| candidate.old_image_path == old_absolute)?;
-    media_output_path(root, &media, &relocation.new_image_path, None)
+        .map(|moved| (&*moved.old_image_path, &*moved.new_image_path))
+        .filter(|(from, to)| from != to)
+}
+
+/// Adds the changes to values no image field has that are a path, from the
+/// document or an alias, to an image that moved.
+fn add_path_updates(
+    document_path: &str,
+    values: &Value,
+    relocations: &[ImageLibraryRelocation],
+    updates: &mut Vec<FieldUpdate>,
+) {
+    let by_field = updates.len();
+    visit_strings(values, &mut Vec::new(), &mut |path, text| {
+        let known = updates[..by_field].iter().any(|update| update.path == path);
+        if known || !text.starts_with(['.', '@', '~', '#']) {
+            return;
+        }
+        if let Some(value) = relocated_address(document_path, text, image_moves(relocations)) {
+            updates.push(FieldUpdate {
+                path: path.to_vec(),
+                value,
+            });
+        }
+    });
 }
 
 struct FieldUpdate {
@@ -260,6 +299,7 @@ fn field_updates(
     config: &PagesConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
+    document_path: &str,
 ) -> Vec<FieldUpdate> {
     // Later relocations of one entry ID win, as in `new Map(pairs)`.
     let entry_ids: OrderedMap<&str> = relocations
@@ -294,6 +334,7 @@ fn field_updates(
                 config,
                 library,
                 relocations,
+                document_path,
             );
             if let Some(replacement) = replacement.filter(|next| next != value) {
                 updates.push(FieldUpdate {
@@ -450,14 +491,15 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&pattern).expect("link pattern")
 });
 
-/// `src="…"`/`href='…'` in HTML and MDX. JavaScript matches the closing quote
-/// with a backreference, which the regex crate lacks, so each quote has its
-/// own branch.
-static SOURCE_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+/// `src="…"`/`href='…'` in HTML and MDX, and any other quoted text that starts
+/// as an address does: a component's prop, or what an MDX file imports.
+/// JavaScript matches the closing quote with a backreference, which the regex
+/// crate lacks, so each quote has its own branch.
+static QUOTED_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)(?P<prefix>(?-u:\b)(?:src|href)[{JS_SPACE}]*=[{JS_SPACE}]*)(?:"(?P<double>[^"'\n]+)"|'(?P<single>[^"'\n]+)')"#
+        r#"(?i)(?P<prefix>(?-u:\b)(?:src|href)[{JS_SPACE}]*=[{JS_SPACE}]*)(?:"(?P<double>[^"'\n]+)"|'(?P<single>[^"'\n]+)')|"(?P<other_double>[./@~#][^"'\n]*)"|'(?P<other_single>[./@~#][^"'\n]*)'"#
     ))
-    .expect("source attribute pattern")
+    .expect("quoted address pattern")
 });
 
 /// Runs `rewrite` over every line outside fenced code, keeping line endings.
@@ -548,55 +590,225 @@ pub fn rewrite_markdown_image_destinations(
 }
 
 /// Rewrites public-media destinations in Markdown images, ordinary Markdown
-/// links, and HTML/MDX `src`/`href` attributes while leaving fenced examples
-/// untouched.
+/// links, and quoted addresses as in HTML/MDX `src`/`href` attributes, while
+/// leaving fenced examples untouched.
 pub fn rewrite_markdown_media_destinations(
     body: &str,
     replacements: &OrderedMap<String>,
 ) -> (String, usize) {
-    let (images, mut count) = rewrite_markdown_image_destinations(body, replacements);
-    let content = outside_fences(&images, |line| {
+    let (images, count) = rewrite_markdown_image_destinations(body, replacements);
+    let (content, others) = rewrite_links_and_addresses(&images, &|destination| {
+        let (replacement, suffix) = replacement_for_destination(destination, replacements)?;
+        Some(format!("{replacement}{suffix}"))
+    });
+    (content, count + others)
+}
+
+/// Rewrites what isn't a Markdown image: links and quoted addresses, to what
+/// `moved` has for them.
+fn rewrite_links_and_addresses(
+    body: &str,
+    moved: &dyn Fn(&str) -> Option<String>,
+) -> (String, usize) {
+    let mut count = 0;
+    let content = outside_fences(body, |line| {
         let links = LINK.replace_all(line, |captures: &Captures| {
             let whole = captures.get(0).expect("whole match");
-            // The image pass above already handled destinations prefixed by `!`.
+            // Images are rewritten by themselves.
             if whole.start() > 0 && line.as_bytes()[whole.start() - 1] == b'!' {
                 return whole.as_str().to_string();
             }
-            let destination = group(captures, "destination");
-            let Some((replacement, suffix)) =
-                replacement_for_destination(destination, replacements)
-            else {
+            let Some(next) = moved(group(captures, "destination")) else {
                 return whole.as_str().to_string();
             };
             count += 1;
             format!(
-                "[{}]({}{}{replacement}{suffix}{}",
+                "[{}]({}{}{next}{}",
                 group(captures, "label"),
                 group(captures, "prefix_space"),
                 group(captures, "open"),
                 group(captures, "close"),
             )
         });
-        SOURCE_ATTRIBUTE
+        QUOTED_ADDRESS
             .replace_all(&links, |captures: &Captures| {
-                let (quote, destination) = match captures.name("double") {
-                    Some(found) => ('"', found.as_str()),
-                    None => ('\'', group(captures, "single")),
-                };
-                let Some((replacement, suffix)) =
-                    replacement_for_destination(destination, replacements)
-                else {
+                let double = captures
+                    .name("double")
+                    .or_else(|| captures.name("other_double"));
+                let single = captures
+                    .name("single")
+                    .or_else(|| captures.name("other_single"));
+                let quote = if double.is_some() { '"' } else { '\'' };
+                let destination = double.or(single).map_or("", |found| found.as_str());
+                let Some(next) = moved(destination) else {
                     return captures[0].to_string();
                 };
                 count += 1;
-                format!(
-                    "{}{quote}{replacement}{suffix}{quote}",
-                    group(captures, "prefix")
-                )
+                format!("{}{quote}{next}{quote}", group(captures, "prefix"))
             })
             .into_owned()
     });
     (content, count)
+}
+
+/// Splits what follows a path in an address from it: a query or fragment.
+fn split_suffix(address: &str) -> (&str, &str) {
+    address.split_at(address.find(['?', '#']).unwrap_or(address.len()))
+}
+
+/// The new address of a moved file that a document refers to by a path from
+/// itself, or through an alias of a folder (`@/media/a.png`), spelled alike.
+fn relocated_address<'a>(
+    document_path: &str,
+    address: &str,
+    mut relocations: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let (path, suffix) = match address.strip_prefix('#') {
+        Some(rest) => {
+            let (_, suffix) = split_suffix(rest);
+            address.split_at(address.len() - suffix.len())
+        }
+        None => split_suffix(address),
+    };
+    if path.starts_with(['@', '~', '#']) {
+        let (alias, rest) = path.split_once('/')?;
+        // A bare name could be any folder's.
+        if !rest.contains('/') {
+            return None;
+        }
+        return relocations.find_map(|(from, to)| {
+            let folder = from.strip_suffix(rest).filter(|root| root.ends_with('/'))?;
+            let inside = to.strip_prefix(folder)?;
+            Some(format!("{alias}/{inside}{suffix}"))
+        });
+    }
+    let absolute = resolve_relative_media_path(document_path, path)?;
+    let (_, to) = relocations.find(|(from, _)| *from == absolute)?;
+    let mut next = relative_media_path(document_path, to);
+    if path.contains('%') {
+        let parts: Vec<_> = next.split('/').map(encode_uri_component).collect();
+        next = parts.join("/");
+    }
+    if path.starts_with("./") && !next.starts_with("../") {
+        next.insert_str(0, "./");
+    }
+    Some(format!("{next}{suffix}"))
+}
+
+/// The strings anywhere in a value, with their paths.
+fn visit_strings(
+    value: &Value,
+    path: &mut Vec<PathSegment>,
+    visitor: &mut dyn FnMut(&[PathSegment], &str),
+) {
+    match value {
+        Value::String(text) => visitor(path, text),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(PathSegment::Index(index));
+                visit_strings(item, path, visitor);
+                path.pop();
+            }
+        }
+        Value::Object(map) => {
+            for (name, item) in map {
+                path.push(key(name));
+                visit_strings(item, path, visitor);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a moved file is called in a site's content.
+struct FileMoves<'a> {
+    root: &'a str,
+    config: &'a PagesConfig,
+    /// Old addresses and their new ones, as Markdown has them.
+    replacements: OrderedMap<String>,
+    relocations: &'a [MediaRelocation],
+}
+
+impl FileMoves<'_> {
+    fn moved_to(&self, path: &str) -> Option<&str> {
+        let moved = self.relocations.iter().find(|moved| moved.from == path)?;
+        Some(&moved.to)
+    }
+
+    /// An image field's value, by the media source it's from.
+    fn image_value(
+        &self,
+        field: &Field,
+        value: &str,
+        entry: &ContentEntry,
+        values: &Map<String, Value>,
+        document_path: &str,
+    ) -> Option<String> {
+        let media = resolve_media_for_value(self.config, field, value, Some(entry), values)?;
+        let document = Some(document_path);
+        let from = media_input_path(self.root, &media, value, document)?;
+        let next = media_output_path(self.root, &media, self.moved_to(&from)?, document)?;
+        // Written without the slash, it stays so.
+        Some(match value.starts_with('/') {
+            true => next,
+            false => next.strip_prefix('/').unwrap_or(&next).to_string(),
+        })
+    }
+
+    /// The changes to an entry's image fields.
+    fn field_updates(
+        &self,
+        entry: &ContentEntry,
+        values: &Map<String, Value>,
+        base_path: &[PathSegment],
+        document_path: &str,
+    ) -> Vec<FieldUpdate> {
+        let mut updates = Vec::new();
+        visit_string_values(
+            &entry.fields,
+            values,
+            base_path,
+            &mut |field, path, value| {
+                let next = is_image_value_field(field)
+                    .then(|| self.image_value(field, value, entry, values, document_path))
+                    .flatten();
+                if let Some(value) = next.filter(|next| next != value) {
+                    updates.push(FieldUpdate {
+                        path: path.to_vec(),
+                        value,
+                    });
+                }
+            },
+        );
+        updates
+    }
+
+    /// Adds the changes wherever else in a document's values a moved file's
+    /// address is, by itself or in Markdown.
+    fn add_text_updates(&self, values: &Value, updates: &mut Vec<FieldUpdate>) {
+        let by_field = updates.len();
+        visit_strings(values, &mut Vec::new(), &mut |path, text| {
+            if updates[..by_field].iter().any(|update| update.path == path) {
+                return;
+            }
+            let whole = text
+                .starts_with('/')
+                .then(|| replacement_for_destination(text, &self.replacements))
+                .flatten()
+                .map(|(next, suffix)| format!("{next}{suffix}"));
+            let next = whole.or_else(|| {
+                let (next, count) = rewrite_markdown_media_destinations(text, &self.replacements);
+                (count > 0).then_some(next)
+            });
+            if let Some(value) = next {
+                updates.push(FieldUpdate {
+                    path: path.to_vec(),
+                    value,
+                });
+            }
+        });
+    }
 }
 
 /// Every file the groups list, once each, in order.
@@ -617,29 +829,91 @@ fn has_extension(path: &str, extensions: &[&str]) -> bool {
         .any(|extension| lower.ends_with(&format!(".{extension}")))
 }
 
-/// Plans path-only media rewrites in `.md` and `.mdx` files. Filesystem
-/// relocations are resolved per document so non-public relative paths remain
-/// correct at every nesting depth. `root` is needed only with `relocations`.
+/// Plans path-only media rewrites in the Markdown of `.md` and `.mdx` files.
+/// Filesystem relocations are resolved per document so non-public relative
+/// paths remain correct at every nesting depth. `root` is needed only with
+/// `relocations`.
 pub fn plan_markdown_media_reference_updates(
     groups: &[FileGroup],
     replacements: &OrderedMap<String>,
     root: Option<&str>,
     relocations: &[MediaRelocation],
 ) -> Result<ImageLibraryReferenceUpdatePlan, String> {
+    plan_media_updates(groups, replacements, root, relocations, None)
+}
+
+/// Plans the same, and the rewrites in frontmatter and data files.
+pub fn plan_file_media_reference_updates(
+    root: &str,
+    config: &PagesConfig,
+    groups: &[FileGroup],
+    replacements: &OrderedMap<String>,
+    relocations: &[MediaRelocation],
+) -> Result<ImageLibraryReferenceUpdatePlan, String> {
+    plan_media_updates(groups, replacements, Some(root), relocations, Some(config))
+}
+
+fn plan_media_updates(
+    groups: &[FileGroup],
+    replacements: &OrderedMap<String>,
+    root: Option<&str>,
+    relocations: &[MediaRelocation],
+    config: Option<&PagesConfig>,
+) -> Result<ImageLibraryReferenceUpdatePlan, String> {
+    let root = root.filter(|root| !root.is_empty());
+    let values = config.zip(root).map(|(config, root)| FileMoves {
+        root,
+        config,
+        replacements: replacements.clone(),
+        relocations,
+    });
     let mut plan = ImageLibraryReferenceUpdatePlan::default();
-    for path in group_paths(groups)
-        .into_iter()
-        .filter(|path| has_extension(path, &["md", "mdx"]))
-    {
+    for path in group_paths(groups) {
+        let entry = values
+            .as_ref()
+            .and_then(|moves| entry_for_path(moves.config, moves.root, &path));
+        let data_file = entry.and_then(|entry| entry.data_file.as_ref());
+        if data_file.is_none() && !has_extension(&path, &["md", "mdx"]) {
+            continue;
+        }
         let previous = posto_backend::fs::read_text_file(path.clone())?;
+        let failed = |error: &str| format!("Could not update media references in {path}: {error}");
+        if let Some((data_file, moves)) = data_file.zip(values.as_ref()) {
+            let mut parsed = parse_data_document(&previous, data_format(data_file.format));
+            if let Some(error) = &parsed.error {
+                return Err(failed(error));
+            }
+            let mut updates = Vec::new();
+            for locator in data_document_entries(&parsed) {
+                let values = data_entry_values(&parsed, &locator);
+                if let Some((entry, values)) = entry.zip(values) {
+                    updates.extend(moves.field_updates(entry, &values, &locator.path, &path));
+                }
+            }
+            if let Some(values) = parsed.current_value() {
+                moves.add_text_updates(&values, &mut updates);
+            }
+            let count = updates.len();
+            for update in updates {
+                let value = Value::String(update.value);
+                set_data_value(&mut parsed, &update.path, &value, SetOptions::default());
+            }
+            if count > 0 {
+                plan.writes.push(PlannedWrite {
+                    content: serialize_data_document(&parsed),
+                    path,
+                    previous,
+                });
+                plan.replacements += count;
+            }
+            continue;
+        }
         let mut parsed = parse_file(&previous);
         if let Some(error) = &parsed.error {
-            return Err(format!(
-                "Could not update media references in {path}: {error}"
-            ));
+            return Err(failed(error));
         }
         let mut path_replacements = replacements.clone();
-        if let Some(root) = root.filter(|root| !root.is_empty()) {
+        if let Some(root) = root {
             for relocation in relocations {
                 let from = markdown_media_output_path(root, &path, &relocation.from);
                 let to = markdown_media_output_path(root, &path, &relocation.to);
@@ -648,7 +922,20 @@ pub fn plan_markdown_media_reference_updates(
                 }
             }
         }
-        let (body, count) = rewrite_markdown_media_destinations(&parsed.body, &path_replacements);
+        let (body, mut count) =
+            rewrite_markdown_media_destinations(&parsed.body, &path_replacements);
+        if let Some(moves) = &values {
+            let values = object_values(parsed.doc.to_value());
+            let mut updates = entry.map_or_else(Vec::new, |entry| {
+                moves.field_updates(entry, &values, &[], &path)
+            });
+            moves.add_text_updates(&Value::Object(values), &mut updates);
+            count += updates.len();
+            for update in updates {
+                let value = Value::String(update.value);
+                set_value(&mut parsed.doc, &update.path, &value, SetOptions::default());
+            }
+        }
         if count == 0 {
             continue;
         }
@@ -673,8 +960,22 @@ pub fn plan_image_library_reference_updates(
     relocations: &[ImageLibraryRelocation],
 ) -> Result<ImageLibraryReferenceUpdatePlan, String> {
     let mut plan = ImageLibraryReferenceUpdatePlan::default();
+    let library_root = format!("{root}/{}/", library.base);
+    // An entry that moves takes its image along, so what it says of that stays
+    // true. Writing it here would bring it back where it was.
+    let moves_itself = |path: &str| {
+        let id = path
+            .strip_prefix(&library_root)
+            .map(|path| path_entry_id(path, None));
+        id.is_some_and(|id| {
+            relocations.iter().any(|moved| {
+                moved.old_entry_id == id && moved.old_image_path != moved.new_image_path
+            })
+        })
+    };
     for path in group_paths(groups) {
-        let Some(entry) = entry_for_path(config, root, &path) else {
+        let Some(entry) = entry_for_path(config, root, &path).filter(|_| !moves_itself(&path))
+        else {
             continue;
         };
         // Read before the extension check, as the TypeScript does, so an
@@ -712,11 +1013,12 @@ fn rewrite_entry_references(
         if let Some(error) = &parsed.error {
             return Err(format!("Could not update references in {path}: {error}"));
         }
+        let mut updates = Vec::new();
         for locator in data_document_entries(&parsed) {
             let Some(values) = data_entry_values(&parsed, &locator) else {
                 continue;
             };
-            let updates = field_updates(
+            updates.extend(field_updates(
                 &entry.fields,
                 &values,
                 &locator.path,
@@ -725,17 +1027,21 @@ fn rewrite_entry_references(
                 config,
                 library,
                 relocations,
-            );
-            for update in &updates {
-                set_data_value(
-                    &mut parsed,
-                    &update.path,
-                    &Value::String(update.value.clone()),
-                    SetOptions::default(),
-                );
-            }
-            replacements += updates.len();
+                path,
+            ));
         }
+        if let Some(values) = parsed.current_value() {
+            add_path_updates(path, &values, relocations, &mut updates);
+        }
+        for update in &updates {
+            set_data_value(
+                &mut parsed,
+                &update.path,
+                &Value::String(update.value.clone()),
+                SetOptions::default(),
+            );
+        }
+        replacements += updates.len();
         return Ok((serialize_data_document(&parsed), replacements));
     }
     let mut parsed = parse_file(previous);
@@ -743,7 +1049,7 @@ fn rewrite_entry_references(
         return Err(format!("Could not update references in {path}: {error}"));
     }
     let values = object_values(parsed.doc.to_value());
-    let updates = field_updates(
+    let mut updates = field_updates(
         &entry.fields,
         &values,
         &[],
@@ -752,6 +1058,13 @@ fn rewrite_entry_references(
         config,
         library,
         relocations,
+        path,
+    );
+    add_path_updates(
+        path,
+        &Value::Object(values.clone()),
+        relocations,
+        &mut updates,
     );
     for update in &updates {
         set_value(
@@ -772,9 +1085,16 @@ fn rewrite_entry_references(
         relocations,
         has_extension(path, &["md", "mdx"]),
     );
-    let (body, count) = rewrite_markdown_images(&parsed.body, &output_map);
+    let (body, images) = rewrite_markdown_images(&parsed.body, &output_map);
+    let (body, others) = rewrite_links_and_addresses(&body, &|address| {
+        if let Some((next, suffix)) = replacement_for_destination(address, &output_map) {
+            let next = format!("{}{suffix}", next.destination);
+            return (next != address).then_some(next);
+        }
+        relocated_address(path, address, image_moves(relocations))
+    });
     parsed.body = body;
-    replacements += count;
+    replacements += images + others;
     Ok((serialize_file(&parsed), replacements))
 }
 

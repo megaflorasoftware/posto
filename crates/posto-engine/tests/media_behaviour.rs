@@ -7,7 +7,7 @@ use media_common::{FakeMedia, Site};
 use posto_backend::{AppDirs, Backend};
 use posto_core::media::sources::ImageDimensions;
 use posto_core::project::media_library::{ImageDetails, ImageLibraryAsset};
-use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, PagesConfig};
+use posto_core::{CdnSource, FileEntry, FileGroup, MediaEntry, MediaLibrary, PagesConfig};
 use posto_engine::media::image_library_assets::{load_library, LibraryStores};
 use posto_engine::media::image_library_import::{default_metadata_extension, ImageLibraryImport};
 use posto_engine::media::image_library_selection::{
@@ -29,9 +29,12 @@ use posto_engine::media::media_browser::{
 use posto_engine::media::media_io::{MediaCredential, MediaListing, MediaObject, RemoteDerived};
 use posto_engine::media::media_manage::{
     create_media_folder, delete_file_media_items, delete_library_asset, delete_library_items,
-    library_filename_error, save_library_edit, CdnDeleteContext, LibraryEdit,
+    library_filename_error, rename_file_media_item, save_library_edit, CdnDeleteContext,
+    LibraryEdit,
 };
-use posto_engine::media::media_moves::{prepare_image_library_move, ImageLibraryMoveInput};
+use posto_engine::media::media_moves::{
+    prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
+};
 use posto_engine::media::public_media_files::{
     directories_containing_files, import_public_media, is_public_media_file, public_media_files,
     source_image_files,
@@ -1266,4 +1269,170 @@ fn creates_folders_and_deletes_until_a_failure() {
     assert!(outcome.deleted_any && outcome.error.is_some());
     assert!(!site.exists("public/a.png"));
     assert!(site.path("public/trips").is_dir());
+}
+
+/// Documents that may refer to media, in one group.
+fn documents(site: &Site, paths: &[&str]) -> Vec<FileGroup> {
+    let file = |path: &&str| FileEntry {
+        path: site.abs(path),
+        ..FileEntry::default()
+    };
+    vec![FileGroup {
+        files: paths.iter().map(file).collect(),
+        ..FileGroup::default()
+    }]
+}
+
+/// Posts with an image field, and people in a data file.
+fn referring_config() -> PagesConfig {
+    serde_json::from_value(json!({
+        "media": [{ "name": "public", "input": "public", "output": "/" }],
+        "content": [
+            { "name": "posts", "type": "collection", "path": "src/content/posts", "fields": [
+                { "name": "title", "type": "string" },
+                { "name": "cover", "type": "image" },
+                { "name": "photo", "type": "reference", "options": { "collection": "photos" } },
+            ] },
+            { "name": "people", "type": "collection", "path": "src/data/people.json",
+              "dataFile": { "path": "src/data/people.json", "format": "json" },
+              "fields": [{ "name": "name", "type": "string" }, { "name": "avatar", "type": "image" }] },
+        ],
+    }))
+    .expect("config")
+}
+
+const POST: &str = "src/content/posts/a.mdx";
+const PEOPLE: &str = "src/data/people.json";
+
+#[test]
+fn moving_public_media_takes_every_reference_along() {
+    let site = Site::new();
+    for file in ["trips/harbor.png", "trips/new photo.png", "other.png"] {
+        site.write(&format!("public/{file}"), "x");
+    }
+    std::fs::create_dir_all(site.path("public/archive")).unwrap();
+    site.write(
+        POST,
+        "---\ntitle: trips/harbor.png\ncover: trips/harbor.png # keep\nseo:\n  images:\n    - /trips/new photo.png\n    - /other.png\nlead: See ![x](/trips/harbor.png).\n---\n\n![a](/trips/harbor.png?w=2) [b](/trips/new%20photo.png)\n\n<Figure image=\"/trips/harbor.png\" alt=\"trips/harbor.png\" />\n<img src='/trips/new photo.png'>\n\n```md\n![a](/trips/harbor.png)\n```\n",
+    );
+    site.write(
+        PEOPLE,
+        "[\n  { \"id\": \"ada\", \"avatar\": \"trips/harbor.png\" },\n  { \"avatar\": \"/other.png\", \"more\": [\"/trips/harbor.png\"] }\n]\n",
+    );
+    let listed = public_media_files(&site.root).unwrap();
+    prepare_file_media_move(FileMediaMoveInput {
+        root: site.root.clone(),
+        config: referring_config(),
+        media_root: site.abs("public"),
+        groups: documents(&site, &[POST, PEOPLE]),
+        directories: listed.directories,
+        files: listed.files,
+        moving_files: Vec::new(),
+        moving_directories: vec![site.abs("public/trips")],
+        destination_directory: site.abs("public/archive"),
+    })
+    .unwrap()
+    .execute()
+    .unwrap();
+    assert!(site.exists("public/archive/trips/harbor.png") && !site.exists("public/trips"));
+    assert_eq!(
+        site.read(POST),
+        "---\ntitle: trips/harbor.png\ncover: \"archive/trips/harbor.png\" # keep\nseo:\n  images:\n    - \"/archive/trips/new photo.png\"\n    - /other.png\nlead: \"See ![x](/archive/trips/harbor.png).\"\n---\n\n![a](/archive/trips/harbor.png?w=2) [b](/archive/trips/new%20photo.png)\n\n<Figure image=\"/archive/trips/harbor.png\" alt=\"trips/harbor.png\" />\n<img src='/archive/trips/new photo.png'>\n\n```md\n![a](/trips/harbor.png)\n```\n"
+    );
+    let people: Value = serde_json::from_str(&site.read(PEOPLE)).unwrap();
+    assert_eq!(people[0]["avatar"], "archive/trips/harbor.png");
+    assert_eq!(people[1]["avatar"], "/other.png");
+    // Though that isn't an entry, without an ID.
+    assert_eq!(people[1]["more"][0], "/archive/trips/harbor.png");
+}
+
+#[test]
+fn renaming_a_public_file_updates_fields_too() {
+    let site = Site::new();
+    site.write("public/harbor.png", "x");
+    site.write(POST, "---\ncover: /harbor.png\n---\n\nText\n");
+    rename_file_media_item(
+        &site.root,
+        &site.abs("public"),
+        &referring_config(),
+        &documents(&site, &[POST]),
+        &site.abs("public/harbor.png"),
+        "dock.png",
+    )
+    .unwrap();
+    assert_eq!(site.read(POST), "---\ncover: \"/dock.png\"\n---\n\nText\n");
+}
+
+#[test]
+fn a_document_that_cannot_be_read_stops_the_move() {
+    let site = Site::new();
+    site.write("public/harbor.png", "x");
+    std::fs::create_dir_all(site.path("public/archive")).unwrap();
+    site.write(POST, "---\ncover: /harbor.png\n---\n");
+    site.write(PEOPLE, "[{ \"avatar\": ");
+    let listed = public_media_files(&site.root).unwrap();
+    let moved = prepare_file_media_move(FileMediaMoveInput {
+        root: site.root.clone(),
+        config: referring_config(),
+        media_root: site.abs("public"),
+        groups: documents(&site, &[POST, PEOPLE]),
+        directories: listed.directories,
+        moving_files: listed.files.clone(),
+        files: listed.files,
+        moving_directories: Vec::new(),
+        destination_directory: site.abs("public/archive"),
+    })
+    .unwrap()
+    .execute();
+    assert!(moved.unwrap_err().contains("people.json"));
+    assert!(site.exists("public/harbor.png"));
+    assert_eq!(site.read(POST), "---\ncover: /harbor.png\n---\n");
+}
+
+#[test]
+fn moving_library_images_updates_imports_links_and_attributes() {
+    let site = Site::new();
+    let library = library(json!([]));
+    let harbor = asset(&site, "harbor", "image: ./harbor.jpg\n", json!({}));
+    site.write("src/media/photos/harbor.jpg", "x");
+    std::fs::create_dir_all(site.path("src/media/photos/north")).unwrap();
+    site.write(
+        POST,
+        "---\nphoto: harbor\ncover: ../../media/photos/harbor.jpg\nmore:\n  - '@/media/photos/harbor.jpg'\n---\nimport a from '../../media/photos/harbor.jpg';\nimport b from \"@/media/photos/harbor.jpg\";\nimport c from '@/media/photos/other.jpg';\n\n![x](../../media/photos/harbor.jpg)\n[y](../../media/photos/harbor.jpg#z)\n<img src=\"../../media/photos/harbor.jpg\">\n",
+    );
+    // The library's own files may be among the documents.
+    let mut config = referring_config();
+    config.content.push(
+        serde_json::from_value(json!({
+            "name": "harbor", "type": "file", "path": "src/media/photos/harbor.yml",
+            "dataFile": { "path": "src/media/photos/harbor.yml", "format": "yaml" },
+            "fields": [{ "name": "image", "type": "image" }],
+        }))
+        .unwrap(),
+    );
+    prepare_image_library_move(ImageLibraryMoveInput {
+        root: site.root.clone(),
+        library,
+        config,
+        groups: documents(&site, &[POST, "src/media/photos/harbor.yml"]),
+        library_root: site.abs("src/media/photos"),
+        directories: vec![site.abs("src/media/photos/north")],
+        assets: vec![harbor.clone()],
+        moving_assets: vec![harbor],
+        moving_directories: Vec::new(),
+        destination_directory: site.abs("src/media/photos/north"),
+    })
+    .unwrap()
+    .execute()
+    .unwrap();
+    assert!(site.exists("src/media/photos/north/harbor.jpg"));
+    assert!(!site.exists("src/media/photos/harbor.yml"));
+    assert_eq!(
+        site.read("src/media/photos/north/harbor.yml"),
+        "image: ./harbor.jpg\n"
+    );
+    assert_eq!(
+        site.read(POST),
+        "---\nphoto: \"north/harbor\"\ncover: \"../../media/photos/north/harbor.jpg\"\nmore:\n  - \"@/media/photos/north/harbor.jpg\"\n---\nimport a from '../../media/photos/north/harbor.jpg';\nimport b from \"@/media/photos/north/harbor.jpg\";\nimport c from '@/media/photos/other.jpg';\n\n![x](../../media/photos/north/harbor.jpg)\n[y](../../media/photos/north/harbor.jpg#z)\n<img src=\"../../media/photos/north/harbor.jpg\">\n"
+    );
 }
