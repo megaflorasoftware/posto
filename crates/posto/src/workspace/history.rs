@@ -123,12 +123,13 @@ impl History {
         }
     }
 
-    /// The same for a file of a library.
+    /// The same for a file of a library, or those in a folder of it.
     pub fn media_renamed(&mut self, from: &str, to: &str) {
         for place in self.places() {
             if let Place::Library { file, .. } = place {
-                if file.as_deref() == Some(from) {
-                    *file = Some(to.to_string());
+                let below = file.as_deref().and_then(|file| file.strip_prefix(from));
+                if let Some(below) = below.filter(|it| it.is_empty() || it.starts_with('/')) {
+                    *file = Some(format!("{to}{below}"));
                 }
             }
         }
@@ -253,6 +254,14 @@ mod tests {
         history.media_renamed("x", "y");
         assert_eq!(history.go_back(), Some(image("y")));
         assert_eq!(history.go_back(), Some(file("z")));
+    }
+
+    #[test]
+    fn keeps_to_what_a_moved_folder_has() {
+        let (mut history, _) = history(&[image("/a/x"), image("/ab/x"), file("b")]);
+        history.media_renamed("/a", "/c/a");
+        assert_eq!(history.go_back(), Some(image("/ab/x")));
+        assert_eq!(history.go_back(), Some(image("/c/a/x")));
     }
 
     #[test]

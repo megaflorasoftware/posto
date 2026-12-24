@@ -216,18 +216,7 @@ impl MediaSidebar {
                 confirm_delete(&self.context, place, deleting, |_, _| {}, window, cx);
             }
             BrowserEvent::Move(drag, destination) => {
-                let (folders, items): (Vec<_>, Vec<_>) = drag
-                    .selection
-                    .items
-                    .iter()
-                    .partition(|item| item.kind.is_none());
-                let ids = |items: Vec<&posto_engine::media::media_browser::MediaDragItem>| {
-                    items.into_iter().map(|item| item.id.clone()).collect()
-                };
-                let moving = Moving {
-                    items: ids(items),
-                    folders: ids(folders),
-                };
+                let moving = Moving::dragged(drag);
                 browser.update(cx, |browser, cx| browser.set_move_error(None, cx));
                 let moved = move_media(&self.context, &place, moving, destination.clone(), cx);
                 let browser = browser.downgrade();

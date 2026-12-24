@@ -2,7 +2,7 @@
 
 use super::browser::{MediaBrowser, MediaItem, Place};
 use super::credential::{CredentialInput, CredentialSubmitted};
-use super::{media_changed, problem, MediaContext};
+use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent, FormLayout};
 use crate::ui::Thumbnail;
@@ -49,6 +49,51 @@ impl Moving {
     pub fn len(&self) -> usize {
         self.items.len() + self.folders.len()
     }
+
+    /// What was dragged, by the paths it had then.
+    pub fn dragged(drag: &MediaDrag) -> Self {
+        let mut moving = Self::default();
+        for item in &drag.selection.items {
+            match item.kind {
+                Some(_) => moving.items.push(item.id.clone()),
+                None => moving.folders.push(item.id.clone()),
+            }
+        }
+        moving
+    }
+
+    /// Without what's in `folder` already. A folder can't go into itself, nor
+    /// anything along with it.
+    pub fn into_folder(mut self, folder: &str) -> Option<Self> {
+        let inside = |moving: &String| {
+            let below = folder.strip_prefix(moving.as_str());
+            below.is_some_and(|below| below.is_empty() || below.starts_with('/'))
+        };
+        if self.folders.iter().any(inside) {
+            return None;
+        }
+        let elsewhere = |path: &String| path.rsplit_once('/').map(|(at, _)| at) != Some(folder);
+        self.items.retain(elsewhere);
+        self.folders.retain(elsewhere);
+        (self.len() > 0).then_some(self)
+    }
+
+    /// The path something will have once this is in `folder`, if it moves.
+    pub fn moved_path(&self, path: &str, folder: &str) -> Option<String> {
+        self.items.iter().chain(&self.folders).find_map(|moving| {
+            let below = path.strip_prefix(moving.as_str())?;
+            let name = moving.rsplit('/').next()?;
+            (below.is_empty() || below.starts_with('/')).then(|| format!("{folder}/{name}{below}"))
+        })
+    }
+
+    /// Nothing is moved without the rest.
+    fn all_there(&self, found: usize) -> Result<(), String> {
+        match found == self.items.len() {
+            true => Ok(()),
+            false => Err("Some of these files aren't there any more.".to_string()),
+        }
+    }
 }
 
 /// Moves things into a folder, updating whatever mentions them.
@@ -67,11 +112,12 @@ pub fn move_media(
         move |_| match place {
             Place::Library { library, .. } => {
                 let (assets, directories) = load_library(&root, &library)?;
-                let moving_assets = assets
+                let moving_assets: Vec<_> = assets
                     .iter()
                     .filter(|asset| moving.items.contains(&asset.metadata_path))
                     .cloned()
                     .collect();
+                moving.all_there(moving_assets.len())?;
                 prepare_image_library_move(ImageLibraryMoveInput {
                     library_root: format!("{root}/{}", library.base),
                     root,
@@ -88,12 +134,13 @@ pub fn move_media(
             }
             Place::Folder(_) => {
                 let listed = files::public_media_files(&root)?;
-                let moving_files = listed
+                let moving_files: Vec<_> = listed
                     .files
                     .iter()
                     .filter(|file| moving.items.contains(&file.path))
                     .cloned()
                     .collect();
+                moving.all_there(moving_files.len())?;
                 prepare_file_media_move(FileMediaMoveInput {
                     root,
                     config: (*config).clone(),
@@ -1050,5 +1097,45 @@ impl Render for ValidateDialog {
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not everything, as that would have GPUI's `test` with it.
+    use super::Moving;
+
+    fn moving(items: &[&str], folders: &[&str]) -> Moving {
+        let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+        Moving {
+            items: owned(items),
+            folders: owned(folders),
+        }
+    }
+
+    #[test]
+    fn only_moves_what_is_elsewhere() {
+        let both = moving(&["/s/a/one.png", "/s/two.png"], &["/s/b"]);
+        let into = both.clone().into_folder("/s/a").unwrap();
+        assert_eq!(
+            (into.items, into.folders),
+            (vec!["/s/two.png".into()], vec!["/s/b".into()])
+        );
+        assert!(moving(&["/s/a/one.png"], &[]).into_folder("/s/a").is_none());
+        assert!(moving(&[], &["/s/b"]).into_folder("/s").is_none());
+        // Not into itself, nor anything in it, but beside it.
+        assert!(both.clone().into_folder("/s/b").is_none());
+        assert!(both.clone().into_folder("/s/b/c").is_none());
+        assert!(both.into_folder("/s/bc").is_some());
+    }
+
+    #[test]
+    fn knows_where_things_go() {
+        let both = moving(&["/s/one.png"], &["/s/b"]);
+        let to = |path| both.moved_path(path, "/s/a");
+        assert_eq!(to("/s/one.png").as_deref(), Some("/s/a/one.png"));
+        assert_eq!(to("/s/b/c/deep.png").as_deref(), Some("/s/a/b/c/deep.png"));
+        assert_eq!(to("/s/b").as_deref(), Some("/s/a/b"));
+        assert_eq!(to("/s/bc/x.png"), None);
     }
 }

@@ -1,15 +1,16 @@
 //! A library or folder of media in the editor's place: its files as a list,
 //! and beside it the chosen one with its details, which save as they're typed.
 
-use super::browser::{MediaItem, Place};
+use super::browser::{media_drag, MediaItem, Place};
 use super::columns::{Columns, DropTarget, Entry, Listing, Row, Step, LIST_PADDING, ROW_HEIGHT};
 use super::grid::file_icon;
 use super::import::{import_into, Imported};
 use super::index::MediaIndex;
 use super::manage::{
-    confirm_delete, delete_media, labeled, metadata_form, new_folder, preview_box, Moving,
+    confirm_delete, delete_media, labeled, metadata_form, move_media, new_folder, preview_box,
+    Moving,
 };
-use super::{problem, MediaContext};
+use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, notify_error, Thumbnail};
@@ -49,6 +50,10 @@ use std::time::Duration;
 const PAGES_DELAY: Duration = Duration::from_millis(180);
 /// Before a closed folder opens for files held over it.
 const SPRING_DELAY: Duration = Duration::from_millis(700);
+/// Between the steps a column scrolls in while something is held by its edge.
+const EDGE_STEP: Duration = Duration::from_millis(16);
+/// For what's under the pointer to be drawn after a folder opened there.
+const SETTLE_DELAY: Duration = Duration::from_millis(50);
 /// A third of the pane the library opens in, within reason. From then on the
 /// columns keep their width, and the details take what's left.
 const COLUMN_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(240.);
@@ -103,14 +108,20 @@ impl Wanted {
 pub enum LibraryEvent {
     /// Another file is shown.
     Shown,
-    Renamed {
-        from: String,
-        to: String,
-    },
+    /// A file, or a folder with what's in it, has another path now.
+    Renamed { from: String, to: String },
     /// A file that was shown is no more.
     Gone(String),
     /// Show one of the site's pages in the preview.
     OpenPage(SharedString),
+}
+
+/// Where what's being dragged would go, and what that would do.
+#[derive(PartialEq, Eq)]
+struct Dropping {
+    /// By its path from the top.
+    folder: String,
+    verb: &'static str,
 }
 
 /// Pages by their routes, as the preview's server last rendered them.
@@ -147,10 +158,24 @@ pub struct LibraryPane {
     /// A folder that was just created, to open once it's here.
     new_folder: Option<String>,
     deleting: bool,
-    /// Where files being dragged would go.
-    drop_into: Option<DropTarget>,
+    /// What was moved last, and to which folder.
+    moved: Option<(Moving, String)>,
+    /// Whether that's still going on.
+    moving: bool,
+    /// The media being dragged, from here or the sidebar. Without any while
+    /// something is dragged, it's files from outside the app.
+    dragged: Option<MediaDrag>,
+    /// What dragging one of several chosen rows takes along.
+    chosen_drag: Option<MediaDrag>,
+    /// Where the drag is, and the folder there.
+    pointer: Point<Pixels>,
+    over: Option<DropTarget>,
+    /// Set if it can be dropped there.
+    drop_into: Option<Dropping>,
     /// Opens the folder there.
     spring: Option<Task<()>>,
+    /// Scrolls the column there.
+    edge: Option<Task<()>>,
     server: Arc<DevServerSession>,
     /// The route the preview is at, once it's running.
     page: Option<SharedString>,
@@ -208,8 +233,15 @@ impl LibraryPane {
             arriving: wanted,
             new_folder: None,
             deleting: false,
+            moved: None,
+            moving: false,
+            dragged: None,
+            chosen_drag: None,
+            pointer: Point::default(),
+            over: None,
             drop_into: None,
             spring: None,
+            edge: None,
             server,
             page: None,
             rendered: RenderedPages::default(),
@@ -411,10 +443,27 @@ impl LibraryPane {
             // Read before the renaming was done.
             return self.go(&open, cx);
         }
+        let to = shown.filter(|_| same.is_none());
+        if let Some(to) = to.and_then(|id| self.moved_path(id)) {
+            let there = find(&to);
+            if there.is_some() || self.moving {
+                if let Some((directory, entry)) = there {
+                    self.follow(entry, cx);
+                    if let Some(details) = &mut self.details {
+                        details.folder = directory;
+                    }
+                }
+                // Its details stay, and so does the folder it was moved out of.
+                self.go(&open, cx);
+                self.columns.forget_gone(None);
+                return;
+            }
+        }
         let gone = same.is_none() && shown.is_some();
         if self.columns.selected().len() > 1 {
             for key in self.columns.selected() {
-                if Some(key.as_str()) != shown && find(key).is_none() {
+                let gone = Some(key.as_str()) != shown && find(key).is_none();
+                if gone && self.moved_path(key).is_none() {
                     cx.emit(LibraryEvent::Gone(key.clone()));
                 }
             }
@@ -984,16 +1033,23 @@ impl LibraryPane {
         }
     }
 
+    /// The folder at `position`, in the columns or above them.
+    fn folder_at(&self, position: Point<Pixels>) -> Option<DropTarget> {
+        if !self.editable || !self.bounds.contains(&position) {
+            return None;
+        }
+        let above = self.columns.drop_above();
+        let above = above.filter(|_| self.up_bounds.contains(&position));
+        above.or_else(|| self.columns.drop_target(position))
+    }
+
     /// Where files dropped at `position` go. Beside the columns that's with the
     /// file shown.
     fn drop_target(&self, position: Point<Pixels>) -> Option<DropTarget> {
         if !self.editable || !self.bounds.contains(&position) {
             return None;
         }
-        let above = self.columns.drop_above();
-        let above = above.filter(|_| self.up_bounds.contains(&position));
-        let target = above.or_else(|| self.columns.drop_target(position));
-        Some(target.unwrap_or_else(|| {
+        Some(self.folder_at(position).unwrap_or_else(|| {
             let shown = self.details.as_ref();
             DropTarget {
                 folder: shown.map_or_else(String::new, |details| details.folder.clone()),
@@ -1002,31 +1058,254 @@ impl LibraryPane {
         }))
     }
 
+    /// The path of one of its folders.
+    fn folder_path(&self, folder: &str, cx: &App) -> String {
+        let root = self.root(cx);
+        match folder {
+            "" => root,
+            folder => format!("{root}/{folder}"),
+        }
+    }
+
+    /// What dropping media on a folder moves, and to where.
+    fn moving_into(&self, drag: &MediaDrag, folder: &str, cx: &App) -> Option<(Moving, String)> {
+        // A name that's still being changed is about to be another path.
+        let busy = self.moving || self.deleting || self.renamed.is_some();
+        if busy || drag.scope != self.place.scope() {
+            return None;
+        }
+        let folder = self.folder_path(folder, cx);
+        let moving = Moving::dragged(drag).into_folder(&folder)?;
+        Some((moving, folder))
+    }
+
     fn drag_files(
         &mut self,
         event: &DragMoveEvent<ExternalPaths>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let into = self.drop_target(event.event.position);
-        let into = into.filter(|_| !window.has_active_dialog(cx));
-        if self.drop_into == into {
+        self.dragged = None;
+        self.drag_over(event.event.position, window, cx);
+    }
+
+    fn drag_media(
+        &mut self,
+        event: &DragMoveEvent<MediaDrag>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dragged.is_none() {
+            cx.notify();
+        }
+        self.dragged = Some(event.drag(cx).clone());
+        self.drag_over(event.event.position, window, cx);
+    }
+
+    fn drag_over(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return self.drag_ended();
+        }
+        self.pointer = position;
+        self.aim(cx);
+        if self.over.is_none() || self.columns.edge_speed(position) == 0. {
+            self.edge = None;
+        } else if self.edge.is_none() {
+            // The pointer may rest there, so this goes on by itself.
+            self.edge = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(EDGE_STEP).await;
+                let scrolled = this.update(cx, |this, cx| {
+                    let more = cx.has_active_drag() && this.columns.edge_speed(this.pointer) != 0.;
+                    if more {
+                        this.columns.scroll_at_edge(this.pointer);
+                        this.aim(cx);
+                        cx.notify();
+                    }
+                    more
+                });
+                if !scrolled.unwrap_or(false) {
+                    break;
+                }
+            }));
+        }
+    }
+
+    /// Finds out what's under the pointer, and whether the drag can go there.
+    fn aim(&mut self, cx: &mut Context<Self>) {
+        let (over, into) = match &self.dragged {
+            None => {
+                let over = self.drop_target(self.pointer);
+                let into = over.as_ref().map(|over| Dropping {
+                    folder: over.folder.clone(),
+                    verb: "Import",
+                });
+                (over, into)
+            }
+            Some(drag) if drag.scope == self.place.scope() => {
+                let mut over = self.folder_at(self.pointer);
+                let into = over.as_ref().and_then(|over| {
+                    self.moving_into(drag, &over.folder, cx)?;
+                    Some(Dropping {
+                        folder: over.folder.clone(),
+                        verb: "Move",
+                    })
+                });
+                if let Some(over) = &mut over {
+                    // Not one that's being dragged itself.
+                    let dragged = Moving::dragged(drag);
+                    over.opens.take_if(|folder| {
+                        dragged
+                            .moved_path(&self.folder_path(folder, cx), "")
+                            .is_some()
+                    });
+                }
+                (over, into)
+            }
+            Some(_) => (None, None),
+        };
+        if self.drop_into != into {
+            self.drop_into = into;
+            cx.notify();
+        }
+        if self.over == over {
             return;
         }
-        let opens = into.as_ref().and_then(|into| into.opens.clone());
-        self.drop_into = into;
+        let opens = over.as_ref().and_then(|over| over.opens.clone());
+        self.over = over;
         self.spring = opens.map(|folder| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SPRING_DELAY).await;
+                let opened = this.update(cx, |this, cx| {
+                    let held = cx.has_active_drag();
+                    if held {
+                        this.go(&folder, cx);
+                    }
+                    held
+                });
+                if !opened.unwrap_or(false) {
+                    return;
+                }
+                // Something else may be under the pointer now.
+                cx.background_executor().timer(SETTLE_DELAY).await;
                 this.update(cx, |this, cx| {
                     if cx.has_active_drag() {
-                        this.go(&folder, cx);
+                        this.aim(cx);
                     }
                 })
                 .ok();
             })
         });
+    }
+
+    fn drag_ended(&mut self) {
+        self.dragged = None;
+        self.over = None;
+        self.drop_into = None;
+        self.spring = None;
+        self.edge = None;
+    }
+
+    /// Moves what was dropped, with whatever mentions it following.
+    fn drop_media(&mut self, drag: &MediaDrag, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         cx.notify();
+        let into = self.folder_at(window.mouse_position());
+        let into = into.and_then(|into| self.moving_into(drag, &into.folder, cx));
+        let Some((moving, folder)) = into.filter(|_| !window.has_active_dialog(cx)) else {
+            return;
+        };
+        let work = move_media(
+            &self.context,
+            &self.place,
+            moving.clone(),
+            folder.clone(),
+            cx,
+        );
+        self.moved = Some((moving.clone(), folder.clone()));
+        self.moving = true;
+        let shown = self.file().map(str::to_string);
+        let shown = shown.filter(|id| self.moved_path(id).is_some());
+        if let Some(details) = self.details.as_mut().filter(|_| shown.is_some()) {
+            // Saved to its new place once that's known; see `follow`.
+            details.renaming = true;
+        }
+        self.focus.focus(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.moving = false;
+                match result {
+                    Ok(()) => {
+                        for from in moving.items.iter().chain(&moving.folders) {
+                            if let Some(to) = moving.moved_path(from, &folder) {
+                                let from = from.clone();
+                                cx.emit(LibraryEvent::Renamed { from, to });
+                            }
+                        }
+                        media_changed(window, cx);
+                    }
+                    Err(error) => {
+                        this.moved = None;
+                        let details = this.details.as_mut();
+                        let still = details
+                            .filter(|details| shown.as_deref() == Some(details.entry.item.id()));
+                        if let Some(details) = still {
+                            details.renaming = false;
+                            // What was typed in the meantime.
+                            this.edited(cx);
+                        }
+                        notify_error(error, window, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Where something was moved to, if it's among what was moved last.
+    fn moved_path(&self, path: &str) -> Option<String> {
+        let (moving, folder) = self.moved.as_ref()?;
+        moving.moved_path(path, folder)
+    }
+
+    /// What dragging these rows takes along.
+    fn drag_of<'a>(&self, rows: impl Iterator<Item = &'a Row>, cx: &App) -> Option<MediaDrag> {
+        let mut items = Vec::new();
+        let mut folders = Vec::new();
+        for row in rows {
+            match row {
+                Row::Entry(entry) => items.push(&entry.item),
+                Row::Folder { directory, .. } => folders.push(self.folder_path(directory, cx)),
+            }
+        }
+        media_drag(&self.context.root(cx), &self.place, &items, folders)
+    }
+
+    /// A row takes the others along if it's one of those chosen.
+    fn row_drag(&self, row: &Row, cx: &App) -> Option<MediaDrag> {
+        if !self.editable {
+            return None;
+        }
+        let several = self.chosen_drag.clone();
+        several
+            .filter(|_| self.columns.is_selected(row.key()))
+            .or_else(|| self.drag_of(std::iter::once(row), cx))
+    }
+
+    fn is_dragged(&self, row: &Row, cx: &App) -> bool {
+        let Some(drag) = &self.dragged else {
+            return false;
+        };
+        let items = &drag.selection.items;
+        match row {
+            Row::Entry(entry) => items.iter().any(|item| item.id == entry.item.id()),
+            Row::Folder { directory, .. } => {
+                let path = self.folder_path(directory, cx);
+                items.iter().any(|item| item.id == path)
+            }
+        }
     }
 
     fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -1069,8 +1348,17 @@ impl LibraryPane {
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         // Only one row stands out while files are dragged over them.
         let at = self.columns.is_selected(row.key()) && self.drop_into.is_none();
+        let (drag, dragged) = (self.row_drag(row, cx), self.is_dragged(row, cx));
         let line = |name: &str| {
             list_row(("media-row", index), name, cx)
+                .when(dragged, |line| line.opacity(0.4))
+                .when_some(drag, |line, drag| {
+                    line.on_drag(drag, |drag, _, _, cx| {
+                        cx.stop_propagation();
+                        let drag = drag.clone();
+                        cx.new(|_| drag)
+                    })
+                })
                 .map(|line| match at {
                     true => line.bg(selected),
                     false => line.hover(move |line| line.bg(hover)),
@@ -1290,7 +1578,7 @@ impl LibraryPane {
             )
     }
 
-    /// Says where the files being dragged would go.
+    /// Says where what's being dragged would go.
     fn render_drop_note(&self, cx: &App) -> Option<impl IntoElement> {
         let into = self.drop_into.as_ref()?;
         let place = match into.folder.as_str() {
@@ -1316,7 +1604,7 @@ impl LibraryPane {
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
                         .text_sm()
-                        .child(format!("Import into {place}")),
+                        .child(format!("{} into {place}", into.verb)),
                 ),
         )
     }
@@ -1491,9 +1779,12 @@ impl LibraryPane {
 impl Render for LibraryPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
-            self.drop_into = None;
-            self.spring = None;
+            self.drag_ended();
         }
+        let several = self.editable && self.columns.selected().len() > 1;
+        self.chosen_drag = several
+            .then(|| self.drag_of(self.columns.chosen_rows(), cx))
+            .flatten();
         let border = cx.theme().border;
         let details = self.details.as_ref();
         let details = match self.columns.selected().len() {
@@ -1517,7 +1808,9 @@ impl Render for LibraryPane {
             .items_start()
             .when(self.editable, |pane| {
                 pane.on_drag_move(cx.listener(Self::drag_files))
+                    .on_drag_move(cx.listener(Self::drag_media))
                     .on_drop(cx.listener(Self::drop_files))
+                    .on_drop(cx.listener(Self::drop_media))
             })
             .child(measure.absolute().inset_0());
         // Nothing until it's known what fits, which is right after.

@@ -50,7 +50,7 @@ impl Place {
     }
 
     /// Names this place for dragging things around inside it.
-    fn scope(&self) -> String {
+    pub fn scope(&self) -> String {
         match self {
             Self::Library { library, .. } => format!("library:{}", library.collection),
             Self::Folder(folder) => folder.name().to_string(),
@@ -98,6 +98,51 @@ struct Cached {
     listing: Listing,
     directory: String,
     view: View,
+}
+
+/// What dragging these items and folders of a place carries, by their paths.
+pub fn media_drag(
+    root: &str,
+    place: &Place,
+    items: &[&MediaItem],
+    folders: Vec<String>,
+) -> Option<MediaDrag> {
+    let media: Vec<_> = items
+        .iter()
+        .filter_map(|item| media_pick(root, place, item))
+        .collect();
+    let drag_items: Vec<_> = items
+        .iter()
+        .map(|item| MediaDragItem {
+            id: item.id().to_string(),
+            kind: Some(match item {
+                MediaItem::File(file) => media_kind(&file.path),
+                MediaItem::Asset(_) => MediaKind::Image,
+            }),
+        })
+        .chain(
+            folders
+                .into_iter()
+                .map(|id| MediaDragItem { id, kind: None }),
+        )
+        .collect();
+    let entry = match (items, place) {
+        ([MediaItem::Asset(asset)], Place::Library { library, .. }) => {
+            Some((library.collection.clone(), asset.entry_id.clone()))
+        }
+        _ => None,
+    };
+    (!drag_items.is_empty()).then(|| {
+        MediaDrag::new(DragContents {
+            selection: MediaDragSelection {
+                media,
+                items: drag_items,
+                from_sidebar: true,
+            },
+            scope: place.scope(),
+            entry,
+        })
+    })
 }
 
 pub struct MediaBrowser {
@@ -387,43 +432,7 @@ impl MediaBrowser {
 
     /// What dragging one item, the whole selection, or a folder carries.
     fn drag(&self, items: &[&MediaItem], folders: Vec<String>, cx: &App) -> Option<MediaDrag> {
-        let root = self.context.root(cx);
-        let media: Vec<_> = items
-            .iter()
-            .filter_map(|item| media_pick(&root, &self.place, item))
-            .collect();
-        let drag_items: Vec<_> = items
-            .iter()
-            .map(|item| MediaDragItem {
-                id: item.id().to_string(),
-                kind: Some(match item {
-                    MediaItem::File(file) => media_kind(&file.path),
-                    MediaItem::Asset(_) => MediaKind::Image,
-                }),
-            })
-            .chain(
-                folders
-                    .into_iter()
-                    .map(|id| MediaDragItem { id, kind: None }),
-            )
-            .collect();
-        let entry = match (items, &self.place) {
-            ([MediaItem::Asset(asset)], Place::Library { library, .. }) => {
-                Some((library.collection.clone(), asset.entry_id.clone()))
-            }
-            _ => None,
-        };
-        (!drag_items.is_empty()).then(|| {
-            MediaDrag::new(DragContents {
-                selection: MediaDragSelection {
-                    media,
-                    items: drag_items,
-                    from_sidebar: true,
-                },
-                scope: self.place.scope(),
-                entry,
-            })
-        })
+        media_drag(&self.context.root(cx), &self.place, items, folders)
     }
 
     /// Everything selected, wherever it is, for dragging it together.
