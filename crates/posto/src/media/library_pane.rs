@@ -15,7 +15,7 @@ use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, notify_error, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
@@ -1254,19 +1254,30 @@ impl LibraryPane {
 
     /// Below the columns: what to do in the folder that's open.
     fn render_footer(&self, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (hover, focused) = (theme.list_hover, theme.primary.opacity(0.12));
         h_flex()
             .flex_none()
             .w_full()
             .p(LIST_PADDING)
             .border_t_1()
             .when(!stacked, |footer| footer.border_r_1())
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
             .child(
-                Button::new("new-media-folder")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderPlus)
-                    .label("New folder")
+                list_row("new-media-folder", "New folder", cx)
+                    .role(Role::Button)
+                    .focusable()
+                    .tab_index(0)
+                    .text_color(theme.muted_foreground)
+                    .hover(move |line| line.bg(hover))
+                    .focus_visible(move |line| line.bg(focused))
+                    // A press leaves the keyboard with the columns.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(row_face(
+                        Icon::new(IconName::FolderPlus).with_size(px(15.)),
+                        cx,
+                    ))
+                    .child(row_label("New folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.create_folder(window, cx))),
             )
     }
