@@ -1,0 +1,404 @@
+//! The formatted editor for a file's markdown body, with its toolbar.
+
+use super::components::load_components;
+use super::find::{FindBar, FIND_HEIGHT};
+use super::host::BodyHost;
+use super::props::DocumentContext;
+use super::toolbar::TOOLBAR_HEIGHT;
+use crate::form::{ImageRequest, MediaReference};
+use crate::media::{path_strings, MediaDrag};
+use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
+use crate::site::{SiteEvent, SiteSession};
+use crate::ui::sticky;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::v_flex;
+use gpui_kit::{prelude::*, *};
+use posto_core::project::adapter::ComponentSchemaSource;
+use posto_engine::media::dropped_images::dropped_image_paths;
+use posto_engine::media::media_browser::{
+    accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
+};
+use posto_richtext::commands::active::active_state;
+use posto_richtext::commands::media::{insert_media_at_location, media_editor_content, MediaPick};
+use posto_richtext::commands::{Command, Content, InsertOptions};
+use posto_richtext::document::{LoadedBody, ManagedImports};
+use posto_richtext::markdown::media::media_output_path;
+use posto_richtext::markdown::{serialize_with, Entities, MarkdownOptions};
+use posto_richtext::model::{Attrs, MarkKind};
+use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
+use std::rc::Rc;
+
+pub enum BodyEvent {
+    /// The user changed the body, which is now this markdown.
+    Changed(String),
+    /// Put an image or another file at the caret.
+    PickMedia,
+    /// Import images dropped from outside the app, and put them here.
+    ImportImages(Vec<String>, DropLocation),
+    /// A component's prop wants an image.
+    PickFieldImage(Box<ImageRequest>),
+    /// Show an image that a component's prop refers to in its library.
+    OpenMedia(MediaReference),
+    /// Edit the image behind this node.
+    EditImage(NodeRef),
+}
+
+pub struct BodyEditor {
+    pub(super) site: Entity<SiteSession>,
+    pub(super) path: String,
+    pub(super) host: Rc<BodyHost>,
+    options: MarkdownOptions,
+    /// Component imports, which the document itself doesn't show.
+    pub(super) imports: ManagedImports,
+    entities: Entities,
+    /// The last markdown sent out, to tell it from an outside change when it
+    /// comes back.
+    emitted: Option<String>,
+    /// What the component schemas were last read for.
+    components_read: Option<(Vec<String>, usize)>,
+    components: Task<()>,
+    pub(super) rich: Entity<RichText>,
+    pub(super) link_input: Entity<InputState>,
+    pub(super) editing_link: bool,
+    pub(super) find: Option<FindBar>,
+}
+
+impl EventEmitter<BodyEvent> for BodyEditor {}
+
+impl BodyEditor {
+    /// `scroll` is the page the editor is part of.
+    pub fn new(
+        document: DocumentContext,
+        body: &str,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (site, path) = (document.site.clone(), document.path.clone());
+        let options = MarkdownOptions::for_path(&path);
+        let loaded = LoadedBody::load(body, options);
+        let config = EditorConfig {
+            mdx: options.mdx,
+            ..EditorConfig::default()
+        };
+        let host = Rc::new(BodyHost::new(cx.weak_entity(), document));
+        let rich = cx.new(|cx| RichText::new(loaded.doc, config, host.clone(), scroll, window, cx));
+        cx.subscribe_in(&rich, window, |this, _, event, window, cx| match event {
+            RichTextEvent::Changed => this.emit_change(cx),
+            RichTextEvent::SelectionChanged => cx.notify(),
+            RichTextEvent::EditLink => this.edit_link(window, cx),
+            RichTextEvent::EditImage(id) => {
+                let editor = this.rich.downgrade();
+                cx.emit(BodyEvent::EditImage(NodeRef { editor, id: *id }));
+            }
+        })
+        .detach();
+        cx.subscribe(&site, |this, _, event, cx| {
+            if let SiteEvent::Refreshed = event {
+                this.read_components(cx);
+            }
+        })
+        .detach();
+        let link_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/"));
+        cx.subscribe_in(&link_input, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.save_link(window, cx);
+            }
+        })
+        .detach();
+        let mut this = Self {
+            site,
+            path,
+            host,
+            options,
+            imports: loaded.imports,
+            entities: loaded.entities,
+            emitted: None,
+            components_read: None,
+            components: Task::ready(()),
+            rich,
+            link_input,
+            editing_link: false,
+            find: None,
+        };
+        this.read_components(cx);
+        this
+    }
+
+    /// The file was renamed, or its frontmatter or schema changed.
+    pub fn set_document(&mut self, document: DocumentContext, cx: &mut Context<Self>) {
+        self.path = document.path.clone();
+        self.host.set_document(document);
+        self.rich.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Where the project keeps components, when this document can use them.
+    pub(super) fn component_source(&self, cx: &App) -> Option<&'static dyn ComponentSchemaSource> {
+        let adapter = self.site.read(cx).data.adapter();
+        adapter
+            .capabilities()
+            .component_blocks
+            .filter(|_| self.options.mdx)
+    }
+
+    /// Reads what the imported components take, if that may have changed.
+    fn read_components(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.component_source(cx) else {
+            return;
+        };
+        let data = self.site.read(cx).data.clone();
+        let imports: Vec<_> = self
+            .imports
+            .list()
+            .iter()
+            .map(|import| import.statement.clone())
+            .collect();
+        let wanted = (imports, data.components_revision);
+        if self.components_read.as_ref() == Some(&wanted) {
+            return;
+        }
+        let (path, imports) = (self.path.clone(), wanted.0.clone());
+        let components = cx
+            .background_executor()
+            .spawn(async move { load_components(source, &path, &imports, &data.schemas.config) });
+        self.components_read = Some(wanted);
+        self.components = cx.spawn(async move |this, cx| {
+            let components = components.await;
+            this.update(cx, |this, cx| {
+                let slots = components.iter().map(|(name, fields)| {
+                    let slots = ComponentSlots {
+                        slots: fields.slots.clone().unwrap_or_default(),
+                        has_default_slot: fields.has_default_slot.unwrap_or(false),
+                    };
+                    (name.clone(), slots)
+                });
+                let slots = slots.collect();
+                this.host.set_components(Rc::new(components));
+                this.rich
+                    .update(cx, |rich, cx| rich.set_component_schemas(slots, cx));
+            })
+            .ok();
+        });
+    }
+
+    /// Takes the body from disk or the raw editor. Its own last change coming
+    /// back is ignored, so the caret and undo history stay.
+    pub fn set_body(&mut self, body: &str, cx: &mut Context<Self>) {
+        if self.emitted.as_deref() == Some(body) {
+            return;
+        }
+        let loaded = LoadedBody::load(body, self.options);
+        self.imports = loaded.imports;
+        self.emitted = None;
+        let unchanged = loaded.body == self.serialize(cx);
+        self.entities = loaded.entities;
+        if !unchanged {
+            self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
+        }
+        self.read_components(cx);
+    }
+
+    fn serialize(&self, cx: &App) -> String {
+        let doc = &self.rich.read(cx).state().doc;
+        serialize_with(doc, self.options, &self.entities)
+    }
+
+    fn emit_change(&mut self, cx: &mut Context<Self>) {
+        let body = self.serialize(cx);
+        let body = self.imports.compose(&body);
+        self.emitted = Some(body.clone());
+        cx.emit(BodyEvent::Changed(body));
+        self.read_components(cx);
+        cx.notify();
+    }
+
+    /// Runs commands on the text and gives it the keyboard back.
+    pub(super) fn run(&mut self, chain: &[Command], window: &mut Window, cx: &mut Context<Self>) {
+        self.rich.update(cx, |rich, cx| {
+            rich.focus_handle(cx).focus(window, cx);
+            rich.run_chain(chain, cx);
+        });
+    }
+
+    /// Puts media where the text is selected.
+    pub fn insert_media(
+        &mut self,
+        picks: &[MarkdownMediaPick],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.site.read(cx).root();
+        for pick in picks {
+            let insert = Command::InsertContent {
+                content: Content::Json(media_editor_content(&self.resolve(pick, &root))),
+                options: InsertOptions::default(),
+            };
+            self.run(&[insert], window, cx);
+        }
+    }
+
+    /// Puts media where it was dropped, in order.
+    pub fn insert_media_at(
+        &mut self,
+        picks: &[MarkdownMediaPick],
+        location: DropLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.site.read(cx).root();
+        let picks: Vec<_> = picks.iter().map(|pick| self.resolve(pick, &root)).collect();
+        self.rich.update(cx, |rich, cx| {
+            rich.focus_handle(cx).focus(window, cx);
+            let insert = |state: &EditorState| {
+                let start = (state.clone(), location.position);
+                let (state, _) = picks.iter().fold(start, |(state, position), pick| {
+                    insert_media_at_location(&state, pick, position, location.block_boundary)
+                });
+                state
+            };
+            rich.edit(insert, cx);
+        });
+    }
+
+    fn takes(drag: &MediaDrag) -> bool {
+        accepts_media_drop(&drag.selection, MediaDropCategory::ImageList)
+    }
+
+    /// Images from outside the app go into a library first, so there has to be
+    /// one.
+    fn dropped_images(&self, files: &ExternalPaths, cx: &App) -> Vec<String> {
+        let config = &self.site.read(cx).data.schemas.config;
+        if config.media_libraries.iter().flatten().next().is_none() {
+            return Vec::new();
+        }
+        dropped_image_paths(&path_strings(files.paths()))
+    }
+
+    fn drop_targets(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        let this = cx.weak_entity();
+        body.on_drag_move(
+            cx.listener(|this, event: &DragMoveEvent<MediaDrag>, _, cx| {
+                if Self::takes(event.drag(cx)) {
+                    let pointer = event.event.position;
+                    this.rich
+                        .update(cx, |rich, cx| rich.drag_over(pointer, None, cx));
+                }
+            }),
+        )
+        .on_drag_move(
+            cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !this.dropped_images(event.drag(cx), cx).is_empty() {
+                    let pointer = event.event.position;
+                    this.rich
+                        .update(cx, |rich, cx| rich.drag_over(pointer, None, cx));
+                }
+            }),
+        )
+        .can_drop(move |dragged, _, cx| {
+            if let Some(drag) = dragged.downcast_ref::<MediaDrag>() {
+                return Self::takes(drag);
+            }
+            let files = dragged.downcast_ref::<ExternalPaths>();
+            files.zip(this.upgrade()).is_some_and(|(files, this)| {
+                let this = this.read(cx);
+                !this.dropped_images(files, cx).is_empty()
+            })
+        })
+        .on_drop(cx.listener(|this, drag: &MediaDrag, window, cx| {
+            if let Some(location) = this.rich.update(cx, |rich, cx| rich.take_drop(cx)) {
+                this.insert_media_at(&drag.selection.media, location, window, cx);
+            }
+        }))
+        .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+            let images = this.dropped_images(files, cx);
+            if let Some(location) = this.rich.update(cx, |rich, cx| rich.take_drop(cx)) {
+                cx.emit(BodyEvent::ImportImages(images, location));
+            }
+        }))
+    }
+
+    /// The pick as this document refers to it.
+    fn resolve(&self, pick: &MarkdownMediaPick, root: &str) -> MediaPick {
+        let mut resolved = pick.to_media_pick();
+        if let Some(source) = &pick.source_path {
+            resolved.output_path = media_output_path(root, &self.path, source);
+        }
+        resolved
+    }
+
+    /// The file that an image in the document is, or its URL.
+    pub fn image_path(&self, node: &NodeRef, cx: &App) -> Option<String> {
+        let (_, image) = self.rich.read(cx).node(node.id)?;
+        self.host.image_path(image.attrs.get("src")?.as_str()?, cx)
+    }
+
+    pub(super) fn edit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let href = active_state(self.rich.read(cx).state())
+            .link_href
+            .unwrap_or_default();
+        self.editing_link = true;
+        self.link_input.update(cx, |input, cx| {
+            input.set_value(href, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_link_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.editing_link) {
+            self.rich.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let href = self.link_input.read(cx).value().to_string();
+        self.close_link_editor(window, cx);
+        // The whole link changes, even with the caret just somewhere inside it.
+        let whole = Command::ExtendMarkRange {
+            mark: MarkKind::Link,
+            attrs: None,
+        };
+        let change = if href.is_empty() {
+            Command::UnsetLink
+        } else {
+            let mut attrs = Attrs::new();
+            attrs.insert("href".into(), href.into());
+            Command::SetLink { attrs }
+        };
+        self.run(&[whole, change], window, cx);
+    }
+}
+
+impl BodyEditor {
+    /// See [`RichText::set_blur`].
+    pub fn set_blur(&mut self, blur: Pixels, cx: &mut Context<Self>) {
+        self.rich.update(cx, |rich, _| rich.set_blur(blur));
+    }
+}
+
+impl Render for BodyEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let find = self.render_find(cx).map(IntoElement::into_any_element);
+        let covered = match find {
+            Some(_) => TOOLBAR_HEIGHT + FIND_HEIGHT,
+            None => TOOLBAR_HEIGHT,
+        };
+        div()
+            .id("body")
+            .relative()
+            .w_full()
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .pt(covered)
+            .child(self.drop_targets(super::column().flex_1().child(self.rich.clone()), cx))
+            .child(sticky(
+                v_flex()
+                    .w_full()
+                    .child(self.render_toolbar(cx))
+                    .children(find),
+            ))
+    }
+}

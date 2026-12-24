@@ -30,7 +30,6 @@ node -e '
   const fs = require("fs");
   for (const f of [
     "package.json",
-    "apps/desktop/package.json",
     "apps/ios/package.json",
     "packages/core/package.json",
     "packages/editor/package.json",
@@ -44,10 +43,20 @@ node -e '
 ' "$VERSION"
 
 sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" src-tauri/Cargo.toml apps/ios/native/Cargo.toml
-# the native apps' versions (XcodeGen specs; the Info.plists read them)
-sed -i '' "s/^    MARKETING_VERSION: \".*\"/    MARKETING_VERSION: \"$VERSION\"/" apps/ios/project.yml apps/mac/project.yml
+# The desktop app's crates all inherit [workspace.package] version.
+perl -0pi -e "s/(\[workspace\.package\]\nversion = \")[^\"]*/\${1}$VERSION/" Cargo.toml
+if ! grep -q "^version = \"$VERSION\"$" Cargo.toml; then
+  echo "error: could not set [workspace.package] version in Cargo.toml" >&2
+  exit 1
+fi
+# the iOS app's version (XcodeGen spec; its Info.plist reads it)
+sed -i '' "s/^    MARKETING_VERSION: \".*\"/    MARKETING_VERSION: \"$VERSION\"/" apps/ios/project.yml
 
-# refresh Cargo.lock so it picks up the new package version
+# refresh the lockfiles so they pick up the new package versions (the
+# release workflow builds with --locked); posto-bundler's lockfile lists
+# posto-updater
+cargo metadata --format-version 1 >/dev/null
+cargo metadata --manifest-path packaging/bundler/Cargo.toml --format-version 1 >/dev/null
 cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 >/dev/null
 cargo metadata --manifest-path apps/ios/native/Cargo.toml --format-version 1 >/dev/null
 
@@ -55,8 +64,9 @@ cargo metadata --manifest-path apps/ios/native/Cargo.toml --format-version 1 >/d
 echo "Formatting release files..."
 pnpm format
 
-git add package.json apps/desktop/package.json apps/ios/package.json packages/*/package.json \
-  apps/ios/project.yml apps/mac/project.yml apps/ios/native/Cargo.toml apps/ios/native/Cargo.lock \
+git add package.json apps/ios/package.json packages/*/package.json \
+  Cargo.toml Cargo.lock packaging/bundler/Cargo.lock \
+  apps/ios/project.yml apps/ios/native/Cargo.toml apps/ios/native/Cargo.lock \
   src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
 git commit -m "release v$VERSION"
 git tag "v$VERSION"

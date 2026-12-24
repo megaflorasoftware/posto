@@ -6,10 +6,9 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "start": "pnpm --filter desktop dev",
-    "dev": "pnpm --filter desktop dev",
-    "build": "pnpm --filter desktop build",
-    "serve": "pnpm --filter desktop serve",
+    "start": "cargo run -p posto",
+    "dev": "cargo run -p posto",
+    "build": "cargo build --release -p posto",
     "tauri": "tauri",
     "build:ios": "scripts/build-ios.sh",
     "build:ios:tauri": "scripts/build-ios-tauri.sh",

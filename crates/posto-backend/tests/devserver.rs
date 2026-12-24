@@ -1,0 +1,184 @@
+//! Dev server sessions against real processes: each window's server, and its
+//! children, die with the session, and servers left by dead apps are reaped.
+
+#![cfg(all(unix, feature = "desktop"))]
+
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use posto_backend::devserver::{kill_all_servers, kill_stale_servers, DevServerSession};
+use posto_backend::{AppDirs, Backend};
+
+/// One test at a time: `kill_all_servers` reaches every session in the
+/// process.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A site whose dev script starts a long-lived child of its own, the way a
+/// package-manager wrapper starts node, and records that child's pid.
+fn sleepy_site(dir: &Path) -> PathBuf {
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("node_modules/.bin")).unwrap();
+    std::fs::write(
+        site.join("package.json"),
+        r#"{"scripts":{"dev":"sleep 60 & echo $! > child.pid; wait; :"}}"#,
+    )
+    .unwrap();
+    site
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn child_pid(site: &Path) -> u32 {
+    assert!(wait_for(|| read_pid(&site.join("child.pid")).is_some()));
+    read_pid(&site.join("child.pid")).unwrap()
+}
+
+fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Where the backend keeps one pid file per running server.
+fn pid_dir(backend: &Backend) -> PathBuf {
+    backend.dirs().config_dir().unwrap().join("dev-servers")
+}
+
+fn pid_files(backend: &Backend) -> Vec<PathBuf> {
+    std::fs::read_dir(pid_dir(backend))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+fn sleeper() -> std::process::Child {
+    Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn sessions_kill_their_process_tree_when_dropped() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let first_site = sleepy_site(&dir.path().join("a"));
+    let second_site = sleepy_site(&dir.path().join("b"));
+
+    let first = DevServerSession::new(&backend);
+    let second = DevServerSession::new(&backend);
+    let first_port = first
+        .start_dev_server(first_site.to_string_lossy().to_string())
+        .unwrap();
+    let second_port = second
+        .start_dev_server(second_site.to_string_lossy().to_string())
+        .unwrap();
+    assert_ne!(first_port, second_port, "each session has its own proxy");
+    let first_child = child_pid(&first_site);
+    let second_child = child_pid(&second_site);
+    assert_eq!(pid_files(&backend).len(), 2);
+
+    drop(first);
+    assert!(wait_for(|| !alive(first_child)));
+    assert!(alive(second_child), "other windows keep theirs");
+    assert_eq!(pid_files(&backend).len(), 1);
+
+    second.stop_dev_server();
+    assert!(wait_for(|| !alive(second_child)));
+    assert!(pid_files(&backend).is_empty());
+}
+
+#[test]
+fn quitting_kills_every_session_server() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = sleepy_site(dir.path());
+    let session = DevServerSession::new(&backend);
+    session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    let child = child_pid(&site);
+
+    kill_all_servers();
+    assert!(wait_for(|| !alive(child)));
+    assert!(pid_files(&backend).is_empty());
+    assert_eq!(
+        session.ping_dev_server().unwrap_err(),
+        "No dev server running"
+    );
+}
+
+#[test]
+fn stale_servers_of_dead_apps_are_reaped() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let config = backend.dirs().config_dir().unwrap();
+    std::fs::create_dir_all(pid_dir(&backend)).unwrap();
+
+    // A server whose app has exited.
+    let mut orphan = sleeper();
+    let mut dead_app = Command::new("true").spawn().unwrap();
+    let dead_app_pid = dead_app.id();
+    dead_app.wait().unwrap();
+    let orphan_file = pid_dir(&backend).join(format!("{}.pid", orphan.id()));
+    std::fs::write(&orphan_file, dead_app_pid.to_string()).unwrap();
+
+    // The previous app's single pid file is always stale at startup.
+    let mut legacy = sleeper();
+    std::fs::write(config.join("dev-server.pid"), legacy.id().to_string()).unwrap();
+
+    // A server this (still running) app owns stays.
+    let mut owned = sleeper();
+    let owned_file = pid_dir(&backend).join(format!("{}.pid", owned.id()));
+    std::fs::write(&owned_file, std::process::id().to_string()).unwrap();
+
+    kill_stale_servers(&backend);
+    assert!(!orphan_file.exists());
+    assert!(!config.join("dev-server.pid").exists());
+    assert!(owned_file.exists());
+    assert!(wait_for(|| orphan.try_wait().unwrap().is_some()));
+    assert!(wait_for(|| legacy.try_wait().unwrap().is_some()));
+    assert!(owned.try_wait().unwrap().is_none());
+
+    let _ = owned.kill();
+    let _ = owned.wait();
+}
+
+#[test]
+fn a_damaged_pid_file_kills_nothing() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let config = backend.dirs().config_dir().unwrap();
+    std::fs::create_dir_all(pid_dir(&backend)).unwrap();
+    // As groups, these are this test's own and every process there is.
+    std::fs::write(config.join("dev-server.pid"), "0").unwrap();
+    std::fs::write(pid_dir(&backend).join("0.pid"), "").unwrap();
+    std::fs::write(pid_dir(&backend).join("4294967295.pid"), "").unwrap();
+
+    kill_stale_servers(&backend);
+    assert!(pid_files(&backend).is_empty());
+}

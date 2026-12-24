@@ -1,13 +1,7 @@
-# The Rust engine for the native SwiftUI app. It compiles the Tauri backend's
-# own modules from src-tauri/src (see src/lib.rs) against a small stand-in for
-# the `tauri` crate, and exposes their commands through a C ABI
-# (include/posto_native.h). Dependencies mirror src-tauri/Cargo.toml, and
-# Cargo.lock started as a copy of src-tauri's so versions match the shipping
-# app.
+# The Rust engine for the native SwiftUI app: posto-backend's commands behind
+# a C ABI (include/posto_native.h), under the Tauri mobile app's command
+# names and JSON. Its own workspace, with its own lockfile and toolchain.
 [workspace]
-members = [".", "tauri-shim", "tauri-shim/macros"]
-# Plain `cargo test` covers the shim too.
-default-members = [".", "tauri-shim"]
 
 [package]
 name = "posto-native"
@@ -22,46 +16,18 @@ crate-type = ["staticlib", "rlib"]
 doctest = false
 
 [dependencies]
-tauri = { path = "tauri-shim", package = "posto-tauri-shim" }
+# `mobile`: repositories cloned into app data, and git authenticated with the
+# stored GitHub session.
+posto-backend = { path = "../../../crates/posto-backend", features = ["mobile"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-git2 = { version = "0.21.0", features = ["ssh", "https", "vendored-libgit2", "vendored-openssl"] }
-reqwest = { version = "0.13.4", default-features = false, features = ["form", "json", "rustls", "stream"] }
-tokio = { version = "1", features = ["fs", "time"] }
-image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "tiff", "webp"] }
-fs2 = "0.4"
-rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "full"] }
-sha2 = "0.10"
-base64 = "0.22"
-imagesize = { version = "0.15", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp", "ico", "heif"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-kamadak-exif = "0.6"
-posto-images = { path = "../../../src-tauri/images" }
-
-# secrets.rs picks its credential store by target OS, not by the `mobile`
-# cfg: iOS gets the data-protection Keychain, as in src-tauri's iOS build. The
-# macOS host (for tests) gets the desktop `keyring` crate and its login
-# Keychain backend.
-[target.'cfg(target_os = "ios")'.dependencies]
-keyring-core = "1.0.0"
-apple-native-keyring-store = { version = "1.0.1", features = ["protected"] }
-
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-keyring = { version = "4", features = ["apple-native-keyring-store"] }
-# File watching, for the desktop build (src-tauri's watch.rs).
-notify = { version = "8", optional = true }
-notify-debouncer-mini = { version = "0.6", optional = true }
-
-[features]
-# The macOS app's engine: src-tauri's desktop build (local folders with the
-# user's own git identity and credentials, the dev server and preview proxy,
-# file watching) instead of its mobile one.
-desktop = ["dep:notify", "dep:notify-debouncer-mini"]
 
 [dev-dependencies]
+git2 = "0.21.0"
 tempfile = "3.27.0"
 
-# Same as src-tauri: the image pipeline is unusably slow unoptimized.
+# As in the repository's workspace: the image pipeline is unusably slow
+# unoptimized.
 [profile.dev.package.sha2]
 opt-level = 3
 

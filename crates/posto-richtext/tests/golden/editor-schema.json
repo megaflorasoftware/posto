@@ -1,0 +1,1839 @@
+{
+ "md": {
+  "extensions": [
+   {
+    "name": "paragraph",
+    "type": "node",
+    "priority": 1000
+   },
+   {
+    "name": "link",
+    "type": "mark",
+    "priority": 1000
+   },
+   {
+    "name": "listItemBranchingDeleteKeymap",
+    "type": "extension",
+    "priority": 101
+   },
+   {
+    "name": "editable",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "clipboardTextSerializer",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "commands",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "focusEvents",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "keymap",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "tabindex",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "drop",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "paste",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "delete",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "textDirection",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "starterKit",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "bold",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "blockquote",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "bulletList",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "code",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "codeBlock",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "doc",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "dropCursor",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "gapCursor",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "hardBreak",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "heading",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "undoRedo",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "horizontalRule",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "italic",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "listItem",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "listKeymap",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "orderedList",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "strike",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "text",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "trailingNode",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "markdown",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "blockImage",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "image",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "htmlBlock",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "htmlInline",
+    "type": "node",
+    "priority": 100
+   }
+  ],
+  "plugins": [
+   "plugin",
+   "plugin",
+   "autolink",
+   "handleClickLink",
+   "handlePasteLink",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "trailingNode",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "history",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "codeBlockVSCodeHandler",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "textDirection",
+   "plugin",
+   "plugin",
+   "tiptapPaste",
+   "plugin",
+   "tiptapDrop",
+   "plugin",
+   "tabindex",
+   "plugin",
+   "clearDocument",
+   "plugin",
+   "focusEvents",
+   "plugin",
+   "plugin",
+   "clipboardTextSerializer",
+   "plugin",
+   "editable"
+  ],
+  "schema": {
+   "topNode": "doc",
+   "nodes": [
+    {
+     "name": "paragraph",
+     "content": "inline*",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "hardBreak",
+      "firstTypes": [
+       "hardBreak",
+       "text",
+       "image",
+       "htmlInline"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "blockquote",
+     "content": "block+",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph",
+       "blockquote",
+       "bulletList",
+       "codeBlock",
+       "heading",
+       "horizontalRule",
+       "orderedList",
+       "blockImage",
+       "htmlBlock"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "bulletList",
+     "content": "listItem+",
+     "group": "block list",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "listItem",
+      "firstTypes": [
+       "listItem"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "codeBlock",
+     "content": "text*",
+     "group": "block",
+     "marks": "",
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": true,
+     "whitespace": "pre",
+     "attrs": {
+      "language": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [
+       "text"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "doc",
+     "content": "block+",
+     "group": null,
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph",
+       "blockquote",
+       "bulletList",
+       "codeBlock",
+       "heading",
+       "horizontalRule",
+       "orderedList",
+       "blockImage",
+       "htmlBlock"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "hardBreak",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": false,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "heading",
+     "content": "inline*",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "level": {
+       "default": 1
+      }
+     },
+     "contentMatch": {
+      "defaultType": "hardBreak",
+      "firstTypes": [
+       "hardBreak",
+       "text",
+       "image",
+       "htmlInline"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "horizontalRule",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "listItem",
+     "content": "paragraph block*",
+     "group": null,
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "orderedList",
+     "content": "listItem+",
+     "group": "block list",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "start": {
+       "default": 1
+      },
+      "type": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": "listItem",
+      "firstTypes": [
+       "listItem"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "text",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "blockImage",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": true,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "height": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "image",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": true,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "height": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "htmlBlock",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "htmlInline",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    }
+   ],
+   "marks": [
+    {
+     "name": "link",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "link"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {
+      "href": {
+       "default": null
+      },
+      "target": {
+       "default": "_blank"
+      },
+      "rel": {
+       "default": "noopener noreferrer nofollow"
+      },
+      "class": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      }
+     }
+    },
+    {
+     "name": "bold",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "bold"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    },
+    {
+     "name": "code",
+     "inclusive": true,
+     "excludes": "_",
+     "excludedTypes": [
+      "link",
+      "bold",
+      "code",
+      "italic",
+      "strike"
+     ],
+     "spanning": true,
+     "code": true,
+     "attrs": {}
+    },
+    {
+     "name": "italic",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "italic"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    },
+    {
+     "name": "strike",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "strike"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    }
+   ]
+  }
+ },
+ "mdx": {
+  "extensions": [
+   {
+    "name": "paragraph",
+    "type": "node",
+    "priority": 1000
+   },
+   {
+    "name": "link",
+    "type": "mark",
+    "priority": 1000
+   },
+   {
+    "name": "listItemBranchingDeleteKeymap",
+    "type": "extension",
+    "priority": 101
+   },
+   {
+    "name": "editable",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "clipboardTextSerializer",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "commands",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "focusEvents",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "keymap",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "tabindex",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "drop",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "paste",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "delete",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "textDirection",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "starterKit",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "bold",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "blockquote",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "bulletList",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "code",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "codeBlock",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "doc",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "dropCursor",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "gapCursor",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "hardBreak",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "heading",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "undoRedo",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "horizontalRule",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "italic",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "listItem",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "listKeymap",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "orderedList",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "strike",
+    "type": "mark",
+    "priority": 100
+   },
+   {
+    "name": "text",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "trailingNode",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "markdown",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "blockImage",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "image",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "htmlBlock",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "htmlInline",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxImport",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxComponent",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxSlot",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxRawBlock",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxRawInline",
+    "type": "node",
+    "priority": 100
+   },
+   {
+    "name": "mdxRawInvalidate",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "mdxSlotSync",
+    "type": "extension",
+    "priority": 100
+   },
+   {
+    "name": "mdxImportCleanup",
+    "type": "extension",
+    "priority": 100
+   }
+  ],
+  "plugins": [
+   "plugin",
+   "plugin",
+   "autolink",
+   "handleClickLink",
+   "handlePasteLink",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "trailingNode",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "history",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "codeBlockVSCodeHandler",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "plugin",
+   "textDirection",
+   "plugin",
+   "plugin",
+   "tiptapPaste",
+   "plugin",
+   "tiptapDrop",
+   "plugin",
+   "tabindex",
+   "plugin",
+   "clearDocument",
+   "plugin",
+   "focusEvents",
+   "plugin",
+   "plugin",
+   "clipboardTextSerializer",
+   "plugin",
+   "editable"
+  ],
+  "schema": {
+   "topNode": "doc",
+   "nodes": [
+    {
+     "name": "paragraph",
+     "content": "inline*",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "hardBreak",
+      "firstTypes": [
+       "hardBreak",
+       "text",
+       "image",
+       "htmlInline",
+       "mdxRawInline"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "blockquote",
+     "content": "block+",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph",
+       "blockquote",
+       "bulletList",
+       "codeBlock",
+       "heading",
+       "horizontalRule",
+       "orderedList",
+       "blockImage",
+       "htmlBlock",
+       "mdxImport",
+       "mdxComponent",
+       "mdxRawBlock"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "bulletList",
+     "content": "listItem+",
+     "group": "block list",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "listItem",
+      "firstTypes": [
+       "listItem"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "codeBlock",
+     "content": "text*",
+     "group": "block",
+     "marks": "",
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": true,
+     "whitespace": "pre",
+     "attrs": {
+      "language": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [
+       "text"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "doc",
+     "content": "block+",
+     "group": null,
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph",
+       "blockquote",
+       "bulletList",
+       "codeBlock",
+       "heading",
+       "horizontalRule",
+       "orderedList",
+       "blockImage",
+       "htmlBlock",
+       "mdxImport",
+       "mdxComponent",
+       "mdxRawBlock"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "hardBreak",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": false,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "heading",
+     "content": "inline*",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": true,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "level": {
+       "default": 1
+      }
+     },
+     "contentMatch": {
+      "defaultType": "hardBreak",
+      "firstTypes": [
+       "hardBreak",
+       "text",
+       "image",
+       "htmlInline",
+       "mdxRawInline"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "horizontalRule",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "listItem",
+     "content": "paragraph block*",
+     "group": null,
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "orderedList",
+     "content": "listItem+",
+     "group": "block list",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "start": {
+       "default": 1
+      },
+      "type": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": "listItem",
+      "firstTypes": [
+       "listItem"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "text",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {},
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "blockImage",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": true,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "height": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "image",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": true,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "src": {
+       "default": null
+      },
+      "alt": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      },
+      "width": {
+       "default": null
+      },
+      "height": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "htmlBlock",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "htmlInline",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "mdxImport",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "statement": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "mdxComponent",
+     "content": "mdxSlot*",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": true,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "name": {
+       "default": ""
+      },
+      "props": {
+       "default": []
+      },
+      "propsSource": {
+       "default": ""
+      },
+      "raw": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": "mdxSlot",
+      "firstTypes": [
+       "mdxSlot"
+      ],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "mdxSlot",
+     "content": "block+",
+     "group": null,
+     "marks": null,
+     "inline": false,
+     "atom": false,
+     "leaf": false,
+     "textblock": false,
+     "isolating": true,
+     "defining": true,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": false,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "slot": {
+       "default": null
+      }
+     },
+     "contentMatch": {
+      "defaultType": "paragraph",
+      "firstTypes": [
+       "paragraph",
+       "blockquote",
+       "bulletList",
+       "codeBlock",
+       "heading",
+       "horizontalRule",
+       "orderedList",
+       "blockImage",
+       "htmlBlock",
+       "mdxImport",
+       "mdxComponent",
+       "mdxRawBlock"
+      ],
+      "validEnd": false
+     }
+    },
+    {
+     "name": "mdxRawBlock",
+     "content": "",
+     "group": "block",
+     "marks": null,
+     "inline": false,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    },
+    {
+     "name": "mdxRawInline",
+     "content": "",
+     "group": "inline",
+     "marks": null,
+     "inline": true,
+     "atom": true,
+     "leaf": true,
+     "textblock": false,
+     "isolating": false,
+     "defining": false,
+     "definingAsContext": null,
+     "definingForContent": null,
+     "selectable": true,
+     "draggable": false,
+     "code": false,
+     "whitespace": "normal",
+     "attrs": {
+      "source": {
+       "default": ""
+      }
+     },
+     "contentMatch": {
+      "defaultType": null,
+      "firstTypes": [],
+      "validEnd": true
+     }
+    }
+   ],
+   "marks": [
+    {
+     "name": "link",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "link"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {
+      "href": {
+       "default": null
+      },
+      "target": {
+       "default": "_blank"
+      },
+      "rel": {
+       "default": "noopener noreferrer nofollow"
+      },
+      "class": {
+       "default": null
+      },
+      "title": {
+       "default": null
+      }
+     }
+    },
+    {
+     "name": "bold",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "bold"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    },
+    {
+     "name": "code",
+     "inclusive": true,
+     "excludes": "_",
+     "excludedTypes": [
+      "link",
+      "bold",
+      "code",
+      "italic",
+      "strike"
+     ],
+     "spanning": true,
+     "code": true,
+     "attrs": {}
+    },
+    {
+     "name": "italic",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "italic"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    },
+    {
+     "name": "strike",
+     "inclusive": true,
+     "excludes": null,
+     "excludedTypes": [
+      "strike"
+     ],
+     "spanning": true,
+     "code": false,
+     "attrs": {}
+    }
+   ]
+  }
+ }
+}

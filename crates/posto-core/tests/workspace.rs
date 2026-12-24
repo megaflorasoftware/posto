@@ -1,0 +1,155 @@
+//! Port of `packages/core/test/workspace.test.ts`.
+
+mod project_support;
+
+use posto_core::project::detect::ProjectType;
+use posto_core::project::workspace::{
+    decide_workspace, scan_workspace, workspace_layout_changed, workspace_projects,
+    ProjectInventory, WorkspaceDecision,
+};
+use project_support::strings;
+
+fn inventory(dir: &str, markers: &[&str]) -> ProjectInventory {
+    ProjectInventory {
+        dir: dir.into(),
+        markers: strings(markers),
+        posto_index: None,
+    }
+}
+
+fn chosen(decision: WorkspaceDecision) -> Vec<(String, ProjectType)> {
+    match decision {
+        WorkspaceDecision::Choose { candidates } => candidates
+            .into_iter()
+            .map(|candidate| (candidate.dir, candidate.info.kind))
+            .collect(),
+        WorkspaceDecision::Open { .. } => panic!("expected a choice"),
+    }
+}
+
+#[test]
+fn offers_the_opened_root_alongside_a_single_nested_project() {
+    let scan = scan_workspace(
+        "/repo",
+        &[
+            inventory("/repo", &["pnpm-workspace.yaml"]),
+            inventory("/repo/apps/docs", &["package.json", "dependency:astro"]),
+        ],
+    );
+    assert_eq!(
+        chosen(decide_workspace("/repo", &scan)),
+        [
+            ("/repo".to_string(), ProjectType::Generic),
+            ("/repo/apps/docs".to_string(), ProjectType::Astro)
+        ]
+    );
+}
+
+#[test]
+fn a_configured_root_still_offers_another_configured_nested_project() {
+    let scan = scan_workspace(
+        "/repo",
+        &[
+            inventory(
+                "/repo",
+                &["package.json", "pnpm-workspace.yaml", "dependency:astro"],
+            ),
+            inventory("/repo/apps/docs", &["package.json", "dependency:astro"]),
+        ],
+    );
+    assert_eq!(
+        chosen(decide_workspace("/repo", &scan)),
+        [
+            ("/repo".to_string(), ProjectType::Astro),
+            ("/repo/apps/docs".to_string(), ProjectType::Astro)
+        ]
+    );
+}
+
+#[test]
+fn switchable_directories_include_the_opened_root() {
+    for root_markers in [
+        &["pnpm-workspace.yaml"][..],
+        &["package.json", "dependency:astro"][..],
+    ] {
+        let scan = scan_workspace(
+            "/repo",
+            &[
+                inventory("/repo", root_markers),
+                inventory("/repo/apps/docs", &["package.json", "dependency:astro"]),
+            ],
+        );
+        let dirs: Vec<String> = workspace_projects("/repo", &scan)
+            .into_iter()
+            .map(|project| project.dir)
+            .collect();
+        assert_eq!(dirs, ["/repo", "/repo/apps/docs"]);
+    }
+}
+
+#[test]
+fn workspace_classification_uses_the_canonical_posto_parser() {
+    let scan = scan_workspace(
+        "/repo",
+        &[ProjectInventory {
+            posto_index: Some(r#"{"project":"hugo"}"#.into()),
+            ..inventory("/repo", &[".posto/index.json", "astro.config.mjs"])
+        }],
+    );
+    assert_eq!(scan.root.kind, ProjectType::Hugo);
+    assert_eq!(scan.root.signals, ["overridden via .posto"]);
+}
+
+#[test]
+fn a_directly_opened_project_has_no_picker_without_nested_projects() {
+    let scan = scan_workspace(
+        "/repo/apps/docs",
+        &[inventory(
+            "/repo/apps/docs",
+            &["package.json", "dependency:astro"],
+        )],
+    );
+    assert_eq!(
+        decide_workspace("/repo/apps/docs", &scan),
+        WorkspaceDecision::Open {
+            work_dir: "/repo/apps/docs".into(),
+            automatic: false
+        }
+    );
+}
+
+#[test]
+fn a_workspace_manifest_alone_does_not_create_a_project_picker() {
+    let scan = scan_workspace("/repo", &[inventory("/repo", &["pnpm-workspace.yaml"])]);
+    assert_eq!(
+        decide_workspace("/repo", &scan),
+        WorkspaceDecision::Open {
+            work_dir: "/repo".into(),
+            automatic: false
+        }
+    );
+}
+
+#[test]
+fn workspace_manifests_never_invalidate_a_single_project_session() {
+    assert!(!workspace_layout_changed(
+        "/repo",
+        "/repo",
+        &["/repo/package.json"]
+    ));
+    assert!(workspace_layout_changed(
+        "/repo",
+        "/repo/apps/site",
+        &["/repo/pnpm-workspace.yaml"]
+    ));
+    assert!(!workspace_layout_changed(
+        "/repo",
+        "/repo/apps/site",
+        &["/repo/apps/site/package.json"]
+    ));
+    assert!(workspace_layout_changed(
+        "/repo",
+        "/repo/apps/site",
+        &["/repo/apps/new-site/astro.config.mjs"]
+    ));
+}

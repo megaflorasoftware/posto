@@ -1,0 +1,5 @@
+# GPUI tracks the latest stable Rust; src-tauri and apps/ios/native pin their own.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

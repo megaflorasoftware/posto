@@ -1,0 +1,12 @@
+# Golden cases the Rust editor deliberately does not match, one
+# "<fixture file>: <case name>" per line, each with a comment saying why.
+
+# insertMediaAtLocation in BodyEditor.tsx turns every block-boundary drop
+# into a blockImage, so audio and video (htmlBlock) and file links (text)
+# become empty images. The Rust port only does that for images.
+editor-insert-move.json: insertMedia audio and video at block boundary
+editor-insert-move.json: insertMedia download link at block boundary
+# It also returns pos + 1 after a file link, which is text as long as its
+# label, so the next drop lands inside the link. The port returns the
+# position after the label.
+editor-insert-move.json: insertMedia download link inline

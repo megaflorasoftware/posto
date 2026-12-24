@@ -1,0 +1,226 @@
+//! A field that names an image in a library: the image, and its details from
+//! the library, which are edited right here.
+
+use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget};
+use crate::media::MediaIndex;
+use crate::site::SiteSession;
+use crate::ui::Thumbnail;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::{v_flex, Sizable as _};
+use gpui_kit::{prelude::*, *};
+use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
+use posto_core::{MediaLibrary, ValuePath};
+use posto_engine::form::Form;
+use posto_engine::media::image_library_metadata::{
+    image_library_metadata_fields, metadata_extension,
+};
+use serde_json::{Map, Value};
+
+pub struct LibraryField {
+    site: Entity<SiteSession>,
+    owner: WeakEntity<FieldForm>,
+    path: ValuePath,
+    library: MediaLibrary,
+    /// The entry's name.
+    value: String,
+    details: Option<Details>,
+}
+
+/// The chosen entry's own fields.
+struct Details {
+    /// The file they're from.
+    path: String,
+    /// What that file was last seen to say. The fields only give way when
+    /// this changes, so an older read can't undo what's being typed.
+    read: Map<String, Value>,
+    fields: Entity<FieldForm>,
+}
+
+impl LibraryField {
+    pub fn new(
+        site: Entity<SiteSession>,
+        owner: WeakEntity<FieldForm>,
+        library: MediaLibrary,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let index = site.read(cx).media.clone();
+        cx.observe(&index, |_, _, cx| cx.notify()).detach();
+        cx.on_release(|this, cx| this.flush(cx)).detach();
+        Self {
+            site,
+            owner,
+            path: ValuePath::default(),
+            library,
+            value: String::new(),
+            details: None,
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        path: &ValuePath,
+        library: &MediaLibrary,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.path != *path || self.library != *library || self.value != value {
+            self.path = path.clone();
+            self.library = library.clone();
+            self.value = value;
+            cx.notify();
+        }
+    }
+
+    /// Saves the details now, before the field names another image.
+    fn flush(&self, cx: &mut App) {
+        let index = self.site.read(cx).media.clone();
+        index.update(cx, |index, cx| index.save_entries(cx));
+    }
+
+    fn show_details(&mut self, asset: Option<&ImageLibraryAsset>, cx: &mut Context<Self>) {
+        let Some(asset) = asset else {
+            self.details = None;
+            return;
+        };
+        if let Some(details) = &mut self.details {
+            if details.path == asset.metadata_path {
+                let index = self.site.read(cx).media.read(cx);
+                if details.read != asset.metadata && !index.is_editing(&details.path) {
+                    details.read = asset.metadata.clone();
+                    details.fields.update(cx, |fields, cx| {
+                        fields.update_form(cx, |form| form.set_values(asset.metadata.clone()))
+                    });
+                }
+                return;
+            }
+        }
+        let form = Form::props(
+            &asset.metadata_path,
+            image_library_metadata_fields(&self.library),
+            asset.metadata.clone(),
+        );
+        let site = self.site.clone();
+        let fields = cx.new(|cx| FieldForm::new(site, form, FormLayout::Page, cx).only_editable());
+        cx.subscribe(&fields, |this, _, event, cx| match event {
+            FormEvent::Changed(_) => this.edited(cx),
+            FormEvent::PickImage(request) => {
+                let request = request.clone();
+                this.owner
+                    .update(cx, |_, cx| cx.emit(FormEvent::PickImage(request)))
+                    .ok();
+            }
+            FormEvent::OpenMedia(_) | FormEvent::EditTemplate(_) | FormEvent::EditRows(_) => {}
+        })
+        .detach();
+        self.details = Some(Details {
+            path: asset.metadata_path.clone(),
+            read: asset.metadata.clone(),
+            fields,
+        });
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        let Some(details) = &self.details else { return };
+        let form = details.fields.read(cx).form();
+        let content = metadata_extension(&details.path)
+            .ok()
+            .filter(|_| form.is_valid())
+            .map(|extension| serialize_image_library_metadata(form.values(), extension));
+        let path = details.path.clone();
+        let index = self.site.read(cx).media.clone();
+        index.update(cx, |index, cx| match content {
+            Some(content) => index.edit_entry(&path, content, cx),
+            None => index.drop_entry_edit(&path),
+        });
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
+        let request = ImageRequest {
+            form: self.owner.clone(),
+            path: self.path.clone(),
+            target: ImageTarget::Library(self.library.clone()),
+            clearable: !self.value.is_empty(),
+        };
+        self.owner
+            .update(cx, |_, cx| cx.emit(FormEvent::PickImage(Box::new(request))))
+            .ok();
+    }
+}
+
+impl Render for LibraryField {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let index = self.site.read(cx).media.clone();
+        let library = MediaIndex::library(&index, &self.library, cx);
+        let asset = library
+            .assets
+            .iter()
+            .find(|asset| asset.entry_id == self.value);
+        // While the library is read again, what was found before stays.
+        if asset.is_some() || !library.loading {
+            self.show_details(asset, cx);
+        }
+        let missing = !self.value.is_empty() && !library.loading && asset.is_none();
+        let preview = asset.and_then(|asset| asset.image_path.clone().or(asset.image_url.clone()));
+        let failure = self
+            .details
+            .as_ref()
+            .and_then(|details| index.read(cx).entry_failure(&details.path).cloned());
+        let (owner, path) = (self.owner.clone(), self.path.clone());
+        let collection = self.library.collection.clone();
+        let thumbnail = super::image::image_button(
+            SharedString::from(format!("library-image-{}", self.value)),
+            Thumbnail::new(preview, 320).contain(),
+            self.value.is_empty(),
+            cx,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| this.choose(cx)));
+        let thumbnail = super::image::takes_image(
+            thumbnail,
+            move |drag| {
+                drag.entry
+                    .as_ref()
+                    .is_some_and(|(library, _)| *library == collection)
+            },
+            cx.listener(move |this, drag: &crate::media::MediaDrag, _, cx| {
+                if let Some((_, entry)) = &drag.entry {
+                    this.flush(cx);
+                    owner
+                        .update(cx, |form, cx| form.set_image(&path, Some(entry), cx))
+                        .ok();
+                }
+            }),
+            cx,
+        );
+        v_flex()
+            .w_full()
+            .gap_2()
+            .children(library.error.as_ref().map(|error| {
+                let message = format!("Could not read image library: {error}");
+                Alert::warning("library-error", message).small()
+            }))
+            .when(missing, |field| {
+                let message = "The selected image entry is missing.";
+                field.child(Alert::warning("library-missing", message).small())
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(thumbnail)
+                    .children(self.details.as_ref().map(|details| {
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .children(failure.map(|error| {
+                                let message = format!("Could not save image metadata: {error}");
+                                Alert::error("library-save-error", message).small()
+                            }))
+                            .child(details.fields.clone())
+                    })),
+            )
+    }
+}

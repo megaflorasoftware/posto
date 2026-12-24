@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "video": { "type": "string", "pattern": "^\\.\\/.+\\.(mp4|webm)$" },
+    "title": { "type": "string" },
+    "$schema": { "type": "string" }
+  },
+  "required": ["video", "title"]
+}

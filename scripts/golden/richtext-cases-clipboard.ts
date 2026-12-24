@@ -1,0 +1,205 @@
+// Copy and cut through ProseMirror's own clipboard handlers; `extra` holds
+// the text/plain and text/html the view put on the clipboard.
+
+import {
+  B,
+  I,
+  L,
+  bimg,
+  bq,
+  code,
+  comp,
+  h,
+  hBlock,
+  hInline,
+  img,
+  item,
+  ol,
+  p,
+  rawInline,
+  slot,
+  t,
+  ul,
+  br,
+} from "./richtext-docs";
+import {
+  ALL,
+  after,
+  at,
+  before,
+  copy,
+  cur,
+  cut,
+  nsel,
+  pasteHtml,
+  rng,
+  select,
+  undo,
+  type CaseDef,
+} from "./richtext-harness";
+
+const rich = [
+  h(2, "Head ü"),
+  p(t("plain "), t("bold 中", B), t(" "), t("link", L("https://example.com")), t(" end")),
+  ul(item("one", ul(item("nested 👍"))), item("two")),
+  bq(p("quoted")),
+  code("let x = 1;\nlet y = 2;", "js"),
+  p("last"),
+];
+
+export const clipboardCases: CaseDef[] = [
+  {
+    name: "copy partial paragraph with marks",
+    doc: rich,
+    sel: rng(after("pla"), after("li")),
+    steps: [copy],
+  },
+  {
+    name: "cut partial paragraph with marks",
+    doc: rich,
+    sel: rng(after("pla"), after("li")),
+    steps: [cut, undo],
+  },
+  {
+    name: "copy across heading and paragraph",
+    doc: rich,
+    sel: rng(after("He"), after("plain")),
+    steps: [copy],
+  },
+  {
+    name: "cut across heading and paragraph",
+    doc: rich,
+    sel: rng(after("He"), after("plain")),
+    steps: [cut],
+  },
+  {
+    name: "copy across list items",
+    doc: rich,
+    sel: rng(after("on"), after("tw")),
+    steps: [copy],
+  },
+  {
+    name: "cut across list items",
+    doc: rich,
+    sel: rng(after("on"), after("tw")),
+    steps: [cut],
+  },
+  {
+    name: "copy from list into blockquote",
+    doc: rich,
+    sel: rng(after("nested"), after("quo")),
+    steps: [copy],
+  },
+  {
+    name: "copy inside code block",
+    doc: rich,
+    sel: rng(after("let x"), after("let y")),
+    steps: [copy],
+  },
+  {
+    name: "cut inside code block",
+    doc: rich,
+    sel: rng(after("let x"), after("let y")),
+    steps: [cut],
+  },
+  {
+    name: "copy select all",
+    doc: rich,
+    sel: ALL,
+    steps: [copy],
+  },
+  {
+    name: "cut select all",
+    doc: rich,
+    sel: ALL,
+    steps: [cut],
+  },
+  {
+    name: "copy collapsed selection does nothing",
+    doc: rich,
+    sel: cur(at("last")),
+    steps: [copy, cut],
+  },
+  {
+    name: "copy node selection inline image",
+    doc: [p("a", img("/i.png", "Alt é"), "b")],
+    sel: nsel(before("image")),
+    steps: [copy],
+  },
+  {
+    name: "cut node selection inline image",
+    doc: [p("a", img("/i.png", "Alt é"), "b")],
+    sel: nsel(before("image")),
+    steps: [cut],
+  },
+  {
+    name: "copy node selection block image",
+    doc: [p("a"), bimg("/b.png", "Block"), p("b")],
+    sel: nsel(before("blockImage")),
+    steps: [copy],
+  },
+  {
+    name: "cut node selection html block",
+    doc: [p("a"), hBlock("<div>x</div>"), p("b")],
+    sel: nsel(before("htmlBlock")),
+    steps: [cut],
+  },
+  {
+    name: "copy text with inline atoms",
+    mdx: true,
+    doc: [p("a", hInline("<kbd>K</kbd>"), "b", br(), "c", rawInline("<Badge />"), "d")],
+    sel: rng(at("a"), after("d")),
+    steps: [copy],
+  },
+  {
+    name: "copy node selection component",
+    mdx: true,
+    doc: [p("x"), comp("Card", [slot(null, p("inside é")), slot("footer", p("foot"))]), p("y")],
+    sel: nsel(before("mdxComponent")),
+    steps: [copy],
+  },
+  {
+    name: "cut node selection component",
+    mdx: true,
+    doc: [p("x"), comp("Card", [slot(null, p("inside é"))]), p("y")],
+    sel: nsel(before("mdxComponent")),
+    steps: [cut],
+  },
+  {
+    name: "copy inside slot",
+    mdx: true,
+    doc: [comp("Card", [slot(null, p("one"), p("two 中"))])],
+    sel: rng(after("o"), after("tw")),
+    steps: [copy],
+  },
+  {
+    name: "copy ordered list item with start",
+    doc: [ol(3, item("three"), item("four"))],
+    sel: rng(at("four"), after("four")),
+    steps: [copy],
+  },
+  {
+    name: "copy italic word inside bold",
+    doc: [p(t("bo", B), t("th", B, I), t("ld", B))],
+    sel: rng(at("bo"), after("ld")),
+    steps: [copy],
+  },
+  {
+    name: "copy then paste round trip",
+    doc: [p(t("x "), t("bold", B)), p("target")],
+    sel: rng(at("x"), after("bold")),
+    steps: [
+      copy,
+      select(cur(after("target"))),
+      // The html below is what the copy step produces; pasting it back
+      // exercises ProseMirror's own slice markup (data-pm-slice).
+      pasteHtml('<p data-pm-slice="1 1 []">x <strong>bold</strong></p>', "x bold"),
+    ],
+  },
+  {
+    name: "cut paragraph from blockquote",
+    doc: [bq(p("one"), p("two"))],
+    sel: rng(at("one"), after("one")),
+    steps: [cut],
+  },
+];

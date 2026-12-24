@@ -1,0 +1,231 @@
+//! Process-wide settings in `<config dir>/settings.json`: the last opened
+//! site, recent sites, each site's work directory, and developer mode.
+//! Every window shares them.
+
+use serde::Serialize;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::Backend;
+
+/// The last opened repository and the work directory chosen inside it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootSelection {
+    pub root: String,
+    pub work_dir: Option<String>,
+}
+
+/// Serializes read-modify-write cycles, so two windows saving at once can't
+/// drop each other's change.
+fn write_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn settings_path(backend: &Backend) -> Option<std::path::PathBuf> {
+    backend
+        .dirs()
+        .config_dir()
+        .ok()
+        .map(|d| d.join("settings.json"))
+}
+
+fn read_settings(backend: &Backend) -> serde_json::Value {
+    settings_path(backend)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(serde_json::Value::is_object)
+        .map(|settings| match cfg!(windows) {
+            true => with_slashes(settings),
+            false => settings,
+        })
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Settings with `/` in their paths, as Posto names sites. On Windows the app
+/// used to save them as the folder dialog gave them.
+fn with_slashes(mut settings: serde_json::Value) -> serde_json::Value {
+    let slashed = |path: &str| path.replace('\\', "/");
+    if let Some(root) = settings["last_root"].as_str().map(slashed) {
+        settings["last_root"] = root.into();
+    }
+    if let Some(saved) = settings["recent_roots"].as_array() {
+        let mut roots: Vec<String> = Vec::new();
+        for root in saved.iter().filter_map(|root| root.as_str().map(slashed)) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        settings["recent_roots"] = roots.into();
+    }
+    if let Some(saved) = settings["work_dirs"].as_object() {
+        let dirs: serde_json::Map<_, _> = saved
+            .iter()
+            .filter_map(|(root, dir)| Some((slashed(root), slashed(dir.as_str()?).into())))
+            .collect();
+        settings["work_dirs"] = dirs.into();
+    }
+    settings
+}
+
+const MAX_RECENT_ROOTS: usize = 10;
+
+fn saved_work_dir(settings: &serde_json::Value, root: &str) -> Option<String> {
+    settings
+        .get("work_dirs")
+        .and_then(|value| value.get(root))
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| Path::new(path).is_dir() && Path::new(path).starts_with(root))
+        .map(str::to_string)
+}
+
+/// The last opened site, if its folder still exists.
+pub fn get_last_root(backend: &Backend) -> Option<String> {
+    let settings = read_settings(backend);
+    let root = settings.get("last_root")?.as_str()?.to_string();
+    Path::new(&root).is_dir().then_some(root)
+}
+
+/// The last opened site and its saved work directory, if the site's folder
+/// still exists.
+pub fn get_last_selection(backend: &Backend) -> Option<RootSelection> {
+    let settings = read_settings(backend);
+    let root = settings.get("last_root")?.as_str()?.to_string();
+    if !Path::new(&root).is_dir() {
+        return None;
+    }
+    let work_dir = saved_work_dir(&settings, &root);
+    Some(RootSelection { root, work_dir })
+}
+
+/// The work directory saved for `root`, if it still exists inside it.
+pub fn get_work_dir(backend: &Backend, root: String) -> Option<String> {
+    saved_work_dir(&read_settings(backend), &root)
+}
+
+/// Most-recently-opened roots, newest first; entries whose directory no
+/// longer exists are dropped.
+pub fn get_recent_roots(backend: &Backend) -> Vec<String> {
+    read_settings(backend)
+        .get("recent_roots")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|p| Path::new(p).is_dir())
+                .take(MAX_RECENT_ROOTS)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether developer mode is on (off when unset).
+pub fn get_developer_mode(backend: &Backend) -> bool {
+    read_settings(backend)
+        .get("developer_mode")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String> {
+    let _lock = write_lock();
+    let path =
+        settings_path(backend).ok_or_else(|| "App config directory is unavailable".to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    let mut settings = read_settings(backend);
+    settings["developer_mode"] = serde_json::Value::Bool(enabled);
+    std::fs::write(path, settings.to_string()).map_err(|error| error.to_string())
+}
+
+/// Records `root` as the last opened site and moves it to the front of the
+/// recent list, with its work directory when one was chosen. Best effort:
+/// a settings file that can't be written is left as it was.
+pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) {
+    let _lock = write_lock();
+    let Some(path) = settings_path(backend) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut settings = read_settings(backend);
+    let mut recents: Vec<String> = settings
+        .get("recent_roots")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    recents.retain(|r| r != &root);
+    recents.insert(0, root.clone());
+    recents.truncate(MAX_RECENT_ROOTS);
+    let retained: std::collections::HashSet<&str> = recents.iter().map(String::as_str).collect();
+    if let Some(work_dirs) = settings
+        .get_mut("work_dirs")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        work_dirs.retain(|root, _| retained.contains(root.as_str()));
+    }
+    settings["last_root"] = serde_json::Value::String(root.clone());
+    if let Some(work_dir) = work_dir {
+        if !settings
+            .get("work_dirs")
+            .is_some_and(serde_json::Value::is_object)
+        {
+            settings["work_dirs"] = serde_json::json!({});
+        }
+        settings["work_dirs"][&root] = serde_json::Value::String(work_dir);
+    }
+    settings["recent_roots"] = serde_json::json!(recents);
+    let _ = std::fs::write(path, settings.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{saved_work_dir, with_slashes};
+
+    #[test]
+    fn saved_windows_paths_get_slashes() {
+        let settings = with_slashes(serde_json::json!({
+            "last_root": r"C:\a\site",
+            "recent_roots": [r"C:\a\site", "C:/a/site", r"C:\b"],
+            "work_dirs": { r"C:\a\site": r"C:\a\site\blog" },
+            "developer_mode": true,
+        }));
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "last_root": "C:/a/site",
+                "recent_roots": ["C:/a/site", "C:/b"],
+                "work_dirs": { "C:/a/site": "C:/a/site/blog" },
+                "developer_mode": true,
+            })
+        );
+        let empty = with_slashes(serde_json::json!({}));
+        assert!(empty.get("recent_roots").is_none());
+    }
+
+    #[test]
+    fn missing_saved_work_dir_does_not_fall_back_to_repository_root() {
+        let repository = tempfile::tempdir().unwrap();
+        let work_dir = repository.path().join("apps/docs");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let root = repository.path().to_string_lossy().to_string();
+        let settings = serde_json::json!({
+            "work_dirs": { root.clone(): work_dir.to_string_lossy() }
+        });
+
+        assert_eq!(
+            saved_work_dir(&settings, &root),
+            Some(work_dir.to_string_lossy().to_string())
+        );
+        std::fs::remove_dir_all(&work_dir).unwrap();
+        assert_eq!(saved_work_dir(&settings, &root), None);
+    }
+}

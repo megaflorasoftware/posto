@@ -11,6 +11,9 @@ const ignorePatterns = [
   "**/.astro/**",
   "src-tauri/gen/**",
   "src-tauri/target/**",
+  "target/**",
+  // Fixtures and recorded output, compared byte for byte.
+  "crates/**/tests/**",
   // Cargo owns these; rustfmt doesn't touch them and oxfmt shouldn't fight it.
   "**/Cargo.toml",
   "**/Cargo.lock",
@@ -42,7 +45,9 @@ export default {
     ],
   },
   lint: {
-    ignorePatterns,
+    // The golden scripts borrow the packages' dependencies and belong to no
+    // TypeScript project, so type-aware rules can't resolve their imports.
+    ignorePatterns: [...ignorePatterns, "scripts/golden/**"],
     options: {
       // Type-aware lint rules (via tsgolint). Type checking itself stays in the
       // per-package `typecheck` scripts so it also runs without Vite+ installed.

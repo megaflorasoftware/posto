@@ -90,7 +90,10 @@ extern "C" fn on_response(context: *mut c_void, request_id: u64, response: *cons
     let response = unsafe { CStr::from_ptr(response) }
         .to_string_lossy()
         .into_owned();
-    if let Ok(sender) = responses.lock() {
+    // Whoever receives this frees `responses`, so the lock has to be let go
+    // of first.
+    let sender = responses.lock().map(|sender| sender.clone());
+    if let Ok(sender) = sender {
         let _ = sender.send((request_id, response));
     }
 }

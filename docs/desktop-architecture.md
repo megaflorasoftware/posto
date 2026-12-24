@@ -1,0 +1,96 @@
+# Desktop app architecture
+
+The desktop app is written in Rust with [GPUI](https://gpui.rs) and
+[gpui-kit](https://gpui-kit.com). It replaced the Tauri app; the body editor and
+most screens follow that app's layout and behavior.
+
+```
+crates/
+  posto-core       Schemas, frontmatter, MDX, project adapters. Pure functions.
+  posto-richtext   Body document model: markdown round trip, transactions, commands.
+  posto-backend    Files, git, GitHub, media storage, dev server, settings, secrets.
+  posto-images     Image decoding and resizing.
+  posto-engine     Headless app logic: sessions, forms, sidebar, media, publishing.
+  posto-updater    Checks the release feed, verifies, downloads and installs updates.
+  posto            The GPUI app.
+src-tauri          Android only: a thin Tauri wrapper over posto-backend.
+packages/, apps/ios, apps/mobile
+                   The TypeScript logic, which iOS and Android still run.
+```
+
+## Rules
+
+- **Only `posto` knows about GPUI.** The other crates build and test without a
+  window, and the iOS app can adopt them later. Keep their APIs plain: owned
+  data in and out, serde types, no lifetimes in public structs, and no
+  callbacks that assume a thread.
+- **Nothing blocks the UI thread.** Functions below `posto` are blocking. The
+  app calls them through `cx.background_spawn`.
+- **State belongs to a window.** Each window owns a `Workspace` entity with its
+  own site, open file, dev server and preview. The only globals are settings,
+  the GitHub session and the update check.
+- **The TypeScript is the specification** while both exist. Ports keep its
+  names (in snake_case) and module boundaries, so a fix on one side is easy to
+  find on the other. Where Rust must differ, a comment says why.
+
+## Golden fixtures
+
+User files depend on two JavaScript libraries: `yaml` (frontmatter edits that
+keep comments and quoting) and TipTap's markdown support. The Rust versions are
+checked against recorded output from the originals.
+
+`scripts/golden/` holds the generators, which run the TypeScript with Vitest
+and write JSON to `crates/<crate>/tests/golden/`. The fixtures are committed,
+so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
+
+The TypeScript editor, which Android uses, loses some content on save: tables,
+comments, links around images, what's nested under numbered items, task list
+checkboxes, footnotes, entities such as `&copy;`, escapes such as `1986\.`, and
+in MDX escaped braces and expressions inside of text.
+The desktop app keeps it, so
+those records are listed as `KEPT` in `posto-richtext/tests/markdown_golden.rs`
+and must save unchanged.
+
+## Preview and overlays
+
+The preview is the system webview (through wry). On macOS GPUI composites it, so
+menus and dialogs draw over the page. Windows and Linux attach it as a child
+window that always covers GPUI content, so there the app hides the page while a
+dialog, drawer or the branch menu is open, and shows notifications at the bottom
+left. Linux runs under X11 or XWayland, because the webview can't be embedded
+under Wayland.
+
+## What differs on Windows and Linux
+
+A Mac shows none of these. `.github/workflows/screens.yml` runs the app on all
+three systems and keeps pictures of it.
+
+- **Paths are text with `/` everywhere.** Turn a path into text with
+  `PathExt::to_text` and resolve one with `PathExt::canonical`
+  (`posto-backend/src/paths.rs`), not `to_string_lossy` and `canonicalize`:
+  the engine compares paths as text, and Windows resolves to a `\\?\` form that
+  allows no `/`.
+- **Don't wait for Windows inside an update.** WebView2 and COM calls from the
+  UI thread handle window messages while they wait, which GPUI can't take then.
+  The page starts outside of updates, and spelling has its own thread.
+- **npm, pnpm, yarn and corepack are `.cmd` files on Windows**, so `env.rs`
+  runs them through `cmd`.
+- **X errors end the app under GTK.** Closing a window also closes the page's,
+  so `web_view.rs` ignores errors about windows that are gone.
+- **Linux without a graphics card uses OpenGL.** GPUI's windows stay black with
+  Mesa's software Vulkan, so `main.rs` hides it there.
+
+## Trying screens without real services
+
+Debug builds, and builds with the `driver` feature, read these variables. Release
+builds ignore them.
+
+- `POSTO_FAKE_GITHUB=signed-out|signed-in|credential-error` replaces the GitHub
+  sign-in with a fake one, so its screens can be tried without the keychain or
+  github.com. `driver` builds are signed out unless it says otherwise.
+- `POSTO_FAKE_DEPLOYMENT` is a JSON file with the repository and workflow runs to
+  show, in `driver` builds. See `crates/posto/src/publish/sources.rs`.
+- `POSTO_UPDATE_FEED`, `POSTO_UPDATE_PUBKEY` and `POSTO_UPDATE_TARGET` point the
+  update check at a feed on localhost, a minisign public key, and a stand-in
+  `Posto.app` (or AppImage) to replace. Without them, development builds never
+  check for updates. A trial update quits instead of relaunching.

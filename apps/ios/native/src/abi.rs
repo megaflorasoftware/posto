@@ -4,9 +4,10 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use posto_backend::AppDirs;
 use serde::Deserialize;
-use tauri::{AppDirs, AppHandle};
 
+use crate::bridge::Bridge;
 use crate::commands;
 
 pub type PostoResponseCallback =
@@ -18,7 +19,7 @@ const INIT_OK: i32 = 0;
 const INIT_INVALID_CONFIG: i32 = 1;
 const INIT_ALREADY_INITIALIZED: i32 = 2;
 
-static APP: OnceLock<AppHandle> = OnceLock::new();
+static APP: OnceLock<Bridge> = OnceLock::new();
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,8 +74,9 @@ pub unsafe extern "C" fn posto_init(
             data: config.data_dir,
             cache: config.cache_dir,
             config: config.config_dir,
+            log: None,
         };
-        commands::build_app(dirs, move |event, payload| {
+        Bridge::new(dirs, move |event, payload| {
             let Some(on_event) = on_event else {
                 return;
             };
@@ -123,13 +125,13 @@ pub unsafe extern "C" fn posto_invoke(
     } else {
         c_str(args_json).map(str::to_string)
     };
-    tauri::async_runtime::spawn(async move {
+    posto_backend::runtime::spawn(async move {
         let response = match (APP.get(), command, args_json) {
             (None, ..) => commands::error_json("posto_init must be called before posto_invoke"),
             (_, None, _) => commands::error_json("command must be a UTF-8 string"),
             (_, _, None) => commands::error_json("args_json must be a UTF-8 string"),
-            (Some(app), Some(command), Some(args_json)) => {
-                commands::invoke(app.clone(), command, &args_json).await
+            (Some(bridge), Some(command), Some(args_json)) => {
+                commands::invoke(bridge, command, &args_json).await
             }
         };
         responder.respond(&response);

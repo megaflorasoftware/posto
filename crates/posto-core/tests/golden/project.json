@@ -1,0 +1,3877 @@
+{
+  "site": {
+    "derived": {
+      "config": {
+        "media": [
+          {
+            "name": "src",
+            "input": "src",
+            "output": "src",
+            "relative": true
+          },
+          {
+            "name": "default",
+            "input": "public",
+            "output": "/"
+          }
+        ],
+        "content": [
+          {
+            "name": "clips",
+            "label": "Clips",
+            "type": "collection",
+            "path": "src/media/clips",
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "video",
+                "type": "string",
+                "required": true,
+                "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+              },
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "gallery",
+            "label": "Gallery",
+            "type": "collection",
+            "path": "src/media",
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true
+              },
+              {
+                "name": "alt",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "credit",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "orphans",
+            "label": "Orphans",
+            "type": "collection",
+            "path": "src/content/orphans",
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "1",
+                "type": "string"
+              },
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "pages",
+            "label": "Pages",
+            "type": "collection",
+            "path": "src/pages",
+            "subfolders": false,
+            "extension": "mdx",
+            "filenameFallback": "{primary}.mdx",
+            "fields": [
+              {
+                "name": "layout",
+                "type": "select",
+                "required": true,
+                "options": {
+                  "values": [
+                    "../layouts/Page.astro",
+                    "../layouts/Wide.astro"
+                  ]
+                }
+              },
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "description",
+                "type": "string"
+              },
+              {
+                "name": "published",
+                "type": "date"
+              }
+            ]
+          },
+          {
+            "name": "people",
+            "label": "People",
+            "type": "collection",
+            "path": "src/data/people.json",
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "avatar",
+                "type": "string"
+              }
+            ],
+            "dataFile": {
+              "path": "src/data/people.json",
+              "format": "json"
+            }
+          },
+          {
+            "name": "photos",
+            "label": "Photos",
+            "type": "collection",
+            "path": "src/media/photos",
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true,
+                "options": {
+                  "mediaSource": "photo-cdn"
+                }
+              },
+              {
+                "name": "alt",
+                "type": "string"
+              },
+              {
+                "name": "taken_at",
+                "type": "date",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "capture-date",
+                    "locked": false
+                  }
+                }
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "default": [],
+                "list": true
+              },
+              {
+                "name": "width",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "width",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "height",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "height",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "srcset",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "srcset",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "placeholder",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "placeholder",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "focus",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "picture"
+                    ],
+                    "value": "width",
+                    "locked": false
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/posts",
+            "subfolders": false,
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true,
+                "options": {
+                  "minlength": 1,
+                  "maxlength": 120
+                }
+              },
+              {
+                "name": "slug",
+                "type": "string",
+                "required": true,
+                "pattern": "^[a-z0-9-]+$"
+              },
+              {
+                "name": "description",
+                "type": "string"
+              },
+              {
+                "name": "publish_date",
+                "type": "date",
+                "required": true
+              },
+              {
+                "name": "updated",
+                "type": "date",
+                "options": {
+                  "quoted": true
+                }
+              },
+              {
+                "name": "icon",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "sun",
+                    "moon",
+                    "star"
+                  ]
+                }
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "article"
+                  ]
+                }
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "options": {
+                  "min": 1,
+                  "max": 6
+                }
+              },
+              {
+                "name": "weight",
+                "type": "number"
+              },
+              {
+                "name": "mixed",
+                "type": "text",
+                "default": 1
+              },
+              {
+                "name": "author",
+                "type": "reference",
+                "required": true,
+                "options": {
+                  "collection": "people",
+                  "idScheme": "framework"
+                }
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "required": true,
+                "list": {
+                  "min": 1,
+                  "max": 5
+                }
+              },
+              {
+                "name": "hero",
+                "type": "image"
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "required": true,
+                "fields": [
+                  {
+                    "name": "image",
+                    "type": "image"
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "required": true
+                  },
+                  {
+                    "name": "keywords",
+                    "type": "string",
+                    "default": [],
+                    "list": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "url",
+                    "type": "string"
+                  }
+                ],
+                "list": true
+              },
+              {
+                "name": "matrix",
+                "type": "text",
+                "list": true
+              },
+              {
+                "name": "extra",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "name": "topics",
+            "label": "Topics",
+            "type": "collection",
+            "path": "src/topics",
+            "extension": "md",
+            "filenameFallback": "{primary}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              }
+            ],
+            "opaqueEntryIds": true
+          }
+        ],
+        "collectionSchemas": [
+          {
+            "name": "clips",
+            "fields": [
+              {
+                "name": "video",
+                "type": "string",
+                "required": true,
+                "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+              },
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "docs",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "feed",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "url",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "gallery",
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true
+              },
+              {
+                "name": "alt",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "credit",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "orphans",
+            "fields": [
+              {
+                "name": "1",
+                "type": "string"
+              },
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "pages",
+            "fields": [
+              {
+                "name": "layout",
+                "type": "select",
+                "required": true,
+                "options": {
+                  "values": [
+                    "../layouts/Page.astro",
+                    "../layouts/Wide.astro"
+                  ]
+                }
+              },
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "description",
+                "type": "string"
+              },
+              {
+                "name": "published",
+                "type": "date"
+              }
+            ]
+          },
+          {
+            "name": "people",
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "avatar",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "photos",
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true,
+                "options": {
+                  "mediaSource": "photo-cdn"
+                }
+              },
+              {
+                "name": "alt",
+                "type": "string"
+              },
+              {
+                "name": "taken_at",
+                "type": "date",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "capture-date",
+                    "locked": false
+                  }
+                }
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "default": [],
+                "list": true
+              },
+              {
+                "name": "width",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "width",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "height",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "height",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "srcset",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "srcset",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "placeholder",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "placeholder",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "focus",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "picture"
+                    ],
+                    "value": "width",
+                    "locked": false
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "name": "posts",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true,
+                "options": {
+                  "minlength": 1,
+                  "maxlength": 120
+                }
+              },
+              {
+                "name": "slug",
+                "type": "string",
+                "required": true,
+                "pattern": "^[a-z0-9-]+$"
+              },
+              {
+                "name": "description",
+                "type": "string"
+              },
+              {
+                "name": "publish_date",
+                "type": "date",
+                "required": true
+              },
+              {
+                "name": "updated",
+                "type": "date",
+                "options": {
+                  "quoted": true
+                }
+              },
+              {
+                "name": "icon",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "sun",
+                    "moon",
+                    "star"
+                  ]
+                }
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "article"
+                  ]
+                }
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "options": {
+                  "min": 1,
+                  "max": 6
+                }
+              },
+              {
+                "name": "weight",
+                "type": "number"
+              },
+              {
+                "name": "mixed",
+                "type": "text",
+                "default": 1
+              },
+              {
+                "name": "author",
+                "type": "reference",
+                "required": true,
+                "options": {
+                  "collection": "people",
+                  "idScheme": "framework"
+                }
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "required": true,
+                "list": {
+                  "min": 1,
+                  "max": 5
+                }
+              },
+              {
+                "name": "hero",
+                "type": "image"
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "required": true,
+                "fields": [
+                  {
+                    "name": "image",
+                    "type": "image"
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "required": true
+                  },
+                  {
+                    "name": "keywords",
+                    "type": "string",
+                    "default": [],
+                    "list": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "url",
+                    "type": "string"
+                  }
+                ],
+                "list": true
+              },
+              {
+                "name": "matrix",
+                "type": "text",
+                "list": true
+              },
+              {
+                "name": "extra",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "name": "topics",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              }
+            ]
+          }
+        ],
+        "mediaLibraries": [
+          {
+            "collection": "gallery",
+            "base": "src/media",
+            "patterns": [
+              "**/*.{yml,yaml}",
+              "!clips/**/*.{yml,yaml}",
+              "!photos/**/*.{yml,yaml}"
+            ],
+            "metadataExtensions": [
+              "yml",
+              "yaml"
+            ],
+            "imageFieldPath": [
+              "image"
+            ],
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true
+              },
+              {
+                "name": "alt",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "credit",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "collection": "photos",
+            "base": "src/media/photos",
+            "patterns": [
+              "**/*.{yml,yaml}"
+            ],
+            "metadataExtensions": [
+              "yml",
+              "yaml"
+            ],
+            "imageFieldPath": [
+              "image"
+            ],
+            "fields": [
+              {
+                "name": "image",
+                "type": "image",
+                "required": true,
+                "options": {
+                  "mediaSource": "photo-cdn"
+                }
+              },
+              {
+                "name": "alt",
+                "type": "string"
+              },
+              {
+                "name": "taken_at",
+                "type": "date",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "capture-date",
+                    "locked": false
+                  }
+                }
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "default": [],
+                "list": true
+              },
+              {
+                "name": "width",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "width",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "height",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "height",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "srcset",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "srcset",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "placeholder",
+                "type": "string",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "image"
+                    ],
+                    "value": "placeholder",
+                    "locked": true
+                  }
+                }
+              },
+              {
+                "name": "focus",
+                "type": "number",
+                "options": {
+                  "defaultFrom": {
+                    "field": [
+                      "picture"
+                    ],
+                    "value": "width",
+                    "locked": false
+                  }
+                }
+              }
+            ],
+            "mediaSource": "photo-cdn"
+          }
+        ],
+        "diagnostics": [
+          {
+            "feature": "derived-config",
+            "collection": "feed",
+            "code": "custom-loader",
+            "message": "Collection feed uses a loader Posto cannot classify, so it is not shown in the sidebar."
+          },
+          {
+            "feature": "derived-config",
+            "collection": "orphans",
+            "code": "missing-collection-config",
+            "message": "Collection orphans has a generated schema but no matching content config entry; Posto is assuming src/content/orphans."
+          },
+          {
+            "feature": "media-library",
+            "collection": "photos",
+            "code": "unmatched-default-source",
+            "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+          },
+          {
+            "feature": "media-library",
+            "collection": "posts",
+            "code": "multiple-image-fields",
+            "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+          }
+        ]
+      },
+      "diagnostics": [
+        {
+          "feature": "derived-config",
+          "collection": "feed",
+          "code": "custom-loader",
+          "message": "Collection feed uses a loader Posto cannot classify, so it is not shown in the sidebar."
+        },
+        {
+          "feature": "derived-config",
+          "collection": "orphans",
+          "code": "missing-collection-config",
+          "message": "Collection orphans has a generated schema but no matching content config entry; Posto is assuming src/content/orphans."
+        },
+        {
+          "feature": "media-library",
+          "collection": "photos",
+          "code": "unmatched-default-source",
+          "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+        },
+        {
+          "feature": "media-library",
+          "collection": "posts",
+          "code": "multiple-image-fields",
+          "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+        }
+      ]
+    },
+    "posto": {
+      "collectionOrder": [
+        "pages",
+        "posts",
+        "gallery",
+        "missing"
+      ],
+      "mediaSources": [
+        {
+          "name": "photo-cdn",
+          "label": "Photos",
+          "bucket": "example-zone",
+          "region": "ny",
+          "prefix": "photo",
+          "publicUrl": "https://media.example.com",
+          "images": {
+            "widths": [
+              480,
+              800,
+              1600
+            ],
+            "format": "webp",
+            "quality": 80
+          },
+          "provider": "bunny"
+        }
+      ],
+      "collections": {
+        "gallery": {
+          "filename": "{fields.alt|slug}.yaml"
+        },
+        "pages": {
+          "displayName": "Pages",
+          "sort": {
+            "by": "fields.title",
+            "direction": "desc"
+          },
+          "pinned": [
+            "index.mdx",
+            "about.mdx"
+          ],
+          "fields": {
+            "filename": {
+              "editBehavior": "controlled"
+            }
+          }
+        },
+        "posts": {
+          "displayName": "Articles",
+          "entryName": "{fields.title}",
+          "sort": {
+            "by": "fields.publish_date",
+            "direction": "desc"
+          },
+          "pinned": [
+            "welcome.md"
+          ],
+          "fields": {
+            "filename": {
+              "template": "{fields.slug}.mdx",
+              "editBehavior": "controlled"
+            },
+            "slug": {
+              "template": "{fields.title|slug}",
+              "editBehavior": "manual",
+              "rows": 1
+            },
+            "description": {
+              "editBehavior": "manual",
+              "rows": 3
+            },
+            "removed": null
+          }
+        }
+      }
+    },
+    "merged": {
+      "media": [
+        {
+          "name": "src",
+          "input": "src",
+          "output": "src",
+          "relative": true
+        },
+        {
+          "name": "default",
+          "input": "public",
+          "output": "/"
+        }
+      ],
+      "content": [
+        {
+          "name": "clips",
+          "label": "Clips",
+          "type": "collection",
+          "path": "src/media/clips",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "video",
+              "type": "string",
+              "required": true,
+              "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "gallery",
+          "label": "Gallery",
+          "type": "collection",
+          "path": "src/media",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ],
+          "order": 2,
+          "filename": "{fields.alt|slug}.yaml"
+        },
+        {
+          "name": "orphans",
+          "label": "Orphans",
+          "type": "collection",
+          "path": "src/content/orphans",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "1",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "pages",
+          "label": "Pages",
+          "type": "collection",
+          "path": "src/pages",
+          "subfolders": false,
+          "extension": "mdx",
+          "filenameFallback": "{primary}.mdx",
+          "fields": [
+            {
+              "name": "layout",
+              "type": "select",
+              "required": true,
+              "options": {
+                "values": [
+                  "../layouts/Page.astro",
+                  "../layouts/Wide.astro"
+                ]
+              }
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "published",
+              "type": "date"
+            }
+          ],
+          "order": 0,
+          "sort": {
+            "by": "fields.title",
+            "direction": "desc"
+          },
+          "pinned": [
+            "index.mdx",
+            "about.mdx"
+          ],
+          "fieldSchemas": {
+            "filename": {
+              "editBehavior": "controlled"
+            }
+          }
+        },
+        {
+          "name": "people",
+          "label": "People",
+          "type": "collection",
+          "path": "src/data/people.json",
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "avatar",
+              "type": "string"
+            }
+          ],
+          "dataFile": {
+            "path": "src/data/people.json",
+            "format": "json"
+          }
+        },
+        {
+          "name": "photos",
+          "label": "Photos",
+          "type": "collection",
+          "path": "src/media/photos",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "default": [],
+              "list": true
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "label": "Articles",
+          "type": "collection",
+          "path": "src/posts",
+          "subfolders": false,
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 1,
+                "maxlength": 120
+              }
+            },
+            {
+              "name": "slug",
+              "type": "string",
+              "required": true,
+              "pattern": "^[a-z0-9-]+$"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "publish_date",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "updated",
+              "type": "date",
+              "options": {
+                "quoted": true
+              }
+            },
+            {
+              "name": "icon",
+              "type": "select",
+              "options": {
+                "values": [
+                  "sun",
+                  "moon",
+                  "star"
+                ]
+              }
+            },
+            {
+              "name": "kind",
+              "type": "select",
+              "options": {
+                "values": [
+                  "article"
+                ]
+              }
+            },
+            {
+              "name": "draft",
+              "type": "boolean",
+              "default": false
+            },
+            {
+              "name": "rating",
+              "type": "number",
+              "options": {
+                "min": 1,
+                "max": 6
+              }
+            },
+            {
+              "name": "weight",
+              "type": "number"
+            },
+            {
+              "name": "mixed",
+              "type": "text",
+              "default": 1
+            },
+            {
+              "name": "author",
+              "type": "reference",
+              "required": true,
+              "options": {
+                "collection": "people",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1,
+                "max": 5
+              }
+            },
+            {
+              "name": "hero",
+              "type": "image"
+            },
+            {
+              "name": "seo",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "image",
+                  "type": "image"
+                },
+                {
+                  "name": "noindex",
+                  "type": "boolean",
+                  "required": true
+                },
+                {
+                  "name": "keywords",
+                  "type": "string",
+                  "default": [],
+                  "list": true
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string"
+                }
+              ],
+              "list": true
+            },
+            {
+              "name": "matrix",
+              "type": "text",
+              "list": true
+            },
+            {
+              "name": "extra",
+              "type": "text"
+            }
+          ],
+          "order": 1,
+          "entryName": "{fields.title}",
+          "sort": {
+            "by": "fields.publish_date",
+            "direction": "desc"
+          },
+          "pinned": [
+            "welcome.md"
+          ],
+          "fieldSchemas": {
+            "filename": {
+              "template": "{fields.slug}.mdx",
+              "editBehavior": "controlled"
+            },
+            "slug": {
+              "template": "{fields.title|slug}",
+              "editBehavior": "manual",
+              "rows": 1
+            },
+            "description": {
+              "editBehavior": "manual",
+              "rows": 3
+            }
+          },
+          "filename": "{fields.slug}.mdx"
+        },
+        {
+          "name": "topics",
+          "label": "Topics",
+          "type": "collection",
+          "path": "src/topics",
+          "extension": "md",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "opaqueEntryIds": true
+        }
+      ],
+      "collectionSchemas": [
+        {
+          "name": "clips",
+          "fields": [
+            {
+              "name": "video",
+              "type": "string",
+              "required": true,
+              "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "docs",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "feed",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "url",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "gallery",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "orphans",
+          "fields": [
+            {
+              "name": "1",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "pages",
+          "fields": [
+            {
+              "name": "layout",
+              "type": "select",
+              "required": true,
+              "options": {
+                "values": [
+                  "../layouts/Page.astro",
+                  "../layouts/Wide.astro"
+                ]
+              }
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "published",
+              "type": "date"
+            }
+          ]
+        },
+        {
+          "name": "people",
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "avatar",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "photos",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "default": [],
+              "list": true
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 1,
+                "maxlength": 120
+              }
+            },
+            {
+              "name": "slug",
+              "type": "string",
+              "required": true,
+              "pattern": "^[a-z0-9-]+$"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "publish_date",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "updated",
+              "type": "date",
+              "options": {
+                "quoted": true
+              }
+            },
+            {
+              "name": "icon",
+              "type": "select",
+              "options": {
+                "values": [
+                  "sun",
+                  "moon",
+                  "star"
+                ]
+              }
+            },
+            {
+              "name": "kind",
+              "type": "select",
+              "options": {
+                "values": [
+                  "article"
+                ]
+              }
+            },
+            {
+              "name": "draft",
+              "type": "boolean",
+              "default": false
+            },
+            {
+              "name": "rating",
+              "type": "number",
+              "options": {
+                "min": 1,
+                "max": 6
+              }
+            },
+            {
+              "name": "weight",
+              "type": "number"
+            },
+            {
+              "name": "mixed",
+              "type": "text",
+              "default": 1
+            },
+            {
+              "name": "author",
+              "type": "reference",
+              "required": true,
+              "options": {
+                "collection": "people",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1,
+                "max": 5
+              }
+            },
+            {
+              "name": "hero",
+              "type": "image"
+            },
+            {
+              "name": "seo",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "image",
+                  "type": "image"
+                },
+                {
+                  "name": "noindex",
+                  "type": "boolean",
+                  "required": true
+                },
+                {
+                  "name": "keywords",
+                  "type": "string",
+                  "default": [],
+                  "list": true
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string"
+                }
+              ],
+              "list": true
+            },
+            {
+              "name": "matrix",
+              "type": "text",
+              "list": true
+            },
+            {
+              "name": "extra",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "name": "topics",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        }
+      ],
+      "mediaLibraries": [
+        {
+          "collection": "gallery",
+          "base": "src/media",
+          "patterns": [
+            "**/*.{yml,yaml}",
+            "!clips/**/*.{yml,yaml}",
+            "!photos/**/*.{yml,yaml}"
+          ],
+          "metadataExtensions": [
+            "yml",
+            "yaml"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "collection": "photos",
+          "base": "src/media/photos",
+          "patterns": [
+            "**/*.{yml,yaml}"
+          ],
+          "metadataExtensions": [
+            "yml",
+            "yaml"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "default": [],
+              "list": true
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ],
+          "mediaSource": "photo-cdn"
+        }
+      ],
+      "diagnostics": [
+        {
+          "feature": "derived-config",
+          "collection": "feed",
+          "code": "custom-loader",
+          "message": "Collection feed uses a loader Posto cannot classify, so it is not shown in the sidebar."
+        },
+        {
+          "feature": "derived-config",
+          "collection": "orphans",
+          "code": "missing-collection-config",
+          "message": "Collection orphans has a generated schema but no matching content config entry; Posto is assuming src/content/orphans."
+        },
+        {
+          "feature": "media-library",
+          "collection": "photos",
+          "code": "unmatched-default-source",
+          "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+        },
+        {
+          "feature": "media-library",
+          "collection": "posts",
+          "code": "multiple-image-fields",
+          "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+        }
+      ],
+      "cdnSources": [
+        {
+          "name": "photo-cdn",
+          "label": "Photos",
+          "bucket": "example-zone",
+          "region": "ny",
+          "prefix": "photo",
+          "publicUrl": "https://media.example.com",
+          "images": {
+            "widths": [
+              480,
+              800,
+              1600
+            ],
+            "format": "webp",
+            "quality": 80
+          },
+          "provider": "bunny"
+        }
+      ]
+    },
+    "rewrites": [
+      {
+        "path": "index.json",
+        "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\",\n      \"missing\"\n    ]\n  },\n  \"media\": {\n    \"sources\": [\n      {\n        \"name\": \"photo-cdn\",\n        \"label\": \"Photos\",\n        \"provider\": \"bunny\",\n        \"bucket\": \"example-zone\",\n        \"region\": \"ny\",\n        \"prefix\": \"/photo/\",\n        \"publicUrl\": \"https://media.example.com/\",\n        \"images\": {\n          \"widths\": [\n            1600,\n            480,\n            800\n          ],\n          \"format\": \"webp\",\n          \"quality\": 80\n        }\n      },\n      {\n        \"name\": \"bad name\",\n        \"provider\": \"bunny\",\n        \"bucket\": \"x\",\n        \"publicUrl\": \"https://x.example.com\"\n      }\n    ]\n  },\n  \"futureSetting\": {\n    \"kept\": true\n  }\n}\n"
+      },
+      {
+        "path": "clips.json",
+        "output": "{}\n"
+      },
+      {
+        "path": "gallery.json",
+        "output": "{\n  \"filename\": \"{fields.alt|slug}.yaml\"\n}\n"
+      },
+      {
+        "path": "pages.json",
+        "output": "{\n  \"displayName\": \"Pages\",\n  \"sort\": {\n    \"by\": \"fields.title\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"index.mdx\",\n    \"about.mdx\"\n  ],\n  \"fields\": {\n    \"filename\": {}\n  }\n}\n"
+      },
+      {
+        "path": "pages.json",
+        "field": "filename",
+        "output": "{\n  \"displayName\": \"Pages\",\n  \"sort\": {\n    \"by\": \"fields.title\",\n    \"direction\": \"sideways\"\n  },\n  \"pinned\": [\n    \"index.mdx\",\n    3,\n    \"about.mdx\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      },
+      {
+        "path": "posts.json",
+        "output": "{\n  \"displayName\": \"Articles\",\n  \"entryName\": \"{fields.title}\",\n  \"sort\": {\n    \"by\": \"fields.publish_date\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"welcome.md\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3.7\n    },\n    \"removed\": null,\n    \"ignored\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      },
+      {
+        "path": "posts.json",
+        "field": "filename",
+        "output": "{\n  \"displayName\": \"Articles\",\n  \"entryName\": \"{fields.title}\",\n  \"sort\": {\n    \"by\": \"fields.publish_date\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"welcome.md\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3.7\n    },\n    \"removed\": null,\n    \"ignored\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      },
+      {
+        "path": "posts.json",
+        "field": "slug",
+        "output": "{\n  \"displayName\": \"Articles\",\n  \"entryName\": \"{fields.title}\",\n  \"sort\": {\n    \"by\": \"fields.publish_date\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"welcome.md\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3.7\n    },\n    \"removed\": null,\n    \"ignored\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      },
+      {
+        "path": "posts.json",
+        "field": "description",
+        "output": "{\n  \"displayName\": \"Articles\",\n  \"entryName\": \"{fields.title}\",\n  \"sort\": {\n    \"by\": \"fields.publish_date\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"welcome.md\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    },\n    \"removed\": null,\n    \"ignored\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      },
+      {
+        "path": "posts.json",
+        "field": "removed",
+        "output": "{\n  \"displayName\": \"Articles\",\n  \"entryName\": \"{fields.title}\",\n  \"sort\": {\n    \"by\": \"fields.publish_date\",\n    \"direction\": \"desc\"\n  },\n  \"pinned\": [\n    \"welcome.md\"\n  ],\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3.7\n    },\n    \"removed\": null,\n    \"ignored\": {\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+      }
+    ]
+  },
+  "writers": [
+    {
+      "writer": "collection",
+      "source": null,
+      "settings": {},
+      "output": "{}\n"
+    },
+    {
+      "writer": "collection",
+      "source": null,
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": null,
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": null,
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": null,
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": null,
+      "order": [],
+      "output": "{\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": null,
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": null,
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "",
+      "settings": {},
+      "output": "{}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "",
+      "order": [],
+      "output": "{\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "not json",
+      "settings": {},
+      "output": "{}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "not json",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "not json",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "not json",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "not json",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "not json",
+      "order": [],
+      "output": "{\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "not json",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "not json",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "[1, 2]",
+      "settings": {},
+      "output": "{}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "[1, 2]",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "[1, 2]",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "[1, 2]",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "[1, 2]",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "[1, 2]",
+      "order": [],
+      "output": "{\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "[1, 2]",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "[1, 2]",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{}",
+      "settings": {},
+      "output": "{}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{}",
+      "order": [],
+      "output": "{\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "settings": {},
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"a\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  },\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "order": [],
+      "output": "{\n  \"version\": 0,\n  \"media\": {\n    \"sources\": []\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  },\n  \"media\": {\n    \"sources\": []\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "settings": {},
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Posts\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    },\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    },\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    },\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    },\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": null\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ]\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "order": [],
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"2\": \"two\",\n  \"10\": \"ten\",\n  \"displayName\": \"Old\",\n  \"slug\": \"x\",\n  \"mediaDir\": \"y\",\n  \"fields\": {\n    \"title\": {\n      \"template\": \"{fields.a}\"\n    }\n  },\n  \"zeta\": 1.5,\n  \"alpha\": [\n    100,\n    0,\n    12345678901234567000\n  ],\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "settings": {},
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"version\": \"3\",\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ],\n  \"version\": \"3\",\n  \"displayName\": \"\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  },\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null,\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null,\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    },\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null,\n    \"title\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": \"3\"\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "order": [],
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"filename\": \"{slug}.md\",\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.md\"\n    },\n    \"b\": null\n  },\n  \"sort\": {\n    \"by\": \"date\"\n  },\n  \"pinned\": [],\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "settings": {},
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"collections\": [],\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "order": [],
+      "output": "{\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  },\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  },\n  \"text\": \"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀  \",\n  \"nested\": {\n    \"deep\": {\n      \"x\": {}\n    }\n  },\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "settings": {},
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"x\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  },\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "order": [],
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"hidden\": [\n      \"y\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"version\": 2,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ],\n    \"hidden\": [\n      \"y\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"a\":1,\"a\":2}",
+      "settings": {},
+      "output": "{\n  \"a\": 2\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"a\":1,\"a\":2}",
+      "settings": {
+        "displayName": "Posts",
+        "entryName": "{fields.title}"
+      },
+      "output": "{\n  \"a\": 2,\n  \"displayName\": \"Posts\",\n  \"entryName\": \"{fields.title}\"\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"a\":1,\"a\":2}",
+      "settings": {
+        "displayName": "",
+        "sort": {
+          "by": "fields.date",
+          "direction": "asc"
+        },
+        "pinned": [
+          "a.md",
+          "b.md"
+        ]
+      },
+      "output": "{\n  \"a\": 2,\n  \"displayName\": \"\",\n  \"sort\": {\n    \"by\": \"fields.date\",\n    \"direction\": \"asc\"\n  },\n  \"pinned\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n"
+    },
+    {
+      "writer": "collection",
+      "source": "{\"a\":1,\"a\":2}",
+      "settings": {
+        "sort": {
+          "by": "label",
+          "direction": "desc"
+        },
+        "pinned": []
+      },
+      "output": "{\n  \"a\": 2,\n  \"sort\": {\n    \"by\": \"label\",\n    \"direction\": \"desc\"\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "filename",
+      "schema": {
+        "template": "{fields.slug}.mdx",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"filename\": {\n      \"template\": \"{fields.slug}.mdx\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "filename",
+      "schema": {
+        "editBehavior": "manual"
+      },
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"filename\": {\n      \"editBehavior\": \"manual\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "slug",
+      "schema": {
+        "template": "{fields.title|slug}",
+        "editBehavior": "manual",
+        "rows": 1
+      },
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"slug\": {\n      \"template\": \"{fields.title|slug}\",\n      \"editBehavior\": \"manual\",\n      \"rows\": 1\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "description",
+      "schema": {
+        "editBehavior": "manual",
+        "rows": 3
+      },
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"description\": {\n      \"editBehavior\": \"manual\",\n      \"rows\": 3\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "7",
+      "schema": {
+        "template": "{fields.n}",
+        "editBehavior": "controlled"
+      },
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"7\": {\n      \"template\": \"{fields.n}\",\n      \"editBehavior\": \"controlled\"\n    }\n  }\n}\n"
+    },
+    {
+      "writer": "fieldTemplate",
+      "source": "{\"a\":1,\"a\":2}",
+      "field": "title",
+      "schema": null,
+      "output": "{\n  \"a\": 2,\n  \"fields\": {\n    \"title\": null\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"a\":1,\"a\":2}",
+      "order": [],
+      "output": "{\n  \"a\": 2,\n  \"version\": 0\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"a\":1,\"a\":2}",
+      "order": [
+        "posts"
+      ],
+      "output": "{\n  \"a\": 2,\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"posts\"\n    ]\n  }\n}\n"
+    },
+    {
+      "writer": "index",
+      "source": "{\"a\":1,\"a\":2}",
+      "order": [
+        "pages",
+        "posts",
+        "gallery"
+      ],
+      "output": "{\n  \"a\": 2,\n  \"version\": 0,\n  \"collections\": {\n    \"order\": [\n      \"pages\",\n      \"posts\",\n      \"gallery\"\n    ]\n  }\n}\n"
+    }
+  ],
+  "readers": [
+    {
+      "source": "",
+      "index": {},
+      "collection": null
+    },
+    {
+      "source": "not json",
+      "index": {},
+      "collection": null
+    },
+    {
+      "source": "[1, 2]",
+      "index": {},
+      "collection": null
+    },
+    {
+      "source": "{}",
+      "index": {},
+      "collection": null
+    },
+    {
+      "source": "{\"version\":0,\"collections\":{\"order\":[\"a\"]},\"media\":{\"sources\":[]}}",
+      "index": {
+        "collectionOrder": [
+          "a"
+        ]
+      },
+      "collection": null
+    },
+    {
+      "source": "{\"displayName\":\"Old\",\"slug\":\"x\",\"mediaDir\":\"y\",\"fields\":{\"title\":{\"template\":\"{fields.a}\"}},\"zeta\":1.50,\"2\":\"two\",\"10\":\"ten\",\"alpha\":[1e2, -0, 12345678901234567890]}",
+      "index": {},
+      "collection": {
+        "displayName": "Old",
+        "fields": {
+          "title": {
+            "template": "{fields.a}",
+            "editBehavior": "manual"
+          }
+        }
+      }
+    },
+    {
+      "source": "{\"filename\":\"{slug}.md\",\"fields\":{\"filename\":{\"template\":\"{fields.slug}.md\"},\"b\":null},\"sort\":{\"by\":\"date\"},\"pinned\":[],\"version\":\"3\"}",
+      "index": {},
+      "collection": {
+        "filename": "{slug}.md",
+        "sort": {
+          "by": "date",
+          "direction": "desc"
+        },
+        "fields": {
+          "filename": {
+            "template": "{fields.slug}.md",
+            "editBehavior": "controlled"
+          },
+          "b": null
+        }
+      }
+    },
+    {
+      "source": "{\"collections\":[],\"text\":\"tab\\tquote\\\"slash\\\\ctrl\\u0001 emoji 😀 \\u2028\",\"nested\":{\"deep\":{\"x\":{}}}}",
+      "index": {},
+      "collection": null
+    },
+    {
+      "source": "{\"version\": 2, \"collections\": {\"order\": [\"x\"], \"hidden\": [\"y\"]}}",
+      "index": {
+        "collectionOrder": [
+          "x"
+        ]
+      },
+      "collection": null
+    },
+    {
+      "source": "{\"a\":1,\"a\":2}",
+      "index": {},
+      "collection": null
+    }
+  ],
+  "pages": [
+    {
+      "source": "media: public/images\ncontent:\n  - name: posts\n    label: Posts\n    type: collection\n    path: /src/content/posts/\n    filename: \"{year}-{primary}.md\"\n    extension: .MDX\n    view: { primary: headline }\n    subfolders: false\n    fields:\n      - { name: headline, type: string, required: true }\n      - { name: date, type: date }\n      - { name: tags, type: string, list: { min: 1, max: 3 } }\n      - { name: hero, component: image }\n      - { name: loop, component: loop }\n      - { name: missing, component: nothing }\n      - { name: odd, type: wysiwyg, label: false, hidden: true, default: null }\n      - { name: pattern, type: string, pattern: { regex: \"^a\", message: \"Starts with a\" } }\n      - { name: meta, type: object, fields: [{ name: a, type: string }, \"skip\", { name: b, type: number, options: { min: 1 } }] }\n  - type: group\n    items:\n      - { name: about, type: file, path: src/about.md, filename: { template: \"{slug}.md\" } }\n      - { name: nopath, type: collection }\n  - { name: other, type: unknown, path: x }\ncomponents:\n  image: { type: image, label: Image, options: { media: uploads } }\n  loop: { component: loop, type: string }\n",
+      "config": {
+        "media": [
+          {
+            "name": "default",
+            "input": "public/images",
+            "output": "/images"
+          }
+        ],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "subfolders": false,
+            "filename": "{year}-{primary}.md",
+            "extension": "mdx",
+            "viewPrimary": "headline",
+            "fields": [
+              {
+                "name": "headline",
+                "type": "string",
+                "required": true,
+                "hidden": false
+              },
+              {
+                "name": "date",
+                "type": "date",
+                "required": false,
+                "hidden": false
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "required": false,
+                "hidden": false,
+                "list": {
+                  "min": 1,
+                  "max": 3
+                }
+              },
+              {
+                "name": "hero",
+                "type": "image",
+                "label": "Image",
+                "required": false,
+                "hidden": false,
+                "options": {
+                  "media": "uploads"
+                }
+              },
+              {
+                "name": "loop",
+                "type": "string",
+                "required": false,
+                "hidden": false
+              },
+              {
+                "name": "missing",
+                "type": "text",
+                "required": false,
+                "hidden": false
+              },
+              {
+                "name": "odd",
+                "type": "text",
+                "label": false,
+                "required": false,
+                "hidden": true,
+                "default": null
+              },
+              {
+                "name": "pattern",
+                "type": "string",
+                "required": false,
+                "hidden": false,
+                "pattern": {
+                  "regex": "^a",
+                  "message": "Starts with a"
+                }
+              },
+              {
+                "name": "meta",
+                "type": "object",
+                "required": false,
+                "hidden": false,
+                "fields": [
+                  {
+                    "name": "a",
+                    "type": "string",
+                    "required": false,
+                    "hidden": false
+                  },
+                  {
+                    "name": "b",
+                    "type": "number",
+                    "required": false,
+                    "hidden": false,
+                    "options": {
+                      "min": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "about",
+            "type": "file",
+            "path": "src/about.md",
+            "filename": "{slug}.md",
+            "fields": []
+          }
+        ]
+      }
+    },
+    {
+      "source": "media:\n  - input: public/uploads/\n    output: /uploads\n    name: uploads\n    label: Uploads\n  - input: src/assets\n  - { name: broken }\n  - just a string\ncontent: []\n",
+      "config": {
+        "media": [
+          {
+            "name": "uploads",
+            "label": "Uploads",
+            "input": "public/uploads",
+            "output": "/uploads"
+          },
+          {
+            "name": "media-1",
+            "input": "src/assets",
+            "output": "/src/assets"
+          }
+        ],
+        "content": []
+      }
+    },
+    {
+      "source": "media: { input: /public/, output: \"\" }\n",
+      "config": {
+        "media": [
+          {
+            "name": "default",
+            "input": "public",
+            "output": ""
+          }
+        ],
+        "content": []
+      }
+    },
+    {
+      "source": "media: { input: assets }\n",
+      "config": {
+        "media": [
+          {
+            "name": "default",
+            "input": "assets",
+            "output": "/assets"
+          }
+        ],
+        "content": []
+      }
+    },
+    {
+      "source": "- a\n- b\n",
+      "config": {
+        "media": [],
+        "content": []
+      }
+    },
+    {
+      "source": "just text",
+      "error": "config is not a YAML mapping"
+    },
+    {
+      "source": "content:\n  - name: blog\n    type: collection\n    path: blog\n    fields:\n      - name: title\n        type: string\n        default: 7\n        pattern: \"^T\"\n        description: The title\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "blog",
+            "type": "collection",
+            "path": "blog",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "description": "The title",
+                "required": false,
+                "hidden": false,
+                "default": 7,
+                "pattern": "^T"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "metadata": [
+    {
+      "value": {},
+      "format": "yaml",
+      "output": "{}\n"
+    },
+    {
+      "value": {},
+      "format": "json",
+      "output": "{}\n"
+    },
+    {
+      "value": {
+        "image": "./a.jpg",
+        "alt": "A photo",
+        "tags": [],
+        "width": 1200
+      },
+      "format": "yaml",
+      "output": "image: ./a.jpg\nalt: A photo\ntags: []\nwidth: 1200\n"
+    },
+    {
+      "value": {
+        "image": "./a.jpg",
+        "alt": "A photo",
+        "tags": [],
+        "width": 1200
+      },
+      "format": "json",
+      "output": "{\n  \"image\": \"./a.jpg\",\n  \"alt\": \"A photo\",\n  \"tags\": [],\n  \"width\": 1200\n}\n"
+    },
+    {
+      "value": {
+        "3": "three",
+        "asset": {
+          "image": "./b.png",
+          "alt": "Line one\nline two"
+        },
+        "credit": "staff"
+      },
+      "format": "yaml",
+      "output": "\"3\": three\nasset:\n  image: ./b.png\n  alt: |-\n    Line one\n    line two\ncredit: staff\n"
+    },
+    {
+      "value": {
+        "3": "three",
+        "asset": {
+          "image": "./b.png",
+          "alt": "Line one\nline two"
+        },
+        "credit": "staff"
+      },
+      "format": "json",
+      "output": "{\n  \"3\": \"three\",\n  \"asset\": {\n    \"image\": \"./b.png\",\n    \"alt\": \"Line one\\nline two\"\n  },\n  \"credit\": \"staff\"\n}\n"
+    },
+    {
+      "value": {
+        "title": "yes",
+        "count": 0.5,
+        "empty": "",
+        "nothing": null,
+        "list": [
+          {
+            "a": 1
+          },
+          "x"
+        ]
+      },
+      "format": "yaml",
+      "output": "title: yes\ncount: 0.5\nempty: \"\"\nnothing: null\nlist:\n  - a: 1\n  - x\n"
+    },
+    {
+      "value": {
+        "title": "yes",
+        "count": 0.5,
+        "empty": "",
+        "nothing": null,
+        "list": [
+          {
+            "a": 1
+          },
+          "x"
+        ]
+      },
+      "format": "json",
+      "output": "{\n  \"title\": \"yes\",\n  \"count\": 0.5,\n  \"empty\": \"\",\n  \"nothing\": null,\n  \"list\": [\n    {\n      \"a\": 1\n    },\n    \"x\"\n  ]\n}\n"
+    }
+  ]
+}

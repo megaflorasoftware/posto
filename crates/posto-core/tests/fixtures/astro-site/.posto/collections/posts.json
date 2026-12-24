@@ -1,0 +1,13 @@
+{
+  "displayName": "Articles",
+  "entryName": "{fields.title}",
+  "sort": { "by": "fields.publish_date", "direction": "desc" },
+  "pinned": ["welcome.md"],
+  "fields": {
+    "filename": { "template": "{fields.slug}.mdx", "editBehavior": "controlled" },
+    "slug": { "template": "{fields.title|slug}", "editBehavior": "manual", "rows": 1 },
+    "description": { "editBehavior": "manual", "rows": 3.7 },
+    "removed": null,
+    "ignored": { "editBehavior": "controlled" }
+  }
+}

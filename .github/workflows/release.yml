@@ -1,9 +1,23 @@
 name: Release
 
+# Builds, signs and publishes the desktop app for a version tag. The packages
+# come from packaging/bundler (tauri-bundler, the same bundler the Tauri
+# releases used), so existing installs update through the feed they poll:
+# https://github.com/megaflorasoftware/posto/releases/latest/download/latest.json
+# See docs/releasing.md.
+
 on:
   push:
     tags:
       - "v*"
+
+permissions: {}
+
+# One release at a time: the last to finish becomes the one installs update to,
+# so an older tag must not overtake a newer one.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   verify-release:
@@ -33,74 +47,78 @@ jobs:
 
           tag_version="${GITHUB_REF_NAME#v}"
           package_version="$(jq -r '.version' package.json)"
+          # The desktop app: [workspace.package] in Cargo.toml, and the posto
+          # entry in Cargo.lock (builds use --locked).
+          workspace_version="$(awk '/^\[workspace\.package\]/{s=1; next} /^\[/{s=0} s && /^version = /{gsub(/"/, "", $3); print $3; exit}' Cargo.toml)"
+          lock_version="$(awk '/^name = "posto"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)"
+          # The Android wrapper still ships from src-tauri.
           tauri_version="$(jq -r '.version' src-tauri/tauri.conf.json)"
           cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
 
-          for version in "$package_version" "$tauri_version" "$cargo_version"; do
+          for version in "$package_version" "$workspace_version" "$lock_version" "$tauri_version" "$cargo_version"; do
             if [ "$version" != "$tag_version" ]; then
-              echo "Release tag $GITHUB_REF_NAME does not match app version $version" >&2
+              echo "Release tag $GITHUB_REF_NAME does not match app version '$version'" >&2
               exit 1
             fi
           done
 
-  release:
+  build:
     needs: verify-release
+    # Builds only read the repository. Publishing is the last job's, so the
+    # jobs holding signing secrets never hold a token that can write.
     permissions:
-      contents: write
+      contents: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-          - platform: ubuntu-22.04
-            args: ""
-          - platform: windows-latest
-            args: ""
-    runs-on: ${{ matrix.platform }}
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          # The oldest supported Ubuntu keeps the packages' glibc floor low.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
     environment: production-signing
+    env:
+      # One target folder for the app and posto-bundler, so one cache holds both.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      # GPUI's floor; matches LSMinimumSystemVersion in packaging/bundler.
+      MACOSX_DEPLOYMENT_TARGET: "10.15.7"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with:
-          node-version: 22
-          cache: pnpm
-
-      # Version + components come from src-tauri/rust-toolchain.toml (single
-      # source of truth, shared with local dev and the Check workflow).
-      # `rustup show` installs that pinned toolchain.
+      # Version and components come from the root rust-toolchain.toml.
       - name: Install Rust toolchain
-        working-directory: src-tauri
-        run: rustup show
-
-      # `tauri build` runs inside src-tauri and rustup auto-overrides to the
-      # pinned toolchain, so the macOS cross-compile targets must be added to
-      # *that* toolchain — adding them to `stable` (the previous approach) left
-      # the pinned toolchain without x86_64-apple-darwin and broke the build.
-      - name: Add macOS cross-compile targets
-        if: matrix.platform == 'macos-latest'
-        working-directory: src-tauri
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+        shell: bash
+        run: |
+          rustup show
+          rustup target add "${{ matrix.target }}"
 
       - uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
-          workspaces: src-tauri
-          key: ${{ matrix.args }}
+          workspaces: |
+            . -> target
+            packaging/bundler -> ../../target
+          key: ${{ matrix.target }}
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/install-build-deps.sh
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Build Posto
+        run: cargo build --release --locked -p posto --target ${{ matrix.target }}
+
+      - name: Build posto-bundler
+        run: cargo build --release --locked --manifest-path packaging/bundler/Cargo.toml
+
+      - name: Check Linux package dependencies
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/check-deps.sh "target/${{ matrix.target }}/release/posto"
 
       - name: Import Apple signing certificate
         if: runner.os == 'macOS'
@@ -149,18 +167,27 @@ jobs:
             echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
           } >> "$GITHUB_ENV"
 
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
-        id: tauri
+      # tauri-bundler signs and notarizes the macOS app from the APPLE_*
+      # variables above, as it did under tauri-action; posto-bundler signs
+      # every updater package with the TAURI_SIGNING_* key.
+      - name: Bundle and sign
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Posto ${{ github.ref_name }}"
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+        run: |
+          target/release/posto-bundler bundle \
+            --target "${{ matrix.target }}" \
+            --out dist \
+            --require-signing
+
+      - name: Check the macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          app="target/${{ matrix.target }}/release/bundle/macos/Posto.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
 
       - name: Remove Apple signing material
         if: always() && runner.os == 'macOS'
@@ -170,39 +197,112 @@ jobs:
             "$RUNNER_TEMP/posto-developer-id.p12" \
             "$RUNNER_TEMP/posto-notarization.p8"
 
-      # Publish version-less aliases of each installer so the docs site can link to
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes everything at once: the release is a draft until every file,
+  # latest.json included, is uploaded, and only then made the latest release.
+  # releases/latest/download/latest.json keeps serving the previous release
+  # until that moment, so no client sees a feed naming a missing file.
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: packaging/bundler -> ../../target
+          key: publish
+
+      - name: Build posto-bundler
+        run: cargo build --release --locked --manifest-path packaging/bundler/Cargo.toml
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      # Fails unless every key of the 0.10 feed is present and every file it
+      # names verifies against the public key installs trust.
+      - name: Write latest.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          target/release/posto-bundler manifest \
+            --dir dist \
+            --version "${TAG#v}" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --complete \
+            --out dist/latest.json
+          cat dist/latest.json
+
+      # Version-less copies of each installer, so the docs site can link to
       # https://github.com/megaflorasoftware/posto/releases/latest/download/<stable-name>,
-      # which GitHub only supports when the filename is constant across releases.
-      - name: Upload stable-named installers for direct download
+      # which GitHub only supports when the file name is the same every release.
+      - name: Add stable-named installers
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          echo "$ARTIFACT_PATHS" | jq -r '.[]' | while read -r path; do
-            # Windows artifact paths use backslashes, and its native jq writes
-            # CRLF. Normalize both before filtering and splitting the path.
-            path="${path%$'\r'}"
-            path="${path//\\//}"
-            case "$path" in
-              *.dmg|*.exe|*.msi|*.AppImage|*.deb|*.rpm) ;;
-              *) continue ;;
-            esac
+          for path in dist/*.dmg dist/*.exe dist/*.msi dist/*.AppImage dist/*.deb dist/*.rpm; do
             base="$(basename "$path")"
-            # Strip the version out of the filename, then collapse the doubled
-            # separators the removal leaves behind (e.g. Posto_0.8.4_aarch64.dmg
-            # -> Posto_aarch64.dmg, Posto-0.8.4-1.x86_64.rpm -> Posto-1.x86_64.rpm).
+            # Strip the version, then collapse the doubled separators that
+            # leaves (Posto_0.8.4_aarch64.dmg -> Posto_aarch64.dmg,
+            # Posto-0.8.4-1.x86_64.rpm -> Posto-1.x86_64.rpm).
             stable="${base//$version/}"
             stable="${stable//__/_}"
             stable="${stable//--/-}"
             if [ "$stable" = "$base" ]; then
-              echo "Skipping $base (no version found to strip)"
-              continue
+              echo "No version in $base" >&2
+              exit 1
             fi
-            cp "$path" "$(dirname "$path")/$stable"
-            echo "Uploading $stable"
-            gh release upload "$TAG" "$(dirname "$path")/$stable" --clobber --repo "$GITHUB_REPOSITORY"
+            cp "$path" "dist/$stable"
           done
+          for stable in Posto_aarch64.dmg Posto_x64.dmg Posto_x64-setup.exe Posto_x64_en-US.msi \
+            Posto_amd64.AppImage Posto_amd64.deb Posto-1.x86_64.rpm; do
+            if [ ! -f "dist/$stable" ]; then
+              echo "Missing dist/$stable, which the docs site links to" >&2
+              exit 1
+            fi
+          done
+          rm -f dist/platforms-*.json
+          ls -l dist
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # A draft left by a failed run is replaced; a published release is
+          # never touched.
+          if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $TAG is already published" >&2
+              exit 1
+            fi
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "Posto $TAG" \
+            --notes ""
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

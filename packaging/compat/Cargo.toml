@@ -1,0 +1,23 @@
+[package]
+name = "posto-updater-compat"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Feeds a release folder to the updater the Tauri builds of Posto run."
+
+# Own workspace and lockfile, seeded from the Tauri app's lockfile so the
+# updater code here is the code 0.10.x installs run.
+[workspace]
+
+[dependencies]
+# The versions src-tauri/Cargo.lock had for the 0.10.2 release. Only the mock
+# runtime is built (no "wry"), so no webview libraries are needed.
+tauri = { version = "=2.12.7", default-features = false, features = ["test"] }
+tauri-plugin-updater = "=2.10.1"
+# What the plugin sniffs downloads with on Windows and for deb/rpm.
+infer = "0.19"
+anyhow = "1"
+plist = "1"
+serde_json = "1"
+tempfile = "3"

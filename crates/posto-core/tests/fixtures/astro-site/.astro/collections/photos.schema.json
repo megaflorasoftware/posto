@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "image": { "type": "string", "description": "value=posto.media.photo-cdn" },
+    "alt": { "type": "string" },
+    "taken_at": { "description": "initial=schema.image.capture-date", "type": "string", "format": "date-time" },
+    "tags": { "default": [], "type": "array", "items": { "type": "string" } },
+    "width": { "description": "value=schema.image.width", "type": "number" },
+    "height": { "description": "value=schema.image.height", "type": "number" },
+    "srcset": { "description": "value=schema.image.srcset", "type": "string" },
+    "placeholder": { "description": "value=schema.image.placeholder", "type": "string" },
+    "focus": { "description": "initial=schema.picture.width", "type": "number" },
+    "$schema": { "type": "string" }
+  },
+  "required": ["image"]
+}

@@ -1,0 +1,2144 @@
+//! The form beside the body editor: a parsed document the user edits field
+//! by field, and the rows the UI draws for it. Ported from `FormEditor.tsx`
+//! (frontmatter), `DataFormEditor.tsx` (an entry of a data document) and the
+//! logic inside `FieldEditor.tsx`.
+//!
+//! Edits go through the retained YAML (or data) document, so comments, key
+//! order and quoting survive. Each edit returns the whole file's new text and
+//! whether the form validates; hand both to
+//! [`CurrentFile::on_form_edit`](crate::current_file::CurrentFile::on_form_edit).
+//!
+//! ```ignore
+//! let mut form = Form::frontmatter(path, file.content(), entry);
+//! let rows = form.rows(&context);
+//! if let Some(change) = form.set_text(&["title".into()], "Hello") {
+//!     file.on_form_edit(change.content, change.valid);
+//! }
+//! // When the file's content changes from elsewhere (Raw, a reload):
+//! form.sync(file.content());
+//! ```
+
+use crate::collection_prefs::apply_collection_prefs;
+use crate::data_entries::document_format;
+use crate::date_values::{
+    date_control_value, date_time_control_value, date_time_value_from_control,
+    date_value_from_control, has_time_of_day,
+};
+use crate::form_model::{
+    apply_controlled_templates, as_string, controlled_templates, dotted_path, field_at,
+    materialize_defaults, new_item_value, plain_values, reference_options, select_values,
+    SelectValue,
+};
+use posto_core::js::decode_uri_component;
+use posto_core::media::sources::is_remote_media_url;
+use posto_core::pagescms::config::{
+    expand_field_template, frontmatter_fields, infer_fields, match_collection_for_dir,
+    media_input_path, plain_date_field, resolve_media, resolve_media_for_value,
+};
+use posto_core::pagescms::frontmatter::{
+    append_list_item, delete_value, get_value, move_list_item, parse_file, remove_list_item,
+    serialize_file, set_value, ParsedFile, SetOptions,
+};
+use posto_core::pagescms::validate::{validate_form, Errors};
+use posto_core::posto::annotations::is_locked_field;
+use posto_core::posto::config::expand_entry_name;
+use posto_core::project::data_document::{
+    append_data_list_item, data_document_entries, data_entry_values, delete_data_value,
+    move_data_list_item, parse_data_document, remove_data_list_item, serialize_data_document,
+    set_data_value, DataEntryLocator, ParsedDataDocument,
+};
+use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::yaml::{StringStyle, YamlDoc};
+use posto_core::{
+    CdnSource, ContentEntry, DataEntryRef, Field, FileEntry, FileGroup, Label, ListOption,
+    MediaEntry, MediaLibrary, PagesConfig, PathSegment, TemplateEditBehavior,
+};
+use regex::Regex;
+use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
+
+/// What an edit produced: the file's new text, and whether the form
+/// validates (only valid forms are saved).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormChange {
+    pub content: String,
+    pub valid: bool,
+}
+
+/// Why the form can't be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormNotice {
+    /// The frontmatter isn't valid YAML; the user fixes it in Raw.
+    FrontmatterError,
+    /// The data document doesn't parse.
+    DataError(String),
+    /// The entry is gone from its data document.
+    MissingEntry,
+}
+
+impl FormNotice {
+    /// The text the TypeScript shows.
+    pub fn message(&self) -> String {
+        match self {
+            Self::FrontmatterError => "Form editing is unavailable: the frontmatter has a YAML syntax error. Fix it in the raw file view.".to_string(),
+            Self::DataError(error) => format!("Form editing is unavailable: {error}"),
+            Self::MissingEntry => "This entry no longer exists in the backing data file.".to_string(),
+        }
+    }
+}
+
+/// What the rows need from the rest of the app.
+#[derive(Clone, Copy)]
+pub struct FormContext<'a> {
+    pub config: &'a PagesConfig,
+    pub root: &'a str,
+    pub groups: &'a [FileGroup],
+    pub entry_ids: Option<&'a dyn EntryIdSource>,
+    /// Shows the controls that write `.posto` settings.
+    pub developer_mode: bool,
+    /// Files each reference field's collection holds, by collection name, as
+    /// [`ReferenceListing::load`] lists them.
+    pub reference_files: &'a HashMap<String, Vec<FileEntry>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateGranularity {
+    /// A date picker; its value is `YYYY-MM-DD`.
+    Date,
+    /// A date-and-time picker; its value is `YYYY-MM-DDTHH:MM[:SS]`.
+    DateTime,
+    /// A spelling the picker can't read, edited as text.
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// A string field: one line, or `rows` lines when configured.
+    Text {
+        value: String,
+        rows: u32,
+        disabled: bool,
+        /// A manual template the user can regenerate the value from.
+        regenerate: Option<String>,
+    },
+    /// `text` fields, and types the form doesn't know.
+    LongText {
+        value: String,
+    },
+    Number {
+        value: Option<f64>,
+        /// The value as written, for one that isn't a number.
+        text: String,
+        min: Option<f64>,
+        max: Option<f64>,
+        disabled: bool,
+    },
+    Date {
+        /// What the picker shows: see [`DateGranularity`].
+        value: String,
+        granularity: DateGranularity,
+        disabled: bool,
+    },
+    Boolean {
+        checked: bool,
+    },
+    Select {
+        value: Option<String>,
+        options: Vec<SelectValue>,
+        clearable: bool,
+    },
+    Image(ImageControl),
+    Reference {
+        value: Option<String>,
+        /// A stored value no file matches comes first, labeled `(missing)`.
+        options: Vec<SelectValue>,
+        clearable: bool,
+        placeholder: Option<String>,
+    },
+    /// A reference into an image library, which the media views edit.
+    ImageLibraryReference {
+        value: Option<Value>,
+        library: MediaLibrary,
+    },
+    Object {
+        children: Vec<FieldRow>,
+    },
+    List(ListControl),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageControl {
+    pub value: String,
+    /// Where picked images go; `None` disables picking.
+    pub media: Option<MediaEntry>,
+    /// The file (or remote URL) to preview.
+    pub preview_path: Option<String>,
+    pub cdn_source: Option<CdnSource>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListControl {
+    pub items: Vec<ListItem>,
+    /// Items are objects, shown collapsed to a summary until expanded.
+    pub objects: bool,
+    /// Items show a thumbnail of their first image.
+    pub thumbnails: bool,
+    pub can_add: bool,
+    /// The list is above its minimum length.
+    pub can_remove: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListItem {
+    /// Stable across moves and removals, for element identity.
+    pub id: u64,
+    pub index: usize,
+    pub expanded: bool,
+    /// For a collapsed object item.
+    pub summary: String,
+    pub thumbnail: Option<String>,
+    /// The item's control: always for scalar lists, while expanded for
+    /// object lists.
+    pub row: Option<Box<FieldRow>>,
+}
+
+/// Buttons beside a field's label.
+#[derive(Clone, Debug, PartialEq)]
+// Rows hold a few actions at most; boxing the media entry buys nothing.
+#[allow(clippy::large_enum_variant)]
+pub enum FieldAction {
+    /// "Choose image" for a string field named like an image.
+    PickImage {
+        media: MediaEntry,
+        cdn_source: Option<CdnSource>,
+    },
+    /// The collection template for this field (developer mode).
+    Template {
+        field_name: String,
+        has_template: bool,
+    },
+    /// Rows for this string input (developer mode).
+    Rows {
+        field_name: String,
+        customized: bool,
+    },
+    /// Creates an entry in the referenced collection. `None` when the
+    /// collection doesn't exist, so the button is disabled.
+    CreateReference {
+        collection: Option<String>,
+        title: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldRow {
+    pub path: Vec<PathSegment>,
+    /// The dotted path, as errors are keyed.
+    pub key: String,
+    pub name: String,
+    pub kind: String,
+    /// `None` when the field hides its label (list items do), which also
+    /// hides the actions.
+    pub label: Option<String>,
+    pub required: bool,
+    pub description: Option<String>,
+    pub error: Option<String>,
+    /// Posto sets this field itself (`value=` annotation).
+    pub locked: bool,
+    pub actions: Vec<FieldAction>,
+    pub control: Control,
+}
+
+/// A reference field's collection folder, listed by the UI so the field
+/// can offer its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceListing {
+    pub collection: String,
+    pub dir: String,
+    pub extensions: Vec<String>,
+}
+
+impl ReferenceListing {
+    /// Lists the folder. Blocks. An unreadable folder offers nothing.
+    pub fn load(&self) -> Vec<FileEntry> {
+        posto_backend::fs::list_dir_files(self.dir.clone(), self.extensions.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug)]
+// A form holds one document; boxing its biggest variant buys nothing.
+#[allow(clippy::large_enum_variant)]
+enum Document {
+    Frontmatter {
+        parsed: ParsedFile,
+        /// The blank line between frontmatter and body, kept out of the body
+        /// editor and restored on save.
+        body_prefix: String,
+        body: String,
+    },
+    Data {
+        parsed: ParsedDataDocument,
+        locator: DataEntryLocator,
+        entry: DataEntryRef,
+    },
+    /// An entry being created from a reference field, held in memory.
+    Draft { doc: YamlDoc },
+    /// An MDX component's props: plain values with their own field list.
+    Props { fields: Vec<Field> },
+}
+
+/// Row identity and expansion for one list.
+#[derive(Clone, Debug, Default)]
+struct ListRows {
+    ids: Vec<u64>,
+    next: u64,
+    expanded: BTreeSet<usize>,
+}
+
+impl ListRows {
+    fn new(len: usize) -> Self {
+        Self {
+            ids: (0..len as u64).collect(),
+            next: len as u64,
+            expanded: BTreeSet::new(),
+        }
+    }
+
+    fn fit(&mut self, len: usize) {
+        self.ids.truncate(len);
+        while self.ids.len() < len {
+            self.ids.push(self.next);
+            self.next += 1;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Form {
+    /// The document's path; relative media resolves against it.
+    path: String,
+    entry: Option<ContentEntry>,
+    document: Document,
+    last_emitted: Option<String>,
+    processed: String,
+    /// Opening a file never changes it: schema defaults for absent keys are
+    /// written with the first real edit.
+    defaults_applied: bool,
+    /// Fields read from the frontmatter's shape when there's no schema.
+    /// Recomputed only for outside content, so fields don't shift while the
+    /// user types.
+    inferred: Vec<Field>,
+    values: Map<String, Value>,
+    errors: Errors,
+    lists: HashMap<String, ListRows>,
+    /// Values templates and media folders expand over, when they aren't the
+    /// form's own (component props use the file's frontmatter).
+    outside_values: Option<Map<String, Value>>,
+}
+
+fn key_of(path: &[PathSegment]) -> String {
+    path.iter()
+        .map(|segment| match segment {
+            PathSegment::Key(key) => key.clone(),
+            PathSegment::Index(index) => index.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn joined(path: &[PathSegment], segment: impl Into<PathSegment>) -> Vec<PathSegment> {
+    let mut path = path.to_vec();
+    path.push(segment.into());
+    path
+}
+
+/// The value at `path` in plain values, as the form's `ctx.value` reads it.
+fn value_in<'a>(values: &'a Map<String, Value>, path: &[PathSegment]) -> Option<&'a Value> {
+    let mut segments = path.iter();
+    let first = match segments.next()? {
+        PathSegment::Key(key) => values.get(key)?,
+        PathSegment::Index(index) => values.get(&index.to_string())?,
+    };
+    segments.try_fold(first, |value, segment| match (value, segment) {
+        (Value::Object(map), PathSegment::Key(key)) => map.get(key),
+        (Value::Object(map), PathSegment::Index(index)) => map.get(&index.to_string()),
+        (Value::Array(items), PathSegment::Index(index)) => items.get(*index),
+        (Value::Array(items), PathSegment::Key(key)) => {
+            key.parse::<usize>().ok().and_then(|index| items.get(index))
+        }
+        _ => None,
+    })
+}
+
+fn label_text(field: &Field) -> Option<String> {
+    match &field.label {
+        Some(Label::Hidden(false)) => None,
+        Some(Label::Text(text)) => Some(text.clone()),
+        _ => Some(field.name.clone()),
+    }
+}
+
+fn option<'a>(field: &'a Field, key: &str) -> Option<&'a Value> {
+    field.options.as_ref().and_then(|options| options.get(key))
+}
+
+fn option_str<'a>(field: &'a Field, key: &str) -> Option<&'a str> {
+    option(field, key).and_then(Value::as_str)
+}
+
+fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
+    match &field.list {
+        Some(ListOption::Limits { min, max }) => (*min, *max),
+        _ => (None, None),
+    }
+}
+
+/// How a date field is edited, and what the picker shows.
+pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
+    let time = option(field, "time").is_some_and(|time| match time {
+        Value::Bool(flag) => *flag,
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        _ => true,
+    });
+    if !time && !has_time_of_day(raw) {
+        let control = date_control_value(raw);
+        if raw.is_empty() || !control.is_empty() {
+            return (DateGranularity::Date, control);
+        }
+        return (DateGranularity::Text, raw.to_string());
+    }
+    (DateGranularity::DateTime, date_time_control_value(raw))
+}
+
+/// The document value a date control's input becomes, in the document's
+/// own spelling.
+pub fn date_input_value(field: &Field, raw: &str, input: &str) -> String {
+    match date_control(field, raw).0 {
+        DateGranularity::Date => date_value_from_control(input, raw),
+        DateGranularity::Text => input.to_string(),
+        DateGranularity::DateTime => date_time_value_from_control(input, raw),
+    }
+}
+
+/// String fields named like an image get a "Choose image" button even
+/// though their type isn't `image` (Astro props and inferred frontmatter
+/// declare image paths as plain strings).
+fn image_pickable(field: &Field) -> bool {
+    static IMAGE_NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(src|image|img|imgsrc)$").expect("image name"));
+    !field.is_list()
+        && (field.kind == "string" || field.kind == "text")
+        && IMAGE_NAME.is_match(&field.name)
+}
+
+/// The CDN source an image field's picks belong to, from its schema
+/// annotation or a media source of the same name.
+fn field_cdn_source(config: &PagesConfig, field: &Field, media: &MediaEntry) -> Option<CdnSource> {
+    let name = option_str(field, "mediaSource").unwrap_or(&media.name);
+    config
+        .cdn_sources
+        .iter()
+        .flatten()
+        .find(|source| source.name == name)
+        .cloned()
+}
+
+/// The first visible image anywhere in an object item. Astro schemas often
+/// wrap the preview image in a nested object.
+fn image_descendant(field: &Field) -> Option<(&Field, Vec<String>)> {
+    for child in field.fields.iter().flatten() {
+        if child.hidden == Some(true) {
+            continue;
+        }
+        if child.kind == "image" {
+            return Some((child, vec![child.name.clone()]));
+        }
+        if let Some((found, mut path)) = image_descendant(child) {
+            path.insert(0, child.name.clone());
+            return Some((found, path));
+        }
+    }
+    None
+}
+
+/// The first usable string at a descendant path. Arrays use their first
+/// item that has one.
+fn descendant_string(value: &Value, path: &[String]) -> Option<String> {
+    if let Value::Array(items) = value {
+        return items.iter().find_map(|item| descendant_string(item, path));
+    }
+    match path.split_first() {
+        None => value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
+        Some((head, tail)) => descendant_string(value.as_object()?.get(head)?, tail),
+    }
+}
+
+/// A stored reference's label: the target's entry label or title, else its
+/// filename, else the raw value when no listed file matches.
+fn reference_label(context: &FormContext, value: &str) -> String {
+    let path = format!("{}/{value}", context.root);
+    for group in context.groups {
+        if let Some(file) = group.files.iter().find(|file| file.path == path) {
+            let collection = match_collection_for_dir(context.config, context.root, &group.path);
+            let label = collection
+                .and_then(|collection| collection.entry_name.as_deref())
+                .filter(|name| !name.is_empty())
+                .and_then(|name| expand_entry_name(name, file.frontmatter.as_ref()));
+            return label
+                .filter(|label| !label.is_empty())
+                .or_else(|| file.title.clone().filter(|title| !title.is_empty()))
+                .unwrap_or_else(|| file.name.clone());
+        }
+    }
+    value.to_string()
+}
+
+fn reference_collection<'a>(config: &'a PagesConfig, field: &Field) -> Option<&'a ContentEntry> {
+    let name = option_str(field, "collection")?;
+    config
+        .content
+        .iter()
+        .find(|entry| entry.kind == posto_core::EntryType::Collection && entry.name == name)
+}
+
+fn image_library<'a>(
+    config: &'a PagesConfig,
+    field: &Field,
+    context: &FormContext,
+) -> Option<&'a MediaLibrary> {
+    if option_str(field, "idScheme") != Some("framework") || context.entry_ids.is_none() {
+        return None;
+    }
+    let collection = option_str(field, "collection")?;
+    config
+        .media_libraries
+        .iter()
+        .flatten()
+        .find(|library| library.collection == collection)
+}
+
+/// The collection folders reference fields in `fields` offer files from.
+pub fn reference_listings(
+    fields: &[Field],
+    config: &PagesConfig,
+    root: &str,
+) -> Vec<ReferenceListing> {
+    let mut listings = Vec::new();
+    collect_listings(fields, config, root, &mut listings);
+    listings
+}
+
+fn collect_listings(
+    fields: &[Field],
+    config: &PagesConfig,
+    root: &str,
+    out: &mut Vec<ReferenceListing>,
+) {
+    for field in fields {
+        if field.kind == "reference" {
+            if let Some(collection) = reference_collection(config, field) {
+                let listing = ReferenceListing {
+                    collection: collection.name.clone(),
+                    dir: format!("{root}/{}", collection.path),
+                    extensions: posto_core::pagescms::config::collection_extension(collection)
+                        .into_iter()
+                        .collect(),
+                };
+                if collection.data_file.is_none() && !out.contains(&listing) {
+                    out.push(listing);
+                }
+            }
+        }
+        if let Some(children) = &field.fields {
+            collect_listings(children, config, root, out);
+        }
+    }
+}
+
+/// `Number(value)` stored the way JavaScript prints it: integers without a
+/// decimal point.
+fn number_value(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+        Value::from(number as i64)
+    } else {
+        serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+    }
+}
+
+impl Form {
+    /// A Markdown (or other) file's frontmatter. Without an `entry`, fields
+    /// are inferred from the frontmatter's shape and nothing is validated.
+    pub fn frontmatter(path: &str, content: &str, entry: Option<ContentEntry>) -> Self {
+        let parsed = parse_file(content);
+        let body_prefix = body_prefix(&parsed.body);
+        let body = parsed.body[body_prefix.len()..].to_string();
+        let values = plain_values(&parsed.doc);
+        let inferred = if entry.is_some() {
+            Vec::new()
+        } else {
+            infer_fields(&values)
+        };
+        let mut form = Self {
+            path: path.to_string(),
+            entry,
+            document: Document::Frontmatter {
+                parsed,
+                body_prefix,
+                body,
+            },
+            last_emitted: None,
+            processed: content.to_string(),
+            defaults_applied: false,
+            inferred,
+            values,
+            errors: Errors::default(),
+            lists: HashMap::new(),
+            outside_values: None,
+        };
+        form.errors = validate_form(&form.fields(), &form.values);
+        form
+    }
+
+    /// One entry of a data document.
+    pub fn data(path: &str, content: &str, entry: ContentEntry, data_entry: DataEntryRef) -> Self {
+        let parsed = parse_data_document(content, document_format(data_entry.format));
+        let locator = data_document_entries(&parsed)
+            .into_iter()
+            .find(|locator| locator.id == data_entry.id)
+            .unwrap_or_else(|| DataEntryLocator {
+                id: data_entry.id.clone(),
+                path: data_entry.path.clone(),
+            });
+        let values = data_entry_values(&parsed, &locator).unwrap_or_default();
+        let mut form = Self {
+            path: path.to_string(),
+            entry: Some(entry),
+            document: Document::Data {
+                parsed,
+                locator,
+                entry: data_entry,
+            },
+            last_emitted: None,
+            processed: content.to_string(),
+            defaults_applied: false,
+            inferred: Vec::new(),
+            values,
+            errors: Errors::default(),
+            lists: HashMap::new(),
+            outside_values: None,
+        };
+        form.errors = validate_form(&form.fields(), &form.values);
+        form
+    }
+
+    /// A new entry for `collection`, started from its defaults, as the
+    /// "Create" button beside a reference field makes it. Save it with
+    /// [`crate::reference_entry::create_reference_entry`].
+    pub fn reference_draft(collection: ContentEntry, root: &str) -> Self {
+        let pattern = posto_core::pagescms::config::entry_filename_pattern(&collection).to_string();
+        let values = posto_core::pagescms::config::new_entry_values(&pattern, &collection);
+        let path = match &collection.data_file {
+            Some(data_file) => format!("{root}/{}", data_file.path),
+            None => format!(
+                "{root}/{}/untitled.{}",
+                collection.path,
+                posto_core::pagescms::config::collection_extension(&collection)
+                    .unwrap_or_else(|| "md".to_string())
+            ),
+        };
+        let doc = YamlDoc::from_value(&Value::Object(values.clone()), StringStyle::Plain);
+        let mut form = Self {
+            path,
+            entry: Some(collection),
+            document: Document::Draft { doc },
+            last_emitted: None,
+            processed: String::new(),
+            // The draft has its defaults already.
+            defaults_applied: true,
+            inferred: Vec::new(),
+            values,
+            errors: Errors::default(),
+            lists: HashMap::new(),
+            outside_values: None,
+        };
+        form.errors = validate_form(&form.fields(), &form.values);
+        form
+    }
+
+    /// An MDX component's props, as its card in the body shows them:
+    /// `fields` are the props the form edits, `values` every prop's value
+    /// (their key order is kept). Edits change the values only; read them
+    /// back with [`Form::values`] (each [`FormChange::content`] is empty).
+    /// Clearing a prop removes its key, and schema defaults are never
+    /// written, as in `PropsForm` (`MdxNodes.tsx`). Image props resolve
+    /// relative paths against `document_path`; for the collection's media
+    /// folder, also give the file's entry with [`Form::set_entry`] and its
+    /// frontmatter with [`Form::set_template_values`].
+    pub fn props(document_path: &str, fields: Vec<Field>, values: Map<String, Value>) -> Self {
+        let mut form = Self {
+            path: document_path.to_string(),
+            entry: None,
+            document: Document::Props { fields },
+            last_emitted: None,
+            processed: String::new(),
+            defaults_applied: true,
+            inferred: Vec::new(),
+            values,
+            errors: Errors::default(),
+            lists: HashMap::new(),
+            outside_values: None,
+        };
+        form.errors = validate_form(&form.fields(), &form.values);
+        form
+    }
+
+    /// Replaces a props form's values from outside (the card's props
+    /// changed), keeping list row ids and expansion. Nothing happens when
+    /// they are the same, in the same order. Other forms re-read their
+    /// file with [`Form::sync`] instead, so this ignores them.
+    pub fn set_values(&mut self, values: Map<String, Value>) {
+        if !matches!(self.document, Document::Props { .. }) || self.values.iter().eq(values.iter())
+        {
+            return;
+        }
+        self.values = values;
+        self.errors = validate_form(&self.fields(), &self.values);
+        self.fit_lists();
+    }
+
+    /// The values templates and media folders expand over, when they aren't
+    /// the form's own: component props use the file's frontmatter.
+    pub fn set_template_values(&mut self, values: Option<Map<String, Value>>) {
+        self.outside_values = values;
+    }
+
+    /// The document's path.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn entry(&self) -> Option<&ContentEntry> {
+        self.entry.as_ref()
+    }
+
+    /// The file was renamed.
+    pub fn set_path(&mut self, path: &str) {
+        self.path = path.to_string();
+    }
+
+    /// The schema changed (a `.pages.yml` or `.posto` edit).
+    pub fn set_entry(&mut self, entry: Option<ContentEntry>) {
+        if entry.is_none() && self.entry.is_some() {
+            self.inferred = infer_fields(&self.values);
+        }
+        self.entry = entry;
+    }
+
+    /// The fields the form shows, in order.
+    pub fn fields(&self) -> Vec<Field> {
+        match (&self.document, &self.entry) {
+            (Document::Frontmatter { .. }, Some(entry)) => {
+                frontmatter_fields(entry).into_iter().cloned().collect()
+            }
+            (Document::Frontmatter { .. }, None) => self.inferred.clone(),
+            (Document::Props { fields }, _) => fields.clone(),
+            (_, entry) => entry
+                .iter()
+                .flat_map(|entry| entry.fields.iter())
+                .filter(|field| field.name != "body")
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The values the form shows: as of the last edit or outside change.
+    pub fn values(&self) -> &Map<String, Value> {
+        &self.values
+    }
+
+    pub fn errors(&self) -> &Errors {
+        &self.errors
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    /// The value at a path, as the form shows it.
+    pub fn value(&self, path: &[PathSegment]) -> Option<Value> {
+        self.current_value(path)
+    }
+
+    /// The path relative media values resolve against. The data form has
+    /// none, as in the TypeScript.
+    pub fn document_path(&self) -> Option<&str> {
+        match self.document {
+            Document::Data { .. } => None,
+            _ => Some(&self.path),
+        }
+    }
+
+    /// The draft dialog reads its document directly; the forms read the
+    /// values as of the last edit.
+    fn current_value(&self, path: &[PathSegment]) -> Option<Value> {
+        match &self.document {
+            Document::Draft { doc } => get_value(doc, path),
+            _ => value_in(&self.values, path).cloned(),
+        }
+    }
+
+    /// The body below the frontmatter, for the body editor.
+    pub fn body(&self) -> Option<&str> {
+        match &self.document {
+            Document::Frontmatter { body, .. } => Some(body),
+            _ => None,
+        }
+    }
+
+    /// Why the form can't be shown, if it can't.
+    pub fn notice(&self) -> Option<FormNotice> {
+        match &self.document {
+            Document::Frontmatter { parsed, .. } => {
+                parsed.error.as_ref().map(|_| FormNotice::FrontmatterError)
+            }
+            Document::Data {
+                parsed, locator, ..
+            } => match &parsed.error {
+                Some(error) => Some(FormNotice::DataError(error.clone())),
+                None if data_entry_values(parsed, locator).is_none() => {
+                    Some(FormNotice::MissingEntry)
+                }
+                None => None,
+            },
+            Document::Draft { .. } | Document::Props { .. } => None,
+        }
+    }
+
+    /// The whole file's text as the form holds it; empty for props.
+    pub fn content(&self) -> String {
+        match &self.document {
+            Document::Frontmatter { parsed, .. } => serialize_file(parsed),
+            Document::Data { parsed, .. } => serialize_data_document(parsed),
+            Document::Draft { doc } => doc.to_yaml(),
+            Document::Props { .. } => String::new(),
+        }
+    }
+
+    /// The draft's values, for saving it.
+    pub fn draft_values(&self) -> Map<String, Value> {
+        match &self.document {
+            Document::Draft { doc } => plain_values(doc),
+            _ => self.values.clone(),
+        }
+    }
+
+    /// The file's content changed. Content this form produced is ignored;
+    /// anything else (Raw edits, a reload, a schema default) is re-read.
+    pub fn sync(&mut self, content: &str) {
+        let shown = self.last_emitted.as_deref().unwrap_or(&self.processed);
+        if content == shown {
+            return;
+        }
+        self.processed = content.to_string();
+        self.last_emitted = None;
+        self.defaults_applied = false;
+        match &mut self.document {
+            Document::Frontmatter {
+                parsed,
+                body_prefix: prefix,
+                body,
+            } => {
+                *parsed = parse_file(content);
+                *prefix = body_prefix(&parsed.body);
+                *body = parsed.body[prefix.len()..].to_string();
+                self.values = plain_values(&parsed.doc);
+                if self.entry.is_none() {
+                    self.inferred = infer_fields(&self.values);
+                }
+            }
+            Document::Data {
+                parsed,
+                locator,
+                entry,
+            } => {
+                *parsed = parse_data_document(content, document_format(entry.format));
+                if let Some(current) = data_document_entries(parsed)
+                    .into_iter()
+                    .find(|candidate| candidate.id == entry.id)
+                {
+                    *locator = current;
+                }
+                self.values = data_entry_values(parsed, locator).unwrap_or_default();
+            }
+            Document::Draft { .. } | Document::Props { .. } => return,
+        }
+        self.errors = validate_form(&self.fields(), &self.values);
+        self.fit_lists();
+    }
+
+    fn editable(&self) -> bool {
+        self.notice().is_none()
+    }
+
+    fn before_edit(&mut self) {
+        if self.defaults_applied {
+            return;
+        }
+        self.defaults_applied = true;
+        let fields = self.fields();
+        match &mut self.document {
+            Document::Frontmatter { parsed, .. } => {
+                materialize_defaults(&mut parsed.doc, &fields, &[])
+            }
+            Document::Data {
+                parsed, locator, ..
+            } => materialize_data_defaults(parsed, locator, &fields, &[]),
+            Document::Draft { .. } | Document::Props { .. } => {}
+        }
+    }
+
+    fn emit(&mut self) -> FormChange {
+        self.values = match &self.document {
+            Document::Frontmatter { parsed, .. } => plain_values(&parsed.doc),
+            Document::Data {
+                parsed, locator, ..
+            } => data_entry_values(parsed, locator).unwrap_or_default(),
+            Document::Draft { doc } => plain_values(doc),
+            Document::Props { .. } => std::mem::take(&mut self.values),
+        };
+        self.errors = validate_form(&self.fields(), &self.values);
+        self.fit_lists();
+        let valid = self.errors.is_empty();
+        if let Document::Draft { .. } | Document::Props { .. } = self.document {
+            return FormChange {
+                content: String::new(),
+                valid,
+            };
+        }
+        let content = self.content();
+        self.last_emitted = Some(content.clone());
+        FormChange { content, valid }
+    }
+
+    /// Sets (or with `None`, removes) the value at `path`, then recomputes
+    /// controlled fields. `None` while the form can't be edited.
+    pub fn edit(&mut self, path: &[PathSegment], value: Option<Value>) -> Option<FormChange> {
+        if !self.editable() {
+            return None;
+        }
+        self.before_edit();
+        let fields = self.fields();
+        let date_field = plain_date_field(field_at(&fields, path));
+        let entry = self.entry.clone();
+        match &mut self.document {
+            Document::Frontmatter { parsed, .. } => {
+                // Inferred fields exist only while their key does, so a
+                // cleared control writes "" instead of deleting it.
+                let value = match value {
+                    None if entry.is_none() => Some(Value::String(String::new())),
+                    value => value,
+                };
+                match value {
+                    None => delete_value(&mut parsed.doc, path),
+                    Some(value) => {
+                        set_value(&mut parsed.doc, path, &value, SetOptions { date_field })
+                    }
+                }
+                apply_controlled_templates(&mut parsed.doc, entry.as_ref());
+            }
+            Document::Data {
+                parsed, locator, ..
+            } => {
+                let full = [locator.path.as_slice(), path].concat();
+                match value {
+                    None => delete_data_value(parsed, &full),
+                    Some(value) => set_data_value(parsed, &full, &value, SetOptions { date_field }),
+                }
+                apply_data_templates(parsed, locator, entry.as_ref());
+            }
+            Document::Draft { doc } => {
+                match value {
+                    None => delete_value(doc, path),
+                    Some(value) => set_value(doc, path, &value, SetOptions::default()),
+                }
+                apply_controlled_templates(doc, entry.as_ref());
+            }
+            Document::Props { .. } => {
+                // A cleared list item keeps an "" placeholder so its row
+                // stays; a cleared member or prop drops out.
+                let leaf = match (path.len(), path.last()) {
+                    (1, _) => value,
+                    (_, Some(PathSegment::Index(_))) => {
+                        value.or_else(|| Some(Value::String(String::new())))
+                    }
+                    _ => value,
+                };
+                update_prop(&mut self.values, path, |_| leaf);
+            }
+        }
+        Some(self.emit())
+    }
+
+    /// Text-like input (string, text, a date the picker can't read).
+    /// Clearing it removes the key, so optional fields don't leave `key: ""`
+    /// behind.
+    pub fn set_text(&mut self, path: &[PathSegment], text: &str) -> Option<FormChange> {
+        let value = (!text.is_empty()).then(|| Value::String(text.to_string()));
+        self.edit(path, value)
+    }
+
+    /// A number input; `None` when cleared.
+    pub fn set_number(&mut self, path: &[PathSegment], number: Option<f64>) -> Option<FormChange> {
+        self.edit(path, number.map(number_value))
+    }
+
+    pub fn set_bool(&mut self, path: &[PathSegment], checked: bool) -> Option<FormChange> {
+        self.edit(path, Some(Value::Bool(checked)))
+    }
+
+    /// A select or reference choice; `None` when cleared.
+    pub fn set_choice(&mut self, path: &[PathSegment], choice: Option<&str>) -> Option<FormChange> {
+        self.set_text(path, choice.unwrap_or_default())
+    }
+
+    /// A picked image's output path, or `None` to clear the field.
+    pub fn set_image(&mut self, path: &[PathSegment], output: Option<&str>) -> Option<FormChange> {
+        self.edit(path, output.map(|output| Value::String(output.to_string())))
+    }
+
+    /// A date or date-and-time picker's value, converted back to the
+    /// document's own spelling (see [`Control::Date`]).
+    pub fn set_date(&mut self, path: &[PathSegment], input: &str) -> Option<FormChange> {
+        let fields = self.fields();
+        let raw = as_string(self.current_value(path).as_ref());
+        let value = match field_at(&fields, path) {
+            Some(field) => date_input_value(field, &raw, input),
+            None => input.to_string(),
+        };
+        self.set_text(path, &value)
+    }
+
+    /// Fills a field from a template over the current values; nothing while
+    /// a referenced field is empty.
+    pub fn regenerate(&mut self, path: &[PathSegment], template: &str) -> Option<FormChange> {
+        let values = match &self.document {
+            Document::Draft { doc } => plain_values(doc),
+            _ => self.template_values(),
+        };
+        let expanded = expand_field_template(template, &values)?;
+        self.edit(path, Some(Value::String(expanded)))
+    }
+
+    /// Adds an item built from the list field's defaults. A new object item
+    /// starts expanded.
+    pub fn list_append(&mut self, path: &[PathSegment]) -> Option<FormChange> {
+        let fields = self.fields();
+        let field = field_at(&fields, path)?.clone();
+        let objects = field.kind == "object";
+        let len = self.list_len(path);
+        let change = self.list_append_value(path, new_item_value(&field))?;
+        if objects {
+            self.list_rows(path, len).expanded.insert(len);
+        }
+        Some(change)
+    }
+
+    /// Adds a given item, such as a created reference.
+    pub fn list_append_value(&mut self, path: &[PathSegment], value: Value) -> Option<FormChange> {
+        if !self.editable() {
+            return None;
+        }
+        let len = self.list_len(path);
+        self.list_rows(path, len);
+        self.before_edit();
+        match &mut self.document {
+            Document::Frontmatter { parsed, .. } => append_list_item(&mut parsed.doc, path, &value),
+            Document::Data {
+                parsed, locator, ..
+            } => append_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), &value),
+            Document::Draft { doc } => append_list_item(doc, path, &value),
+            Document::Props { .. } => update_prop(&mut self.values, path, |current| {
+                let mut items = match current {
+                    Some(Value::Array(items)) => items,
+                    _ => Vec::new(),
+                };
+                items.push(value);
+                Some(Value::Array(items))
+            }),
+        }
+        Some(self.emit())
+    }
+
+    pub fn list_remove(&mut self, path: &[PathSegment], index: usize) -> Option<FormChange> {
+        if !self.editable() {
+            return None;
+        }
+        let len = self.list_len(path);
+        let rows = self.list_rows(path, len);
+        if index < rows.ids.len() {
+            rows.ids.remove(index);
+        }
+        rows.expanded = rows
+            .expanded
+            .iter()
+            .filter(|expanded| **expanded != index)
+            .map(|expanded| {
+                if *expanded > index {
+                    expanded - 1
+                } else {
+                    *expanded
+                }
+            })
+            .collect();
+        let key = key_of(path);
+        self.remap_nested(&key, |item| match item {
+            item if item == index => None,
+            item if item > index => Some(item - 1),
+            item => Some(item),
+        });
+        self.before_edit();
+        match &mut self.document {
+            Document::Frontmatter { parsed, .. } => remove_list_item(&mut parsed.doc, path, index),
+            Document::Data {
+                parsed, locator, ..
+            } => remove_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), index),
+            Document::Draft { doc } => remove_list_item(doc, path, index),
+            Document::Props { .. } => update_prop(&mut self.values, path, |current| {
+                let mut items = match current {
+                    Some(Value::Array(items)) => items,
+                    _ => Vec::new(),
+                };
+                if index < items.len() {
+                    items.remove(index);
+                }
+                Some(Value::Array(items))
+            }),
+        }
+        Some(self.emit())
+    }
+
+    pub fn list_move(
+        &mut self,
+        path: &[PathSegment],
+        from: usize,
+        to: usize,
+    ) -> Option<FormChange> {
+        if !self.editable() {
+            return None;
+        }
+        let len = self.list_len(path);
+        let rows = self.list_rows(path, len);
+        if from < rows.ids.len() {
+            let moved = rows.ids.remove(from);
+            let at = to.min(rows.ids.len());
+            rows.ids.insert(at, moved);
+        }
+        let remap = move |item: usize| {
+            Some(if item == from {
+                to
+            } else if from < to && item > from && item <= to {
+                item - 1
+            } else if to < from && item >= to && item < from {
+                item + 1
+            } else {
+                item
+            })
+        };
+        rows.expanded = rows
+            .expanded
+            .iter()
+            .filter_map(|item| remap(*item))
+            .collect();
+        let key = key_of(path);
+        self.remap_nested(&key, remap);
+        self.before_edit();
+        match &mut self.document {
+            Document::Frontmatter { parsed, .. } => move_list_item(&mut parsed.doc, path, from, to),
+            Document::Data {
+                parsed, locator, ..
+            } => move_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), from, to),
+            Document::Draft { doc } => move_list_item(doc, path, from, to),
+            Document::Props { .. } => update_prop(&mut self.values, path, |current| {
+                let mut items = match current {
+                    Some(Value::Array(items)) => items,
+                    _ => Vec::new(),
+                };
+                if from < items.len() {
+                    let moved = items.remove(from);
+                    items.insert(to.min(items.len()), moved);
+                }
+                Some(Value::Array(items))
+            }),
+        }
+        Some(self.emit())
+    }
+
+    /// Shows or collapses an object list item.
+    pub fn set_item_expanded(&mut self, path: &[PathSegment], index: usize, expanded: bool) {
+        let len = self.list_len(path);
+        let rows = self.list_rows(path, len);
+        if expanded {
+            rows.expanded.insert(index);
+        } else {
+            rows.expanded.remove(&index);
+        }
+    }
+
+    /// The body editor's text changed.
+    pub fn edit_body(&mut self, text: &str) -> Option<FormChange> {
+        if !self.editable() {
+            return None;
+        }
+        self.before_edit();
+        let Document::Frontmatter {
+            parsed,
+            body_prefix,
+            body,
+        } = &mut self.document
+        else {
+            return None;
+        };
+        parsed.body = format!("{body_prefix}{text}");
+        *body = text.to_string();
+        let content = serialize_file(parsed);
+        self.last_emitted = Some(content.clone());
+        // Validity as of the last field edit, as in the TypeScript.
+        Some(FormChange {
+            content,
+            valid: self.errors.is_empty(),
+        })
+    }
+
+    fn list_len(&self, path: &[PathSegment]) -> usize {
+        match self.current_value(path) {
+            Some(Value::Array(items)) => items.len(),
+            _ => 0,
+        }
+    }
+
+    fn list_rows(&mut self, path: &[PathSegment], len: usize) -> &mut ListRows {
+        self.lists
+            .entry(key_of(path))
+            .or_insert_with(|| ListRows::new(len))
+    }
+
+    /// Lists nested inside the items of the list at `key` follow their item
+    /// when it moves; those inside a removed item are forgotten.
+    fn remap_nested(&mut self, key: &str, remap: impl Fn(usize) -> Option<usize>) {
+        let prefix = format!("{key}.");
+        let nested: Vec<String> = self
+            .lists
+            .keys()
+            .filter(|candidate| candidate.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let mut moved = Vec::new();
+        for old in nested {
+            let Some(rows) = self.lists.remove(&old) else {
+                continue;
+            };
+            let rest = &old[prefix.len()..];
+            let (index, tail) = rest.split_once('.').unwrap_or((rest, ""));
+            let Some(index) = index.parse::<usize>().ok().and_then(&remap) else {
+                continue;
+            };
+            let new = if tail.is_empty() {
+                format!("{prefix}{index}")
+            } else {
+                format!("{prefix}{index}.{tail}")
+            };
+            moved.push((new, rows));
+        }
+        self.lists.extend(moved);
+    }
+
+    /// Lists whose length changed from outside get ids for new items.
+    fn fit_lists(&mut self) {
+        let keys: Vec<String> = self.lists.keys().cloned().collect();
+        for key in keys {
+            let path: Vec<PathSegment> = key
+                .split('.')
+                .map(|part| match part.parse::<usize>() {
+                    Ok(index) => PathSegment::Index(index),
+                    Err(_) => PathSegment::Key(part.to_string()),
+                })
+                .collect();
+            let len = self.list_len(&path);
+            if let Some(rows) = self.lists.get_mut(&key) {
+                rows.fit(len);
+            }
+        }
+    }
+
+    /// The rows to draw, one per visible field.
+    pub fn rows(&self, context: &FormContext) -> Vec<FieldRow> {
+        if !self.editable() {
+            return Vec::new();
+        }
+        self.fields()
+            .iter()
+            .filter_map(|field| {
+                self.row(field, vec![PathSegment::Key(field.name.clone())], context)
+            })
+            .collect()
+    }
+
+    fn row(
+        &self,
+        field: &Field,
+        path: Vec<PathSegment>,
+        context: &FormContext,
+    ) -> Option<FieldRow> {
+        if field.hidden == Some(true) {
+            return None;
+        }
+        Some(if field.is_list() {
+            self.list_row(field, path, context)
+        } else {
+            self.single_row(field, path, context)
+        })
+    }
+
+    fn template_values(&self) -> Map<String, Value> {
+        self.outside_values
+            .clone()
+            .unwrap_or_else(|| self.values.clone())
+    }
+
+    fn shell(
+        &self,
+        field: &Field,
+        path: Vec<PathSegment>,
+        control: Control,
+        mut actions: Vec<FieldAction>,
+        context: &FormContext,
+    ) -> FieldRow {
+        let key = key_of(&path);
+        let label = label_text(field);
+        if label.is_none() {
+            actions.clear();
+        } else if image_pickable(field) {
+            let values = self.template_values();
+            let current = as_string(self.current_value(&path).as_ref());
+            let media = if current.is_empty() {
+                resolve_media(context.config, field, self.entry.as_ref(), Some(&values))
+            } else {
+                resolve_media_for_value(
+                    context.config,
+                    field,
+                    &current,
+                    self.entry.as_ref(),
+                    &values,
+                )
+            };
+            if let Some(media) = media {
+                let cdn_source = field_cdn_source(context.config, field, &media);
+                actions.insert(0, FieldAction::PickImage { media, cdn_source });
+            }
+        }
+        FieldRow {
+            error: self.errors.get(&key).map(str::to_string),
+            key,
+            path,
+            name: field.name.clone(),
+            kind: field.kind.clone(),
+            label,
+            required: field.required == Some(true),
+            description: field.description.clone().filter(|text| !text.is_empty()),
+            locked: is_locked_field(field),
+            actions,
+            control,
+        }
+    }
+
+    fn single_row(&self, field: &Field, path: Vec<PathSegment>, context: &FormContext) -> FieldRow {
+        let value = self.current_value(&path);
+        let schema_name = path
+            .iter()
+            .filter_map(|segment| match segment {
+                PathSegment::Key(key) => Some(key.as_str()),
+                PathSegment::Index(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+        let template_schema = self
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.field_schemas.as_ref())
+            .and_then(|schemas| schemas.iter().find(|(name, _)| *name == schema_name))
+            .map(|(_, schema)| schema);
+        let templatable = !path
+            .iter()
+            .any(|segment| matches!(segment, PathSegment::Index(_)));
+        let mut actions = Vec::new();
+        // Component props have no `.posto` templates of their own.
+        let props = matches!(self.document, Document::Props { .. });
+        if templatable && self.entry.is_some() && context.developer_mode && !props {
+            actions.push(FieldAction::Template {
+                field_name: schema_name.clone(),
+                has_template: template_schema
+                    .and_then(|schema| schema.template.as_deref())
+                    .is_some_and(|template| !template.is_empty()),
+            });
+            actions.push(FieldAction::Rows {
+                field_name: schema_name.clone(),
+                customized: template_schema.and_then(|schema| schema.rows).unwrap_or(1) > 1,
+            });
+        }
+        if field.kind == "reference" {
+            actions.push(create_reference_action(context.config, field));
+        }
+        let locked = is_locked_field(field);
+        let text = as_string(value.as_ref());
+        let control = match field.kind.as_str() {
+            "string" => {
+                let controlled = template_schema
+                    .is_some_and(|schema| schema.edit_behavior == TemplateEditBehavior::Controlled);
+                let regenerate = template_schema
+                    .filter(|schema| schema.edit_behavior == TemplateEditBehavior::Manual)
+                    .and_then(|schema| schema.template.clone())
+                    .filter(|template| !template.is_empty());
+                Control::Text {
+                    value: text,
+                    rows: template_schema.and_then(|schema| schema.rows).unwrap_or(1),
+                    disabled: locked || controlled,
+                    regenerate,
+                }
+            }
+            "number" => Control::Number {
+                value: value.as_ref().and_then(Value::as_f64),
+                text,
+                min: option(field, "min").and_then(Value::as_f64),
+                max: option(field, "max").and_then(Value::as_f64),
+                disabled: locked,
+            },
+            "date" => {
+                let (granularity, value) = date_control(field, &text);
+                Control::Date {
+                    value,
+                    granularity,
+                    disabled: locked,
+                }
+            }
+            "boolean" => Control::Boolean {
+                checked: value == Some(Value::Bool(true)),
+            },
+            "select" => Control::Select {
+                value: (!text.is_empty()).then_some(text),
+                options: select_values(field),
+                clearable: field.required != Some(true),
+            },
+            "image" => Control::Image(self.image_control(field, &text, context)),
+            "reference" => match image_library(context.config, field, context) {
+                Some(library) => Control::ImageLibraryReference {
+                    value,
+                    library: library.clone(),
+                },
+                None => self.reference_control(field, &text, context),
+            },
+            "object" => Control::Object {
+                children: field
+                    .fields
+                    .iter()
+                    .flatten()
+                    .filter_map(|child| self.row(child, joined(&path, child.name.clone()), context))
+                    .collect(),
+            },
+            // `text`, and anything the form doesn't know how to show.
+            _ => Control::LongText { value: text },
+        };
+        self.shell(field, path, control, actions, context)
+    }
+
+    fn image_control(&self, field: &Field, value: &str, context: &FormContext) -> ImageControl {
+        let values = self.template_values();
+        let entry = self.entry.as_ref();
+        let media = resolve_media(context.config, field, entry, Some(&values));
+        let value_media = (!value.is_empty())
+            .then(|| resolve_media_for_value(context.config, field, value, entry, &values))
+            .flatten();
+        let preview_path = if value.is_empty() {
+            None
+        } else if is_remote_media_url(value) {
+            Some(value.to_string())
+        } else {
+            let library_media = context
+                .config
+                .media_libraries
+                .iter()
+                .flatten()
+                .map(|library| {
+                    let input = library_input(&library.base);
+                    MediaEntry {
+                        name: format!("library:{}", library.collection),
+                        output: format!("/{input}"),
+                        input,
+                        ..MediaEntry::default()
+                    }
+                });
+            let candidates: Vec<MediaEntry> = value_media
+                .iter()
+                .chain(media.iter())
+                .cloned()
+                .chain(context.config.media.iter().cloned())
+                .chain(library_media)
+                .collect();
+            candidates
+                .iter()
+                .find_map(|candidate| {
+                    media_input_path(context.root, candidate, value, self.document_path())
+                })
+                .or_else(|| {
+                    // Malformed percent escapes stay as written.
+                    let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
+                    value
+                        .starts_with('/')
+                        .then(|| format!("{}/public{decoded}", context.root))
+                })
+        };
+        let cdn_source = media
+            .as_ref()
+            .and_then(|media| field_cdn_source(context.config, field, media));
+        ImageControl {
+            value: value.to_string(),
+            media,
+            preview_path,
+            cdn_source,
+        }
+    }
+
+    fn reference_control(&self, field: &Field, value: &str, context: &FormContext) -> Control {
+        let collection = reference_collection(context.config, field);
+        let listed: Vec<FileEntry> = match collection {
+            Some(collection) if collection.data_file.is_some() => context
+                .groups
+                .iter()
+                .find(|group| group.data_collection.as_deref() == Some(collection.name.as_str()))
+                .map(|group| group.files.clone())
+                .unwrap_or_default(),
+            Some(collection) => context
+                .reference_files
+                .get(&collection.name)
+                .cloned()
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        // Listings carry no frontmatter: recover titles and frontmatter from
+        // the sidebar, then apply the collection's `.posto` settings so the
+        // choices read like the sidebar.
+        let known: HashMap<&str, &FileEntry> = context
+            .groups
+            .iter()
+            .flat_map(|group| group.files.iter())
+            .map(|file| (file.path.as_str(), file))
+            .collect();
+        let enriched: Vec<FileEntry> = listed
+            .into_iter()
+            .map(|file| {
+                if file.data_entry.is_some() {
+                    return file;
+                }
+                match known.get(file.path.as_str()) {
+                    Some(known) => FileEntry {
+                        title: file.title.clone().or_else(|| known.title.clone()),
+                        frontmatter: known.frontmatter.clone(),
+                        ..file
+                    },
+                    None => file,
+                }
+            })
+            .collect();
+        let ordered = match collection {
+            Some(collection) => apply_collection_prefs(&enriched, collection),
+            None => enriched,
+        };
+        let mut options =
+            reference_options(&ordered, field, collection, context.root, context.entry_ids);
+        if !value.is_empty() && !options.iter().any(|option| option.value == value) {
+            options.insert(
+                0,
+                SelectValue {
+                    value: value.to_string(),
+                    label: format!("{value} (missing)"),
+                },
+            );
+        }
+        Control::Reference {
+            value: (!value.is_empty()).then(|| value.to_string()),
+            options,
+            clearable: field.required != Some(true),
+            placeholder: collection
+                .is_none()
+                .then(|| "Unknown collection".to_string()),
+        }
+    }
+
+    fn list_row(&self, field: &Field, path: Vec<PathSegment>, context: &FormContext) -> FieldRow {
+        let items = match self.current_value(&path) {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        let (min, max) = list_limits(field);
+        let item_field = Field {
+            list: None,
+            label: Some(Label::Hidden(false)),
+            required: Some(false),
+            ..field.clone()
+        };
+        let objects = field.kind == "object";
+        let preview = image_descendant(field);
+        let state = self.lists.get(&key_of(&path));
+        let list_items = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let id = state
+                    .and_then(|state| state.ids.get(index).copied())
+                    .unwrap_or(index as u64);
+                let expanded = state.is_some_and(|state| state.expanded.contains(&index));
+                let item_path = joined(&path, index);
+                let show = !objects || expanded;
+                ListItem {
+                    id,
+                    index,
+                    expanded,
+                    summary: if objects {
+                        self.item_summary(field, preview.as_ref(), item, index, context)
+                    } else {
+                        String::new()
+                    },
+                    thumbnail: preview.as_ref().and_then(|(image, image_path)| {
+                        self.thumbnail(image, image_path, item, context)
+                    }),
+                    row: show.then(|| Box::new(self.single_row(&item_field, item_path, context))),
+                }
+            })
+            .collect();
+        let mut actions = Vec::new();
+        if field.kind == "reference" {
+            actions.push(create_reference_action(context.config, field));
+        }
+        let control = Control::List(ListControl {
+            items: list_items,
+            objects,
+            thumbnails: preview.is_some(),
+            can_add: !max.is_some_and(|max| items.len() as f64 >= max),
+            can_remove: items.len() as f64 > min.unwrap_or(0.0),
+        });
+        self.shell(field, path, control, actions, context)
+    }
+
+    fn item_summary(
+        &self,
+        field: &Field,
+        preview: Option<&(&Field, Vec<String>)>,
+        item: &Value,
+        index: usize,
+        context: &FormContext,
+    ) -> String {
+        let empty = Map::new();
+        let record = item.as_object().unwrap_or(&empty);
+        if let Some((_, image_path)) = preview {
+            if let Some(value) = descendant_string(&Value::Object(record.clone()), image_path) {
+                return value.rsplit('/').next().unwrap_or(&value).to_string();
+            }
+        }
+        for child in field.fields.iter().flatten() {
+            match record.get(&child.name) {
+                Some(Value::String(text)) if !crate::date_values::js_trim(text).is_empty() => {
+                    return if child.kind == "reference" {
+                        reference_label(context, text)
+                    } else {
+                        text.clone()
+                    };
+                }
+                Some(number @ Value::Number(_)) => return as_string(Some(number)),
+                _ => {}
+            }
+        }
+        format!("Item {}", index + 1)
+    }
+
+    fn thumbnail(
+        &self,
+        image: &Field,
+        image_path: &[String],
+        item: &Value,
+        context: &FormContext,
+    ) -> Option<String> {
+        let record = Value::Object(item.as_object().cloned().unwrap_or_default());
+        let value = descendant_string(&record, image_path)?;
+        if is_remote_media_url(&value) {
+            return Some(value);
+        }
+        let values = self.template_values();
+        let media = resolve_media(context.config, image, self.entry.as_ref(), Some(&values))?;
+        media_input_path(context.root, &media, &value, self.document_path())
+    }
+}
+
+fn library_input(base: &str) -> String {
+    let base = base.strip_prefix("./").unwrap_or(base);
+    base.trim_matches('/').to_string()
+}
+
+fn create_reference_action(config: &PagesConfig, field: &Field) -> FieldAction {
+    let collection = reference_collection(config, field);
+    let fallback = option_str(field, "collection").unwrap_or("item");
+    let label = collection
+        .map(|collection| {
+            collection
+                .label
+                .clone()
+                .unwrap_or_else(|| collection.name.clone())
+        })
+        .unwrap_or_else(|| fallback.to_string());
+    FieldAction::CreateReference {
+        collection: collection.map(|collection| collection.name.clone()),
+        title: if collection.is_some() {
+            format!("Create {label}")
+        } else {
+            "Reference collection is unavailable".to_string()
+        },
+    }
+}
+
+fn body_prefix(body: &str) -> String {
+    if body.starts_with("\r\n") {
+        "\r\n".to_string()
+    } else if body.starts_with('\n') {
+        "\n".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The data form's version of [`materialize_defaults`]: unlike the
+/// frontmatter one, it also descends into absent objects, so their
+/// children's defaults are written.
+fn materialize_data_defaults(
+    parsed: &mut ParsedDataDocument,
+    locator: &DataEntryLocator,
+    fields: &[Field],
+    base: &[PathSegment],
+) {
+    for field in fields {
+        let path = joined(base, field.name.clone());
+        let current = data_entry_values(parsed, locator).unwrap_or_default();
+        let value = value_in(&current, &path);
+        match (&field.default, value) {
+            (Some(default), None) => {
+                let full = [locator.path.as_slice(), &path].concat();
+                let options = SetOptions {
+                    date_field: plain_date_field(Some(field)),
+                };
+                set_data_value(parsed, &full, default, options);
+            }
+            _ if field.kind == "object" && !field.is_list() => {
+                if let Some(children) = &field.fields {
+                    materialize_data_defaults(parsed, locator, children, &path);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_data_templates(
+    parsed: &mut ParsedDataDocument,
+    locator: &DataEntryLocator,
+    entry: Option<&ContentEntry>,
+) {
+    let controlled = controlled_templates(entry);
+    for _ in 0..=controlled.len() {
+        let mut changed = false;
+        for (name, template) in &controlled {
+            let values = data_entry_values(parsed, locator).unwrap_or_default();
+            let Some(expanded) = expand_field_template(template, &values) else {
+                continue;
+            };
+            let path = dotted_path(name);
+            let expanded = Value::String(expanded);
+            if value_in(&values, &path) == Some(&expanded) {
+                continue;
+            }
+            let full = [locator.path.as_slice(), &path].concat();
+            set_data_value(parsed, &full, &expanded, SetOptions::default());
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Writes a props form edit: `update` gets the value at `path` (the prop
+/// itself, or a member or item inside it) and returns its new value, `None`
+/// to drop it. Containers along the way are made as needed, like
+/// `setNestedValue` in `MdxNodes.tsx`.
+fn update_prop(
+    values: &mut Map<String, Value>,
+    path: &[PathSegment],
+    update: impl FnOnce(Option<Value>) -> Option<Value>,
+) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    let name = match first {
+        PathSegment::Key(key) => key.clone(),
+        PathSegment::Index(index) => index.to_string(),
+    };
+    match set_nested(values.get(&name).cloned(), rest, update) {
+        Some(value) => {
+            values.insert(name, value);
+        }
+        None => {
+            values.shift_remove(&name);
+        }
+    }
+}
+
+fn set_nested(
+    container: Option<Value>,
+    path: &[PathSegment],
+    update: impl FnOnce(Option<Value>) -> Option<Value>,
+) -> Option<Value> {
+    let Some((first, rest)) = path.split_first() else {
+        return update(container);
+    };
+    match first {
+        PathSegment::Index(index) => {
+            let mut items = match container {
+                Some(Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            if items.len() <= *index {
+                items.resize(index + 1, Value::Null);
+            }
+            let current = std::mem::take(&mut items[*index]);
+            let current = (!current.is_null()).then_some(current);
+            items[*index] = set_nested(current, rest, update).unwrap_or(Value::Null);
+            Some(Value::Array(items))
+        }
+        PathSegment::Key(key) => {
+            let mut record = match container {
+                Some(Value::Object(record)) => record,
+                _ => Map::new(),
+            };
+            match set_nested(record.get(key).cloned(), rest, update) {
+                Some(value) => {
+                    record.insert(key.clone(), value);
+                }
+                None => {
+                    record.shift_remove(key);
+                }
+            }
+            Some(Value::Object(record))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fields(value: Value) -> Vec<Field> {
+        serde_json::from_value(value).expect("fields")
+    }
+
+    fn map(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        }
+    }
+
+    fn key(name: &str) -> PathSegment {
+        PathSegment::Key(name.to_string())
+    }
+
+    fn context<'a>(
+        config: &'a PagesConfig,
+        listed: &'a HashMap<String, Vec<FileEntry>>,
+    ) -> FormContext<'a> {
+        FormContext {
+            config,
+            root: "/site",
+            groups: &[],
+            entry_ids: None,
+            developer_mode: true,
+            reference_files: listed,
+        }
+    }
+
+    #[test]
+    fn props_edit_values_in_place_without_defaults() {
+        let props_fields = fields(json!([
+            {"name": "title", "type": "string", "required": true},
+            {"name": "count", "type": "number", "default": 3},
+            {"name": "links", "type": "object", "list": true, "fields": [
+                {"name": "label", "type": "string"}, {"name": "href", "type": "string"}
+            ]},
+            {"name": "tags", "type": "string", "list": true}
+        ]));
+        let values =
+            map(json!({"title": "Hi", "links": [{"label": "A", "href": "/a"}], "extra": "{x}"}));
+        let mut form = Form::props("/site/posts/a.mdx", props_fields, values);
+        assert_eq!(form.document_path(), Some("/site/posts/a.mdx"));
+        assert!(form.notice().is_none());
+
+        let change = form.set_text(&[key("title")], "Hello").expect("editable");
+        assert_eq!(
+            change,
+            FormChange {
+                content: String::new(),
+                valid: true
+            }
+        );
+        // No default for `count` was written; keys keep their order.
+        let keys: Vec<_> = form.values().keys().cloned().collect();
+        assert_eq!(keys, ["title", "links", "extra"]);
+
+        // Clearing removes the key and the form reports it invalid.
+        let change = form.set_text(&[key("title")], "").expect("editable");
+        assert!(!change.valid);
+        assert!(!form.values().contains_key("title"));
+
+        // A cleared member drops out; a cleared list item keeps "".
+        form.set_text(&[key("links"), 0.into(), key("href")], "");
+        form.list_append_value(&[key("tags")], json!("a"));
+        form.set_text(&[key("tags"), 0.into()], "");
+        assert_eq!(
+            Value::Object(form.values().clone()),
+            json!({"links": [{"label": "A"}], "extra": "{x}", "tags": [""]})
+        );
+
+        form.set_text(&[key("title")], "Back");
+        let keys: Vec<_> = form.values().keys().cloned().collect();
+        assert_eq!(keys, ["links", "extra", "tags", "title"]);
+    }
+
+    #[test]
+    fn props_values_from_outside_keep_list_rows() {
+        let props_fields = fields(json!([
+            {"name": "links", "type": "object", "list": true, "fields": [{"name": "label", "type": "string"}]}
+        ]));
+        let values = map(json!({"links": [{"label": "A"}, {"label": "B"}]}));
+        let mut form = Form::props("/site/a.mdx", props_fields, values);
+        let links = [key("links")];
+        form.list_append(&links).expect("appended");
+        form.list_move(&links, 2, 0).expect("moved");
+        let config = PagesConfig::default();
+        let listed = HashMap::new();
+        let ids = |form: &Form| match &form.rows(&context(&config, &listed))[0].control {
+            Control::List(list) => list
+                .items
+                .iter()
+                .map(|item| (item.id, item.expanded))
+                .collect::<Vec<_>>(),
+            other => panic!("not a list: {other:?}"),
+        };
+        let before = ids(&form);
+        assert_eq!(before, [(2, true), (0, false), (1, false)]);
+
+        // The same values change nothing; new values keep ids and expansion.
+        form.set_values(form.values().clone());
+        assert_eq!(ids(&form), before);
+        form.set_values(map(
+            json!({"links": [{"label": "C"}, {"label": "A"}, {"label": "B"}, {"label": "D"}]}),
+        ));
+        assert_eq!(ids(&form), [(2, true), (0, false), (1, false), (3, false)]);
+        assert_eq!(
+            form.value(&[key("links"), 0.into(), key("label")]),
+            Some(json!("C"))
+        );
+    }
+
+    #[test]
+    fn rows_describe_each_field() {
+        let entry: ContentEntry = serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fieldSchemas": {"summary": {"template": "{fields.title}", "editBehavior": "controlled", "rows": 3}},
+            "fields": [
+                {"name": "title", "type": "string", "required": true, "description": "Shown on the page"},
+                {"name": "summary", "type": "string"},
+                {"name": "date", "type": "date"},
+                {"name": "taken", "type": "date"},
+                {"name": "draft", "type": "boolean"},
+                {"name": "kind", "type": "select", "options": {"values": ["a", "b"]}},
+                {"name": "secret", "type": "string", "hidden": true},
+                {"name": "tags", "type": "string", "list": {"max": 1}},
+                {"name": "author", "type": "reference", "options": {"collection": "people"}}
+            ]
+        }))
+        .expect("entry");
+        let content = "---\ntitle: Hello\ndate: Jul 08 2022\ntaken: 2026-10-06T14:27:43\ndraft: true\ntags: [x]\nauthor: people/ada.md\n---\nBody\n";
+        let form = Form::frontmatter("/site/posts/a.md", content, Some(entry));
+        let config = PagesConfig::default();
+        let listed = HashMap::new();
+        let rows = form.rows(&context(&config, &listed));
+        let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["title", "summary", "date", "taken", "draft", "kind", "tags", "author"]
+        );
+        assert_eq!(rows[0].description.as_deref(), Some("Shown on the page"));
+        assert!(rows[0].required);
+        assert!(matches!(
+            &rows[1].control,
+            Control::Text {
+                rows: 3,
+                disabled: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &rows[1].actions[..],
+            [
+                FieldAction::Template {
+                    has_template: true,
+                    ..
+                },
+                FieldAction::Rows {
+                    customized: true,
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(
+            rows[2].control,
+            Control::Date {
+                value: "2022-07-08".into(),
+                granularity: DateGranularity::Date,
+                disabled: false
+            }
+        );
+        assert_eq!(
+            rows[3].control,
+            Control::Date {
+                value: "2026-10-06T14:27:43".into(),
+                granularity: DateGranularity::DateTime,
+                disabled: false
+            }
+        );
+        assert_eq!(rows[4].control, Control::Boolean { checked: true });
+        let Control::List(tags) = &rows[6].control else {
+            panic!("tags is a list")
+        };
+        assert!(!tags.can_add);
+        assert_eq!(
+            tags.items[0].row.as_ref().map(|row| row.label.clone()),
+            Some(None)
+        );
+        let Control::Reference {
+            options,
+            placeholder,
+            ..
+        } = &rows[7].control
+        else {
+            panic!("reference")
+        };
+        assert_eq!(options[0].label, "people/ada.md (missing)");
+        assert_eq!(placeholder.as_deref(), Some("Unknown collection"));
+        assert!(matches!(
+            &rows[7].actions[..],
+            [
+                ..,
+                FieldAction::CreateReference {
+                    collection: None,
+                    ..
+                }
+            ]
+        ));
+        assert_eq!(form.body(), Some("Body\n"));
+    }
+
+    #[test]
+    fn edits_keep_the_documents_date_spelling_and_echoes_are_ignored() {
+        let entry: ContentEntry = serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fields": [{"name": "date", "type": "date"}, {"name": "draft", "type": "boolean", "default": false}]
+        }))
+        .expect("entry");
+        let content = "---\n# when\ndate: Jul 08 2022\n---\n\nBody\n";
+        let mut form = Form::frontmatter("/site/posts/a.md", content, Some(entry));
+        let change = form
+            .set_date(&[key("date")], "2022-07-09")
+            .expect("editable");
+        assert_eq!(
+            change.content,
+            "---\n# when\ndate: \"Jul 09 2022\"\ndraft: false\n---\n\nBody\n"
+        );
+        form.sync(&change.content);
+        let change = form.edit_body("New").expect("editable");
+        assert!(change.content.ends_with("---\n\nNew"));
+        // Undone outside the app, back to how it was opened.
+        form.sync(content);
+        assert_eq!(form.body(), Some("Body\n"));
+        assert_eq!(form.content(), content);
+        form.sync("---\ndate: 2020-01-01\n---\nOutside");
+        assert_eq!(form.body(), Some("Outside"));
+        assert_eq!(form.value(&[key("date")]), Some(json!("2020-01-01")));
+    }
+
+    /// Ported from `date-field-granularity.test.tsx`: a capture time gets a
+    /// date-and-time control that keeps the time; a plain date keeps the
+    /// date control.
+    #[test]
+    fn date_controls_follow_the_values_granularity() {
+        let field = fields(json!([{"name": "taken_at", "type": "date"}])).remove(0);
+        assert_eq!(
+            date_control(&field, "2026-10-06T14:27:43"),
+            (DateGranularity::DateTime, "2026-10-06T14:27:43".to_string())
+        );
+        assert_eq!(
+            date_input_value(&field, "2026-10-06T14:27:43", "2026-10-07T09:05:12"),
+            "2026-10-07T09:05:12"
+        );
+        assert_eq!(
+            date_control(&field, "2026-10-06"),
+            (DateGranularity::Date, "2026-10-06".to_string())
+        );
+        assert_eq!(date_control(&field, "someday").0, DateGranularity::Text);
+    }
+
+    /// Ported from `field-list-identity.test.tsx`: editing an item keeps
+    /// its row (the UI keys inputs by the id, so focus stays).
+    #[test]
+    fn list_rows_keep_their_ids_while_values_change() {
+        let mut form = Form::frontmatter("/repo/post.md", "---\ntags:\n  - first\n---\n", None);
+        let config = PagesConfig::default();
+        let listed = HashMap::new();
+        let items = |form: &Form| match &form.rows(&context(&config, &listed))[0].control {
+            Control::List(list) => list
+                .items
+                .iter()
+                .map(|item| (item.id, item.row.as_ref().map(|row| row.control.clone())))
+                .collect::<Vec<_>>(),
+            other => panic!("not a list: {other:?}"),
+        };
+        let before = items(&form);
+        let change = form
+            .set_text(&[key("tags"), 0.into()], "first edit")
+            .expect("editable");
+        form.sync(&change.content);
+        let after = items(&form);
+        assert_eq!(after[0].0, before[0].0);
+        assert!(matches!(&after[0].1, Some(Control::Text { value, .. }) if value == "first edit"));
+    }
+
+    #[test]
+    fn broken_frontmatter_shows_a_notice_and_refuses_edits() {
+        let mut form = Form::frontmatter("/site/a.md", "---\ntitle: [\n---\n", None);
+        assert_eq!(form.notice(), Some(FormNotice::FrontmatterError));
+        assert!(form.set_text(&[key("title")], "x").is_none());
+    }
+}

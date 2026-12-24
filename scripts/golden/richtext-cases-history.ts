@@ -1,0 +1,176 @@
+// Undo history: grouping by time (500 ms), selection restore, redo, and
+// undoing composite edits.
+
+import { comp, h, item, p, slot, ul } from "./richtext-docs";
+import {
+  after,
+  at,
+  chain,
+  cmd,
+  cur,
+  inside,
+  key,
+  pasteHtml,
+  pasteText,
+  redo,
+  rng,
+  select,
+  type,
+  undo,
+  wait,
+  type CaseDef,
+} from "./richtext-harness";
+
+export const historyCases: CaseDef[] = [
+  {
+    name: "typing within 500 ms is one undo step",
+    doc: [p("start é")],
+    sel: cur(after("é")),
+    steps: [type(" abc"), undo, redo],
+  },
+  {
+    name: "typing after a pause is a new undo step",
+    doc: [p("start")],
+    sel: cur(after("start")),
+    steps: [type(" one"), wait(600), type(" two"), undo, undo, redo, redo],
+  },
+  {
+    name: "pause just under the group delay",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("a"), wait(480), type("b"), undo],
+  },
+  {
+    name: "pause exactly at the group delay",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("a"), wait(490), type("b"), undo],
+  },
+  {
+    name: "pause just over the group delay",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("a"), wait(491), type("b"), undo],
+  },
+  {
+    name: "slow typing each character its own group",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("a"), wait(700), type("b"), wait(700), type("c"), undo, undo],
+  },
+  {
+    name: "typing in two places is two undo steps",
+    doc: [p("first"), p("second")],
+    sel: cur(after("first")),
+    steps: [type("A"), select(cur(after("second"))), type("B"), undo, undo],
+  },
+  {
+    name: "undo restores selection range",
+    doc: [p("select me 中 please")],
+    sel: rng(at("me"), after("中")),
+    steps: [type("X"), undo],
+  },
+  {
+    name: "undo of Enter restores cursor",
+    doc: [p("split here")],
+    sel: cur(after("split")),
+    steps: [key("Enter"), type("x"), undo, undo, redo],
+  },
+  {
+    name: "redo after new edit does nothing",
+    doc: [p("abc")],
+    sel: cur(after("abc")),
+    steps: [type("d"), undo, type("e"), redo],
+  },
+  {
+    name: "undo with nothing to undo",
+    doc: [p("abc")],
+    sel: cur(at("abc")),
+    steps: [undo, redo, key("Mod-z"), key("Mod-Shift-z"), key("Mod-y")],
+  },
+  {
+    name: "Mod-z and Mod-Shift-z shortcuts",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("yz"), key("Mod-z"), key("Mod-Shift-z"), key("Mod-z"), key("Mod-y")],
+  },
+  {
+    name: "undo after input rule restores typed text",
+    doc: [p()],
+    sel: cur(1),
+    steps: [type("## Head"), undo, undo],
+  },
+  {
+    name: "undo after bold input rule",
+    doc: [p("x ")],
+    sel: cur(after("x ")),
+    steps: [type("**b**"), undo, redo],
+  },
+  {
+    name: "undo of paste",
+    doc: [p("before after")],
+    sel: cur(after("before")),
+    steps: [pasteHtml("<p>one</p><p>two 中</p>"), undo, redo],
+  },
+  {
+    name: "typing then paste are separate steps",
+    doc: [p("x")],
+    sel: cur(after("x")),
+    steps: [type("ab"), pasteText("PASTE"), undo, undo],
+  },
+  {
+    name: "undo of mark toggle",
+    doc: [p("make bold")],
+    sel: rng(at("bold"), after("bold")),
+    steps: [cmd("toggleBold"), undo, redo],
+  },
+  {
+    name: "undo of heading toggle then typing",
+    doc: [p("title")],
+    sel: cur(after("title")),
+    steps: [cmd("toggleHeading", { level: 1 }), type("s"), undo, undo],
+  },
+  {
+    name: "undo of chain is one step",
+    doc: [p(), p("x")],
+    sel: cur(1),
+    steps: [chain(["insertContent", "Hello "], ["toggleBold"], ["insertContent", "world"]), undo],
+  },
+  {
+    name: "undo of list sink",
+    doc: [ul(item("a"), item("b"))],
+    sel: cur(at("b")),
+    steps: [key("Tab"), undo, redo],
+  },
+  {
+    name: "undo of delete across blocks",
+    doc: [h(2, "Head é"), p("body 👍")],
+    sel: rng(after("He"), after("bo")),
+    steps: [key("Backspace"), type("x"), undo, undo],
+  },
+  {
+    name: "undo of edit in slot",
+    mdx: true,
+    doc: [comp("Card", [slot(null, p("in"))], "<Card>\nin\n</Card>")],
+    sel: cur(after("in")),
+    steps: [type("!"), undo, redo],
+  },
+  {
+    name: "undo of first edit removes trailing paragraph too",
+    doc: [ul(item("x"))],
+    sel: cur(after("x")),
+    steps: [type("y"), undo, undo],
+  },
+  {
+    name: "selection only changes do not close group",
+    doc: [p("abc")],
+    sel: cur(after("abc")),
+    steps: [type("1"), select(cur(at("abc"))), select(cur(after("abc1"))), type("2"), undo],
+  },
+  {
+    name: "undo after Backspace in empty paragraph",
+    doc: [p("a"), p(), p("b")],
+    sel: cur(inside("paragraph", 1)),
+    steps: [key("Backspace"), undo],
+  },
+];

@@ -17,6 +17,8 @@ The mobile app fills the screen with one view at a time. Switch between the file
 
 On desktop, **File → Open File** (`Cmd/Ctrl + O`) opens a searchable list of the files currently shown in the sidebar. **File → Open Recent** (`Cmd/Ctrl + Shift + O`) switches repositories.
 
+To work on two sites at once, or two files of one site, open another window with **File → New Window** (`Cmd/Ctrl + Shift + N`). Each window has its own site, file, and preview.
+
 ## The content editor
 
 For a Markdown or MDX file, the visual editor places frontmatter controls above the body:
@@ -26,11 +28,17 @@ For a Markdown or MDX file, the visual editor places frontmatter controls above 
 
 Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If Markdown frontmatter has a YAML syntax error, Posto also opens the raw source so you can repair it.
 
+On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return for the next match and Shift + Return for the previous one.
+
 ## Working with rich content
 
 Use the body toolbar to insert images and, in MDX files, components discovered from the site. Images, components, and supported HTML blocks can be dragged to a new position. Components can also be reordered within a component slot or moved into a compatible nested slot.
 
 Media can be dragged from the sidebar into the body. Dropping several items inserts them in order. You can also drop image files from your computer at a specific position; Posto imports them into the site before inserting them. See [Managing site media](/features/managing-site-media/) for the available libraries and file actions.
+
+## Files that change elsewhere
+
+A file you have open can also be changed by a pull, a branch switch, another window, or another editor. On desktop, Posto shows the new version. If you were editing at the time, it keeps both sets of changes, or asks which version to keep when they touch the same lines.
 
 ## Typed frontmatter
 
