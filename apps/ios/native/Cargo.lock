@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "posto-backend"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -1856,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "posto-core"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "posto-images"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "fast_image_resize",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "posto-native"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "git2",
  "posto-backend",

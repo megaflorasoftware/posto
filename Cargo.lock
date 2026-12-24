@@ -6716,7 +6716,7 @@ dependencies = [
 
 [[package]]
 name = "posto"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6750,7 +6750,7 @@ dependencies = [
 
 [[package]]
 name = "posto-backend"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -6782,7 +6782,7 @@ dependencies = [
 
 [[package]]
 name = "posto-core"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -6799,7 +6799,7 @@ dependencies = [
 
 [[package]]
 name = "posto-engine"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "git2",
  "posto-backend",
@@ -6814,7 +6814,7 @@ dependencies = [
 
 [[package]]
 name = "posto-images"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "fast_image_resize",
@@ -6825,7 +6825,7 @@ dependencies = [
 
 [[package]]
 name = "posto-richtext"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "dom_query",
  "fancy-regex",
@@ -6839,7 +6839,7 @@ dependencies = [
 
 [[package]]
 name = "posto-updater"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
