@@ -20,7 +20,9 @@ mod json;
 mod loss;
 pub mod marked;
 pub mod media;
+mod merge;
 mod normalize;
+mod original;
 mod parse;
 mod serialize;
 mod sources;
@@ -36,6 +38,7 @@ pub use loss::{round_trip, would_lose_content, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
 };
+pub use original::Original;
 pub use posto_core::BodySyntax;
 pub use table::{read_table, ColumnAlign, Table};
 

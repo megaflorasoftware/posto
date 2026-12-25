@@ -151,7 +151,7 @@ fn managed_imports() {
     let doc = loaded.doc.clone();
     assert_eq!(
         loaded.compose(&doc),
-        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
+        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n"
     );
     // Once the body stops using Card, its import goes for good.
     assert_eq!(

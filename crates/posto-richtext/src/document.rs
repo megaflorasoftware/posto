@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{parse, serialize_with, BodySyntax, Style};
+use crate::markdown::{BodySyntax, Original};
 use crate::model::Node;
 use posto_core::mdx::{import_info, split_leading_imports};
 use std::collections::BTreeSet;
@@ -27,6 +27,9 @@ pub struct ManagedImport {
 pub struct ManagedImports {
     mdx: bool,
     list: Vec<ManagedImport>,
+    /// The file's imports as they are, for as long as they don't change.
+    source: Option<String>,
+    crlf: bool,
 }
 
 impl ManagedImports {
@@ -48,6 +51,8 @@ impl ManagedImports {
         ManagedImports {
             mdx: syntax.is_mdx(),
             list,
+            source: None,
+            crlf: false,
         }
     }
 
@@ -68,6 +73,7 @@ impl ManagedImports {
         if self.imports(&name) {
             return;
         }
+        self.source = None;
         self.list.push(ManagedImport {
             statement: statement.into(),
             names: vec![name],
@@ -83,6 +89,7 @@ impl ManagedImports {
             return body.to_string();
         }
         let used = body_component_names(body);
+        let before = self.list.len();
         self.list.retain_mut(|imp| {
             if imp.names.is_empty() {
                 return true;
@@ -93,11 +100,23 @@ impl ManagedImports {
             }
             imp.pinned
         });
+        if self.list.len() < before {
+            self.source = None;
+        }
+        if let Some(source) = &self.source {
+            if body.is_empty() || source.ends_with('\n') {
+                return format!("{source}{body}");
+            }
+        }
         if self.list.is_empty() {
             return body.to_string();
         }
-        let statements: Vec<&str> = self.list.iter().map(|imp| imp.statement.as_str()).collect();
-        format!("{}\n\n{body}", statements.join("\n"))
+        let statements = self.list.iter().map(|imp| imp.statement.trim_end());
+        let imports = statements.collect::<Vec<_>>().join("\n") + "\n\n";
+        match self.crlf {
+            true => imports.replace("\r\n", "\n").replace('\n', "\r\n") + body,
+            false => imports + body,
+        }
     }
 }
 
@@ -119,9 +138,7 @@ pub struct LoadedBody {
     /// leading imports in MDX mode).
     pub body: String,
     pub imports: ManagedImports,
-    /// How the file writes what Markdown has several ways for.
-    pub style: Style,
-    pub syntax: BodySyntax,
+    pub original: Original,
 }
 
 impl LoadedBody {
@@ -129,22 +146,33 @@ impl LoadedBody {
     pub fn load(value: &str, syntax: BodySyntax) -> Self {
         let (statements, body) = if syntax.is_mdx() {
             let split = split_leading_imports(value);
-            (split.imports, split.body)
+            let blank = if split.imports.is_empty() {
+                &[][..]
+            } else {
+                &['\r', '\n']
+            };
+            (
+                split.imports,
+                split.body.trim_start_matches(blank).to_string(),
+            )
         } else {
             (Vec::new(), value.to_string())
         };
+        let mut imports = ManagedImports::new(&statements, &body, syntax);
+        let source = value.strip_suffix(&body).unwrap_or_default();
+        imports.source = (!statements.is_empty() && !source.is_empty()).then(|| source.to_string());
+        imports.crlf = source.contains("\r\n");
+        let (doc, original) = Original::read(&body, syntax);
         LoadedBody {
-            doc: parse(&body, syntax),
-            imports: ManagedImports::new(&statements, &body, syntax),
-            style: Style::of(&body),
+            doc,
+            imports,
+            original,
             body,
-            syntax,
         }
     }
 
     /// The markdown to save for `doc`, imports included.
     pub fn compose(&mut self, doc: &Node) -> String {
-        let markdown = serialize_with(doc, self.syntax, &self.style);
-        self.imports.compose(&markdown)
+        self.imports.compose(&self.original.write(doc))
     }
 }

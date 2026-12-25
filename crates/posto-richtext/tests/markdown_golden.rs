@@ -213,7 +213,11 @@ const UNESCAPED: &[&str] = &[
 ];
 
 /// Has `\{` among escapes that aren't needed.
-const INTENTIONAL_IN_MDX: &[&str] = &["escape-all-punctuation"];
+const INTENTIONAL_IN_MDX: &[&str] = &[
+    "escape-all-punctuation",
+    // TypeScript keeps one of the line breaks as it was.
+    "mdx-import-crlf",
+];
 
 fn read_records(path: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(path).expect("golden file");
@@ -334,7 +338,7 @@ fn run(label: &str, records: &[Value]) {
             );
             continue;
         }
-        let mut loaded = LoadedBody::load(input, options);
+        let loaded = LoadedBody::load(input, options);
         checker.expect(
             name,
             "body",
@@ -384,7 +388,7 @@ fn run(label: &str, records: &[Value]) {
             // document; nothing after that is recorded.
             continue;
         }
-        let imports = &mut loaded.imports;
+        let imports = &mut ManagedImports::new(&statements, &loaded.body, options);
         let mut current = ensure_trailing_paragraph(&doc);
         if let Some(expected) = record.get("afterTransaction") {
             checker.snapshot(
