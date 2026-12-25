@@ -1,10 +1,13 @@
-//! Markdown and MDX to the document model and back, the way the desktop
-//! editor does it today: `@tiptap/markdown` over `marked`, with the
-//! extensions `BodyEditor.tsx` registers. A file saved here comes out byte for
-//! byte as the TypeScript editor writes it, except where that loses content:
-//! tables, comments, links around images and what's nested under numbers are
-//! kept here, as are checkboxes, footnotes, entities, escapes and MDX
-//! expressions (`tests/markdown_kept.rs`). [`round_trip`] finds what's still lost.
+//! Markdown and MDX to the document model and back. The parser follows the
+//! TypeScript desktop editor: `@tiptap/markdown` over `marked`, with the
+//! extensions `BodyEditor.tsx` registers.
+//!
+//! Saving goes through [`Original`], which leaves what wasn't edited as the file
+//! has it. [`serialize`] writes Markdown for blocks that are new, or whose edits
+//! can't be made in their source. What it writes differs from the TypeScript
+//! where that loses content or escapes text that doesn't need it
+//! (`tests/markdown_golden.rs` lists where), and [`Original::loss`] finds what's
+//! still lost.
 //!
 //! Another difference: TipTap registers tokenizers on the global `marked`, so in
 //! the app `.md` editors also run the MDX tokenizers once an `.mdx` file has

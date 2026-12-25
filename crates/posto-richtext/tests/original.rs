@@ -219,3 +219,26 @@ fn empty_bodies() {
     editor.state = editor.state.apply(tr);
     assert_eq!(editor.save(), "a");
 }
+
+#[test]
+fn what_cannot_be_written_anew() {
+    let loss = |markdown, syntax| LoadedBody::load(markdown, syntax).loss();
+    // Less-than signs start a tag in MDX, so Posto escapes them.
+    let markdown = "import A from \"./A.astro\"\n\n<A />\n\n* a\n* I <3 b\n";
+    let found = loss(markdown, BodySyntax::MDX).unwrap();
+    assert_eq!((found.line, found.source.as_str()), (6, "* I <3 b"));
+    // Editing around it keeps it all the same.
+    let saved = Editor::open(markdown, BodySyntax::MDX)
+        .replace("a", "c")
+        .save();
+    assert_eq!(saved, markdown.replace("* a", "* c"));
+
+    for markdown in [
+        "* a\n\n* b\n+ c",
+        "_a_ __b__ `` c `` &amp; \\& \\[d\\] **`e`** [f][g] <https://h.i>\n\n[g]: /j",
+        "0. a\n1. b\n\nSetext\n===\n\n\tcode\n\n***",
+        "| a |\n|-|\n\n<br>\n</div>\n\n<!-- c -->",
+    ] {
+        assert_eq!(loss(markdown, BodySyntax::MARKDOWN), None, "{markdown}");
+    }
+}

@@ -268,7 +268,7 @@ impl Parser {
                 let start = data
                     .map(|d| d.start)
                     .or(token.start.map(|s| s as f64))
-                    .filter(|&s| s != 0.0 && !s.is_nan())
+                    .filter(|s| !s.is_nan())
                     .unwrap_or(1.0);
                 let kind = data.and_then(|d| d.type_marker.clone());
                 let content = self.parse_list_items(token.items.as_deref().unwrap_or(&[]));

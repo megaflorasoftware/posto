@@ -433,7 +433,7 @@ impl TokenizerExtension for OrderedList {
             });
             at = end;
         }
-        let start = if first.number == 0.0 || first.number.is_nan() {
+        let start = if first.number.is_nan() {
             1.0
         } else {
             first.number
@@ -442,6 +442,8 @@ impl TokenizerExtension for OrderedList {
             kind: "list".into(),
             raw: lines[..at].join("\n"),
             ordered: Some(true),
+            start: Some(start as u64),
+            type_marker: first.kind.clone(),
             items: Some(items),
             tokens: Some(Vec::new()),
             custom: Some(Arc::new(OrderedListData {

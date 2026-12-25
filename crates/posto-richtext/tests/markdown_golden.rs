@@ -67,6 +67,8 @@ const KEPT: &[&str] = &[
     "code-inline-with-html",
     "sub-sup-html",
     "raw-intraword-lbrace",
+    // Lists from 0 started at 1.
+    "ordered-start-0",
     // Items that start with something other than text broke the schema.
     "bullet-with-heading",
     "bullet-with-image",

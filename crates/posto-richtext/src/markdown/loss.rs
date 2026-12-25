@@ -10,7 +10,7 @@
 
 use super::js::is_js_space;
 use super::marked::{Lexer, TableCell, Token};
-use super::{serialize_with, BodySyntax, Original, Style};
+use super::{serialize_with, BodySyntax, Original};
 use crate::model::check_content;
 use posto_core::seo::head::decode_html;
 use std::collections::BTreeSet;
@@ -41,11 +41,8 @@ pub struct RoundTrip {
 /// Loads `markdown` and writes all of it anew.
 pub fn round_trip(markdown: &str, syntax: BodySyntax) -> RoundTrip {
     let (doc, original) = Original::read(markdown, syntax);
-    let output = serialize_with(
-        &super::ensure_trailing_paragraph(&doc),
-        syntax,
-        &Style::of(markdown),
-    );
+    let doc = super::ensure_trailing_paragraph(&doc);
+    let output = serialize_with(&doc, syntax, original.style());
     let mut reasons = Vec::new();
     if let Err(error) = check_content(&doc) {
         reasons.push(format!("the editor's document is invalid: {}", error.0));
@@ -253,7 +250,10 @@ impl Outline {
                 }
                 "list" => {
                     let kind = match token.ordered {
-                        Some(true) => format!("ordered {}", token.start.unwrap_or(1)),
+                        Some(true) => {
+                            let marker = token.type_marker.as_deref().unwrap_or("");
+                            format!("ordered {} {marker}", token.start.unwrap_or(1))
+                        }
                         _ => "bullet".into(),
                     };
                     self.block(format!("list {kind}"));

@@ -176,7 +176,10 @@ impl Original {
         let doc = document(&text, blocks);
         let mut original = Original {
             syntax,
-            style: Style::of(&text),
+            style: Style {
+                labels: lexer.links().keys().cloned().collect(),
+                ..Style::of(&text)
+            },
             newline: match (text.find('\n'), breaks.first()) {
                 (Some(first), Some((at, kind))) if first == *at => kind,
                 _ => "\n",
@@ -261,6 +264,11 @@ impl Original {
         }
         gap.source = source(text, gap_start..text.len(), breaks);
         self.gaps.push(gap);
+    }
+
+    /// How the file writes what Markdown has several ways for.
+    pub fn style(&self) -> &Style {
+        &self.style
     }
 
     /// The Markdown to save for a document that started out as this one.
@@ -357,7 +365,7 @@ impl Original {
         self.pieces.iter().find_map(|piece| {
             let before = &piece.source.text;
             let after = self.render_anew(&piece.nodes);
-            let after = after.trim_end();
+            let after = after.trim_end_matches([' ', '\n']);
             if after == before {
                 return None;
             }

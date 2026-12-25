@@ -220,7 +220,7 @@ fn list_item_prefix(parent: Option<&Node>, index: usize) -> String {
         .attrs
         .get("start")
         .and_then(Value::as_f64)
-        .filter(|&s| s != 0.0 && !s.is_nan())
+        .filter(|s| !s.is_nan())
         .unwrap_or(1.0);
     let kind = list
         .attrs
