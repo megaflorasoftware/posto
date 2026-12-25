@@ -940,14 +940,22 @@ pub(super) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
     ranges
 }
 
+/// Writes a file that was read before, if it's still as it was then: in a data
+/// file, what was to change can be in another entry by now.
+pub(super) fn write_as_planned(path: &str, previous: &str, content: &str) -> Result<(), String> {
+    if posto_backend::fs::read_text_file(path.to_string())? != previous {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        return Err(format!("{name} changed at the same time. Try again."));
+    }
+    posto_backend::fs::write_text_file(path.to_string(), content.to_string())
+}
+
 /// Applies preplanned writes and restores earlier files if a later write fails.
 pub fn apply_image_library_reference_updates(
     plan: &ImageLibraryReferenceUpdatePlan,
 ) -> Result<(), String> {
     for (index, write) in plan.writes.iter().enumerate() {
-        if let Err(error) =
-            posto_backend::fs::write_text_file(write.path.clone(), write.content.clone())
-        {
+        if let Err(error) = write_as_planned(&write.path, &write.previous, &write.content) {
             for done in &plan.writes[..index] {
                 let _ =
                     posto_backend::fs::write_text_file(done.path.clone(), done.previous.clone());
@@ -967,6 +975,34 @@ mod tests {
             .iter()
             .map(|(old, new)| (old.to_string(), new.to_string()))
             .collect()
+    }
+
+    /// Planned for one entry, the text could end up in another.
+    #[test]
+    fn a_file_that_changed_since_it_was_read_is_left_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, on_disk: &str| {
+            let path = dir.path().join(name).to_string_lossy().into_owned();
+            std::fs::write(&path, on_disk).expect("written");
+            PlannedWrite {
+                path,
+                previous: "- src: /a.png\n- src: /b.png\n".into(),
+                content: "- src: /a.png\n- src: /c.png\n".into(),
+            }
+        };
+        let same = write("same.yml", "- src: /a.png\n- src: /b.png\n");
+        let changed = write("nav.yml", "- src: /b.png\n");
+        let plan = ImageLibraryReferenceUpdatePlan {
+            writes: vec![same.clone(), changed.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_image_library_reference_updates(&plan),
+            Err("nav.yml changed at the same time. Try again.".into())
+        );
+        let read = |write: &PlannedWrite| std::fs::read_to_string(&write.path).expect("read");
+        assert_eq!(read(&changed), "- src: /b.png\n");
+        assert_eq!(read(&same), same.previous);
     }
 
     #[test]

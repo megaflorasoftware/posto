@@ -5,6 +5,7 @@
 //! writes the same files and reports in the same order.
 
 use crate::media::image_library_metadata::value_at_path;
+use crate::media::image_library_references::write_as_planned;
 use crate::media::media_io::{DerivedSizes, MediaCredential, MediaIo, RemoteDeriveRequest};
 use posto_core::frontmatter::SetOptions;
 use posto_core::media::sources::{cdn_object_for_url, derived_image_sizes, srcset_for};
@@ -213,9 +214,10 @@ fn validate_one(
         };
         set_data_value(&mut parsed, &path, &change.value, options);
     }
-    posto_backend::fs::write_text_file(
-        asset.metadata_path.clone(),
-        serialize_data_document(&parsed),
+    write_as_planned(
+        &asset.metadata_path,
+        &asset.metadata_source,
+        &serialize_data_document(&parsed),
     )?;
     Ok(Outcome::Updated)
 }
