@@ -26,7 +26,7 @@ For a Markdown or MDX file, the visual editor places frontmatter controls above 
 - **Frontmatter fields** use the site's schema to choose the right control: text or number input, toggle, date picker, dropdown, image picker, nested field group, or repeatable list.
 - **Body content** uses a rich-text editor with headings, emphasis, lists, links, blockquotes, code, horizontal rules, images, and supported embedded media.
 
-Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If Markdown frontmatter has a YAML syntax error, Posto also opens the raw source so you can repair it.
+Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If the frontmatter has a syntax error or is in a format Posto can't read, Posto also opens the raw source and says why.
 
 On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return for the next match and Shift + Return for the previous one.
 
@@ -45,6 +45,14 @@ A file you have open can also be changed by a pull, a branch switch, another win
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
 
 For Astro sites, these controls come from [content collections](https://docs.astro.build/en/guides/content-collections/). Posto reads the existing definitions; no duplicate schema is required.
+
+### Frontmatter formats
+
+Posto reads and writes YAML between `---` lines, TOML between `+++` lines, and JSON, either as a bare object at the top of the file or between `---json` and `---`. A file keeps the format it has. Editing one field leaves the others as they are, with their comments, order, and formatting, and dates stay dates.
+
+A new file gets the format most files in its collection use, or YAML when there are none to go by.
+
+Other formats, such as Eleventy's `---js`, and frontmatter that is never closed can only be edited as raw source. Posto leaves them exactly as they are.
 
 ## Typed components
 
