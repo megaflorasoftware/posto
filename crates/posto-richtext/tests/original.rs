@@ -1,9 +1,11 @@
 //! Saving changes what was edited and leaves the rest of the file alone.
 
 use posto_richtext::document::LoadedBody;
+use posto_richtext::markdown::parse;
 use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::Node;
 use posto_richtext::state::{EditorConfig, EditorState};
+use proptest::prelude::*;
 use std::sync::Arc;
 
 struct Editor {
@@ -240,5 +242,129 @@ fn what_cannot_be_written_anew() {
         "| a |\n|-|\n\n<br>\n</div>\n\n<!-- c -->",
     ] {
         assert_eq!(loss(markdown, BodySyntax::MARKDOWN), None, "{markdown}");
+    }
+}
+
+const BLOCKS: &[&str] = &[
+    "One *two* __three__ [four][r].",
+    "a\\\nb  \nc &amp; \\[d\\]",
+    "# Heading #",
+    "Under\nlined\n---",
+    "* a\n\n* b\n  + c",
+    "- [ ] a\n- [x] b",
+    "3) a\n4) b\n   ```\n   c\n   ```",
+    "> a\nlazy\n>\n> * b",
+    "    indented\n\n    code",
+    "~~~~js x\n```\n~~~~",
+    "```\nnot closed",
+    "| a |\n|---|\n| b |",
+    "<div>\n*a*\n</div>",
+    "</section>",
+    "<!-- a -->",
+    "***",
+    "![a](<b c.png>)",
+    "{{< a_b\n  c=\"*d*\" >}}",
+    "{% if a %}\ntext {{ b_c }}\n{% endif %}",
+    "[r]: /u 'v'",
+    "[x y]: <z>\n[r]: /again",
+    "&nbsp;",
+    "Text[^1].\n\n[^1]: Note\n\n    more",
+];
+const GAPS: &[&str] = &["\n", "\n\n", "\n\n\n", "\n \n\n\n", "\n\n\n\n\n\n"];
+
+/// Changes a block: leaves it out, moves or repeats it, puts a new one before
+/// it, or types in it.
+fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
+    let mut blocks = doc.content.clone();
+    if blocks.is_empty() {
+        return doc.clone();
+    }
+    let (at, to) = (at % blocks.len(), to % blocks.len());
+    match kind % 5 {
+        0 => drop(blocks.remove(at)),
+        1 => {
+            let block = blocks.remove(at);
+            blocks.insert(to.min(blocks.len()), block);
+        }
+        2 => blocks.insert(to, blocks[at].clone()),
+        3 => {
+            let new = BLOCKS[(at * 7 + to) % 9];
+            let new = parse(new, BodySyntax::MARKDOWN);
+            blocks.splice(at..at, new.content.iter().cloned());
+        }
+        _ => {
+            let mut from = 0;
+            for block in &blocks[..at] {
+                from += block.node_size();
+            }
+            let mut place = None;
+            doc.nodes_between(from, from + blocks[at].node_size(), |node, at, _, _| {
+                if node.is_text() && place.is_none() {
+                    place = Some(at);
+                }
+                true
+            });
+            let Some(place) = place else {
+                return doc.clone();
+            };
+            let state = EditorState::new(doc.clone(), EditorConfig::default());
+            let mut tr = state.tr();
+            tr.insert_text("new", Some((place, place))).unwrap();
+            return tr.doc().clone();
+        }
+    }
+    let mut doc = Node::clone(doc);
+    doc.content = blocks;
+    Arc::new(doc)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1500, ..ProptestConfig::default() })]
+
+    /// However the document changed, the file says what it does.
+    #[test]
+    fn saved_files_read_as_the_document(
+        blocks in proptest::collection::vec((0..BLOCKS.len(), 0..GAPS.len()), 1..7),
+        changes in proptest::collection::vec((any::<u8>(), 0usize..8, 0usize..8), 0..4),
+        end in 0..GAPS.len(),
+    ) {
+        let syntax = BodySyntax::MARKDOWN;
+        // Only definitions are shown as text, as there's nothing else to show.
+        prop_assume!(blocks.iter().any(|(block, _)| !BLOCKS[*block].contains("]: ")));
+        let mut markdown = String::new();
+        for (index, (block, gap)) in blocks.iter().enumerate() {
+            if index > 0 {
+                markdown.push_str(GAPS[*gap]);
+            }
+            markdown.push_str(BLOCKS[*block]);
+        }
+        markdown.push_str(GAPS[end]);
+        let mut body = LoadedBody::load(&markdown, syntax);
+        let mut doc = body.doc.clone();
+        prop_assert_eq!(&body.compose(&doc), &markdown);
+
+        for (kind, at, to) in changes {
+            doc = change(&doc, kind, at, to);
+        }
+        // Markdown can't have a list right below another like it.
+        let shown = doc.content.iter().filter(|block| !block.content.is_empty() || block.is_atom());
+        let shown: Vec<_> = shown.map(|block| block.kind).collect();
+        prop_assume!(!shown.windows(2).any(|pair| pair[0].is_list() && pair[1].is_list()));
+        let saved = body.compose(&doc);
+        let style = body.original.style().clone();
+        let anew = |doc: &Node| {
+            let text = posto_richtext::markdown::serialize_with(doc, syntax, &style);
+            // How many empty lines there are doesn't matter here.
+            let lines = text.split("\n\n").map(|part| part.trim_matches('\n'));
+            lines.filter(|part| !part.is_empty() && *part != "&nbsp;").collect::<Vec<_>>().join("\n\n")
+        };
+        let expected = anew(&doc);
+        let read = anew(&parse(&saved, syntax));
+        // Writing all of it anew can put two lists together.
+        let again = anew(&parse(&expected, syntax));
+        prop_assert!(
+            read == expected || read == again,
+            "file:\n{markdown}\n\nsaved:\n{saved}\n\nreads:\n{read}\n\nexpected:\n{expected}"
+        );
     }
 }

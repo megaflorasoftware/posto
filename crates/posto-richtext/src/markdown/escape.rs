@@ -225,7 +225,8 @@ impl<'a> Text<'a> {
             let starts = first
                 || self.cells[at - 1].0 == Cell::Break
                 || self.cells[at - 1].0 == Cell::Char('\n');
-            if !starts || marked || self.char(at).is_none() {
+            // A heading is written on one line, after its marker.
+            if !starts || marked || self.char(at).is_none() || kind == NodeKind::Heading {
                 continue;
             }
             // The line, up to where something other than plain text comes.
@@ -237,9 +238,6 @@ impl<'a> Text<'a> {
                     _ => Some('\u{fffc}'),
                 })
                 .collect();
-            if first && kind == NodeKind::Heading {
-                continue;
-            }
             let pattern = match first {
                 true => js_re!(
                     r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-_*])[-_* \t]*$|\d{1,9}([.)])(?:\s|$)|(>)|(`{3}|~{3})|(\[)[^\]^][^\]]*\]:)"

@@ -2,7 +2,6 @@
 //! way they were, with what's between them, whatever Markdown they use. The
 //! edits to the others are made in their source.
 
-use super::js::js_re;
 use super::loss::{difference, Loss};
 use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
@@ -242,7 +241,7 @@ impl Original {
             };
             gap.hide(&text[at..from]);
             at = from + token.raw.len();
-            let (own, rest) = nodes.split_at(*count);
+            let (own, rest) = nodes.split_at(nodes.len().min(*count));
             nodes = rest;
             if own.iter().all(|node| is_empty_paragraph(node)) {
                 gap.empty += own.len();
@@ -323,11 +322,18 @@ impl Original {
         };
         let was = before.map_or(Some(0), |before| before.after);
         let empty = after.map_or(0, |after| after.empty);
-        if let Some(gap) = at.filter(|_| at == was).map(|at| &self.gaps[at]) {
+        // Gaps that went with the blocks around them can have more to write.
+        let written = |at: usize| {
+            self.gaps[(*next).min(at)..at]
+                .iter()
+                .all(|gap| gap.hidden.is_empty())
+        };
+        if let Some(at) = at.filter(|at| Some(*at) == was && written(*at)) {
+            let gap = &self.gaps[at];
             let same = after.is_none() || empty == gap.empty;
             if same && gap.fits(before, after) {
                 out.push_str(gap.source.in_file());
-                *next = at.map_or(*next, |at| at + 1);
+                *next = at + 1;
                 return;
             }
         }
@@ -545,10 +551,10 @@ impl Original {
             let follows =
                 previous.is_none_or(|(unit, before)| unit + 1 == index && before + 1 == piece);
             let first = previous.is_some() || index == 0 && piece == 0;
+            let follows = follows && first && units[index].empty == self.gaps[piece].empty;
             let ends = index + 1 == units.len() || piece + 1 < self.pieces.len();
             let source = &self.pieces[piece];
-            let fits =
-                (!source.needs_its_place() || follows && first) && (!source.is_open() || ends);
+            let fits = (!source.needs_its_place() || follows) && (!source.is_open() || ends);
             if fits {
                 previous = Some((index, piece));
             }
@@ -579,7 +585,10 @@ impl Original {
             })
             .cloned();
         known.unwrap_or_else(|| {
-            let merged = self.merged(nodes, pieces);
+            // Indented code needs what it was below, as in `needs_its_place`.
+            let merged = self
+                .merged(nodes, pieces)
+                .filter(|text| !text.starts_with([' ', '\t']) || self.fits(text, nodes, pieces));
             let is_merged = merged.is_some();
             let text = merged.unwrap_or_else(|| self.render(nodes));
             Edited {
@@ -605,9 +614,16 @@ impl Original {
         }
         let theirs = self.render_anew(nodes);
         let text = merge(&self.render_anew(&base), self.source_of(pieces), &theirs)?;
+        let text = text.trim_matches('\n').to_string();
         let hidden = self.gaps[pieces.start + 1..pieces.end].iter();
         let whole = hidden.into_iter().all(|gap| text.contains(&gap.hidden));
-        (whole && !is_blank(&text) && self.reads_as(&text, nodes)).then_some(text)
+        // Text below it has to stay out of it, which code without an end takes in.
+        let below = Arc::new(Node::text("below", Vec::new()));
+        let below = Node::new(NodeKind::Paragraph, Attrs::new(), vec![below]);
+        let mut all = nodes.to_vec();
+        all.push(Arc::new(below));
+        let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
+        (whole && !is_blank(&text) && ends()).then_some(text)
     }
 
     /// Whether `text` can be where `pieces` were, with the same around it.
@@ -690,8 +706,14 @@ impl Piece {
         let source = &self.source.text;
         match self.nodes.last().map(|node| node.kind) {
             Some(NodeKind::CodeBlock) => {
+                let mark = source.trim_start_matches(' ').chars().next();
+                let Some(mark) = mark.filter(|mark| matches!(mark, '`' | '~')) else {
+                    return false;
+                };
+                let fence = |line: &str| line.len() - line.trim_start_matches(mark).len();
+                let opening = fence(source.trim_start_matches(' '));
                 let last = source.lines().skip(1).last().unwrap_or("").trim();
-                !source.starts_with([' ', '\t']) && !js_re!(r"^(`{3,}|~{3,})$").is_match(last)
+                fence(last) < opening || fence(last) < last.len()
             }
             Some(NodeKind::HtmlBlock) => {
                 source.rfind("<!--") > source.rfind("-->") && source.contains("<!--")
