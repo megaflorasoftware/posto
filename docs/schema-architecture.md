@@ -1,8 +1,6 @@
 # Site schemas and framework adapters
 
 How Posto learns what a site contains, and what a framework has to provide.
-This is the target design for the `astro-cleanup` branch. Where the code
-differs, the code is what's left to change.
 
 ## Principles
 
@@ -18,10 +16,10 @@ differs, the code is what's left to change.
   and syntax it doesn't understand is kept byte for byte.
 - **Framework knowledge lives in adapters.** Each framework has a folder in
   `posto_core::project`, with its config, content, routes, layout and server
-  beside its adapter. No code outside of it names a framework or assumes
-  `public/`, `src/content` or Node. What several frameworks do is in
-  `project::conventions`, or a property that adapters set. The one exception is
-  `mdx/`, which reads the props and slots of `.astro` files.
+  beside its adapter. No code outside of `project` asks which framework a site
+  has, or assumes `public/`, `src/content` or Node. What several frameworks do
+  is in `project::conventions`, or a property that adapters set. `mdx/` and
+  `js/` do know the syntax of `.astro` files.
 
 ## Where a schema comes from
 
@@ -33,9 +31,8 @@ differs, the code is what's left to change.
 
 ## The model
 
-`SiteConfig` (formerly `SiteConfig`) holds `Collection`s (formerly
-`Collection`). Mobile reads their JSON, so a renamed key has to change in
-`packages/core/src/site/config.ts` too.
+`SiteConfig` holds `Collection`s. Mobile reads their JSON, so a renamed key has
+to change in `packages/core/src/site/config.ts` too.
 
 **Membership.** A collection is a base folder plus rules, not only a folder:
 
@@ -200,8 +197,16 @@ parser reads every key they offer.
 
 `ProjectAdapter` has a default for all that most frameworks don't need. The list
 in `project::registry` is the only one of frameworks. A test checks the names in
-`posto-index.schema.json` and `packages/core` against it. To add one, write its
-folder and add a line there, then its name in those two files and a docs page.
+`posto-index.schema.json` and `packages/core/src/project/project.ts` against it.
+To add one:
+
+1. Write its folder, and name the module in `project/mod.rs`.
+2. Import its adapter in `project/registry.rs` and add it to the list there.
+3. Add its name to those two files, and a page to `apps/docs`.
+
+`zola/` is a small one to start from. Two limits to know of: a page's own files
+are either beside its `index` or not told apart from others (`EntryLayout`), and
+frontmatter is YAML, TOML or JSON at the top of the file.
 
 - **Markers** (`markers`): the files, folders and packages its sites are
   recognized by. Of a file whose name others use too, it says whether one is its
@@ -212,8 +217,6 @@ folder and add a line there, then its name in those two files and a docs page.
 - **Invalidation:** what to read again after a change, as globs relative to the
   site. `posto_engine::changes::affected_by` adds Posto's own rules, on desktop
   and phones alike.
-- **Components:** those a document can use, with their props as fields.
-  `project::js_components` reads them from JavaScript modules.
 - **Entry IDs**, for references.
 - **Layout** (`SiteLayout`): the static folders and the public URL of each
   (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
@@ -233,9 +236,10 @@ folder and add a line there, then its name in those two files and a docs page.
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
-- **Components:** the ones a site has, with their fields. Astro's come from
-  component files, Hugo's from shortcode templates, and Eleventy's from the
-  functions its config adds. Posto reads these and never runs them.
+- **Components:** the ones a document can use, with their props as fields.
+  Astro's come from component files, Hugo's from shortcode templates, and
+  Eleventy's from the functions its config adds. `project::js_components` reads
+  JavaScript modules. Posto reads these and never runs them.
 - **Routes:** which page each file makes, by the framework's conventions
   (`file_routes`), and the command with which the framework lists its pages
   itself, where it has one (`page_list`). `RouteIndex` joins the two and looks

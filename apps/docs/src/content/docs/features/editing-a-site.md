@@ -3,7 +3,7 @@ title: Editing a site
 description: Navigate the desktop workspace, edit structured content, use rich-text tools, and open the raw source when needed.
 ---
 
-Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from the site's [Astro content collections](/frameworks/astro/getting-started/), or from [descriptions in its `.posto` folder](/frameworks/describing-collections/). For files in no collection, Posto infers them from the frontmatter already there.
+Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from what the site's framework says about its content, such as [Astro's content collections](/frameworks/astro/getting-started/), and from [descriptions in its `.posto` folder](/frameworks/describing-collections/). For files in no collection, Posto infers them from the frontmatter already there.
 
 ## The desktop workspace
 
