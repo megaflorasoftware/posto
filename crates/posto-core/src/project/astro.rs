@@ -1,7 +1,7 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 
-use crate::astro::collections::build_astro_config;
+use crate::astro::collections::{build_astro_config, settle_references};
 use crate::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
 use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
@@ -478,6 +478,10 @@ impl ProjectAdapter for AstroAdapter {
             path: ".astro".into(),
             except: vec![GENERATED_SCHEMAS.into()],
         }]
+    }
+
+    fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
+        settle_references(config);
     }
 
     fn capabilities(&self) -> Capabilities {

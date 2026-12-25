@@ -18,7 +18,7 @@ use crate::project::layout::{hugo_layout, SiteLayout};
 use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{base_path, folder_or, with_output};
-use crate::types::{ProjectIo, SiteConfig};
+use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
 use config::{HugoConfig, DEVELOPMENT, PRODUCTION};
 
@@ -232,6 +232,15 @@ impl ProjectAdapter for HugoAdapter {
                 .collect(),
             notices: notices.into_iter().collect(),
         }))
+    }
+
+    /// An entry's path means nothing to Hugo, which has names for them.
+    fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
+        config.for_each_field(&mut |field| {
+            if field.kind == "reference" && field.options.value.is_none() {
+                field.options.id_scheme = Some(IdScheme::Framework);
+            }
+        });
     }
 
     fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {

@@ -3,7 +3,7 @@
 
 mod project_support;
 
-use posto_core::astro::collections::build_astro_config;
+use posto_core::astro::collections::{build_astro_config, settle_references};
 use posto_core::astro::content_config::{ContentConfig, Location, ReferenceField};
 use posto_core::mdx::{astro_prop_field, AstroPropTypeContext, ContentType, PropDef, PropType};
 use posto_core::SiteConfig;
@@ -511,7 +511,9 @@ export const collections = { posts, customIds, data, remote, pending, plain };
         ("renamed", title()),
     ]);
     schemas.insert("unreadable".into(), None);
-    build_astro_config(&schemas, &config)
+    let mut config = build_astro_config(&schemas, &config);
+    settle_references(&mut config);
+    config
 }
 
 #[test]
@@ -647,13 +649,14 @@ export const collections = {
 "#,
     );
     let posts = ["page", "person", "photo", "far", "entry"].map(|name| field(name, "reference"));
-    let config = build_astro_config(
+    let mut config = build_astro_config(
         &schemas([
             ("posts", posts.to_vec()),
             ("photos", vec![field("src", "string")]),
         ]),
         &config,
     );
+    settle_references(&mut config);
     let posts = config.content.iter().find(|entry| entry.name == "posts");
     let kinds: Vec<&str> = posts
         .unwrap()

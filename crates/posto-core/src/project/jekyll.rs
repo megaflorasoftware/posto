@@ -8,7 +8,7 @@ use crate::project::adapter::{
 };
 use crate::project::conventions::{
     add_apart, capitalized, date_of, derived, described, field, like_siblings, link_references,
-    list, merged, name_of, site_files, starting_with, suggesting, Entries,
+    list, merged, name_of, site_files, starting_with, suggesting, Entries, DATED,
 };
 use crate::project::data_files::{data_collections, settings_file};
 use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
@@ -21,6 +21,7 @@ use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
     folder_or, jekyll_config, jekyll_output, jekyll_server, jekyll_setting,
 };
+use crate::schema::matching::new_entry_folder;
 use crate::types::{Collection, Diagnostic, Field, InheritedValues, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -179,6 +180,16 @@ impl JekyllSite {
         }
         let special = name_of(path).starts_with(['_', '.', '#', '~']);
         (!special || self.is_included(path)).then_some(Part::Page)
+    }
+
+    /// [`JekyllSite::part`] of a path from the site's folder, where that isn't
+    /// the one Jekyll reads.
+    fn part_in_site<'p>(&self, path: &'p str) -> Option<Part<'p>> {
+        let inside = match self.folder("source", "").as_str() {
+            "" => path,
+            source => path.strip_prefix(source)?.strip_prefix('/')?,
+        };
+        self.part(inside)
     }
 
     /// Whether a file without front matter becomes a page all the same.
@@ -527,13 +538,7 @@ pub(crate) fn load_jekyll_config(
     let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut pages = Vec::new();
     for path in &files {
-        let inside = match derive.source.as_str() {
-            "" => Some(path.as_str()),
-            source => path
-                .strip_prefix(source)
-                .and_then(|path| path.strip_prefix('/')),
-        };
-        let Some(part) = inside.and_then(|path| site.part(path)) else {
+        let Some(part) = site.part_in_site(path) else {
             continue;
         };
         let into = match part {
@@ -699,9 +704,12 @@ impl ProjectAdapter for JekyllAdapter {
         let mut given =
             given.filter(|given| is_within(entry.path, &given.path) || given.path.is_empty());
         let inherits = given.any(|given| given.values.contains_key("layout"));
-        let is_post = matches!(collection.name.as_str(), "posts" | "drafts");
+        let site = JekyllSite::read(entry.root, io);
+        let is_post = matches!(
+            site.part_in_site(entry.path),
+            Some(Part::Post(_) | Part::Draft(_))
+        );
         if more.is_empty() && !inherits && is_post {
-            let site = JekyllSite::read(entry.root, io);
             let folder = joined(
                 &site.folder("source", ""),
                 &site.folder("layouts_dir", "_layouts"),
@@ -716,11 +724,28 @@ impl ProjectAdapter for JekyllAdapter {
         Ok(Some(starting_with(entry, &more)))
     }
 
+    /// Posts are what's in a folder for them, whatever the collection is called
+    /// and whoever described it.
+    fn settle(&self, root: &str, config: &mut SiteConfig, io: &dyn ProjectIo) {
+        let site = JekyllSite::read(root, io);
+        for collection in &mut config.content {
+            let entry = new_entry_folder(collection).map(|folder| format!("{folder}/untitled.md"));
+            let part = entry.as_deref().and_then(|path| site.part_in_site(path));
+            if let (Some(Part::Post(_)), Some(name)) = (part, &mut collection.filename_fallback) {
+                if !name.starts_with(DATED) {
+                    name.insert_str(0, DATED);
+                }
+            }
+        }
+    }
+
     /// Jekyll takes a post's date from its name, and leaves out one without.
-    fn entry_name(&self, collection: &Collection, current: &str, wanted: &str) -> String {
-        match date_of(current).filter(|_| date_of(wanted).is_none()) {
-            Some(date) if collection.name == "posts" => format!("{date}{wanted}"),
-            _ => wanted.to_string(),
+    fn entry_name(&self, path: &str, wanted: &str) -> String {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let is_post = folder.split('/').any(|name| name == "_posts");
+        match date_of(name).filter(|_| is_post && date_of(wanted).is_none()) {
+            Some(date) => format!("{date}{wanted}"),
+            None => wanted.to_string(),
         }
     }
 

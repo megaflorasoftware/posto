@@ -70,8 +70,6 @@ struct FieldResolver<'a> {
     config: &'a ContentConfig,
     source: Option<&'a CollectionSource>,
     collection: &'a str,
-    /// Collections with entries to pick from.
-    listable: &'a BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -99,7 +97,6 @@ impl FieldResolver<'_> {
             .collect()
     }
 
-    /// A reference whose entries can't be listed is edited as its ID.
     fn reference(&mut self, field: &mut Field, path: &[String]) {
         let target = self
             .source
@@ -120,12 +117,8 @@ impl FieldResolver<'_> {
             ));
             return;
         };
-        if self.listable.contains(&target) {
-            field.options.collection = Some(target);
-            field.options.id_scheme = Some(IdScheme::Framework);
-        } else {
-            field.kind = "string".into();
-        }
+        field.options.collection = Some(target);
+        field.options.id_scheme = Some(IdScheme::Framework);
     }
 
     fn pattern_flags(&self, field: &mut Field) {
@@ -386,27 +379,26 @@ fn collection_entry(
     })
 }
 
-/// The collections a reference can offer entries of: those Posto lists files
-/// of, and image libraries. The site's own IDs can't be worked out.
-fn listable_collections(
-    schemas: &BTreeMap<String, Option<Vec<Field>>>,
-    config: &ContentConfig,
-) -> BTreeSet<String> {
-    let known = schemas.iter().filter_map(|(name, fields)| {
-        Some(CollectionSchema {
-            name: name.clone(),
-            fields: fields.clone()?,
-        })
+/// A reference whose entries can't be listed is edited as its ID. Those that
+/// can are of the collections Posto lists files of, and of image libraries. The
+/// site's own IDs can't be worked out.
+pub fn settle_references(config: &mut SiteConfig) {
+    let entries = config.content.iter();
+    let entries = entries.filter(|entry| entry.opaque_entry_ids != Some(true));
+    let entries = entries.filter(|entry| takes_entries(entry));
+    let libraries = config.media_libraries.iter().flatten();
+    let listable: BTreeSet<String> = entries
+        .map(|entry| entry.name.clone())
+        .chain(libraries.map(|library| library.collection.clone()))
+        .collect();
+    config.for_each_field(&mut |field| {
+        let target = field.options.collection.as_ref();
+        if field.kind == "reference" && target.is_some_and(|name| !listable.contains(name)) {
+            field.kind = "string".into();
+            field.options.collection = None;
+            field.options.id_scheme = None;
+        }
     });
-    let (libraries, _) = discover_image_libraries(&known.collect::<Vec<_>>(), config);
-    let listed = config.collections.iter().filter(|(name, source)| {
-        !source.custom_ids
-            && collection_entry(name, source, Vec::new()).is_some_and(|entry| takes_entries(&entry))
-    });
-    listed
-        .map(|(name, _)| name.clone())
-        .chain(libraries.into_iter().map(|library| library.collection))
-        .collect()
 }
 
 /// Assembles the config. `schemas` has the fields of each generated schema,
@@ -435,14 +427,12 @@ pub fn build_astro_config(
             .keys()
             .filter(|name| !schemas.contains_key(*name)),
     );
-    let listable = listable_collections(schemas, config);
     for name in names {
         let source = config.collections.get(name);
         let mut resolver = FieldResolver {
             config,
             source,
             collection: name,
-            listable: &listable,
             diagnostics: Vec::new(),
         };
         let fields = match schemas.get(name) {

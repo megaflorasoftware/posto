@@ -108,12 +108,15 @@ impl Entries {
             .iter()
             .filter(|path| date_of(name_of(path)).is_some());
         if dated || with_date.count() * 2 > self.paths.len() {
-            format!("{{year}}-{{month}}-{{day}}-{{primary}}.{extension}")
+            format!("{DATED}{{primary}}.{extension}")
         } else {
             format!("{{primary}}.{extension}")
         }
     }
 }
+
+/// How a name with a date starts in a filename template.
+pub(crate) const DATED: &str = "{year}-{month}-{day}-";
 
 fn is_markdown(extension: &str) -> bool {
     matches!(extension, "md" | "markdown")

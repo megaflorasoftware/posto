@@ -230,6 +230,11 @@ pub fn new_entry_extension(collection: &Collection, folder: &str) -> Option<Stri
         .find(|extension| claim(collection, &new_entry(folder, extension)).is_some())
 }
 
+/// Whether the collection takes files of a type in `folder`.
+pub(crate) fn takes_type(collection: &Collection, folder: &str, extension: &str) -> bool {
+    claim(collection, &new_entry(folder, extension)).is_some()
+}
+
 fn new_entry(folder: &str, extension: &str) -> String {
     joined(folder, &format!("untitled.{extension}"))
 }

@@ -227,9 +227,14 @@ pub trait ProjectAdapter: Send + Sync {
     ) -> Result<Option<StartingContent>, String> {
         Ok(None)
     }
-    /// The name an entry gets when the user asks for `wanted`, where part of
-    /// it means something, such as the date of a Jekyll post.
-    fn entry_name(&self, _collection: &Collection, _current: &str, wanted: &str) -> String {
+    /// Settles what depends on where the site's collections are, once `.posto/`
+    /// has had its say about that: how new entries are named, and what fields
+    /// can refer to.
+    fn settle(&self, _root: &str, _config: &mut SiteConfig, _io: &dyn ProjectIo) {}
+    /// The name the entry at `path`, relative to the site, gets when the user
+    /// asks for `wanted`, where part of it means something, such as the date of
+    /// a Jekyll post.
+    fn entry_name(&self, _path: &str, wanted: &str) -> String {
         wanted.to_string()
     }
     /// Folders that hold packages, such as themes: a folder each, relative to

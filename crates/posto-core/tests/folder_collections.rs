@@ -260,15 +260,15 @@ fn new_jekyll_posts_are_named_by_date() {
     assert_eq!(name("drafts"), "{primary}.md");
     assert_eq!(name("recipes"), "{primary}.md");
     let renamed = |collection: &str, from: &str, to: &str| {
-        site.adapter.entry_name(site.get(collection), from, to)
+        site.adapter.entry_name(&format!("{collection}/{from}"), to)
     };
     assert_eq!(
-        renamed("posts", "2024-01-05-one.md", "new.md"),
+        renamed("travel/_posts", "2024-01-05-one.md", "new.md"),
         "2024-01-05-new.md"
     );
-    let moved = renamed("posts", "2024-01-05-one.md", "2024-02-01-new.md");
+    let moved = renamed("travel/_posts", "2024-01-05-one.md", "2024-02-01-new.md");
     assert_eq!(moved, "2024-02-01-new.md");
-    assert_eq!(renamed("recipes", "2024-01-05-one.md", "new.md"), "new.md");
+    assert_eq!(renamed("_recipes", "2024-01-05-one.md", "new.md"), "new.md");
     // The layout is a default already.
     assert_eq!(
         site.new_entry("_posts/2026-03-04-new.markdown", json!({ "title": "New" })),

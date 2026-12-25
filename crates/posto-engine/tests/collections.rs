@@ -8,7 +8,9 @@ use posto_core::project::entry_ids::PATH_ENTRY_IDS;
 use posto_core::project::registry::project_adapter;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileGroup, SiteConfig};
-use posto_engine::file_actions::{create_new_file, CreatedFile};
+use posto_engine::file_actions::{
+    create_new_file, rename_open_filename, CreatedFile, FilenameRename,
+};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::form::{Control, Form, FormContext};
 use posto_engine::new_file::rename_target_for_content;
@@ -595,4 +597,91 @@ fn a_reference_in_a_hugo_site_is_an_entrys_name() {
         .map(|option| (option.value.as_str(), option.label.as_str()))
         .collect();
     assert_eq!(options, [("ada", "Ada")]);
+}
+
+/// A site with `.posto/` files, as it's opened.
+fn described(kind: ProjectType, files: &[(&str, &str)]) -> Site {
+    let mut site = Site::new(json!({}), files);
+    let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
+    assert_eq!(schemas.config.diagnostics, None);
+    site.config = (*schemas.config).clone();
+    site
+}
+
+/// Jekyll leaves posts without a date in their name out of the site.
+#[test]
+fn jekyll_posts_have_a_date_whatever_their_collection_is_called() {
+    for (name, place) in [("posts", "_posts"), ("articles", "travel/_posts")] {
+        let file = format!(".posto/collections/{name}.json");
+        let settings = format!(r#"{{ "path": "{place}" }}"#);
+        let site = described(
+            ProjectType::Jekyll,
+            &[
+                ("_config.yml", "title: Mine\n"),
+                (&file, &settings),
+                ("_posts/2024-01-05-one.md", "---\ntitle: One\n---\n"),
+                ("_layouts/post.html", ""),
+            ],
+        );
+        let entry = |known: &&posto_core::Collection| known.name == name;
+        let entry = site.config.content.iter().find(entry).expect(name);
+        assert_eq!(
+            entry.filename_fallback.as_deref(),
+            Some("{year}-{month}-{day}-{primary}.md")
+        );
+        let path = format!("{}/{place}/2024-01-05-one.md", site.root);
+        let adapter = project_adapter(ProjectType::Jekyll);
+        let renamed = rename_open_filename(
+            &site.root,
+            Some(&path),
+            "two.md",
+            &site.config,
+            &[],
+            adapter,
+        );
+        let FilenameRename::Rename { to, .. } = renamed else {
+            panic!("{renamed:?}");
+        };
+        assert!(to.ends_with("/2024-01-05-two.md"), "{to}");
+    }
+}
+
+#[test]
+fn settling_where_a_collection_is_settles_references_to_it() {
+    let config = "import { defineCollection, reference, z } from 'astro:content';\n\
+        import { glob } from 'astro/loaders';\n\
+        const people = defineCollection({ loader: glob({ pattern: '*.md', base: process.env.DIR }), schema: z.object({}) });\n\
+        const posts = defineCollection({ loader: glob({ pattern: '*.md', base: './posts' }),\n\
+          schema: z.object({ author: reference('people') }) });\n\
+        export const collections = { people, posts };";
+    let reference = r#"{ "type": "object", "properties": { "author": { "anyOf": [
+        { "type": "string" },
+        { "type": "object", "properties": { "id": { "type": "string" }, "collection": { "type": "string" } }, "required": ["id", "collection"] },
+        { "type": "object", "properties": { "slug": { "type": "string" }, "collection": { "type": "string" } }, "required": ["slug", "collection"] }
+    ] } } }"#;
+    let files = [
+        ("astro.config.mjs", "export default {};"),
+        ("src/content.config.ts", config),
+        (
+            ".astro/collections/people.schema.json",
+            r#"{ "type": "object", "properties": {} }"#,
+        ),
+        (".astro/collections/posts.schema.json", reference),
+        ("people/ada.md", "---\n---\n"),
+    ];
+    let author = |files: &[(&str, &str)]| {
+        let site = Site::new(json!({}), files);
+        let adapter = project_adapter(ProjectType::Astro);
+        let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
+        let mut content = schemas.config.content.iter();
+        let posts = content.find(|entry| entry.name == "posts").expect("posts");
+        (
+            posts.fields[0].kind.clone(),
+            posts.fields[0].options.collection.clone(),
+        )
+    };
+    assert_eq!(author(&files), ("string".into(), None));
+    let place = (".posto/collections/people.json", r#"{ "path": "people" }"#);
+    let files = [&files[..], &[place]].concat();
+    assert_eq!(author(&files), ("reference".into(), Some("people".into())));
 }

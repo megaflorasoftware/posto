@@ -203,10 +203,8 @@ pub fn rename_open_filename(
     };
     let entry = match_entry(config, root, from);
     let current = EntryName::of(root, from, entry);
-    let filename = match entry {
-        Some(entry) => &adapter.entry_name(entry, current.name, filename),
-        None => filename,
-    };
+    let path = from.strip_prefix(root).unwrap_or(from);
+    let filename = &adapter.entry_name(path.trim_start_matches('/'), filename);
     if filename.contains('/') {
         return FilenameRename::Rejected;
     }
@@ -349,11 +347,11 @@ mod tests {
     #[test]
     fn a_jekyll_post_keeps_its_date_when_renamed() {
         let adapter = &posto_core::project::jekyll::JEKYLL_ADAPTER;
-        let from = "/site/posts/2024-01-05-a.md";
+        let from = "/site/_posts/2024-01-05-a.md";
         let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], adapter);
         let expected = FilenameRename::Rename {
             from: from.into(),
-            to: "/site/posts/2024-01-05-b.md".into(),
+            to: "/site/_posts/2024-01-05-b.md".into(),
         };
         assert_eq!(renamed, expected);
     }

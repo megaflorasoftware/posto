@@ -609,6 +609,26 @@ pub struct SiteConfig {
     pub layout: SiteLayout,
 }
 
+impl SiteConfig {
+    /// Every field of the site's collections and libraries, with those in
+    /// others.
+    pub(crate) fn for_each_field(&mut self, change: &mut dyn FnMut(&mut Field)) {
+        fn each(fields: &mut [Field], change: &mut dyn FnMut(&mut Field)) {
+            for field in fields {
+                change(field);
+                each(field.fields.as_deref_mut().unwrap_or_default(), change);
+            }
+        }
+        let content = self.content.iter_mut().map(|entry| &mut entry.fields);
+        let schemas = self.collection_schemas.iter_mut().flatten();
+        let libraries = self.media_libraries.iter_mut().flatten();
+        content
+            .chain(schemas.map(|schema| &mut schema.fields))
+            .chain(libraries.map(|library| &mut library.fields))
+            .for_each(|fields| each(fields, change));
+    }
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
