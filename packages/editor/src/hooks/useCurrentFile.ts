@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { invoke } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
 import type { RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../autosave";
+import { OpenEntry } from "../openEntry";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
 
@@ -20,9 +21,11 @@ type Callbacks = {
 export function useCurrentFile(callbacks: Callbacks) {
   const [filePath, setFilePath] = useState<string | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [dataEntry, setDataEntry] = useState<FileEntry["dataEntry"]>(undefined);
+  // The open entry of a data file, which changes with what's on disk.
+  const openEntry = useRef<OpenEntry | null>(null);
+  const [, entryChanged] = useReducer((count: number) => count + 1, 0);
   const [fileContent, setFileContent] = useState("");
-  // Another for each file that's opened, and the same after a rename.
+  // Another for each file or entry that's opened, and the same after a rename.
   const [session, setSession] = useState(0);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   // The form shows values that the content doesn't have. Everything else is
@@ -59,6 +62,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   function saveNow(path: string, content: string): Promise<void> {
     setSaveState("saving");
     const previous = activeSave.current ?? Promise.resolve();
+    const entry = openEntry.current;
     // The target path resolves when the write actually runs, not when it was
     // scheduled: a rename queued ahead of it may have moved the file, and a
     // write to the old path would resurrect it.
@@ -66,10 +70,12 @@ export function useCurrentFile(callbacks: Callbacks) {
     const task = previous
       .then(() => {
         if (filePathRef.current !== null) target = filePathRef.current;
-        return invoke("write_text_file", { path: target, content });
+        return entry
+          ? saveEntry(entry, target, content)
+          : invoke("write_text_file", { path: target, content });
       })
       .then(() => {
-        if (filePathRef.current === target) savedContentRef.current = content;
+        if (filePathRef.current === target && !entry) savedContentRef.current = content;
         setSaveState("saved");
         cb.current.onAfterSave?.(target, content);
       })
@@ -81,6 +87,36 @@ export function useCurrentFile(callbacks: Callbacks) {
       });
     activeSave.current = task;
     return task;
+  }
+
+  /** The file can have more than the edit afterwards. */
+  async function saveEntry(entry: OpenEntry, path: string, content: string) {
+    const saved = await entry.save(path, content);
+    if (openEntry.current !== entry) return;
+    const typed = fileContentRef.current !== content;
+    if (!typed && saved.content !== content) {
+      entry.accept(saved);
+      showContent(saved.content);
+    } else savedContentRef.current = content;
+    followEntry();
+  }
+
+  /** Its key says where it is. */
+  function followEntry() {
+    const path = filePathRef.current;
+    const entry = openEntry.current;
+    if (entry && path) {
+      const key = entry.missing === null ? entry.key(path) : null;
+      setActiveKey(key);
+      activeKeyRef.current = key;
+    }
+    entryChanged();
+  }
+
+  function showContent(content: string) {
+    setFileContent(content);
+    fileContentRef.current = content;
+    savedContentRef.current = content;
   }
 
   /** Renames the open file, queued behind any in-flight save so the content
@@ -165,19 +201,22 @@ export function useCurrentFile(callbacks: Callbacks) {
     const file = typeof target === "string" ? undefined : target;
     const path = typeof target === "string" ? target : target.path;
     const key = file?.key ?? path;
-    if (key === activeKeyRef.current) return;
+    const listed = file?.dataEntry;
+    const isOpen = listed
+      ? path === filePathRef.current && openEntry.current?.is(file)
+      : key === activeKeyRef.current;
+    if (isOpen) return;
     openGeneration.current++;
     await flushPendingSave();
-    markIncomplete(false);
-    if (path === filePathRef.current) {
-      setActiveKey(key);
-      activeKeyRef.current = key;
-      setDataEntry(file?.dataEntry);
-      cb.current.onOpened?.(path, fileContentRef.current, file);
+    if (path === filePathRef.current && fileContentRef.current !== savedContentRef.current) {
+      // They're in the same file, which is about to be read again.
+      cb.current.onOpenError?.("Your last edits to this file couldn't be saved.");
       return;
     }
+    markIncomplete(false);
     try {
       const content = await invoke<string>("read_text_file", { path });
+      const entry = listed ? await OpenEntry.open(path, listed, content) : null;
       setSession((count) => count + 1);
       setFilePath(path);
       filePathRef.current = path;
@@ -186,11 +225,12 @@ export function useCurrentFile(callbacks: Callbacks) {
       savedContentRef.current = content;
       setActiveKey(key);
       activeKeyRef.current = key;
-      setDataEntry(file?.dataEntry);
+      openEntry.current = entry;
+      followEntry();
       setSaveState("saved");
       cb.current.onOpened?.(path, content, file);
     } catch (e) {
-      cb.current.onOpenError?.(String(e));
+      cb.current.onOpenError?.(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -202,7 +242,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     setFileContent("");
     setActiveKey(null);
     activeKeyRef.current = null;
-    setDataEntry(undefined);
+    openEntry.current = null;
     fileContentRef.current = "";
     savedContentRef.current = "";
     markIncomplete(false);
@@ -227,9 +267,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   /** Replaces the in-memory content with what's on disk (already read). */
   function setContentFromDisk(content: string) {
     markIncomplete(false);
-    setFileContent(content);
-    fileContentRef.current = content;
-    savedContentRef.current = content;
+    showContent(content);
     setSaveState("saved");
   }
 
@@ -245,20 +283,31 @@ export function useCurrentFile(callbacks: Callbacks) {
     } catch {
       return; // deleted externally; the refreshed sidebar reflects it
     }
-    if (
+    const entry = openEntry.current;
+    const shown = fileContentRef.current;
+    const canShow = () =>
       filePathRef.current === open &&
+      openEntry.current === entry &&
       saveTimer.current === undefined &&
-      content !== fileContentRef.current
-    ) {
-      setContentFromDisk(content);
+      fileContentRef.current === shown;
+    if (!canShow() || content === shown) return;
+    if (entry) {
+      const known = await entry.found(open, content);
+      if (!canShow()) return;
+      entry.reloaded(content, known);
     }
+    setContentFromDisk(content);
+    if (entry) followEntry();
   }
 
   return {
     session,
     filePath,
     activeKey,
-    dataEntry,
+    dataEntry: openEntry.current?.ref,
+    /** Where the entry is in the content, for its form. */
+    knownEntry: openEntry.current?.in(fileContent) ?? null,
+    missingEntry: openEntry.current?.missing ?? null,
     filePathRef,
     fileContent,
     fileContentRef,

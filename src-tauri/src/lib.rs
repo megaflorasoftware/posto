@@ -123,6 +123,7 @@ pub fn run() {
             project::imported_components,
             project::component_fields,
             project::form_fields,
+            project::save_data_entry,
             project::create_file,
             project::create_entry,
             project::follow_filename_template,

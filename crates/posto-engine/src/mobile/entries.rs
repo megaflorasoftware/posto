@@ -2,13 +2,16 @@
 //! the folder that is all of one, and its translations.
 
 use super::EntryPlace;
-use crate::data_entries::{create_data_document_entry, delete_data_document_entry};
+use crate::data_entries::{
+    create_data_document_entry, delete_data_document_entry, document_format, gone_message,
+    save_data_document_over, MergedDocument,
+};
 use crate::entry_files::{self, deletion, rename_entries, translation_renames};
 use crate::file_actions::{
     folder_on_disk, refresh_filename_template, rename_failed_message, rename_for_template,
     rename_open_filename, FilenameRename, TemplateRename,
 };
-use crate::file_groups::{data_group, load_physical_groups};
+use crate::file_groups::load_physical_groups;
 use crate::form::{Form, FormNotice};
 use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
@@ -16,8 +19,10 @@ use crate::new_file::{
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
 use posto_backend::{fs, NativeIo};
+use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
 use posto_core::project::detect::ProjectType;
+use posto_core::project::entry_identity::{find_entry, follow_edit, follow_entry};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::inherited::for_file;
@@ -26,14 +31,47 @@ use posto_core::{Collection, DataEntryRef, Field, FileEntry, FileGroup, SiteConf
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// An entry of a data file, as it was last found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownEntry {
+    pub entry: DataEntryRef,
+    /// The text of the file that has it there. `None` for one that's just as
+    /// [`super::list_site`] or a new entry's answer has it.
+    pub text: Option<String>,
+    /// The file only differs from that text by what was edited here.
+    pub edited: bool,
+}
+
+impl KnownEntry {
+    /// Where the entry is in `content`, or what to tell the user when it's gone
+    /// or could be more than one.
+    fn find(&self, path: &str, content: &str) -> Result<DataEntryRef, String> {
+        let parse = |text: &str| parse_data_document(text, document_format(self.entry.format));
+        let next = parse(content);
+        let found = match &self.text {
+            // The form says what's wrong with the file.
+            _ if next.error.is_some() => Ok(self.entry.clone()),
+            None => find_entry(&next, &self.entry),
+            Some(text) if self.edited => follow_edit(&parse(text), &next, &self.entry),
+            Some(text) => follow_entry(&parse(text), &next, &self.entry),
+        };
+        found.map_err(|problem| problem.message(&self.entry.id, path))
+    }
+}
+
 /// What the form for one file shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FormFields {
     /// They fit the values the file has: those of a collection can be guesses,
     /// which the file needn't follow. They also know what the file inherits.
     pub fields: Vec<Field>,
     /// Why the file can't be read.
     pub error: Option<String>,
+    /// The entry of a data file, as it is in the content.
+    pub data_entry: Option<DataEntryRef>,
+    /// Why that can't be found. Nothing may be edited then.
+    pub missing: Option<String>,
 }
 
 /// The form for one file, or for one entry of a data file.
@@ -42,10 +80,21 @@ pub fn form_fields(
     collection: Option<Collection>,
     path: String,
     content: String,
-    data_entry: Option<DataEntryRef>,
+    data_entry: Option<KnownEntry>,
 ) -> FormFields {
+    let found = data_entry.map(|known| known.find(&path, &content));
+    let missing = found.as_ref().and_then(|found| found.clone().err());
+    let data_entry = found.and_then(Result::ok);
+    if missing.is_some() {
+        return FormFields {
+            fields: Vec::new(),
+            error: None,
+            data_entry,
+            missing,
+        };
+    }
     let entry = collection.map(|entry| for_file(&entry, &root, &path));
-    let form = match (entry, data_entry) {
+    let form = match (entry, data_entry.clone()) {
         (Some(entry), Some(data_entry)) => Form::data(&path, &content, entry, data_entry),
         (entry, _) => Form::frontmatter(&path, &content, entry),
     };
@@ -54,17 +103,70 @@ pub fn form_fields(
         error: match form.notice() {
             Some(FormNotice::FrontmatterError(error)) => Some(error.summary()),
             Some(FormNotice::DataError(error)) => Some(error),
-            Some(FormNotice::MissingEntry) | None => None,
+            Some(FormNotice::MissingEntry { .. }) | None => None,
         },
+        data_entry,
+        missing,
     }
+}
+
+/// A data file after an edit was saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDataFile {
+    /// What it has now, with changes from elsewhere if there were any.
+    pub content: String,
+    /// The edited entry, as it is in there.
+    pub data_entry: Option<DataEntryRef>,
+    /// The same, in the content that was given.
+    pub given_entry: Option<DataEntryRef>,
+    /// What to tell the user when it's gone or can't be told from another. An
+    /// edit of one that's gone isn't saved.
+    pub problem: Option<String>,
+}
+
+/// Saves a data file with an edit of `entry`, which is where it says in `base`,
+/// the text that `content` was made from. What changed elsewhere stays, but the
+/// user's edit wins in the values that both changed.
+pub fn save_data_entry(
+    path: String,
+    base: String,
+    content: String,
+    entry: DataEntryRef,
+) -> Result<SavedDataFile, String> {
+    let known = |entry: DataEntryRef, text: &str, edited| KnownEntry {
+        entry,
+        text: Some(text.to_string()),
+        edited,
+    };
+    let saved = save_data_document_over(&path, &base, &content, &entry)?;
+    let mut found = known(entry, &base, true).find(&path, &content);
+    let given_entry = found.clone().ok();
+    let content = match saved {
+        None => content,
+        Some(MergedDocument { text, gone }) => {
+            found = match gone {
+                true => Err(gone_message(&path)),
+                false => found.and_then(|entry| known(entry, &content, false).find(&path, &text)),
+            };
+            text
+        }
+    };
+    Ok(SavedDataFile {
+        content,
+        problem: found.as_ref().err().cloned(),
+        data_entry: found.ok(),
+        given_entry,
+    })
 }
 
 /// An entry that was made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreatedEntry {
     pub path: String,
-    /// The ID of an entry in a data file.
-    pub id: Option<String>,
+    /// The entry in a data file.
+    pub data_entry: Option<DataEntryRef>,
     /// What to tell the user about it.
     pub notices: Vec<String>,
 }
@@ -73,7 +175,7 @@ fn create(file: NewFile) -> Result<CreatedEntry, String> {
     file.create()?;
     Ok(CreatedEntry {
         path: file.path,
-        id: None,
+        data_entry: None,
         notices: file.notices,
     })
 }
@@ -87,13 +189,8 @@ fn create_data_entry(
     let file = entry.data_file.as_ref();
     let file = file.ok_or_else(|| format!("{} isn't a data file", entry.name))?;
     let path = format!("{root}/{}", file.path);
-    let source = fs::read_text_file(path.clone())?;
-    let group = data_group(root, entry, &source).unwrap_or_else(|| FileGroup {
-        path: path.clone(),
-        ..FileGroup::default()
-    });
     Ok(CreatedEntry {
-        id: Some(create_data_document_entry(&group, entry, values)?),
+        data_entry: Some(create_data_document_entry(&path, entry, values)?),
         path,
         notices: Vec::new(),
     })
@@ -319,7 +416,7 @@ pub fn entry_deletion(root: String, config: SiteConfig, file: FileEntry) -> Entr
     }
 }
 
-/// Deletes an entry: from its data file, or its own file with all of `folder`
+/// Deletes an entry: from its data file, wherever it is in that by now, or its own file with all of `folder`
 /// if [`entry_deletion`] said that goes too.
 pub fn delete_entry(file: FileEntry, folder: Option<String>) -> Result<(), String> {
     match folder {

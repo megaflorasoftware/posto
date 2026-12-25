@@ -5,7 +5,10 @@ import type { FormEmit, FormStore } from "../forms";
 import type { FieldContext } from "../components/FieldEditor";
 import { formFields } from "../project";
 
-type EditableForm = FormStore & { setFields(next: Field[]): void };
+type EditableForm = FormStore & {
+  setFields(next: Field[]): void;
+  lose?(message: string, content: string): void;
+};
 
 /** Keeps a form for the open file while its content changes: the form's own
  * edits come back through `content` and are ignored, and anything else builds
@@ -13,7 +16,10 @@ type EditableForm = FormStore & { setFields(next: Field[]): void };
 export function useFileForm<Form extends EditableForm>(input: {
   root: string;
   path: string;
+  /** Where an entry of a data file is, as `content` has it. */
   dataEntry?: Parameters<typeof formFields>[0]["dataEntry"];
+  /** Why that can't be found. The form stays, but nothing in it changes. */
+  missing?: string | null;
   content: string;
   entry: ContentEntry | null;
   create: (content: string, fields: FormFields, currentEntry: () => ContentEntry | null) => Form;
@@ -29,6 +35,10 @@ export function useFileForm<Form extends EditableForm>(input: {
   const kept = useRef<{ form: Form; schema: string; given: string; emitted: string } | null>(null);
   const isShown = (text: string) =>
     kept.current !== null && (text === kept.current.given || text === kept.current.emitted);
+  if (kept.current && input.missing) {
+    kept.current.form.lose?.(input.missing, content);
+    kept.current.given = kept.current.emitted = content;
+  }
   if (kept.current && isShown(content)) kept.current.given = content;
 
   useEffect(() => {

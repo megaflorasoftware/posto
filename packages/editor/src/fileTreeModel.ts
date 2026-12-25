@@ -16,6 +16,8 @@ export function canCreateFileInGroup(root: string, layout: SiteLayout, group: Fi
 
 /** A custom collection entry-label template wins; otherwise show the filename. */
 export function sidebarFileLabel(file: FileEntry, collection: ContentEntry | null): string {
-  if (!collection?.entryName) return file.name;
-  return expandEntryName(collection.entryName, file.frontmatter) ?? file.name;
+  // An entry that only has a place in a list goes by what its values call it.
+  const name = file.dataEntry?.identity?.positional ? (file.title ?? file.name) : file.name;
+  if (!collection?.entryName) return name;
+  return expandEntryName(collection.entryName, file.frontmatter) ?? name;
 }

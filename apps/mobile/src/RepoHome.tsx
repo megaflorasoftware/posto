@@ -36,6 +36,7 @@ import {
   createFile,
   deleteEntry,
   entryDeletion,
+  isMade,
   entryFilename,
   followFilenameTemplate,
   placeOf,
@@ -221,7 +222,10 @@ export default function RepoHome({
   const currentFile = useCurrentFile({
     onAfterSave(path, content) {
       site.updateSidebarTitle(path, content);
-      void refreshAffected([path]);
+      // The entries of a data file are listed as they were in it.
+      const isData =
+        currentFile.dataEntry !== undefined && currentFile.filePathRef.current === path;
+      void refreshAffected([path], isData);
       // Frontmatter drives template-derived filenames; each (already
       // debounced) save is the moment to bring the name back in line.
       void renameForTemplate(path, content);
@@ -229,7 +233,11 @@ export default function RepoHome({
     onOpened(path, _content, file) {
       setEditorTab(defaultEditorTabForFile(path, file?.dataEntry));
     },
-    onOpenError: setError,
+    onOpenError(message) {
+      setError(message);
+      // An entry can have been changed or removed since it was listed.
+      void site.refreshFiles(root);
+    },
     // Its form stays as it is when its collection is known at once.
     onRenamed: setUnlisted,
   });
@@ -409,15 +417,14 @@ export default function RepoHome({
   // the title (or whatever fields the template names) as the user edits.
   async function createNewFile(group: FileGroup) {
     try {
-      const { path, id, notices } = await createFile(root, site.current(), group);
+      const created = await createFile(root, site.current(), group);
+      const { path, notices } = created;
       notifyWarnings(notices);
       await refreshMoved(path);
-      const files = site.groupsRef.current
-        .filter((listed) => listed.dataCollection === group.dataCollection)
-        .flatMap((listed) => listed.files);
-      const made = files.find((file) =>
-        id === null ? file.path === path : file.dataEntry?.id === id,
-      );
+      const files = site.groupsRef.current.flatMap((listed) => listed.files);
+      const made = files.find((file) => isMade(file, created));
+      if (!made && created.dataEntry)
+        throw new Error("It changed right away. Open it from the list.");
       await openFile(made ?? path);
     } catch (createError) {
       setStatus(`Create failed: ${message(createError)}`);
@@ -465,6 +472,9 @@ export default function RepoHome({
   function openEntry(): FileEntry | null {
     const path = currentFile.filePathRef.current;
     if (!path) return null;
+    // Never the file it's in, and the open one knows best where it is by now.
+    const { dataEntry } = currentFile;
+    if (dataEntry) return { name: dataEntry.id, path, dataEntry };
     const files = site.groupsRef.current.flatMap((group) => group.files);
     const listed = files.find((file) => (file.key ?? file.path) === currentFile.activeKey);
     return listed ?? { name: basename(path), path };
@@ -666,6 +676,8 @@ export default function RepoHome({
             saveState={currentFile.saveState}
             entry={entry}
             dataEntry={currentFile.dataEntry}
+            knownEntry={currentFile.knownEntry}
+            missingEntry={currentFile.missingEntry}
             project={site.project}
             componentSchemaVersion={componentSchemaVersion}
             groups={site.groups}

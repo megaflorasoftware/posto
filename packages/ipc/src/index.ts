@@ -9,6 +9,7 @@ import {
   type FileDropAcceptance,
   type FileDropHandler,
 } from "./fileDropRouter";
+import type { DataEntryRef } from "@posto/core/project/project";
 export type { FileDropDetails } from "./fileDropRouter";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
@@ -24,12 +25,7 @@ export interface FileEntry {
   /** Stable UI identity when several logical entries share one physical file. */
   key?: string;
   /** Logical entry inside an Astro file-loader data document. */
-  dataEntry?: {
-    collection: string;
-    id: string;
-    path: (string | number)[];
-    format: "json" | "yaml" | "toml";
-  };
+  dataEntry?: DataEntryRef;
   /** The collection it belongs to, by name. */
   collection?: string | null;
   /** The folder that is all of the entry, which goes by its name. */

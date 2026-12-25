@@ -50,22 +50,30 @@ pub fn save_over(path: &str, base: &str, content: &str) -> Result<(), String> {
 
 /// Both sides' changes to `base`, unless they touch the same lines.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
-    merge_files(base, ours, theirs, MergeFileOptions::new())
+    merge_files(base, ours, theirs, false)
 }
 
 /// Both sides' changes to `base`, and ours where they touch the same lines.
 pub fn merge_over(base: &str, ours: &str, theirs: &str) -> String {
-    let mut options = MergeFileOptions::new();
-    options.favor(FileFavor::Ours);
-    merge_files(base, ours, theirs, options).unwrap_or_else(|| ours.to_string())
+    merge_files(base, ours, theirs, true).unwrap_or_else(|| ours.to_string())
 }
 
-fn merge_files(
-    base: &str,
-    ours: &str,
-    theirs: &str,
-    mut options: MergeFileOptions,
-) -> Option<String> {
+fn merge_files(base: &str, ours: &str, theirs: &str, ours_wins: bool) -> Option<String> {
+    if ours == base || ours == theirs {
+        return Some(theirs.to_string());
+    }
+    if theirs == base {
+        return Some(ours.to_string());
+    }
+    // Only with an empty side can the result be empty, and git2 reads that from
+    // a null pointer.
+    if ours.is_empty() || theirs.is_empty() {
+        return ours_wins.then(|| ours.to_string());
+    }
+    let mut options = MergeFileOptions::new();
+    if ours_wins {
+        options.favor(FileFavor::Ours);
+    }
     // `merge_file` uses libgit2 without setting it up, which corrupts the
     // thread's memory if nothing else has. Reading an id sets it up.
     git2::Oid::from_str("0").ok()?;
@@ -147,6 +155,21 @@ mod tests {
         let saved = save_text_file(&path, BASE, "new\n").unwrap();
         assert_eq!(saved, SaveOutcome::Saved);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    /// Reading an empty result from libgit2 ended the app.
+    #[test]
+    fn merges_files_that_are_or_become_empty() {
+        assert_eq!(merge(BASE, BASE, "").as_deref(), Some(""));
+        assert_eq!(merge(BASE, "", BASE).as_deref(), Some(""));
+        assert_eq!(merge(BASE, "", "").as_deref(), Some(""));
+        assert_eq!(merge("", "", "new\n").as_deref(), Some("new\n"));
+        // One changed what the other deleted.
+        let changed = BASE.replace("First.", "Ours.");
+        assert_eq!(merge(BASE, &changed, ""), None);
+        assert_eq!(merge(BASE, "", &changed), None);
+        assert_eq!(merge_over(BASE, &changed, ""), changed);
+        assert_eq!(merge_over(BASE, "", &changed), "");
     }
 
     #[test]

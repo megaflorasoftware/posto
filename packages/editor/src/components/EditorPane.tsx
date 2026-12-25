@@ -3,6 +3,7 @@ import { ActionIcon, Alert, TextInput } from "@mantine/core";
 import { Code2, Maximize2, RefreshCw, X } from "lucide-react";
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { KnownEntry } from "@posto/core/project/project";
 import { FormEditor } from "./FormEditor";
 import { DataFormEditor } from "./DataFormEditor";
 import type { FieldContext } from "./FieldEditor";
@@ -33,6 +34,9 @@ export function EditorPane(props: {
   saveState: SaveState;
   entry: ContentEntry | null;
   dataEntry?: FileEntry["dataEntry"];
+  /** Where that is in `fileContent`, and why it can't be found any more. */
+  knownEntry?: KnownEntry | null;
+  missingEntry?: string | null;
   project: LoadedProject;
   componentSchemaVersion?: number;
   groups: FileGroup[];
@@ -243,13 +247,14 @@ export function EditorPane(props: {
       <div className="pane-content">
         {!showForm ? (
           rawEditor
-        ) : dataEntry && entry ? (
+        ) : props.knownEntry && entry ? (
           <DataFormEditor
-            key={`${documentKey}:${dataEntry.collection}:${dataEntry.id}`}
+            key={documentKey}
             path={filePath}
             content={fileContent}
             entry={entry}
-            dataEntry={dataEntry}
+            dataEntry={props.knownEntry}
+            missing={props.missingEntry ?? null}
             config={props.project.config}
             root={props.root}
             groups={props.groups}

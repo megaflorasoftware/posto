@@ -33,15 +33,16 @@ use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
+use posto_engine::data_entries::data_entry_name;
 use posto_engine::editor_pane::{
     body_loss_notice, config_error_notice, editor_header, left_unsaved_notice, unsaved_notice,
     EditorHeader, PaneContent,
 };
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
-use posto_engine::file_paths::{is_at_or_below, moved_path};
-use posto_engine::form::{Form, FormChange, Unsaved};
+use posto_engine::file_paths::moved_path;
+use posto_engine::form::{unsaved_in, Form, FormChange, FormNotice, LeftForms, Unsaved};
 use props::DocumentContext;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -82,9 +83,9 @@ pub struct EditorPane {
     session: Entity<FileSession>,
     site: Option<Entity<SiteSession>>,
     file: Option<OpenFile>,
-    /// The forms of files left with values that couldn't be saved, by their
-    /// path and entry. They're shown again when the file is.
-    left: HashMap<(String, Option<String>), Form>,
+    /// The forms of files left with values that couldn't be saved. They're shown
+    /// again when the file is.
+    left: LeftForms,
     tab: EditorTab,
     filename: Entity<Filename>,
     scroll: ScrollHandle,
@@ -154,12 +155,7 @@ impl EditorPane {
                     result: Ok(()),
                     ..
                 } => {
-                    let entry = file.data_entry.as_ref().map(|entry| entry.id.clone());
-                    this.left.remove(&(file.path.clone(), entry));
-                    if let Some(folder) = &file.folder {
-                        this.left
-                            .retain(|(path, _), _| !is_at_or_below(path, folder));
-                    }
+                    this.left.forget(file);
                     if session.read(cx).file().file_path().is_none() {
                         this.file = None;
                         cx.notify();
@@ -185,7 +181,7 @@ impl EditorPane {
             session,
             site: None,
             file: None,
-            left: HashMap::new(),
+            left: LeftForms::default(),
             tab: EditorTab::Content,
             filename,
             scroll: ScrollHandle::new(),
@@ -349,8 +345,7 @@ impl EditorPane {
         let file = self.file.take()?;
         let form = file.fields.read(cx).form();
         let notice = left_unsaved_notice(&file.path, &form.unsaved())?;
-        let entry = file.data_entry.map(|entry| entry.id);
-        self.left.insert((file.path, entry), form.clone());
+        self.left.put(form.clone());
         Some(notice)
     }
 
@@ -359,7 +354,7 @@ impl EditorPane {
         if self.left.is_empty() {
             return;
         }
-        let paths: HashSet<_> = self.left.keys().map(|(path, _)| path.clone()).collect();
+        let paths: HashSet<_> = self.left.paths().map(str::to_string).collect();
         let gone = cx.background_executor().spawn(async move {
             let gone = paths.into_iter().filter(|path| !Path::new(path).exists());
             gone.collect::<HashSet<_>>()
@@ -367,7 +362,7 @@ impl EditorPane {
         cx.spawn(async move |this, cx| {
             let gone = gone.await;
             this.update(cx, |this, _| {
-                this.left.retain(|(path, _), _| !gone.contains(path));
+                this.left.forget_files(|path| gone.contains(path));
             })
             .ok();
         })
@@ -377,20 +372,9 @@ impl EditorPane {
     /// The values typed in this window that couldn't be saved, by file. An
     /// entry in a data file is as if in a folder of that name.
     pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
-        let named = |path: &str, entry: Option<&str>| match entry {
-            Some(entry) => format!("{path}/{entry}"),
-            None => path.to_string(),
-        };
-        let mut files: Vec<_> = self
-            .left
-            .iter()
-            .map(|((path, entry), form)| (named(path, entry.as_deref()), form.unsaved()))
-            .collect();
-        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut files = self.left.unsaved();
         if let Some(file) = &self.file {
-            let entry = file.data_entry.as_ref().map(|entry| entry.id.as_str());
-            let form = file.fields.read(cx).form();
-            files.push((named(&file.path, entry), form.unsaved()));
+            files.push(unsaved_in(file.fields.read(cx).form()));
         }
         files.retain(|(_, unsaved)| !unsaved.is_empty());
         files.extend(self.unsaved_in_site(cx));
@@ -432,14 +416,12 @@ impl EditorPane {
         self.tab = default_editor_tab_for_file(path, data_entry.as_ref());
 
         self.leave(window, cx);
-        let key = data_entry.as_ref().map(|entry| entry.id.clone());
         let form = match (
-            self.left.remove(&(path.to_string(), key)),
+            self.left.take(path, content, data_entry.as_ref()),
             &data_entry,
             &entry,
         ) {
             (Some(mut form), ..) => {
-                form.sync(content);
                 form.set_entry(entry.clone());
                 form
             }
@@ -530,7 +512,9 @@ impl EditorPane {
     /// visual editor changed it.
     fn show_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = &self.file else { return };
-        let content = self.session.read(cx).file().content().to_string();
+        let session = self.session.read(cx).file();
+        let (content, found) = (session.content().to_string(), session.found_entry());
+        self.left.sync(&file.path, &content);
         if let Some(raw) = &file.raw {
             if raw.read(cx).value() != content {
                 raw.update(cx, |raw, cx| raw.set_value(content, window, cx));
@@ -539,7 +523,10 @@ impl EditorPane {
         }
         let body = file.fields.update(cx, |fields, cx| {
             fields.update_form(cx, |form| {
-                form.sync(&content);
+                match found {
+                    Some(found) => form.sync_entry(&content, found),
+                    None => form.sync(&content),
+                }
                 form.body().unwrap_or_default().to_string()
             })
         });
@@ -638,14 +625,7 @@ impl EditorPane {
 
     /// Follows a file or folder that has another path now.
     fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let left = std::mem::take(&mut self.left).into_iter();
-        self.left = left
-            .map(|((path, entry), mut form)| {
-                let path = moved_path(&path, from, to).unwrap_or(path);
-                form.set_path(&path);
-                ((path, entry), form)
-            })
-            .collect();
+        self.left.moved(from, to);
         let Some(file) = &self.file else { return };
         let Some(path) = moved_path(&file.path, from, to) else {
             return;
@@ -810,25 +790,30 @@ impl EditorPane {
 
     fn save(&mut self, change: FormChange, cx: &mut Context<Self>) {
         self.session
-            .update(cx, |session, cx| session.edit(change.content, cx));
+            .update(cx, |session, cx| session.edit_form(change, cx));
     }
 
     fn header(&self, cx: &App) -> EditorHeader {
         let file = self.file.as_ref();
         let site = self.site.as_ref().map(|site| site.read(cx));
         let layout = site.map(|site| site.data.schemas.config.layout.clone());
-        editor_header(
+        let data_entry = self.session.read(cx).file().data_entry();
+        let mut header = editor_header(
             &site.map(|site| site.root()).unwrap_or_default(),
             &layout.unwrap_or_default(),
             self.path(),
             self.session.read(cx).file().content(),
             file.and_then(|file| file.entry.as_ref()),
-            file.and_then(|file| file.data_entry.as_ref()),
+            data_entry,
             self.tab,
             developer_mode(cx),
             // Or there would be no way back from it.
             file.is_some_and(|file| file.raw.is_some() || file.offers_raw(cx)),
-        )
+        );
+        if let (Some(entry), Some(file)) = (data_entry, file) {
+            header.file_name = data_entry_name(entry, file.fields.read(cx).form().values());
+        }
+        header
     }
 
     /// The buttons that choose what this pane shows. Their menus are the
@@ -1068,7 +1053,60 @@ impl EditorPane {
         }
     }
 
-    fn render_content(&self, content: PaneContent, cx: &App) -> AnyElement {
+    /// Why there's no form, and what's left of an entry that's gone from its
+    /// file.
+    fn render_notice(
+        notice: &FormNotice,
+        left_over: Option<String>,
+        can_add: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let copy = left_over.clone().map(|text| {
+            Button::new("copy-left-over")
+                .label("Copy")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                })
+        });
+        let left_over = left_over.map(|text| {
+            div()
+                .p_3()
+                .rounded(px(6.))
+                .bg(cx.theme().muted)
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_sm()
+                .child(text)
+        });
+        let add = can_add.then(|| {
+            Button::new("add-again")
+                .label("Add it again")
+                .on_click(cx.listener(|this, _, _, cx| this.add_again(cx)))
+        });
+        column()
+            .id("form-notice")
+            .size_full()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_3()
+            .child(Alert::warning("form-notice", notice.message()))
+            .children(left_over)
+            .child(h_flex().gap_2().children(add).children(copy))
+            .into_any_element()
+    }
+
+    fn add_again(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &self.file else { return };
+        let change = file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.add_again())
+        });
+        if let Some(change) = change {
+            self.save(change, cx);
+            self.retry_unsaved(cx);
+            cx.notify();
+        }
+    }
+
+    fn render_content(&self, content: PaneContent, cx: &mut Context<Self>) -> AnyElement {
         let Some(file) = self
             .file
             .as_ref()
@@ -1086,10 +1124,8 @@ impl EditorPane {
         }
         let fields = file.fields.read(cx);
         if let Some(notice) = fields.form().notice() {
-            return div()
-                .p_3()
-                .child(Alert::warning("form-notice", notice.message()))
-                .into_any_element();
+            let (left_over, can_add) = (fields.form().left_over(), fields.form().can_add_again());
+            return Self::render_notice(&notice, left_over, can_add, cx);
         }
         let has_fields = !fields.is_empty();
         div()

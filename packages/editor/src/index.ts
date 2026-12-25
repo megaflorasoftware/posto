@@ -20,6 +20,7 @@ export * from "./components/FileList";
 export * from "./components/FileTree";
 export * from "./components/OpenFileSpotlight";
 export * from "./entryNames";
+export { isMade, isSameEntry, OpenEntry } from "./openEntry";
 export * from "./droppedImages";
 export * from "./components/PublishModal";
 export * from "./components/Sidebar";

@@ -106,6 +106,7 @@ mod tests {
             id: "first".into(),
             path: vec!["first".into()],
             format: DataFormat::Json,
+            identity: Default::default(),
         };
         assert_eq!(
             default_editor_tab_for_file("/site/content.json", Some(&entry)),

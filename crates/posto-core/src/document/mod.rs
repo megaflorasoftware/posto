@@ -18,6 +18,8 @@ use serde_json::{Map, Value};
 use std::sync::LazyLock;
 use toml::TomlDoc;
 
+pub(crate) use plain::get as value_at;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DocumentFormat {
@@ -234,6 +236,26 @@ trait SpliceDoc: Clone {
     }
 }
 
+/// A path into the list at `path`.
+fn item_of(path: &[PathSegment]) -> Vec<PathSegment> {
+    [path, &[PathSegment::Index(0)]].concat()
+}
+
+/// Edits a YAML document. What's in an alias is written out first, as it's
+/// edited here alone. A refused edit leaves the document as it was.
+fn edit_yaml(
+    doc: &mut YamlDoc,
+    path: &[PathSegment],
+    edit: impl FnOnce(&mut YamlDoc) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    let before = doc.clone();
+    let result = doc.write_out_around(path).and_then(|()| edit(doc));
+    if result.is_err() {
+        *doc = before;
+    }
+    result
+}
+
 /// A document in any of the formats.
 #[derive(Clone, Debug)]
 // A form holds one document; boxing its biggest variant buys nothing.
@@ -359,7 +381,7 @@ impl EditableDoc {
                 } else {
                     StringStyle::DoubleQuoted
                 };
-                doc.try_set(path, value, style)
+                edit_yaml(doc, path, |doc| doc.try_set(path, value, style))
             }
             Self::Toml(doc) => {
                 let wanted = doc.is_date(path) || (options.date_field && !was_date);
@@ -418,6 +440,58 @@ impl EditableDoc {
         }
     }
 
+    /// Whether the text at `path` is written as a date.
+    fn is_date(&self, path: &[PathSegment]) -> bool {
+        match self {
+            Self::Yaml(doc) => {
+                let text = doc.get(path);
+                let text = text.as_ref().and_then(Value::as_str);
+                doc.is_plain(path) && text.is_some_and(is_date_text)
+            }
+            Self::Toml(doc) => doc.is_date(path),
+            Self::Json(_) => false,
+        }
+    }
+
+    /// Writes what another document of the same format has at `source`, or
+    /// removes it here too. Dates stay dates.
+    pub fn copy_value(&mut self, path: &[PathSegment], from: &Self, source: &[PathSegment]) {
+        let Some(value) = from.get(source) else {
+            return self.delete(path);
+        };
+        let date_field = from.is_date(source);
+        self.set(path, &value, SetOptions { date_field });
+        self.copy_dates(path, from, source, &value);
+    }
+
+    fn copy_dates(
+        &mut self,
+        path: &[PathSegment],
+        from: &Self,
+        source: &[PathSegment],
+        value: &Value,
+    ) {
+        let mut inside = |segment: PathSegment, value: &Value| {
+            let [path, source] =
+                [path, source].map(|at| [at, std::slice::from_ref(&segment)].concat());
+            match value.as_str() {
+                Some(text) if from.is_date(&source) => self.set_date(&path, text),
+                _ => self.copy_dates(&path, from, &source, value),
+            }
+        };
+        match value {
+            Value::Array(items) => {
+                let items = items.iter().enumerate();
+                items.for_each(|(index, item)| inside(index.into(), item));
+            }
+            Value::Object(map) => {
+                let items = map.iter();
+                items.for_each(|(key, item)| inside(key.as_str().into(), item));
+            }
+            _ => {}
+        }
+    }
+
     /// Makes the text at `path` a date, if it can be one.
     fn set_date(&mut self, path: &[PathSegment], text: &str) {
         let _ = match self {
@@ -434,8 +508,11 @@ impl EditableDoc {
 
     /// Removes a key, or an item of a list.
     pub fn delete(&mut self, path: &[PathSegment]) {
+        if self.get(path).is_none() {
+            return;
+        }
         let _ = match self {
-            Self::Yaml(doc) => doc.try_delete(path),
+            Self::Yaml(doc) => edit_yaml(doc, path, |doc| doc.try_delete(path)),
             Self::Toml(doc) => doc.delete(path),
             Self::Json(doc) => doc.delete(path),
         };
@@ -444,7 +521,9 @@ impl EditableDoc {
     /// Adds to the list at `path`, making it when it's missing.
     pub fn push(&mut self, path: &[PathSegment], value: &Value) {
         let _ = match self {
-            Self::Yaml(doc) => doc.try_push(path, value, StringStyle::DoubleQuoted),
+            Self::Yaml(doc) => edit_yaml(doc, &item_of(path), |doc| {
+                doc.try_push(path, value, StringStyle::DoubleQuoted)
+            }),
             Self::Toml(doc) => doc.push(path, &toml::without_nulls(value)),
             Self::Json(doc) => doc.push(path, value),
         };
@@ -452,7 +531,7 @@ impl EditableDoc {
 
     pub fn remove_item(&mut self, path: &[PathSegment], index: usize) {
         if let Self::Yaml(doc) = self {
-            let _ = doc.try_remove_item(path, index);
+            let _ = edit_yaml(doc, &item_of(path), |doc| doc.try_remove_item(path, index));
         } else if index < self.list_len(path) {
             let mut item = path.to_vec();
             item.push(index.into());
@@ -463,7 +542,9 @@ impl EditableDoc {
     /// Moves an item; whole items move, so their comments go along.
     pub fn move_item(&mut self, path: &[PathSegment], from: usize, to: usize) {
         let _ = match self {
-            Self::Yaml(doc) => doc.try_move_item(path, from, to),
+            Self::Yaml(doc) => {
+                edit_yaml(doc, &item_of(path), |doc| doc.try_move_item(path, from, to))
+            }
             Self::Toml(doc) => SpliceDoc::move_item(doc, path, from, to),
             Self::Json(doc) => SpliceDoc::move_item(doc, path, from, to),
         };

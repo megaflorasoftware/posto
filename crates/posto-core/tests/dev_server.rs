@@ -136,6 +136,8 @@ fn missing_gems_are_told_from_other_failures() {
         "bundler: command not found: jekyll\nInstall missing gem executables with `bundle install`",
         "Could not find gem 'jekyll' in locally installed gems.\n\
          Run `bundle install` to install missing gems.",
+        "bundler: failed to load command: jekyll (/usr/local/bin/jekyll)\n\
+         resolver.rb:375: Could not find gem 'jekyll' in locally installed gems. (Bundler::GemNotFound)",
     ] {
         assert!(told(printed).unwrap().contains("Run \"bundle install\""));
     }

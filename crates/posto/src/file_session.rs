@@ -3,12 +3,12 @@
 use crate::backend::run;
 use gpui_kit::{Context, EventEmitter, Task};
 use posto_backend::fs::write_text_file;
-use posto_backend::save::save_over;
 use posto_backend::Backend;
 use posto_engine::current_file::{
-    AutosaveToken, CurrentFile, FileChanges, FileEvent, RequestId, Step, StepKind, StepOutput,
-    StepResult, Unwritten, AUTOSAVE_DELAY,
+    save_over, AutosaveToken, CurrentFile, FileChanges, FileEvent, RequestId, Step, StepKind,
+    StepOutput, StepResult, Unwritten, AUTOSAVE_DELAY,
 };
+use posto_engine::form::FormChange;
 use std::sync::{Arc, Mutex, PoisonError};
 
 type Work = Box<dyn FnOnce(Backend) -> FileChanges + Send>;
@@ -72,13 +72,19 @@ impl FileSession {
         result
     }
 
-    /// Takes an edit, to be saved once typing pauses.
+    /// Takes an edit of the file's text, to be saved once typing pauses.
     pub fn edit(&mut self, content: String, cx: &mut Context<Self>) {
+        let entry = None;
+        self.edit_form(FormChange { content, entry }, cx);
+    }
+
+    /// The same for an edit by a form.
+    pub fn edit_form(&mut self, change: FormChange, cx: &mut Context<Self>) {
         // What the form keeps to itself, as it can't be saved, isn't one.
-        if content == self.file.content() {
+        if change.content == self.file.content() {
             return;
         }
-        let token = self.update_file(cx, |file| file.on_edit(content));
+        let token = self.update_file(cx, |file| file.on_form_edit(change));
         self.autosave = Some(self.save_after_pause(token, cx));
     }
 
@@ -218,11 +224,12 @@ impl FileSession {
                 path,
                 content,
                 base,
+                entry,
             } = write;
             // There is no one left to ask, and what was typed here exists
             // nowhere else.
             let saved = match &base {
-                Some(base) => save_over(&path, base, &content),
+                Some(base) => save_over(&path, base, &content, entry.as_ref()),
                 None => write_text_file(path.clone(), content),
             };
             if let Err(error) = saved {

@@ -7,8 +7,8 @@ use posto_core::project::detect::ProjectType;
 use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, SiteConfig};
 use posto_engine::mobile::{
     self, CollectionPreferences, CreatedEntry, EntryDeletion, EntryFile, EntryPlace, FormFields,
-    ImportedComponent, InsertableComponent, LoadedProject, Page, ReferenceEntry, RenamedEntry,
-    RepositoryProjects, SiteGroup,
+    ImportedComponent, InsertableComponent, KnownEntry, LoadedProject, Page, ReferenceEntry,
+    RenamedEntry, RepositoryProjects, SavedDataFile, SiteGroup,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -126,7 +126,7 @@ pub async fn form_fields(
     collection: Option<Collection>,
     path: String,
     content: String,
-    data_entry: Option<DataEntryRef>,
+    data_entry: Option<KnownEntry>,
 ) -> Result<FormFields, String> {
     blocking(move || {
         Ok(mobile::form_fields(
@@ -134,6 +134,16 @@ pub async fn form_fields(
         ))
     })
     .await
+}
+
+#[tauri::command]
+pub async fn save_data_entry(
+    path: String,
+    base: String,
+    content: String,
+    entry: DataEntryRef,
+) -> Result<SavedDataFile, String> {
+    blocking(move || mobile::save_data_entry(path, base, content, entry)).await
 }
 
 #[tauri::command]

@@ -10,6 +10,7 @@ use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
 use crate::current_file::FileChanges;
+use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
 use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
@@ -18,7 +19,7 @@ use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relati
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
-    serialize_data_document, set_data_value, DocumentFormat, ParsedDataDocument,
+    serialize_data_document, set_data_value, DocumentFormat,
 };
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::layout::encode_path;
@@ -721,7 +722,7 @@ impl Planner<'_> {
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
         }
-        // Writing it from its values would lay all of it out anew.
+        // As text, so that keys that are addresses follow too.
         if entries.is_empty() && schema.is_none() && format == DocumentFormat::Json {
             return self.update_text(path, previous, Syntax::Code);
         }
@@ -745,12 +746,8 @@ impl Planner<'_> {
             let value = Value::String(update.value.clone());
             set_data_value(&mut parsed, &update.path, &value, SetOptions::default());
         }
-        let content = || match format {
-            DocumentFormat::Json => json_as_laid_out(previous, &parsed),
-            _ => serialize_data_document(&parsed),
-        };
         Updated {
-            content: (!updates.is_empty()).then(content),
+            content: (!updates.is_empty()).then(|| serialize_data_document(&parsed)),
             count: updates.len(),
             unsure,
         }
@@ -990,48 +987,6 @@ impl Planner<'_> {
     }
 }
 
-/// A JSON document with the values it has now, laid out as it was: each string
-/// that changed is changed in its place. Laid out anew where that can't be.
-fn json_as_laid_out(previous: &str, now: &ParsedDataDocument) -> String {
-    fn changes(old: &Value, new: &Value, found: &mut Vec<(String, String)>) {
-        match (old, new) {
-            (Value::String(old), Value::String(new)) if old != new => {
-                found.push((old.clone(), new.clone()));
-            }
-            (Value::Array(old), Value::Array(new)) => {
-                old.iter().zip(new).for_each(|(o, n)| changes(o, n, found));
-            }
-            (Value::Object(old), Value::Object(new)) => {
-                let both = old
-                    .iter()
-                    .filter_map(|(key, old)| Some((old, new.get(key)?)));
-                both.for_each(|(old, new)| changes(old, new, found));
-            }
-            _ => {}
-        }
-    }
-    let values = |text: &str| parse_data_document(text, DocumentFormat::Json).current_value();
-    let in_place = || {
-        let wanted = now.current_value()?;
-        let mut text = previous.to_string();
-        let mut left = Vec::new();
-        changes(&values(&text)?, &wanted, &mut left);
-        while let Some((old, new)) = left.pop() {
-            let quoted = |text: &str| serde_json::to_string(text).ok();
-            let (old, new) = (quoted(&old)?, quoted(&new)?);
-            // The one that brings it closer to what it should be.
-            text = text.match_indices(&old).find_map(|(at, _)| {
-                let next = format!("{}{new}{}", &text[..at], &text[at + old.len()..]);
-                let mut rest = Vec::new();
-                changes(&values(&next)?, &wanted, &mut rest);
-                (rest.len() == left.len()).then_some(next)
-            })?;
-        }
-        (values(&text)? == wanted).then_some(text)
-    };
-    in_place().unwrap_or_else(|| serialize_data_document(now))
-}
-
 /// The parts of a Markdown body that show code as it is.
 pub(crate) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
     static SPAN: LazyLock<Regex> =
@@ -1055,6 +1010,9 @@ pub(crate) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
 
 /// Replaces a file's text, unless it isn't what was planned for any more.
 fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
+    if data_document_format(path).is_some() {
+        return replace_document(path, before, after);
+    }
     match save_text_file(path, before, after)? {
         SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
         SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
@@ -1085,6 +1043,37 @@ mod tests {
             .iter()
             .map(|(old, new)| (old.to_string(), new.to_string()))
             .collect()
+    }
+
+    /// Planned for one entry, the text could end up in another.
+    #[test]
+    fn a_file_that_changed_since_it_was_read_is_left_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, on_disk: &str| {
+            let path = dir.path().join(name).to_string_lossy().into_owned();
+            std::fs::write(&path, on_disk).expect("written");
+            PlannedWrite {
+                path,
+                previous: "- src: /a.png\n- src: /b.png\n".into(),
+                content: "- src: /a.png\n- src: /c.png\n".into(),
+            }
+        };
+        let same = write("same.yml", "- src: /a.png\n- src: /b.png\n");
+        let changed = write("nav.yml", "- src: /b.png\n");
+        let plan = ImageLibraryReferenceUpdatePlan {
+            writes: vec![same.clone(), changed.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_image_library_reference_updates(&plan),
+            Err(format!(
+                "{} changed in the meantime. Try again.",
+                changed.path
+            ))
+        );
+        let read = |write: &PlannedWrite| std::fs::read_to_string(&write.path).expect("read");
+        assert_eq!(read(&changed), "- src: /b.png\n");
+        assert_eq!(read(&same), same.previous);
     }
 
     #[test]

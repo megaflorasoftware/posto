@@ -1,11 +1,10 @@
 //! Data files (JSON, YAML, TOML) holding collection entries, ported from
 //! `packages/core/src/project/dataDocument.ts`.
 //!
-//! Edits go through the same documents as frontmatter, so comments survive.
-//! JSON is written anew like `JSON.stringify(value, null, 2)`, as in the
-//! TypeScript.
+//! Edits go through the same documents as frontmatter, so comments, formatting
+//! and the digits of large numbers survive in everything that isn't edited.
 
-use crate::document::{json, EditableDoc};
+use crate::document::EditableDoc;
 pub use crate::document::{DocumentFormat, SetOptions};
 use crate::js::scalar_string;
 use crate::types::{Collection, EntryType, PathSegment};
@@ -37,7 +36,7 @@ fn is_record(value: &Value) -> bool {
 }
 
 /// Entry id/slug, coerced from a primitive. Objects/arrays aren't valid ids.
-fn entry_id(item: &Map<String, Value>) -> Option<String> {
+pub(super) fn entry_id(item: &Map<String, Value>) -> Option<String> {
     let id = match item.get("id") {
         Some(Value::Null) | None => item.get("slug"),
         some => some,
@@ -198,8 +197,7 @@ pub fn move_data_list_item(
 pub fn serialize_data_document(parsed: &ParsedDataDocument) -> String {
     match &parsed.doc {
         EditableDoc::Yaml(doc) => doc.to_yaml(),
-        EditableDoc::Toml(doc) => doc.source().to_string(),
-        EditableDoc::Json(doc) => format!("{}\n", json::stringify(&doc.to_value())),
+        doc => doc.source().to_string(),
     }
 }
 

@@ -1,12 +1,13 @@
 //! The sidebar's file groups: folders from the backend, plus a group per
 //! data-document collection whose entries are listed one by one.
 
-use crate::data_entries::document_format;
+use crate::data_entries::{document_format, entry_title};
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     collection_entries, data_entry_values, is_positional, parse_data_document,
 };
-use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
+use posto_core::project::entry_identity::identify;
+use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -31,16 +32,6 @@ pub fn load_data_groups(root: &str, config: Option<&SiteConfig>) -> Vec<FileGrou
         .collect()
 }
 
-fn path_key(path: &[PathSegment]) -> String {
-    path.iter()
-        .map(|segment| match segment {
-            PathSegment::Key(key) => key.clone(),
-            PathSegment::Index(index) => index.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
 /// A data collection's group from its document's text; `None` when the
 /// collection has no data file or the document doesn't parse.
 pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<FileGroup> {
@@ -50,9 +41,12 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
     if parsed.error.is_some() {
         return None;
     }
-    let files = collection_entries(collection, &parsed)
+    let entries = collection_entries(collection, &parsed);
+    let identities = identify(&parsed, &entries, is_positional(collection));
+    let files = entries
         .into_iter()
-        .filter_map(|locator| {
+        .zip(identities)
+        .filter_map(|(locator, identity)| {
             let values = data_entry_values(&parsed, &locator)?;
             let frontmatter: BTreeMap<String, String> = values
                 .iter()
@@ -61,32 +55,22 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
                 })
                 .map(|(key, value)| (key.clone(), scalar_string(value)))
                 .collect();
-            let text = |key: &&str| values.get(*key).and_then(Value::as_str);
-            let title = ["title", "name"].iter().find_map(text);
-            // Its place in the list says nothing about it.
-            let title = title.or_else(|| {
-                let first = || values.values().find_map(Value::as_str);
-                is_positional(collection)
-                    .then(|| text(&"label").or_else(first))
-                    .flatten()
-            });
+            let title = entry_title(&values, is_positional(collection));
             let title = title.map_or_else(|| locator.id.clone(), str::to_string);
+            let entry = DataEntryRef {
+                collection: collection.name.clone(),
+                id: locator.id,
+                path: locator.path,
+                format: data_file.format,
+                identity,
+            };
             Some(FileEntry {
-                name: locator.id.clone(),
+                name: entry.id.clone(),
                 path: path.clone(),
-                key: Some(format!(
-                    "{path}#{}:{}",
-                    collection.name,
-                    path_key(&locator.path)
-                )),
+                key: Some(entry.key(&path)),
                 title: Some(title),
                 frontmatter: Some(frontmatter),
-                data_entry: Some(DataEntryRef {
-                    collection: collection.name.clone(),
-                    id: locator.id,
-                    path: locator.path,
-                    format: data_file.format,
-                }),
+                data_entry: Some(entry),
                 folder: None,
             })
         })

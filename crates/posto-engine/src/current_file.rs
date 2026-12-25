@@ -18,7 +18,10 @@
 //! - a save never overwrites an outside change: both are kept when they touch
 //!   different lines, and otherwise the user chooses
 //!   ([`FileEvent::SaveConflict`]);
-//! - an open that a later open or close replaced never shows.
+//! - an open that a later open or close replaced never shows;
+//! - an entry of a data document is the same one to the user wherever it is in
+//!   the file, so it's looked up in the file as it is, and nothing is written
+//!   for one that can't be found (`current_file/entry.rs`).
 //!
 //! ```ignore
 //! let mut file = CurrentFile::new();
@@ -35,13 +38,23 @@
 //! file.autosave_elapsed(token);
 //! ```
 
-use crate::data_entries::delete_data_document_entry;
+use crate::data_entries::{
+    delete_data_document_entry, gone_message, merge_data_documents, save_data_document,
+    save_data_document_over, MergedDocument,
+};
 use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
+use crate::form::FormChange;
+use entry::{OpenEntry, Trail};
+use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
+use posto_core::project::entry_identity::EntryProblem;
+use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
+
+mod entry;
 
 /// How long typing has to pause before an edit is saved.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
@@ -69,6 +82,12 @@ impl OpenTarget {
             .and_then(|file| file.key.clone())
             .unwrap_or_else(|| self.path.clone())
     }
+}
+
+/// Whether both ask for the same, as in a double click.
+fn is_same_target(one: &OpenTarget, two: &OpenTarget) -> bool {
+    let entry = |target: &OpenTarget| target.file.as_ref()?.data_entry.clone();
+    one.key() == two.key() && entry(one) == entry(two)
 }
 
 impl From<&str> for OpenTarget {
@@ -110,6 +129,8 @@ pub enum StepKind {
         content: String,
         /// The text on disk that `content` was made from.
         base: Option<String>,
+        /// The entry that was edited, if the file is a data document.
+        entry: Option<DataEntryRef>,
     },
     Read {
         path: String,
@@ -165,13 +186,13 @@ impl Step {
     /// does nothing here: the caller runs its own work instead.
     pub fn run(&self) -> StepResult {
         use posto_backend::fs;
-        use posto_backend::save::{save_text_file, SaveOutcome};
         match &self.kind {
             StepKind::Write {
                 path,
                 content,
                 base: Some(base),
-            } => save_text_file(path, base, content).map(|outcome| match outcome {
+                entry,
+            } => save(path, base, content, entry.as_ref()).map(|outcome| match outcome {
                 SaveOutcome::Saved => StepOutput::Done,
                 SaveOutcome::Merged(merged) => StepOutput::Merged(merged),
                 SaveOutcome::Conflict(disk) => StepOutput::Conflict(disk),
@@ -189,6 +210,36 @@ impl Step {
             .map(|()| StepOutput::Done),
             StepKind::Exclusive => Ok(StepOutput::Done),
         }
+    }
+}
+
+/// Writes `content`, which was made by editing `base`. Blocks.
+pub fn save(
+    path: &str,
+    base: &str,
+    content: &str,
+    entry: Option<&DataEntryRef>,
+) -> Result<SaveOutcome, String> {
+    match entry {
+        Some(entry) => save_data_document(path, base, content, entry),
+        None => save_text_file(path, base, content),
+    }
+}
+
+/// The same, when there's no one to ask: where both changed the same,
+/// `content` has it. Blocks.
+pub fn save_over(
+    path: &str,
+    base: &str,
+    content: &str,
+    entry: Option<&DataEntryRef>,
+) -> Result<(), String> {
+    match entry {
+        Some(entry) => match save_data_document_over(path, base, content, entry)? {
+            Some(merged) if merged.gone => Err(gone_message(path)),
+            _ => Ok(()),
+        },
+        None => posto_backend::save::save_over(path, base, content),
     }
 }
 
@@ -216,6 +267,7 @@ pub enum FileEvent {
     OpenFailed {
         path: String,
         error: String,
+        file: Option<FileEntry>,
     },
     /// A write reached disk (`onAfterSave`).
     Saved {
@@ -268,6 +320,7 @@ enum Op {
     Save {
         path: String,
         content: String,
+        entry: Option<DataEntryRef>,
     },
     Rename {
         from: String,
@@ -298,6 +351,7 @@ enum Op {
 struct Conflict {
     ours: String,
     disk: String,
+    entry: Option<DataEntryRef>,
 }
 
 /// A write for an app that is quitting.
@@ -306,13 +360,17 @@ pub struct Unwritten {
     pub path: String,
     pub content: String,
     pub base: Option<String>,
+    pub entry: Option<DataEntryRef>,
 }
 
 #[derive(Debug, Default)]
 pub struct CurrentFile {
     file_path: Option<String>,
     active_key: Option<String>,
-    data_entry: Option<DataEntryRef>,
+    entry: Option<OpenEntry>,
+    /// What this window's saves did to entries, for whoever still knows them as
+    /// they were.
+    trail: Trail,
     content: String,
     /// The open file's content as last read from or written to disk. Content
     /// still differing after a flush couldn't be saved.
@@ -326,8 +384,8 @@ pub struct CurrentFile {
     /// Bumped when another file opens or the file closes, never on renames,
     /// so work that waited on a save can tell whether it still applies.
     generation: u64,
-    /// The open in progress and the key it opens.
-    pending_open: Option<(u64, String)>,
+    /// The open in progress and what it opens.
+    pending_open: Option<(u64, OpenTarget)>,
     /// Counts edits, so a reload can tell whether anything was typed since
     /// it was asked for.
     edits: u64,
@@ -347,13 +405,19 @@ impl CurrentFile {
     }
 
     /// The open entry's key: its path, or for a data-document entry the
-    /// entry's own key.
+    /// entry's own key, unless it's gone.
     pub fn active_key(&self) -> Option<&str> {
         self.active_key.as_deref()
     }
 
     pub fn data_entry(&self) -> Option<&DataEntryRef> {
-        self.data_entry.as_ref()
+        self.entry.as_ref().map(OpenEntry::entry)
+    }
+
+    /// Where the open entry of a data document is in [`CurrentFile::content`],
+    /// for [`Form::sync_entry`](crate::form::Form::sync_entry).
+    pub fn found_entry(&self) -> Option<Result<DataEntryRef, EntryProblem>> {
+        self.entry.as_ref().map(OpenEntry::found)
     }
 
     /// The latest content, including edits not yet saved.
@@ -425,18 +489,26 @@ impl CurrentFile {
     fn flush_timer(&mut self) {
         if self.autosave.take().is_some() {
             if let Some(path) = self.file_path.clone() {
-                let content = self.content.clone();
-                self.enqueue(Op::Save { path, content });
+                self.save(path, self.content.clone());
             }
         }
+    }
+
+    /// Queues a write of the open file.
+    fn save(&mut self, path: String, content: String) {
+        let entry = self.data_entry().cloned();
+        self.enqueue(Op::Save {
+            path,
+            content,
+            entry,
+        });
     }
 
     /// Queues another try for edits that couldn't be written.
     pub fn retry_failed_save(&mut self) {
         let path = self.file_path.clone().filter(|_| self.could_not_save());
         if let Some(path) = path.filter(|path| !self.has_queued_save(path)) {
-            let content = self.content.clone();
-            self.enqueue(Op::Save { path, content });
+            self.save(path, self.content.clone());
         }
     }
 
@@ -444,7 +516,20 @@ impl CurrentFile {
     /// [`CurrentFile::autosave_elapsed`] with the token after
     /// [`AUTOSAVE_DELAY`].
     pub fn on_edit(&mut self, content: String) -> AutosaveToken {
+        self.on_form_edit(FormChange {
+            content,
+            entry: None,
+        })
+    }
+
+    /// The same for an edit by a form, which knows the entry it's of.
+    pub fn on_form_edit(&mut self, change: FormChange) -> AutosaveToken {
+        let FormChange { content, entry } = change;
+        if let Some(open) = &mut self.entry {
+            open.edited(&content, entry);
+        }
         self.content = content;
+        self.follow_key();
         self.edits += 1;
         self.next_id += 1;
         let token = AutosaveToken(self.next_id);
@@ -482,17 +567,22 @@ impl CurrentFile {
             .iter()
             .chain(self.queue.iter())
             .filter_map(|(_, op)| match op {
-                Op::Save { path, content } => Some((path.clone(), content.clone())),
+                Op::Save {
+                    path,
+                    content,
+                    entry,
+                } => Some((path.clone(), content.clone(), entry.clone())),
                 _ => None,
             })
             .collect();
         let mut bases = self.bases.clone();
         let mut writes: Vec<_> = writes
             .into_iter()
-            .map(|(path, content)| Unwritten {
+            .map(|(path, content, entry)| Unwritten {
                 base: bases.insert(path.clone(), content.clone()),
                 path,
                 content,
+                entry,
             })
             .collect();
         // A save that failed earlier gets one more try.
@@ -503,6 +593,7 @@ impl CurrentFile {
                     base: bases.remove(&path),
                     path,
                     content: self.content.clone(),
+                    entry: self.data_entry().cloned(),
                 });
             }
         }
@@ -513,23 +604,43 @@ impl CurrentFile {
     /// open (or already opening) does nothing.
     pub fn open_file(&mut self, target: impl Into<OpenTarget>) {
         let target = target.into();
-        let key = target.key();
+        let open = self.is_target_open(&target);
         match &self.pending_open {
-            Some((_, pending)) if *pending == key => return,
-            None if self.active_key.as_deref() == Some(key.as_str()) => return,
+            Some((_, pending)) if is_same_target(pending, &target) => return,
+            None if open => return,
             _ => {}
         }
         self.generation += 1;
-        if self.active_key.as_deref() == Some(key.as_str()) {
+        if open {
             // Back to the open entry before another finished opening.
             self.pending_open = None;
             return;
         }
         self.flush_timer();
         self.retry_failed_save();
-        self.pending_open = Some((self.generation, key));
+        self.pending_open = Some((self.generation, target.clone()));
         let generation = self.generation;
         self.enqueue(Op::Open { generation, target });
+    }
+
+    /// Whether this is what's open: not only the file, but for an entry of a
+    /// data document that one, wherever either of them says it is.
+    pub fn is_open(&self, file: &FileEntry) -> bool {
+        let (Some(wanted), Some(open)) = (&file.data_entry, &self.entry) else {
+            return self.active_key.as_deref() == Some(file.key());
+        };
+        if self.file_path.as_ref() != Some(&file.path) {
+            return false;
+        }
+        let wanted = self.trail.latest(&file.path, wanted);
+        open.is(&wanted, self.bases.get(&file.path))
+    }
+
+    fn is_target_open(&self, target: &OpenTarget) -> bool {
+        match &target.file {
+            Some(file) => self.is_open(file),
+            None => self.active_key.as_ref() == Some(&target.path),
+        }
     }
 
     /// Resets to no file, dropping unsaved edits. Saves already queued still
@@ -539,7 +650,7 @@ impl CurrentFile {
         self.pending_open = None;
         self.file_path = None;
         self.active_key = None;
-        self.data_entry = None;
+        self.entry = None;
         self.content.clear();
         self.saved_content.clear();
         self.save_failed = false;
@@ -567,7 +678,7 @@ impl CurrentFile {
     /// Settles a [`FileEvent::SaveConflict`]: writes the user's version of the
     /// lines that both changed, or gives up all their edits for what's on disk.
     pub fn resolve_conflict(&mut self, path: &str, keep_ours: bool) {
-        let Some(Conflict { ours, disk }) = self.conflicts.remove(path) else {
+        let Some(Conflict { ours, disk, entry }) = self.conflicts.remove(path) else {
             return;
         };
         let current = self.file_path.as_deref() == Some(path);
@@ -578,16 +689,60 @@ impl CurrentFile {
                     true => self.content.clone(),
                     false => ours,
                 };
+                let entry = match current {
+                    true => self.data_entry().cloned(),
+                    false => entry,
+                };
                 let base = self.bases.insert(path.to_string(), disk.clone());
                 let base = base.unwrap_or_default();
-                let content = posto_backend::save::merge_over(&base, &ours, &disk);
+                let merged = match &entry {
+                    Some(entry) => {
+                        let both = Both::KeepOurs;
+                        merge_data_documents(&base, &ours, &disk, entry, both)
+                    }
+                    None => Some(MergedDocument {
+                        text: merge_over(&base, &ours, &disk),
+                        gone: false,
+                    }),
+                };
+                let failed = |error| FileEvent::SaveFailed {
+                    path: path.to_string(),
+                    error,
+                };
+                let Some(MergedDocument {
+                    text: content,
+                    gone,
+                }) = merged
+                else {
+                    self.bases.insert(path.to_string(), base);
+                    let error = format!("{path} can't take these edits.");
+                    return self.events.push(failed(error));
+                };
+                let kept = |mut open: OpenEntry| {
+                    open.kept(&base, &disk, &content);
+                    open
+                };
+                let mut entry = entry;
                 if current {
                     self.autosave = None;
+                    self.entry = self.entry.take().map(kept);
+                    entry = self.data_entry().cloned();
+                    self.follow_key();
                     self.show(content.clone());
+                } else if let Some(entry) = &mut entry {
+                    if let Ok(open) = OpenEntry::find(&ours, entry) {
+                        *entry = kept(open).entry().clone();
+                    }
+                }
+                // The form says so if it's the one that's open.
+                let told = current && matches!(self.found_entry(), Some(Err(_)));
+                if gone && !told {
+                    self.events.push(failed(gone_message(path)));
                 }
                 self.enqueue(Op::Save {
                     path: path.to_string(),
                     content,
+                    entry,
                 });
             }
             (false, true) => {
@@ -623,7 +778,11 @@ impl CurrentFile {
             return;
         };
         self.conflicts.remove(&path);
-        self.bases.insert(path.clone(), content.clone());
+        let base = self.bases.insert(path.clone(), content.clone());
+        if let Some(open) = &mut self.entry {
+            open.replaced(base.as_deref(), &content);
+        }
+        self.follow_key();
         self.saved_content = content.clone();
         self.save_failed = false;
         self.show(content);
@@ -674,8 +833,7 @@ impl CurrentFile {
             let folder = folder.as_ref();
             folder.is_some_and(|folder| open.starts_with(folder.as_str()))
         };
-        self.active_key.as_deref() == Some(file.key())
-            || self.file_path.as_deref().is_some_and(in_folder)
+        self.is_open(file) || self.file_path.as_deref().is_some_and(in_folder)
     }
 
     /// Queues the caller's own work on files: [`CurrentFile::poll`] hands
@@ -697,7 +855,13 @@ impl CurrentFile {
         if self.in_flight.is_some() {
             return None;
         }
-        while let Some((id, op)) = self.queue.pop_front() {
+        while let Some((id, mut op)) = self.queue.pop_front() {
+            if let Op::Delete { file, .. } = &mut op {
+                // As the saves before it left the entry.
+                if let Some(entry) = &mut file.data_entry {
+                    *entry = self.trail.latest(&file.path, entry);
+                }
+            }
             if let Some(kind) = self.start(id, &op) {
                 self.in_flight = Some((id, op));
                 return Some(Step { id, kind });
@@ -723,7 +887,11 @@ impl CurrentFile {
             return;
         }
         match op {
-            Op::Save { path, content } => self.saved(path, content, result),
+            Op::Save {
+                path,
+                content,
+                entry,
+            } => self.saved(path, content, entry, result),
             Op::Rename { from, to } => self.renamed(id, from, to, result),
             Op::Open { generation, target } => self.opened(generation, target, result),
             Op::Reload { path, edits } => self.reloaded(path, edits, result),
@@ -760,10 +928,15 @@ impl CurrentFile {
     /// Starts `op`: the step to run, or `None` once it's done without one.
     fn start(&mut self, id: RequestId, op: &Op) -> Option<StepKind> {
         match op {
-            Op::Save { path, content } => Some(StepKind::Write {
+            Op::Save {
+                path,
+                content,
+                entry,
+            } => Some(StepKind::Write {
                 path: path.clone(),
                 content: content.clone(),
                 base: self.bases.get(path).cloned(),
+                entry: entry.clone(),
             }),
             Op::Rename { from, to } => Some(StepKind::Rename {
                 from: from.clone(),
@@ -773,19 +946,18 @@ impl CurrentFile {
                 if *generation != self.generation {
                     return None;
                 }
-                if self.file_path.as_deref() == Some(target.path.as_str()) {
+                let wanted = target.file.as_ref().and_then(|file| {
+                    let entry = file.data_entry.as_ref()?;
+                    Some(self.trail.latest(&file.path, entry))
+                });
+                let is_known =
+                    wanted.is_none_or(|wanted| OpenEntry::find(&self.content, &wanted).is_ok());
+                // The sidebar can know of an entry before this does.
+                let same_file = self.file_path.as_deref() == Some(target.path.as_str());
+                if same_file && (is_known || self.reload_blocked()) {
                     // Another entry of the document already open.
                     self.pending_open = None;
-                    self.active_key = Some(target.key());
-                    self.data_entry = target
-                        .file
-                        .as_ref()
-                        .and_then(|file| file.data_entry.clone());
-                    self.events.push(FileEvent::Opened {
-                        path: target.path.clone(),
-                        content: self.content.clone(),
-                        file: target.file.clone(),
-                    });
+                    self.open_target(target.clone(), self.content.clone());
                     return None;
                 }
                 if self.could_not_save() {
@@ -799,6 +971,7 @@ impl CurrentFile {
                             "{name} has edits that couldn't be saved. \
                              Close it first if you don't need them."
                         ),
+                        file: target.file.clone(),
                     });
                     return None;
                 }
@@ -842,8 +1015,23 @@ impl CurrentFile {
             .push(FileEvent::CloseFinished { request, outcome });
     }
 
-    fn saved(&mut self, path: String, content: String, result: StepResult) {
+    fn saved(
+        &mut self,
+        path: String,
+        content: String,
+        entry: Option<DataEntryRef>,
+        result: StepResult,
+    ) {
         let current = self.file_path.as_deref() == Some(path.as_str());
+        if let (Some(entry), Some(base), Ok(output)) = (&entry, self.bases.get(&path), &result) {
+            match output {
+                StepOutput::Conflict(_) => {}
+                StepOutput::Merged(merged) => {
+                    self.trail.saved(&path, base, &content, Some(merged), entry)
+                }
+                _ => self.trail.saved(&path, base, &content, None, entry),
+            }
+        }
         match result {
             Ok(StepOutput::Conflict(disk)) => {
                 if current {
@@ -852,6 +1040,7 @@ impl CurrentFile {
                 let conflict = Conflict {
                     ours: content,
                     disk,
+                    entry,
                 };
                 // Asked once, however often the save is tried meanwhile.
                 if self.conflicts.insert(path.clone(), conflict).is_none() {
@@ -870,6 +1059,7 @@ impl CurrentFile {
                     }
                     self.bases.insert(path.clone(), content);
                 } else if current {
+                    self.bases.insert(path.clone(), content);
                     self.set_content_from_disk(merged.clone());
                 }
                 self.events.push(FileEvent::Saved {
@@ -943,7 +1133,7 @@ impl CurrentFile {
         for (_, op) in &self.queue {
             if let (Op::Open { generation, target }, Some(pending)) = (op, &mut self.pending_open) {
                 if *generation == pending.0 {
-                    pending.1 = target.key();
+                    pending.1 = target.clone();
                 }
             }
         }
@@ -951,6 +1141,7 @@ impl CurrentFile {
             follow(&mut path);
             path
         };
+        self.trail.moved(renamed);
         let bases = std::mem::take(&mut self.bases).into_iter();
         self.bases = bases.map(|(path, base)| (renamed(path), base)).collect();
         let conflicts = std::mem::take(&mut self.conflicts).into_iter();
@@ -982,6 +1173,12 @@ impl CurrentFile {
         if generation != self.generation {
             return;
         }
+        if self.file_path.as_ref() == Some(&target.path) && self.reload_blocked() {
+            // Typed into the entry that's still open: save that first.
+            self.flush_timer();
+            self.enqueue(Op::Open { generation, target });
+            return;
+        }
         self.pending_open = None;
         let content = match result {
             Ok(StepOutput::Text(content)) => content,
@@ -990,29 +1187,62 @@ impl CurrentFile {
                 self.events.push(FileEvent::OpenFailed {
                     path: target.path,
                     error,
+                    file: target.file,
                 });
                 return;
             }
         };
-        // Typed into the previous file while this one was read.
-        self.flush_timer();
+        self.open_target(target, content);
+    }
+
+    /// Takes the place of what's open, unless it's an entry that isn't there.
+    fn open_target(&mut self, mut target: OpenTarget, content: String) {
+        let mut entry = None;
+        if let Some(file) = &mut target.file {
+            if let Some(wanted) = &mut file.data_entry {
+                *wanted = self.trail.latest(&file.path, wanted);
+                match OpenEntry::find(&content, wanted) {
+                    Ok(open) => {
+                        *wanted = open.entry().clone();
+                        file.key = Some(wanted.key(&file.path));
+                        entry = Some(open);
+                    }
+                    Err(problem) => {
+                        let name = file.title.as_ref().unwrap_or(&wanted.id);
+                        return self.events.push(FileEvent::OpenFailed {
+                            error: problem.message(name, &file.path),
+                            path: target.path,
+                            file: target.file,
+                        });
+                    }
+                }
+            }
+        }
+        if self.file_path.as_ref() != Some(&target.path) || self.content != content {
+            // Typed into the previous file while this one was read.
+            self.flush_timer();
+            self.bases.insert(target.path.clone(), content.clone());
+            self.saved_content = content.clone();
+            self.save_failed = false;
+            self.edits += 1;
+        }
         self.file_path = Some(target.path.clone());
         self.active_key = Some(target.key());
-        self.data_entry = target
-            .file
-            .as_ref()
-            .and_then(|file| file.data_entry.clone());
-        self.bases.insert(target.path.clone(), content.clone());
+        self.entry = entry;
         self.forget_bases();
         self.content = content.clone();
-        self.saved_content = content.clone();
-        self.save_failed = false;
-        self.edits += 1;
         self.events.push(FileEvent::Opened {
             path: target.path,
             content,
             file: target.file,
         });
+    }
+
+    /// The key says where the entry is, so it changes when the entry moves.
+    fn follow_key(&mut self) {
+        if let (Some(open), Some(path)) = (&self.entry, &self.file_path) {
+            self.active_key = open.found().ok().map(|entry| entry.key(path));
+        }
     }
 
     fn reloaded(&mut self, path: String, edits: u64, result: StepResult) {
@@ -1050,8 +1280,7 @@ impl CurrentFile {
                 // The delete dropped the pending edit; the file is still
                 // here, so save it after all.
                 if let Some(path) = self.file_path.clone() {
-                    let content = self.content.clone();
-                    self.enqueue(Op::Save { path, content });
+                    self.save(path, self.content.clone());
                 }
             }
             Err(_) => {}

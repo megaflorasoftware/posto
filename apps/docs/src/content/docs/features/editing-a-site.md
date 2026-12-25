@@ -71,9 +71,11 @@ A shortcode that Posto doesn't find, or whose parameters it can't read, stays a 
 
 ## Files that change elsewhere
 
-On desktop, if a pull, a branch switch, or another app changes the open file, Posto keeps those changes along with yours. Only when both changed the same lines does it ask. **Keep my version** uses your version of those lines, and keeps everything else that changed on disk. **Use version on disk** drops all your unsaved edits to the file.
+On desktop, if a pull, a branch switch, or another app changes the open file, Posto keeps those changes along with yours. Only when both changed the same lines does it ask. **Keep my version** uses your version of those lines, and keeps everything else that changed on disk. **Use version on disk** drops all your unsaved edits to the file. In a data file, this goes by the values of each entry rather than by lines, and an entry that was removed elsewhere stays removed.
 
 Posto doesn't save over a file it can't read, such as one that another app saved in an encoding other than UTF-8, or one that is read-only. It says so, and your edits stay in the editor until you've fixed the file. Posto also asks before it leaves edits behind that it couldn't save, when you open another site, close the window, or quit. The details of a library image are saved with the same care: only the values you edit are written, and Posto asks if someone else changed the same one. If a file is a symbolic link, Posto saves to the file that it points to.
+
+An entry of a data file stays open when the file changes around it. If it's removed, or changed so that Posto can't tell which one it was, the form says so and keeps its values for you to copy or add again. See [data files](/frameworks/describing-collections/#data-files).
 
 ## Typed frontmatter
 

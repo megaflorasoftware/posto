@@ -22,7 +22,12 @@ import {
 } from "@posto/core/pagescms/config";
 import type { ValuePath } from "@posto/core/pagescms/frontmatter";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
-import type { FormFields, ImportedComponent, RenamedEntry } from "@posto/core/project/project";
+import type {
+  DataEntryRef,
+  FormFields,
+  ImportedComponent,
+  RenamedEntry,
+} from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../../../../packages/editor/src/autosave";
 import {
   markdownMediaHtml,
@@ -51,6 +56,7 @@ import {
   referenceChoices,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
+import { OpenEntry } from "../../../../packages/editor/src/openEntry";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
 import { fieldViews, inheritedNotes, shownValues, type FieldView } from "./fieldViews";
@@ -144,7 +150,8 @@ export class DocumentSession {
   readonly session = nextSession++;
   path: string;
   key: string;
-  readonly dataEntry: FileEntry["dataEntry"];
+  /** The entry of a data file that this is. */
+  private openEntry: OpenEntry | null = null;
   content: string;
   /** The collection it belongs to, by name. */
   collection: string | null;
@@ -171,11 +178,10 @@ export class DocumentSession {
   ) {
     this.path = file.path;
     this.key = file.key ?? file.path;
-    this.dataEntry = file.dataEntry;
     this.collection = file.dataEntry?.collection ?? file.collection ?? null;
     this.folder = file.folder ?? null;
     this.content = content;
-    this.tab = this.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
+    this.tab = file.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
   }
 
   static async open(host: DocumentHost, file: FileEntry): Promise<DocumentSession> {
@@ -184,6 +190,10 @@ export class DocumentSession {
       file.collection !== undefined ? {} : placeOf(host.root, host.project().config, file.path),
     ]);
     const document = new DocumentSession(host, { ...file, ...place }, content);
+    if (file.dataEntry) {
+      document.openEntry = await OpenEntry.open(file.path, file.dataEntry, content);
+      document.followEntry();
+    }
     await document.rebuild();
     return document;
   }
@@ -192,6 +202,23 @@ export class DocumentSession {
    * else is saved all the same. */
   get saveState(): SaveState {
     return this.incomplete ? "invalid" : this.state;
+  }
+
+  get dataEntry(): FileEntry["dataEntry"] {
+    return this.openEntry?.ref;
+  }
+
+  /** Whether a listed file is this one, or for a data file this entry of it. */
+  isOf(file: FileEntry): boolean {
+    if (!this.openEntry) return this.key === (file.key ?? file.path);
+    return this.path === file.path && this.openEntry.is(file);
+  }
+
+  /** The key says where the entry is in its file. One that's gone has none that
+   * a listed file could have. */
+  private followEntry(): void {
+    const { openEntry, path } = this;
+    if (openEntry) this.key = openEntry.missing === null ? openEntry.key(path) : `${path}#`;
   }
 
   private get config(): PagesConfig {
@@ -226,9 +253,13 @@ export class DocumentSession {
     return JSON.stringify([entry?.fields, entry?.inherited]);
   }
 
-  /** The form for `content`, from Rust. */
-  private fieldsFor(content: string): Promise<FormFields> {
-    const { entry: collection, path, dataEntry } = this;
+  /** The form for `content`, from Rust. `found` is where the entry of a data file
+   * is in it, if that's known. */
+  private fieldsFor(content: string, found?: DataEntryRef | null): Promise<FormFields> {
+    const { entry: collection, path } = this;
+    const dataEntry = found
+      ? { entry: found, text: content, edited: false }
+      : this.openEntry?.in(content);
     return formFields({ root: this.host.root, collection, path, content, dataEntry });
   }
 
@@ -236,6 +267,8 @@ export class DocumentSession {
   private async rebuild(): Promise<void> {
     for (;;) {
       const { content } = this;
+      const missing = this.openEntry?.missing;
+      if (missing) return this.lose(missing);
       const schema = this.currentSchema();
       const fields = await this.fieldsFor(content);
       if (content !== this.content || schema !== this.currentSchema()) continue;
@@ -244,12 +277,18 @@ export class DocumentSession {
     }
   }
 
+  /** The entry can't be found any more. Its form stays, to be read. */
+  private lose(message: string): void {
+    this.revision += 1;
+    if (this.form instanceof DataEntryForm) this.form.lose(message, this.content);
+  }
+
   /** Has the form follow the schema, with all that the user has put in it.
    * Resolves true when it changed. */
   async followSchema(): Promise<boolean> {
     const { form } = this;
     const schema = this.currentSchema();
-    if (schema === this.schema) return false;
+    if (schema === this.schema || this.openEntry?.missing) return false;
     const { fields } = await this.fieldsFor(this.content);
     if (form !== this.form || schema !== this.currentSchema()) return false;
     // A file that had no form can have one now.
@@ -265,7 +304,8 @@ export class DocumentSession {
     this.schema = this.currentSchema();
     const entry = this.entry;
     if (this.dataEntry && entry) {
-      this.form = new DataEntryForm(this.content, fields, this.dataEntry, () => this.entry);
+      const { format } = this.dataEntry;
+      this.form = new DataEntryForm(this.content, fields, format, () => this.entry);
       this.bodyText = "";
       return;
     }
@@ -360,7 +400,7 @@ export class DocumentSession {
           ? {
               parseError: form.parseError,
               readOnly: form.readOnly,
-              missing: form instanceof DataEntryForm && form.missing,
+              missing: false,
               fields: fieldViews(form.fields, entry, project.config, project.capabilities.entryIds),
               values: shownValues(form.fields, form.values()),
               errors: Object.fromEntries(form.errors()),
@@ -449,7 +489,10 @@ export class DocumentSession {
     const task = previous
       .then(() => {
         if (!this.closed) target = this.path;
-        return invoke("write_text_file", { path: target, content });
+        const { openEntry } = this;
+        return openEntry
+          ? this.saveEntry(openEntry, target, content)
+          : invoke("write_text_file", { path: target, content });
       })
       .then(() => {
         if (this.saveTimer === undefined) this.state = "saved";
@@ -465,6 +508,22 @@ export class DocumentSession {
       });
     this.activeSave = task;
     return task;
+  }
+
+  /** The file can have more than the edit afterwards. */
+  private async saveEntry(entry: OpenEntry, path: string, content: string): Promise<void> {
+    const saved = await entry.save(path, content);
+    if (saved.content !== content && this.content === content) {
+      entry.accept(saved);
+      this.content = saved.content;
+      if (!this.closed) await this.rebuild();
+    } else if (entry.missing) this.lose(entry.missing);
+    this.followEntry();
+  }
+
+  /** Edits that a failed delete left in the form are saved after all. */
+  keepEdits(): void {
+    if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
   }
 
   /** Renames the open file, queued behind any in-flight save. */
@@ -521,12 +580,19 @@ export class DocumentSession {
     }
     const before = this.content;
     if (content === before) return false;
+    const { openEntry } = this;
+    const found = await openEntry?.found(path, content);
+    const isSame = () =>
+      this.path === path && this.saveTimer === undefined && this.content === before;
     // The form and what it's for change at once, so no edit is of the old text.
-    const fields = await this.fieldsFor(content);
-    if (this.path !== path || this.saveTimer !== undefined || this.content !== before) return false;
+    const fields = found?.missing ? null : await this.fieldsFor(content, found?.dataEntry);
+    if (!isSame()) return false;
+    if (found) openEntry?.reloaded(content, found);
+    this.followEntry();
     this.content = content;
     this.state = "saved";
-    this.build(fields);
+    if (fields && !openEntry?.missing) this.build(fields);
+    else this.lose(openEntry?.missing ?? "");
     return true;
   }
 

@@ -382,7 +382,7 @@ fn data_and_config_files_open_where_posto_names_them() {
         (
             "_data/site.json",
             "{ \"title\": \"Old\", \"nav\": [{ \"id\": \"a\" }] }",
-            "{\n  \"title\": \"New\",\n  \"nav\": [\n    {\n      \"id\": \"a\"\n    }\n  ]\n}\n",
+            "{ \"title\": \"New\", \"nav\": [{ \"id\": \"a\" }] }",
         ),
     ];
     for (path, before, after) in cases {

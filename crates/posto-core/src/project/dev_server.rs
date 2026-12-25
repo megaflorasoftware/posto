@@ -23,15 +23,16 @@ pub struct Tool {
     /// What to say when it's missing.
     pub missing: &'static str,
     /// What it prints when it's there but the site's packages for it aren't,
-    /// and what to say then.
-    pub packages: Option<(&'static str, &'static str)>,
+    /// any of these, and what to say then.
+    pub packages: Option<(&'static [&'static str], &'static str)>,
 }
 
 impl Tool {
     /// What to tell the user if missing packages are why the server ended.
     pub fn lacks_packages(&self, output: &[String]) -> Option<String> {
         let (printed, told) = self.packages?;
-        let lacks = output.iter().any(|line| line.contains(printed));
+        let says = |line: &String| printed.iter().any(|printed| line.contains(printed));
+        let lacks = output.iter().any(says);
         lacks.then(|| told.to_string())
     }
 }

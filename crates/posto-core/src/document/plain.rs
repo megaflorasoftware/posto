@@ -23,7 +23,7 @@ fn child_mut<'v>(value: &'v mut Value, segment: &PathSegment) -> Option<&'v mut 
     }
 }
 
-pub(super) fn get<'v>(root: &'v Value, path: &[PathSegment]) -> Option<&'v Value> {
+pub(crate) fn get<'v>(root: &'v Value, path: &[PathSegment]) -> Option<&'v Value> {
     path.iter().try_fold(root, child)
 }
 

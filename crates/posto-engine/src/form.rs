@@ -5,20 +5,20 @@
 //!
 //! Edits go through the retained YAML (or data) document, so comments, key
 //! order and quoting survive. Each edit returns the whole file's new text; hand
-//! it to [`CurrentFile::on_edit`](crate::current_file::CurrentFile::on_edit).
+//! it to [`CurrentFile::on_form_edit`](crate::current_file::CurrentFile::on_form_edit).
 //! Values the schema rejects aren't in it: see [`Form::unsaved`].
 //!
 //! ```ignore
 //! let mut form = Form::frontmatter(path, file.content(), entry);
 //! let rows = form.rows(&context);
 //! if let Some(change) = form.set_text(&["title".into()], "Hello") {
-//!     file.on_edit(change.content);
+//!     file.on_form_edit(change);
 //! }
 //! // When the file's content changes from elsewhere (Raw, a reload):
 //! form.sync(file.content());
 //! ```
 
-use crate::data_entries::document_format;
+use crate::data_entries::{document_format, entry_title, write_fields};
 use crate::date_values::{
     date_control_value, date_time_control_value, date_time_value_from_control,
     date_value_from_control, has_time_of_day,
@@ -36,10 +36,11 @@ use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::posto::annotations::is_locked_field;
 use posto_core::project::data_document::{
-    append_data_list_item, collection_entries, data_entry_values, delete_data_value,
-    move_data_list_item, parse_data_document, remove_data_list_item, serialize_data_document,
-    set_data_value, DataEntryLocator, ParsedDataDocument,
+    append_data_list_item, delete_data_value, is_positional, move_data_list_item,
+    parse_data_document, remove_data_list_item, serialize_data_document, set_data_value,
+    ParsedDataDocument,
 };
+use posto_core::project::entry_identity::{entry_at, find_entry, follow_entry, EntryProblem};
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::infer::infer_fields;
@@ -60,16 +61,20 @@ use std::sync::{Arc, LazyLock};
 
 mod choices;
 mod held;
+mod left;
 
 use choices::reference_choices;
 pub use choices::ReferenceChoices;
 pub use held::{named_error, Unsaved};
 use held::{Held, REFUSED};
+pub use left::{unsaved_in, LeftForms};
 
 /// What an edit produced: the file's new text, which can always be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormChange {
     pub content: String,
+    /// The edited entry of a data document, as it is in `content`.
+    pub entry: Option<DataEntryRef>,
 }
 
 /// Why the form can't be shown.
@@ -79,8 +84,12 @@ pub enum FormNotice {
     FrontmatterError(FrontmatterError),
     /// The data document doesn't parse.
     DataError(String),
-    /// The entry is gone from its data document.
-    MissingEntry,
+    /// The entry can't be found in its data document any more.
+    MissingEntry {
+        name: String,
+        path: String,
+        problem: EntryProblem,
+    },
 }
 
 impl FormNotice {
@@ -98,8 +107,19 @@ impl FormNotice {
                 )
             }
             Self::DataError(error) => format!("Form editing is unavailable: {error}"),
-            Self::MissingEntry => {
-                "This entry no longer exists in the backing data file.".to_string()
+            Self::MissingEntry {
+                name,
+                path,
+                problem,
+            } => {
+                let what = problem.message(name, path);
+                let next = match problem {
+                    EntryProblem::Gone => {
+                        "It was removed or changed outside of this form, so it can't be edited here."
+                    }
+                    EntryProblem::Ambiguous => "Open the one you mean from the sidebar.",
+                };
+                format!("{what} {next}")
             }
         }
     }
@@ -325,9 +345,11 @@ enum Document {
         body: String,
     },
     Data {
+        /// While there's a problem, the last version that had the entry.
         parsed: ParsedDataDocument,
-        locator: DataEntryLocator,
+        /// Where the entry is in `parsed`.
         entry: DataEntryRef,
+        problem: Option<DataProblem>,
     },
     /// Values held in memory: an entry being created from a reference field,
     /// or with their own `fields`, an image library entry's.
@@ -337,6 +359,13 @@ enum Document {
     },
     /// An MDX component's props: plain values with their own field list.
     Props { fields: Vec<Field> },
+}
+
+/// Why an entry can't be edited, and the file's text as it is.
+#[derive(Clone, Debug)]
+struct DataProblem {
+    notice: FormNotice,
+    content: String,
 }
 
 /// Row identity and expansion for one list.
@@ -657,32 +686,27 @@ impl Form {
     /// One entry of a data document.
     pub fn data(path: &str, content: &str, entry: Collection, data_entry: DataEntryRef) -> Self {
         let parsed = parse_data_document(content, document_format(data_entry.format));
-        let locator = collection_entries(&entry, &parsed)
-            .into_iter()
-            .find(|locator| locator.id == data_entry.id)
-            .unwrap_or_else(|| DataEntryLocator {
-                id: data_entry.id.clone(),
-                path: data_entry.path.clone(),
-            });
-        let values = data_entry_values(&parsed, &locator).unwrap_or_default();
         let mut form = Self {
             path: path.to_string(),
             document: Document::Data {
-                parsed,
-                locator,
-                entry: data_entry,
+                parsed: parse_data_document("", document_format(data_entry.format)),
+                entry: data_entry.clone(),
+                problem: None,
             },
             last_emitted: None,
             processed: content.to_string(),
             nulls_written: false,
-            inferred: own_fields(Some(&entry), &values),
+            inferred: Vec::new(),
             entry: Some(entry),
-            values,
+            values: Map::new(),
             errors: Errors::default(),
             lists: HashMap::new(),
             held: Vec::new(),
             outside_values: None,
         };
+        let found = find_entry(&parsed, &data_entry);
+        form.show_entry(parsed, content, found);
+        form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
         form.refresh();
         form
     }
@@ -982,15 +1006,9 @@ impl Form {
             Document::Frontmatter { parsed, .. } => {
                 parsed.error.clone().map(FormNotice::FrontmatterError)
             }
-            Document::Data {
-                parsed, locator, ..
-            } => match &parsed.error {
-                Some(error) => Some(FormNotice::DataError(error.clone())),
-                None if data_entry_values(parsed, locator).is_none() => {
-                    Some(FormNotice::MissingEntry)
-                }
-                None => None,
-            },
+            Document::Data { problem, .. } => {
+                problem.as_ref().map(|problem| problem.notice.clone())
+            }
             Document::Draft { .. } | Document::Props { .. } => None,
         }
     }
@@ -999,7 +1017,12 @@ impl Form {
     pub fn content(&self) -> String {
         match &self.document {
             Document::Frontmatter { parsed, .. } => serialize_file(parsed),
-            Document::Data { parsed, .. } => serialize_data_document(parsed),
+            Document::Data {
+                parsed, problem, ..
+            } => match problem {
+                Some(problem) => problem.content.clone(),
+                None => serialize_data_document(parsed),
+            },
             Document::Draft { doc, .. } => doc.source().to_string(),
             Document::Props { .. } => String::new(),
         }
@@ -1013,6 +1036,37 @@ impl Form {
     /// The file's content changed. Content this form produced is ignored;
     /// anything else (Raw edits, a reload, a schema default) is re-read.
     pub fn sync(&mut self, content: &str) {
+        let Document::Data {
+            parsed: before,
+            entry,
+            problem,
+        } = &self.document
+        else {
+            return self.read_again(content, None);
+        };
+        let parsed = parse_data_document(content, document_format(entry.format));
+        let missing = problem.as_ref().and_then(|problem| match problem.notice {
+            FormNotice::MissingEntry { problem, .. } => Some(problem),
+            _ => None,
+        });
+        let found = match (missing, before.doc.get(&entry.path)) {
+            // The one that's left later can be the other one.
+            (Some(EntryProblem::Ambiguous), _) => Err(EntryProblem::Ambiguous),
+            (None, Some(Value::Object(_))) => follow_entry(before, &parsed, entry),
+            // One that was gone is only back if it's as it was.
+            _ => find_entry(&parsed, entry),
+        };
+        self.read_again(content, Some(found));
+    }
+
+    /// The same for an entry of a data document, which is `found` in it. The
+    /// open file knows more of how the content came about than the form does:
+    /// see [`CurrentFile::found_entry`](crate::current_file::CurrentFile::found_entry).
+    pub fn sync_entry(&mut self, content: &str, found: Result<DataEntryRef, EntryProblem>) {
+        self.read_again(content, Some(found));
+    }
+
+    fn read_again(&mut self, content: &str, found: Option<Result<DataEntryRef, EntryProblem>>) {
         let shown = self.last_emitted.as_deref().unwrap_or(&self.processed);
         if content == shown {
             return;
@@ -1032,20 +1086,15 @@ impl Form {
                 *body = parsed.body[prefix.len()..].to_string();
                 self.values = parsed.doc.plain_values();
             }
-            Document::Data {
-                parsed,
-                locator,
-                entry,
-            } => {
-                *parsed = parse_data_document(content, document_format(entry.format));
-                let entries = self
-                    .entry
-                    .iter()
-                    .flat_map(|collection| collection_entries(collection, parsed));
-                if let Some(current) = entries.into_iter().find(|found| found.id == entry.id) {
-                    *locator = current;
+            Document::Data { entry, .. } => {
+                let Some(found) = found else { return };
+                let parsed = parse_data_document(content, document_format(entry.format));
+                self.show_entry(parsed, content, found);
+                // What it had stays, with everything the user typed.
+                if !self.editable() {
+                    return;
                 }
-                self.values = data_entry_values(parsed, locator).unwrap_or_default();
+                self.values = self.file_values();
             }
             Document::Draft { .. } | Document::Props { .. } => return,
         }
@@ -1055,6 +1104,122 @@ impl Form {
         self.keep_held(&before);
         self.refresh();
         self.fit_lists();
+    }
+
+    /// Takes a new version of the data document, if it has the entry.
+    fn show_entry(
+        &mut self,
+        next: ParsedDataDocument,
+        content: &str,
+        found: Result<DataEntryRef, EntryProblem>,
+    ) {
+        let name = self.entry_name();
+        let path = self.path.clone();
+        let Document::Data {
+            parsed,
+            entry,
+            problem,
+        } = &mut self.document
+        else {
+            return;
+        };
+        let notice = match (&next.error, found) {
+            (Some(error), _) => FormNotice::DataError(error.clone()),
+            (None, Ok(found)) => {
+                (*parsed, *entry, *problem) = (next, found, None);
+                return;
+            }
+            (None, Err(problem)) => FormNotice::MissingEntry {
+                name,
+                path,
+                problem,
+            },
+        };
+        *problem = Some(DataProblem {
+            notice,
+            content: content.to_string(),
+        });
+    }
+
+    /// The entry of a data document that this form edits.
+    pub fn data_entry(&self) -> Option<&DataEntryRef> {
+        match &self.document {
+            Document::Data { entry, .. } => Some(entry),
+            _ => None,
+        }
+    }
+
+    /// What the user knows the entry of a data document by.
+    fn entry_name(&self) -> String {
+        let Some(entry) = self.data_entry() else {
+            return String::new();
+        };
+        let positional = self.entry.as_ref().is_some_and(is_positional);
+        let title = entry_title(&self.values, positional);
+        title.unwrap_or(&entry.id).to_string()
+    }
+
+    /// The values of an entry that's gone from its file, as text, with what the
+    /// user typed.
+    pub fn left_over(&self) -> Option<String> {
+        let missing = matches!(self.notice(), Some(FormNotice::MissingEntry { .. }));
+        let values = Value::Object(self.values.clone());
+        (missing && !self.values.is_empty()).then(|| yaml_text(Some(&values)))
+    }
+
+    /// Whether [`Form::add_again`] can bring the entry back.
+    pub fn can_add_again(&self) -> bool {
+        let gone = matches!(
+            self.notice(),
+            Some(FormNotice::MissingEntry {
+                problem: EntryProblem::Gone,
+                ..
+            })
+        );
+        gone && !self.values.is_empty()
+    }
+
+    /// Puts an entry that's gone back in the file, where it was if there's
+    /// still a place like it. `None` when the file can't have it.
+    pub fn add_again(&mut self) -> Option<FormChange> {
+        if !self.can_add_again() {
+            return None;
+        }
+        let values = self.file_values();
+        let fields = self.fields();
+        let Document::Data {
+            parsed,
+            entry,
+            problem,
+        } = &mut self.document
+        else {
+            return None;
+        };
+        let content = &problem.as_ref()?.content;
+        let mut next = parse_data_document(content, document_format(entry.format));
+        let (place, list) = entry.path.split_last()?;
+        let (value, len) = (Value::Object(values.clone()), next.doc.list_len(list));
+        let place = match place {
+            PathSegment::Key(_) if next.doc.get(&entry.path).is_some() => return None,
+            PathSegment::Key(key) => {
+                let options = SetOptions::default();
+                next.doc.set(&entry.path, &value, options);
+                PathSegment::from(key.as_str())
+            }
+            PathSegment::Index(index) => {
+                next.doc.push(list, &value);
+                next.doc.move_item(list, len, *index.min(&len));
+                PathSegment::Index(*index.min(&len))
+            }
+        };
+        let path = [list, std::slice::from_ref(&place)].concat();
+        write_fields(&mut next.doc, &path, &fields, &values);
+        if next.doc.get(&path) != Some(value) {
+            return None;
+        }
+        *entry = entry_at(&next, entry, place)?;
+        (*parsed, *problem) = (next, None);
+        Some(self.emit())
     }
 
     fn editable(&self) -> bool {
@@ -1067,9 +1232,9 @@ impl Form {
             let fields = self.fields();
             match &mut self.document {
                 Document::Frontmatter { parsed, .. } => write_nulls(&mut parsed.doc, &fields, &[]),
-                Document::Data {
-                    parsed, locator, ..
-                } => write_nulls(&mut parsed.doc, &fields, &locator.path),
+                Document::Data { parsed, entry, .. } => {
+                    write_nulls(&mut parsed.doc, &fields, &entry.path)
+                }
                 Document::Draft { .. } | Document::Props { .. } => {}
             }
         }
@@ -1082,11 +1247,26 @@ impl Form {
         if let Document::Draft { .. } | Document::Props { .. } = self.document {
             return FormChange {
                 content: String::new(),
+                entry: None,
             };
         }
+        // An edit can change the ID, or the content that it goes by.
+        if let Document::Data { parsed, entry, .. } = &mut self.document {
+            let place = entry.path.last().cloned();
+            if let Some(now) = place.and_then(|place| entry_at(parsed, entry, place)) {
+                *entry = now;
+            }
+        }
+        self.change()
+    }
+
+    fn change(&mut self) -> FormChange {
         let content = self.content();
         self.last_emitted = Some(content.clone());
-        FormChange { content }
+        FormChange {
+            content,
+            entry: self.data_entry().cloned(),
+        }
     }
 
     /// Sets (or with `None`, clears) the value at `path`, then recomputes
@@ -1113,7 +1293,7 @@ impl Form {
         let date_field = plain_date_field(field.as_ref());
         let (shown, given) = (path, value.clone());
         let path = &self.file_path(path);
-        let entry = self.entry.clone();
+        let collection = self.entry.clone();
         // Inferred fields exist only while their key does, so a cleared
         // control writes "" instead of deleting it, or null where text would be
         // the wrong kind.
@@ -1133,24 +1313,22 @@ impl Form {
                     None => parsed.doc.delete(path),
                     Some(value) => parsed.doc.set(path, &value, SetOptions { date_field }),
                 }
-                apply_controlled_templates(&mut parsed.doc, &[], entry.as_ref());
+                apply_controlled_templates(&mut parsed.doc, &[], collection.as_ref());
             }
-            Document::Data {
-                parsed, locator, ..
-            } => {
-                let full = [locator.path.as_slice(), path].concat();
+            Document::Data { parsed, entry, .. } => {
+                let full = [entry.path.as_slice(), path].concat();
                 match value {
                     None => delete_data_value(parsed, &full),
                     Some(value) => set_data_value(parsed, &full, &value, SetOptions { date_field }),
                 }
-                apply_controlled_templates(&mut parsed.doc, &locator.path, entry.as_ref());
+                apply_controlled_templates(&mut parsed.doc, &entry.path, collection.as_ref());
             }
             Document::Draft { doc, .. } => {
                 match value {
                     None => doc.delete(path),
                     Some(value) => doc.set(path, &value, SetOptions::default()),
                 }
-                apply_controlled_templates(doc, &[], entry.as_ref());
+                apply_controlled_templates(doc, &[], collection.as_ref());
             }
             Document::Props { .. } => {
                 // A cleared list item keeps an "" placeholder so its row
@@ -1261,10 +1439,8 @@ impl Form {
                 Some(field) => parsed.doc.push_field(path, field, &value),
                 None => parsed.doc.push(path, &value),
             },
-            Document::Data {
-                parsed, locator, ..
-            } => {
-                let full = [locator.path.as_slice(), path].concat();
+            Document::Data { parsed, entry, .. } => {
+                let full = [entry.path.as_slice(), path].concat();
                 match &field {
                     Some(field) => parsed.doc.push_field(&full, field, &value),
                     None => append_data_list_item(parsed, &full, &value),
@@ -1323,9 +1499,9 @@ impl Form {
         }
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => parsed.doc.remove_item(path, index),
-            Document::Data {
-                parsed, locator, ..
-            } => remove_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), index),
+            Document::Data { parsed, entry, .. } => {
+                remove_data_list_item(parsed, &[entry.path.as_slice(), path].concat(), index)
+            }
             Document::Draft { doc, .. } => doc.remove_item(path, index),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
@@ -1388,9 +1564,9 @@ impl Form {
         let to = self.file_index(list, to);
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => parsed.doc.move_item(path, from, to),
-            Document::Data {
-                parsed, locator, ..
-            } => move_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), from, to),
+            Document::Data { parsed, entry, .. } => {
+                move_data_list_item(parsed, &[entry.path.as_slice(), path].concat(), from, to)
+            }
             Document::Draft { doc, .. } => doc.move_item(path, from, to),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
@@ -1438,9 +1614,7 @@ impl Form {
         };
         parsed.body = format!("{body_prefix}{text}");
         *body = text;
-        let content = serialize_file(parsed);
-        self.last_emitted = Some(content.clone());
-        Some(FormChange { content })
+        Some(self.change())
     }
 
     fn list_len(&self, path: &[PathSegment]) -> usize {
@@ -2042,7 +2216,8 @@ mod tests {
         assert_eq!(
             change,
             FormChange {
-                content: String::new()
+                content: String::new(),
+                entry: None,
             }
         );
         // No default for `count` was written; keys keep their order.

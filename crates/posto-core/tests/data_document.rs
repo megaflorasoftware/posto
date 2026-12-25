@@ -141,16 +141,22 @@ fn toml_keeps_comments_and_untouched_formatting() {
     );
 }
 
+/// The TypeScript wrote all of the file anew, which laid it out differently and
+/// rounded numbers that JavaScript can't hold.
 #[test]
-fn json_writes_like_json_stringify() {
-    let mut doc = parse_data_document(
-        "{\"b\": 1.50, \"2\": [], \"a\": {\"x\": 1e21, \"y\": \"é\\n\"}}",
-        DocumentFormat::Json,
-    );
-    set_data_value(&mut doc, &[key("c")], &json!(0.1), SetOptions::default());
+fn json_keeps_what_is_not_edited() {
+    let source = "[\n\t{ \"id\": \"a\", \"n\": 1234567890123456789, \"b\": 1.50 },\n\t{ \"id\": \"b\", \"big\": [1e21, 0.10] }\n]";
+    let mut doc = parse_data_document(source, DocumentFormat::Json);
+    let entries = data_document_entries(&doc);
+    let title = with(&entries[1].path, &[key("title")]);
+    set_data_value(&mut doc, &title, &json!("B"), SetOptions::default());
+    let written = serialize_data_document(&doc);
+    assert!(written.starts_with(&source[..source.find("0.10] }").unwrap()]));
+    assert!(written.contains("\"title\": \"B\""), "{written}");
+    remove_data_entry(&mut doc, &entries[1]);
     assert_eq!(
         serialize_data_document(&doc),
-        "{\n  \"2\": [],\n  \"b\": 1.5,\n  \"a\": {\n    \"x\": 1e+21,\n    \"y\": \"é\\n\"\n  },\n  \"c\": 0.1\n}\n"
+        "[\n\t{ \"id\": \"a\", \"n\": 1234567890123456789, \"b\": 1.50 }\n]"
     );
 }
 
@@ -241,10 +247,9 @@ fn data_documents_match_the_typescript() {
         );
         let output = serialize_data_document(&parsed);
         match fmt {
-            DocumentFormat::Json => assert_eq!(output, case["output"].as_str().unwrap()),
-            // TOML is merged into the original text, so only its meaning
-            // matches smol-toml's output.
-            DocumentFormat::Toml => {}
+            // These edit the original text, where the TypeScript writes all of
+            // it anew, so only what it means matches.
+            DocumentFormat::Json | DocumentFormat::Toml => {}
             DocumentFormat::Yaml => {
                 let npm = case["output"].as_str().unwrap();
                 if source.contains('#') {
@@ -267,12 +272,6 @@ fn data_documents_match_the_typescript() {
                 Some(&case["after_remove"]),
                 "{source:?}"
             );
-            if fmt == DocumentFormat::Json {
-                assert_eq!(
-                    serialize_data_document(&parsed),
-                    case["output_after_remove"].as_str().unwrap()
-                );
-            }
         }
     }
 }
