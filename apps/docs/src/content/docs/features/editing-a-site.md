@@ -44,13 +44,13 @@ Syntax that belongs to other tools is kept as it is:
 
 - **Template tags** appear in the text as chips, or as a box when they're on a line of their own. You can select, move, copy, and delete them, and type or paste new ones. Click a chip to edit its source. Which tags there are depends on the site:
 
-  | Site | Template tags in Markdown files |
-  | --- | --- |
-  | Astro | None, so `{{ … }}` is text |
-  | Hugo | Shortcodes: `{{< … >}}` and `{{% … %}}` |
-  | Jekyll | `{{ … }}` and `{% … %}` |
-  | Eleventy | `{{ … }}`, `{% … %}`, and `{# … #}` |
-  | Others | All of these |
+  | Site     | Template tags in Markdown files         |
+  | -------- | --------------------------------------- |
+  | Astro    | None, so `{{ … }}` is text              |
+  | Hugo     | Shortcodes: `{{< … >}}` and `{{% … %}}` |
+  | Jekyll   | `{{ … }}` and `{% … %}`                 |
+  | Eleventy | `{{ … }}`, `{% … %}`, and `{# … #}`     |
+  | Others   | All of these                            |
 
 - The contents of tags such as `{% raw %}` and `{% highlight %}` stay with the tag.
 - **Other syntax**, including `[[wiki links]]`, `> [!NOTE]`, `:::note`, `[TOC]`, and `$math$`, is shown as text and saved without added backslashes.
@@ -66,7 +66,7 @@ A Hugo or Eleventy site's shortcodes are cards in the visual editor, with a fiel
 - **Hugo:** Posto lists the shortcodes in `layouts/_shortcodes`, `layouts/shortcodes`, and the site's themes, and the ones that come with Hugo. The fields are the parameters their templates read, such as `.Get "src"` and `.Get 0`.
 - **Eleventy:** Posto lists the shortcodes that the Eleventy config, or a file of the site it imports, adds with `addShortcode` or `addPairedShortcode` and a name in quotes. The fields are the parameters of their functions. Shortcodes from packages aren't listed.
 
-A shortcode that Posto doesn't find, or whose parameters it can't read, stays a template tag, as do tags such as `{% if %}` and `{% for %}`.
+A shortcode that Posto doesn't find, or whose parameters it can't read, stays a template tag, as do tags such as `{% if %}` and `{% for %}`. On mobile, all shortcodes are kept as they're written.
 
 ## Files that change elsewhere
 

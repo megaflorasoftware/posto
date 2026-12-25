@@ -867,6 +867,7 @@ describe("body embeds", () => {
   });
 
   it("treats capitalized tags as HTML outside MDX", () => {
+    expect(scanBodyEmbeds("{{<note>}}a{{</note>}}", false)).toEqual([]);
     const embeds = scanBodyEmbeds("A <Kbd>x</Kbd> chip and an\nimport line.", false);
     expect(embeds.map((embed) => [embed.kind, embed.label])).toEqual([["html", "Kbd"]]);
   });

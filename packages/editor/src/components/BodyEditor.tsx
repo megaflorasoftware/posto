@@ -43,6 +43,7 @@ import {
 import { ImageLibraryEditDialog } from "./ImageLibraryManageDialogs";
 import { htmlNodes } from "./HtmlNodes";
 import { RichTextImagePickerDialog } from "./RichTextImagePickerDialog";
+import { templateNodes } from "./TemplateNodes";
 import {
   MdxFieldEnvContext,
   MdxSchemaContext,
@@ -602,6 +603,8 @@ export function BodyEditor(props: {
       // <kbd> round-trip as chips instead of being stripped.
       ...htmlNodes,
       ...(mdx ? mdxNodes : []),
+      // Braces are only text in Astro's Markdown.
+      ...(mdx || props.project.project.type === "astro" ? [] : templateNodes),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
