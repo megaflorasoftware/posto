@@ -5,7 +5,7 @@
 //! media in a way that can't be followed is part of the plan too, so the user
 //! can be told before.
 
-use super::addresses::{is_prose, Found, Moves, Syntax};
+use super::addresses::{is_prose, Found, Moves, Rewritten, Syntax};
 use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
@@ -510,6 +510,9 @@ pub struct LibraryChange<'a> {
     pub relocations: &'a [ImageLibraryRelocation],
 }
 
+/// Rewrites a document, given by its path and its text.
+pub type FindLinks<'a> = dyn Fn(&str, &str) -> Rewritten + 'a;
+
 /// A change to a site's media that hasn't been made yet.
 pub struct MediaChange<'a> {
     pub root: &'a str,
@@ -522,6 +525,8 @@ pub struct MediaChange<'a> {
     /// The folders that move, with any document in them.
     pub folders: Vec<MediaRelocation>,
     pub library: Option<LibraryChange<'a>>,
+    /// Finds what else in a text is about the files that move.
+    pub links: Option<&'a FindLinks<'a>>,
 }
 
 /// A document after a change, if anything in it changes.
@@ -620,12 +625,26 @@ impl Planner<'_> {
             return;
         };
         let previous = String::from_utf8_lossy(&bytes);
-        if !self.concerns(&previous) {
-            return;
-        }
         let writable = !text.separate && matches!(previous, std::borrow::Cow::Borrowed(_));
         let previous = previous.into_owned();
-        let updated = self.update(path, &previous);
+        let links = self.change.links.map(|links| links(path, &previous));
+        let links = links.filter(|links| links.count > 0 || links.unsure);
+        let current = links.as_ref().map_or(&previous, |links| &links.text);
+        let concerned = self.concerns(current);
+        if !concerned && links.is_none() {
+            return;
+        }
+        let mut updated = match concerned {
+            true => self.update(path, current),
+            false => Updated::default(),
+        };
+        if let Some(links) = links {
+            updated.unsure |= links.unsure;
+            updated.count += links.count;
+            if links.count > 0 {
+                updated.content.get_or_insert(links.text);
+            }
+        }
         if updated.unsure || (!writable && updated.content.is_some()) {
             let root = format!("{}/", self.change.root);
             let shown = path.strip_prefix(&root).unwrap_or(path);
@@ -944,7 +963,7 @@ impl Planner<'_> {
 }
 
 /// The parts of a Markdown body that show code as it is.
-pub(super) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
+pub(crate) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
     static SPAN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"``[^\n]+?``|`[^`\n]+`").expect("code pattern"));
     let mut ranges = Vec::new();

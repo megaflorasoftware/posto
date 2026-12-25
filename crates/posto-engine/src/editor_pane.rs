@@ -6,6 +6,7 @@ use crate::editor_tabs::{editor_tabs_for_file, frontmatter_error, resolve_editor
 use crate::file_actions::refresh_filename_template;
 use crate::form::{named_error, Unsaved};
 use crate::new_file::EntryName;
+use posto_core::project::layout::SiteLayout;
 use posto_core::{Collection, DataEntryRef, EntryType, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
@@ -78,6 +79,7 @@ pub fn filename_schema(entry: Option<&Collection>) -> Option<FieldTemplateSchema
 #[allow(clippy::too_many_arguments)]
 pub fn editor_header(
     root: &str,
+    layout: &SiteLayout,
     file_path: Option<&str>,
     file_content: &str,
     entry: Option<&Collection>,
@@ -99,7 +101,7 @@ pub fn editor_header(
     // `.posto` names a collection that is one file, so renaming it loses it.
     let single_file = entry.is_some_and(|entry| entry.kind == EntryType::File);
     // Its name is what makes this the page of its folder.
-    let section = file_name.starts_with("_index.");
+    let section = layout.is_section_page(&file_name);
     let read_only = data_entry.is_some()
         || single_file
         || section
@@ -282,6 +284,13 @@ pub fn lost_notice(files: &[(String, Vec<Unsaved>)], unwritten: &[String]) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hugo() -> SiteLayout {
+        SiteLayout {
+            section_pages: true,
+            ..SiteLayout::default()
+        }
+    }
     use posto_core::DataFormat;
 
     fn entry(filename: Option<&str>, schema: Option<FieldTemplateSchema>) -> Collection {
@@ -353,6 +362,7 @@ mod tests {
         let posts = entry(Some("{fields.title|slug}.md"), None);
         let header = editor_header(
             "/site",
+            &hugo(),
             Some("/site/posts/a.md"),
             "",
             Some(&posts),
@@ -377,6 +387,7 @@ mod tests {
         let posts = entry(Some("{x}.md"), Some(manual));
         let header = editor_header(
             "/site",
+            &hugo(),
             Some("/site/posts/a.md"),
             "---\ntitle: B\n---\n",
             Some(&posts),
@@ -406,6 +417,7 @@ mod tests {
         };
         let header = editor_header(
             "/site",
+            &hugo(),
             Some("/site/authors.json"),
             "[]",
             Some(&authors),
@@ -426,6 +438,7 @@ mod tests {
             let content = "---\ntitle: a\n---\nBody";
             editor_header(
                 "/site",
+                &hugo(),
                 Some("/site/a.md"),
                 content,
                 None,
@@ -453,6 +466,7 @@ mod tests {
     fn raw_files_and_no_file() {
         let header = editor_header(
             "/site",
+            &hugo(),
             Some("/site/styles.css"),
             "body {}",
             None,
@@ -465,6 +479,7 @@ mod tests {
         assert!(!header.show_visual_action);
         let header = editor_header(
             "/site",
+            &hugo(),
             None,
             "",
             None,
@@ -483,6 +498,7 @@ mod tests {
             let path = Some("/site/posts/a.md");
             editor_header(
                 "/site",
+                &hugo(),
                 path,
                 content,
                 None,

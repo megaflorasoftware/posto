@@ -2,12 +2,12 @@
 //! frontmatter half of `astro-date-fields.test.ts`, plus whole-file checks
 //! against npm `yaml` recorded by scripts/golden/yaml.mjs.
 
-use posto_core::astro::json_schema::schema_fields;
 use posto_core::document::EditableDoc;
 use posto_core::frontmatter::{
     parse_file, scalar_frontmatter, serialize_file, DocumentFormat, FrontmatterError,
     FrontmatterFormat, ParsedFile, SetOptions,
 };
+use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::schema::plain_date_field;
 use posto_core::PathSegment;
 use serde_json::{json, Value};

@@ -204,10 +204,8 @@ pub fn rename_open_filename(
     };
     let entry = match_entry(config, root, from);
     let current = EntryName::of(root, from, entry);
-    let filename = match entry {
-        Some(entry) => &adapter.entry_name(entry, current.name, filename),
-        None => filename,
-    };
+    let path = from.strip_prefix(root).unwrap_or(from);
+    let filename = &adapter.entry_name(path.trim_start_matches('/'), filename);
     if filename.contains('/') {
         return FilenameRename::Rejected;
     }
@@ -350,11 +348,11 @@ mod tests {
     #[test]
     fn a_jekyll_post_keeps_its_date_when_renamed() {
         let adapter = &posto_core::project::jekyll::JEKYLL_ADAPTER;
-        let from = "/site/posts/2024-01-05-a.md";
+        let from = "/site/_posts/2024-01-05-a.md";
         let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], adapter);
         let expected = FilenameRename::Rename {
             from: from.into(),
-            to: "/site/posts/2024-01-05-b.md".into(),
+            to: "/site/_posts/2024-01-05-b.md".into(),
         };
         assert_eq!(renamed, expected);
     }
@@ -368,7 +366,6 @@ mod tests {
         for (name, expected) in [
             ("trip/index.md", None),
             ("trip/index.fr.md", None),
-            ("_index.md", None),
             ("first.fr.md", Some("taken.fr.md")),
         ] {
             let path = format!("/site/posts/{name}");
@@ -377,6 +374,13 @@ mod tests {
             assert_eq!(automatic, expected_path);
             let regenerated = refresh_filename_template("/site", &path, content, entry, template);
             assert_eq!(regenerated, Ok(expected.map(str::to_string)));
+        }
+        let mut config = config.clone();
+        for (section_pages, expected) in [(true, None), (false, Some("/site/posts/taken.md"))] {
+            config.layout.section_pages = section_pages;
+            let path = "/site/posts/_index.md";
+            let automatic = rename_target_for_content("/site", path, content, &config);
+            assert_eq!(automatic.as_deref(), expected);
         }
     }
 

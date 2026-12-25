@@ -2,9 +2,9 @@
 //! `fixtures/astro-versions`, one value for each kind of field. Astro 5, 6 and
 //! 7 all build a site with the result, `written.md` there.
 
-use posto_core::astro::collections::build_astro_config;
-use posto_core::astro::config_source::load_content_config;
-use posto_core::astro::json_schema::schema_fields;
+use posto_core::project::astro::collections::build_astro_config;
+use posto_core::project::astro::config_source::load_content_config;
+use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::{
     Collection, DataFile, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
 };

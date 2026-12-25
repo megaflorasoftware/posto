@@ -333,10 +333,10 @@ fn language_suffix(name: &str) -> Option<&str> {
     (known && region.is_none_or(is_region)).then(|| &stem[dot..])
 }
 
-/// Whether a file is its folder's own page (`index.md`), or a section's
-/// (`_index.md`), in any language. Such a name says what the file is.
-pub fn is_index_file(name: &str) -> bool {
-    matches!(name.split_once('.'), Some(("index" | "_index", _)))
+/// Whether a file is its folder's own page (`index.md`), in any language. Such
+/// a name says what the file is.
+fn is_index_file(name: &str) -> bool {
+    name.starts_with("index.")
 }
 
 /// A filename template as that for a name alone, and the index file it names
@@ -344,7 +344,7 @@ pub fn is_index_file(name: &str) -> bool {
 /// `{primary}/index.md`. Other templates name a file.
 pub fn bundle_pattern(pattern: &str) -> Option<(&str, &str)> {
     let (folder, file) = pattern.rsplit_once('/')?;
-    let is_bundle = is_index_file(file) && !file.starts_with('_') && !folder.contains('/');
+    let is_bundle = is_index_file(file) && !folder.contains('/');
     is_bundle.then_some((folder, file))
 }
 

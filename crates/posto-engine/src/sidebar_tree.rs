@@ -7,7 +7,6 @@ use crate::new_file::EntryName;
 use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
 use posto_core::posto::config::expand_entry_name;
 use posto_core::project::layout::{SiteLayout, StaticFolder};
-use posto_core::schema::filename::is_index_file;
 use posto_core::schema::matching::{
     collection_folder, match_collection_for_dir, match_entry, named_folders, new_entry_folder,
     takes_entries,
@@ -124,12 +123,12 @@ pub fn with_folder_entries<'a>(
 ) -> Option<Vec<Cow<'a, FileGroup>>> {
     let folder_name = |file: &FileEntry| {
         let (folder, own) = file.path.rsplit_once('/')?;
-        if !is_index_file(own) {
+        if !config.layout.is_folder_page(own) {
             return None;
         }
         let entry = match_entry(config, root, &file.path)?;
         let name = EntryName::of(root, &file.path, Some(entry));
-        let is_section = own.starts_with("_index.") && entry.kind != EntryType::File;
+        let is_section = config.layout.is_section_page(own) && entry.kind != EntryType::File;
         if !name.is_folder() && !is_section {
             return None;
         }
@@ -154,8 +153,8 @@ pub fn with_folder_entries<'a>(
             continue;
         }
         let is_moved = |file: &FileEntry| {
-            let mut segments = file.path.rsplit('/');
-            segments.next().is_some_and(is_index_file)
+            let own = file.path.rsplit('/').next().unwrap_or_default();
+            config.layout.is_folder_page(own)
         };
         if !group.files.iter().any(is_moved) {
             kept.push(Cow::Borrowed(group));

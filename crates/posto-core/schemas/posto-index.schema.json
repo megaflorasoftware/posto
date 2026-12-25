@@ -12,7 +12,7 @@
     },
     "project": {
       "description": "The site's framework, when Posto doesn't recognize it.",
-      "enum": ["astro", "eleventy", "hugo", "jekyll", "generic"]
+      "enum": ["astro", "eleventy", "hugo", "jekyll", "zola", "generic"]
     },
     "collections": {
       "type": "object",

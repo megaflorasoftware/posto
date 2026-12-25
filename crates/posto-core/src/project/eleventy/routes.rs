@@ -1,9 +1,13 @@
 //! Eleventy's pages. It can list them itself. Until it has, they're where
 //! their files are, unless a `permalink` says otherwise.
 
-use super::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
+use super::config::{eleventy_config, eleventy_input};
+use super::site::{EleventySite, TEMPLATES};
+use crate::js::JsValue;
+use crate::project::conventions::site_files;
 use crate::project::dev_server::{options_of, site_command};
-use crate::project::eleventy::EleventySite;
+use crate::project::js_config::text;
+use crate::project::routes::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::types::ProjectIo;
 use regex::Regex;
 use serde::Deserialize;
@@ -90,11 +94,15 @@ fn from_permalink(permalink: &str, folder: &str, name: &str) -> Option<String> {
 
 pub(crate) fn eleventy_page_list(root: &str, io: &dyn ProjectIo) -> PageList {
     let command = site_command(root, io).ok().flatten().unwrap_or_default();
-    let options = options_of(
+    let mut options = options_of(
         &command,
         &["eleventy", "@11ty/eleventy"],
         &["--config", "--input", "--formats"],
     );
+    if !options.contains(" --formats") {
+        let formats = listed_formats(root, io).map(|formats| format!(" --formats={formats}"));
+        options.extend(formats);
+    }
     PageList {
         // Written elsewhere, because plugins that resize images write them
         // even though Eleventy itself won't write anything.
@@ -105,6 +113,27 @@ pub(crate) fn eleventy_page_list(root: &str, io: &dyn ProjectIo) -> PageList {
         environment: &[],
         parse,
     }
+}
+
+/// The template formats to list the pages of, for a site with templates in
+/// JavaScript: Eleventy 3 fails when it has to list those too.
+fn listed_formats(root: &str, io: &dyn ProjectIo) -> Option<String> {
+    let input = format!("{root}/{}", eleventy_input(root, io));
+    let scripts = ["js", "cjs", "mjs", "ts", "cts", "mts"];
+    let scripts = site_files(input.trim_end_matches('/'), &[], &scripts, io).ok()?;
+    if !scripts.iter().any(|path| path.contains(".11ty.")) {
+        return None;
+    }
+    let config = eleventy_config(root, io);
+    let set = config.all_given("setTemplateFormats").next();
+    let set = set.unwrap_or_else(|| config.get(&["templateFormats"]));
+    let mut formats: Vec<&str> = match set {
+        JsValue::String(formats) => formats.split(',').map(str::trim).collect(),
+        JsValue::Array(formats) => formats.iter().filter_map(text).collect(),
+        _ => TEMPLATES.to_vec(),
+    };
+    formats.retain(|format| !format.starts_with("11ty"));
+    (!formats.is_empty()).then(|| formats.join(","))
 }
 
 fn parse(printed: &str) -> Option<Listed> {

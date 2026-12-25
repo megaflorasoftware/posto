@@ -19,6 +19,7 @@ pub use grid::file_icon;
 pub use import::{import_chosen, import_dropped};
 pub use index::{EntryEvent, MediaIndex};
 pub use library_pane::{LibraryEvent, LibraryPane, Wanted};
+pub use manage::ask_to_leave;
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
 pub use sidebar::{MediaFile, MediaSidebar};
 

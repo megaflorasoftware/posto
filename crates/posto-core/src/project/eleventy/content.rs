@@ -1,242 +1,33 @@
-//! The Eleventy adapter. A site's folders are its collections, with what
-//! their data files give to each file in them. Eleventy itself goes by tags,
-//! which those data files or the config mostly give to a whole folder.
+//! An Eleventy site's content as collections: its folders, with what their data
+//! files give to each file in them. Eleventy itself goes by tags, which those
+//! data files or the config mostly give to a whole folder.
 
-mod shortcodes;
-
-use crate::body_syntax::{BodySyntax, TemplateSyntax};
-use crate::js::{glob_match, JsValue};
-use crate::jsext::parse_json;
+use super::config::eleventy_output;
+use super::site::{resolved, EleventySite, DATA, TEMPLATES};
 use crate::media::paths::normalize_path;
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
-    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
-};
+use crate::paths::{below, capitalized, folder_of, literal, name_of, stem};
+use crate::project::adapter::DerivedConfig;
 use crate::project::conventions::{
-    add_apart, capitalized, derived, described, field, like_siblings, link_references, list,
-    merged, name_of, site_files, starting_with, suggesting, Entries,
+    add_apart, derived, described, field, link_references, list, merged, site_files, suggesting,
+    Entries,
 };
 use crate::project::data_files::data_collections;
-use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
-use crate::project::dev_server::FrameworkServer;
 use crate::project::folders::is_within;
-use crate::project::generic::project_type_rules;
-use crate::project::jekyll::escaped;
-use crate::project::js_config::{exported_data, text, JsConfig, Query};
-use crate::project::layout::{eleventy_layout, SiteLayout};
-use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
-use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::project::serving::{eleventy_config, eleventy_input, eleventy_output, eleventy_server};
-use crate::shortcodes::Shortcodes;
-use crate::types::{Collection, EntryLayout, Field, InheritedValues, Label, ProjectIo, SiteConfig};
-use serde_json::{Map, Value};
-use shortcodes::ELEVENTY_SHORTCODES;
+use crate::project::js_config::{text, Query};
+use crate::types::{Collection, EntryLayout, Field, InheritedValues, Label, ProjectIo};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-
-pub(crate) const TEMPLATES: [&str; 4] = ["md", "njk", "html", "liquid"];
-const DATA: [&str; 4] = ["json", "mjs", "cjs", "js"];
-
-/// What the config says about where things are. Folders are relative to the
-/// site.
-pub(crate) struct EleventySite {
-    pub input: String,
-    includes: String,
-    layouts: String,
-    data: String,
-    config: JsConfig,
-    config_file: &'static str,
-    /// What a folder's data file is called, instead of after the folder.
-    data_name: Option<String>,
-    ignores: Vec<String>,
-}
-
-/// `path` from `folder`, both relative to the site.
-fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
-    match folder {
-        "" => Some(path),
-        folder => path.strip_prefix(folder)?.strip_prefix('/'),
-    }
-}
-
-fn joined(folder: &str, path: &str) -> String {
-    let path = normalize_path(&format!("{folder}/{path}"));
-    path.trim_matches('/').to_string()
-}
-
-fn folder_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(folder, _)| folder)
-}
-
-/// A file's name without its extension.
-fn stem(path: &str) -> &str {
-    let name = name_of(path);
-    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
-}
-
-impl EleventySite {
-    pub fn read(root: &str, io: &dyn ProjectIo) -> Self {
-        let config = eleventy_config(root, io);
-        let input = eleventy_input(root, io);
-        let folder = |key: &str, method: &str, default: &str| {
-            let configured = config.text(&["dir", key]).or_else(|| config.given(method));
-            joined(&input, configured.as_deref().unwrap_or(default))
-        };
-        let includes = folder("includes", "setIncludesDirectory", "_includes");
-        let layouts = match config.text(&["dir", "layouts"]).is_some()
-            || config.given("setLayoutsDirectory").is_some()
-        {
-            true => folder("layouts", "setLayoutsDirectory", ""),
-            false => includes.clone(),
-        };
-        let files = marker_paths(ProjectEvidence::EleventyConfig);
-        let is_there = |path: &&str| io.path_exists(&format!("{root}/{path}"), None) == Ok(true);
-        let mut ignores = Vec::new();
-        for (folder, file) in [
-            ("", ".gitignore"),
-            ("", ".eleventyignore"),
-            (&*input, ".eleventyignore"),
-        ] {
-            let source = io.read_text_file_optional(&format!("{root}/{}", joined(folder, file)));
-            let source = source.ok().flatten().unwrap_or_default();
-            let lines = source.lines().map(str::trim);
-            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with(['#', '!']));
-            ignores.extend(lines.map(|line| joined(folder, line)));
-        }
-        let added = config
-            .calls_of("add")
-            .filter_map(|given| text(given.first()?));
-        ignores.extend(added.map(|path| joined("", path)));
-        Self {
-            data: folder("data", "setDataDirectory", "_data"),
-            config_file: files.iter().copied().find(is_there).unwrap_or(files[0]),
-            data_name: config.given("setDataFileBaseName"),
-            includes,
-            layouts,
-            ignores,
-            input,
-            config,
-        }
-    }
-
-    /// Whether a template makes a page, as others are only used by those.
-    pub fn is_page(&self, path: &str) -> bool {
-        let Some(inside) = below(&self.input, path) else {
-            return false;
-        };
-        let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
-        let used = [&self.includes, &self.layouts, &self.data];
-        TEMPLATES.contains(&extension)
-            && !inside.split('/').any(|name| name.starts_with(['_', '.']))
-            && !used
-                .iter()
-                .any(|folder| !folder.is_empty() && is_within(path, folder))
-            && !self.ignores.iter().any(|pattern| {
-                is_within(path, pattern)
-                    || (pattern.contains('*') && glob_match(pattern, path))
-                    // As in .gitignore, a name is one at any depth.
-                    || (!pattern.contains('/') && path.split('/').any(|name| name == pattern))
-            })
-    }
-
-    /// The data files that can be there for a folder or a template, the ones
-    /// that count most last. `base` is without their extension.
-    fn data_paths(base: &str, plain: bool) -> impl Iterator<Item = String> + '_ {
-        let plain = plain.then(|| format!("{base}.json"));
-        let others = DATA
-            .iter()
-            .map(move |extension| format!("{base}.11tydata.{extension}"));
-        plain.into_iter().chain(others)
-    }
-
-    /// What `folder` gives to the files in it, by data file.
-    pub fn folder_data(
-        &self,
-        root: &str,
-        folder: &str,
-        io: &dyn ProjectIo,
-    ) -> Vec<InheritedValues> {
-        // The site's own folder has no name.
-        if folder.is_empty() && self.data_name.is_none() {
-            return Vec::new();
-        }
-        let name = self.data_name.as_deref().unwrap_or(name_of(folder));
-        let base = joined(folder, name);
-        let paths = Self::data_paths(&base, self.data_name.is_none());
-        paths
-            .filter_map(|path| self.data(root, &path, folder, io))
-            .collect()
-    }
-
-    fn data(
-        &self,
-        root: &str,
-        source: &str,
-        applies_to: &str,
-        io: &dyn ProjectIo,
-    ) -> Option<InheritedValues> {
-        let path = format!("{root}/{source}");
-        let values = if source.ends_with(".json") {
-            let text = io.read_text_file_optional(&path).ok()??;
-            parse_json(&text).ok()?.as_object()?.clone()
-        } else {
-            values_of(&exported_data(&path, io)?)
-        };
-        Some(self.given(applies_to, source, values))
-    }
-
-    fn given(&self, path: &str, source: &str, values: Map<String, Value>) -> InheritedValues {
-        let merges = self.config.given_false("setDataDeepMerge");
-        let is_joined = |(name, value): &(&String, &Value)| *name == "tags" || value.is_array();
-        let joined = values.iter().filter(is_joined);
-        InheritedValues {
-            path: path.to_string(),
-            source: source.to_string(),
-            joined: match merges {
-                true => Vec::new(),
-                false => joined.map(|(name, _)| name.clone()).collect(),
-            },
-            values,
-        }
-    }
-
-    /// What all of the site's files get from the config.
-    fn global_data(&self) -> Option<InheritedValues> {
-        let values = self.config.calls_of("addGlobalData").filter_map(|given| {
-            let name = text(given.first()?)?;
-            // Others are for templates to use.
-            known_field(name, &Known::default())?;
-            Some((
-                name.to_string(),
-                given.get(1)?.to_json().unwrap_or(Value::Null),
-            ))
-        });
-        let values: Map<_, _> = values.collect();
-        (!values.is_empty()).then(|| self.given("", self.config_file, values))
-    }
-}
-
-/// `null` for what isn't known.
-fn values_of(exported: &JsValue) -> Map<String, Value> {
-    let JsValue::Object(entries) = exported else {
-        return Map::new();
-    };
-    let values = entries.iter();
-    values
-        .map(|(name, value)| (name.clone(), value.to_json().unwrap_or(Value::Null)))
-        .collect()
-}
 
 /// The values the site has already, to offer for others.
 #[derive(Default)]
-struct Known {
+pub(super) struct Known {
     layouts: Vec<String>,
     tags: Vec<String>,
     pages: Vec<String>,
 }
 
 /// What Eleventy and its usual plugins take from front matter.
-fn known_field(name: &str, known: &Known) -> Option<Field> {
+pub(super) fn known_field(name: &str, known: &Known) -> Option<Field> {
     let text = |description| described(field(name, "string"), description);
     let labeled = |field: Field, label: &str| Field {
         label: Some(Label::Text(label.into())),
@@ -327,7 +118,7 @@ impl Folders<'_> {
 
     fn folders_in(&self, folder: &str) -> BTreeSet<String> {
         let names = self.inside(folder).filter_map(|path| path.split_once('/'));
-        names.map(|(name, _)| joined(folder, name)).collect()
+        names.map(|(name, _)| resolved(folder, name)).collect()
     }
 
     /// Whether a folder holds the page of one entry: `trip/index.md`, or
@@ -431,8 +222,7 @@ impl Derive<'_> {
                 None => field,
             })
         };
-        let mut fields = entries.fields(offered, also, &inherited, &known);
-        complete_navigation(&mut fields, &known);
+        let fields = entries.fields(offered, also, &inherited, &known);
         Collection {
             name: name.to_string(),
             label: Some(capitalized(name)),
@@ -441,28 +231,6 @@ impl Derive<'_> {
             filename_fallback: Some(entries.filename(false)),
             inherited: (!inherited.is_empty()).then_some(inherited),
             ..Collection::default()
-        }
-    }
-}
-
-/// The parts of a page's navigation that no page has yet.
-fn complete_navigation(fields: &mut [Field], known: &dyn Fn(&str) -> Option<Field>) {
-    let name = "eleventyNavigation";
-    let Some(navigation) = fields.iter_mut().find(|field| field.name == name) else {
-        return;
-    };
-    let children = known(name)
-        .and_then(|field| field.fields)
-        .unwrap_or_default();
-    if navigation.kind != "object" {
-        return;
-    }
-    let found = navigation.fields.get_or_insert_default();
-    for child in children {
-        match found.iter_mut().find(|field| field.name == child.name) {
-            Some(field) if field.kind == child.kind => *field = child,
-            Some(_) => {}
-            None => found.push(child),
         }
     }
 }
@@ -482,7 +250,7 @@ pub(crate) fn load_eleventy_config(
     let output = eleventy_output(root, io);
     let base = format!("{root}/{}", site.input);
     let base = base.trim_end_matches('/');
-    let at_site = |path: String| joined(&site.input, &path);
+    let at_site = |path: String| resolved(&site.input, &path);
     let written: Vec<String> = output
         .iter()
         .filter_map(|path| Some(below(&site.input, path)?.to_string()))
@@ -515,7 +283,7 @@ pub(crate) fn load_eleventy_config(
     // A template's own data files, found by their names.
     let templates: HashMap<String, &String> = files
         .iter()
-        .map(|path| (joined(folder_of(path), stem(path)), path))
+        .map(|path| (resolved(folder_of(path), stem(path)), path))
         .collect();
     for path in site_files(base, &written, &DATA, io)?
         .into_iter()
@@ -650,7 +418,7 @@ pub(crate) fn load_eleventy_config(
             continue;
         }
         single.retain(|path| !tagged.contains(path));
-        let include = tagged.iter().map(|path| escaped(name_of(path))).collect();
+        let include = tagged.iter().map(|path| literal(name_of(path))).collect();
         let offered = ["title", "date", "tags"];
         let collection = derive.collection(
             name,
@@ -697,121 +465,10 @@ fn bundles_in(of_files: &Folders, folder: &str) -> Option<bool> {
         if parent.is_empty() || stem(name) != "index" {
             continue;
         }
-        if of_files.inside(&joined(folder, parent)).count() > 1 {
+        if of_files.inside(&resolved(folder, parent)).count() > 1 {
             return None;
         }
         bundles += 1;
     }
     (bundles > 0).then_some(bundles * 2 > all)
-}
-
-pub struct EleventyAdapter;
-
-pub static ELEVENTY_ADAPTER: EleventyAdapter = EleventyAdapter;
-
-impl ProjectAdapter for EleventyAdapter {
-    fn kind(&self) -> ProjectType {
-        ProjectType::Eleventy
-    }
-
-    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
-        eleventy_layout(root, io, &eleventy_output(root, io))
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        load_eleventy_config(root, io)
-    }
-
-    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
-        BodySyntax::for_markdown(path, TemplateSyntax::ELEVENTY, Some(shortcodes))
-    }
-
-    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
-        None
-    }
-
-    fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let settings = marker_paths(ProjectEvidence::EleventyConfig);
-        let settings: Vec<_> = settings
-            .into_iter()
-            .map(|path| PathMatcher::exact(format!("{root}/{path}")))
-            .collect();
-        let with = |globs: &[&str]| -> Vec<PathMatcher> {
-            let globs = globs.iter();
-            let globs = globs.map(|glob| PathMatcher::glob(format!("{root}/{glob}")));
-            settings.iter().cloned().chain(globs).collect()
-        };
-        // The config and data files can be made of other scripts.
-        let data = [
-            "**.js", "**.cjs", "**.mjs", "**.json", "**.yml", "**.yaml", "**.toml",
-        ];
-        let mut rules: Vec<_> = project_type_rules(root).collect();
-        rules.push(InvalidationRule {
-            paths: with(&["package.json", "**CNAME"]),
-            refresh: InvalidationScope::SiteUrl,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&[&data[..], &["**.njk", "**.liquid", "**.html"]].concat()),
-            refresh: InvalidationScope::Routes,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&[&data[..], &["**ignore", "**_includes/**", "**_layouts/**"]].concat()),
-            refresh: InvalidationScope::DerivedConfig,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&["**.js", "**.cjs", "**.mjs", "**.ts"]),
-            refresh: InvalidationScope::ComponentSchemas,
-        });
-        rules
-    }
-
-    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
-        eleventy_routes(site)
-    }
-
-    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
-        Some(eleventy_page_list(root, io))
-    }
-
-    fn site_address(&self, _root: &str, _io: &dyn ProjectIo) -> Option<String> {
-        None
-    }
-
-    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
-        Ok(eleventy_server(root, io))
-    }
-
-    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
-        eleventy_output(root, io)
-    }
-
-    fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        Vec::new()
-    }
-
-    /// The layout and tags that the others have themselves. Without its tag, a
-    /// post isn't in the site's list of posts.
-    fn starting_content(
-        &self,
-        entry: &NewEntry,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<StartingContent>, String> {
-        if entry.collection.is_none() {
-            return Ok(None);
-        }
-        let more = like_siblings(entry, &["layout", "tags"], io)?;
-        Ok(Some(starting_with(entry, &more)))
-    }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            derives_collections: true,
-            component_blocks: Some(&ELEVENTY_SHORTCODES),
-            entry_ids: None,
-        }
-    }
 }

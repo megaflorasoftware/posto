@@ -1,21 +1,7 @@
 //! The sidebar's file groups: folders from the backend, plus a group per
-//! data-document collection whose entries are listed one by one. Ported
-//! from `useFileGroups.ts`.
-//!
-//! ```ignore
-//! let mut groups = FileGroups::default();
-//! // On a background thread:
-//! let physical = load_physical_groups(root);
-//! let data = load_data_groups(root, Some(&config));
-//! // Back on the UI thread:
-//! if let Err(error) = groups.set_physical(physical) { notify_error(error) }
-//! groups.set_data(data);
-//! // After FileEvent::Saved:
-//! groups.update_sidebar_title(&path, &content);
-//! ```
+//! data-document collection whose entries are listed one by one.
 
 use crate::data_entries::{document_format, entry_title};
-use posto_core::frontmatter::{can_have_frontmatter, scalar_frontmatter};
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     collection_entries, data_entry_values, is_positional, parse_data_document,
@@ -24,61 +10,6 @@ use posto_core::project::entry_identity::identify;
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FileGroups {
-    physical: Vec<FileGroup>,
-    data: Vec<FileGroup>,
-}
-
-impl FileGroups {
-    /// Folders, then data collections.
-    pub fn groups(&self) -> Vec<FileGroup> {
-        self.physical.iter().chain(&self.data).cloned().collect()
-    }
-
-    /// Takes a fresh folder listing. A failed listing empties the folders;
-    /// the error is for the user.
-    pub fn set_physical(&mut self, listed: Result<Vec<FileGroup>, String>) -> Result<(), String> {
-        match listed {
-            Ok(groups) => {
-                self.physical = groups;
-                Ok(())
-            }
-            Err(error) => {
-                self.physical.clear();
-                Err(error)
-            }
-        }
-    }
-
-    pub fn set_data(&mut self, groups: Vec<FileGroup>) {
-        self.data = groups;
-    }
-
-    /// After a save, the file's title and frontmatter as the sidebar shows
-    /// them, without listing the folder again.
-    pub fn update_sidebar_title(&mut self, path: &str, content: &str) {
-        let frontmatter: Option<BTreeMap<String, String>> = can_have_frontmatter(path)
-            .then(|| scalar_frontmatter(content))
-            .flatten()
-            .map(|pairs| pairs.into_iter().collect());
-        let title = frontmatter
-            .as_ref()
-            .and_then(|frontmatter| frontmatter.get("title").or_else(|| frontmatter.get("name")))
-            .cloned();
-        for file in self
-            .physical
-            .iter_mut()
-            .flat_map(|group| group.files.iter_mut())
-        {
-            if file.path == path {
-                file.title.clone_from(&title);
-                file.frontmatter.clone_from(&frontmatter);
-            }
-        }
-    }
-}
 
 /// The backend's folder listing for `root`. Blocks.
 pub fn load_physical_groups(root: &str) -> Result<Vec<FileGroup>, String> {
@@ -191,29 +122,5 @@ mod tests {
         assert_eq!(ada.frontmatter.as_ref().and_then(|f| f.get("tags")), None);
         assert_eq!(group.files[1].title.as_deref(), Some("bob"));
         assert_eq!(data_group("/site", &authors(), "[ broken"), None);
-    }
-
-    #[test]
-    fn updates_titles_after_a_save() {
-        let mut groups = FileGroups::default();
-        let file = FileEntry {
-            name: "a.md".into(),
-            path: "/site/a.md".into(),
-            title: Some("Old".into()),
-            ..FileEntry::default()
-        };
-        groups
-            .set_physical(Ok(vec![FileGroup {
-                files: vec![file],
-                ..FileGroup::default()
-            }]))
-            .expect("listed");
-        groups.set_data(vec![data_group("/site", &authors(), "[]").expect("group")]);
-        groups.update_sidebar_title("/site/a.md", "---\nname: Named\n---\n");
-        let all = groups.groups();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].files[0].title.as_deref(), Some("Named"));
-        assert!(groups.set_physical(Err("gone".into())).is_err());
-        assert_eq!(groups.groups().len(), 1);
     }
 }

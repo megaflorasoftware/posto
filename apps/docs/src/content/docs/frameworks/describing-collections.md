@@ -1,11 +1,13 @@
 ---
 title: Describing collections
-description: Tell Posto what a Hugo, Eleventy or other site contains with files in its .posto folder.
+description: Tell Posto what a Hugo, Eleventy, or other site contains with files in its .posto folder.
 ---
 
-Posto reads an Astro site's collections from its [content config](/frameworks/astro/typed-collections/), and works out those of an [Eleventy](/frameworks/eleventy/) or [Jekyll](/frameworks/jekyll/) site from its folders. To adjust them, or to describe any other site, use a `.posto` folder at the root of the site. Without either, every Markdown file still opens, with fields guessed from its frontmatter.
+Posto reads an Astro site's collections from its [content config](/frameworks/astro/typed-collections/), and works out those of a [Hugo](/frameworks/hugo/), [Eleventy](/frameworks/eleventy/), [Jekyll](/frameworks/jekyll/), or [Zola](/frameworks/zola/) site from its folders. To adjust them, or to describe any other site, use a `.posto` folder at the root of the site. Without either, every Markdown file still opens, with fields guessed from its frontmatter.
 
-A file with the name of a collection that Posto found adjusts that collection. One that gives a place replaces whatever Posto worked out for that place.
+A file with the name of a collection that Posto found adjusts that collection. One that gives a place replaces whatever Posto worked out for that place. If its `include` only names some of the folders there, the others keep the collections that Posto found.
+
+New entries go on being named as Posto found the others in that folder to be, such as with a date in front. Set `filename` to name them differently.
 
 - `.posto/collections/<name>.json` describes one collection.
 - `.posto/index.json` holds settings for the whole site.
@@ -176,16 +178,16 @@ Two things can be added to Astro's schema:
 
 ## Site settings
 
-| Key                 | Meaning                                                                                  |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, or `generic`, for a site Posto doesn't recognize. |
-| `collections.order` | Collection names in sidebar order.                                                       |
-| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                       |
-| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                       |
-| `media.folders`     | Folders that images are picked from. The first is the default.                           |
-| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                         |
+| Key                 | Meaning                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, `zola`, or `generic`, for a site Posto doesn't recognize. |
+| `collections.order` | Collection names in sidebar order.                                                               |
+| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                               |
+| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                               |
+| `media.folders`     | Folders that images are picked from. The first is the default.                                   |
+| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                 |
 
-Without `frontmatter`, a new file gets the format that most files in its collection have. Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
+Without `frontmatter`, a new file gets the format that most files in its collection have, or without any, YAML (TOML in a Zola site). Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
 
 Each of `media.folders` has a `name` for fields to use, the folder as `input`, and the address its files have on the site as `output`. With `"relative": true` content stores paths relative to the document instead, and `output` isn't needed.
 

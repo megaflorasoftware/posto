@@ -9,7 +9,8 @@ use posto_core::posto::config::{
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
     PostoConfig, PostoIndex,
 };
-use posto_core::project::astro::load_astro_derived_config;
+use posto_core::project::adapter::ProjectAdapter as _;
+use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::{
     CollectionSort, DirFile, FieldTemplateSchema, MetadataExtension, PathKind, ProjectIo,
@@ -149,8 +150,11 @@ fn site_io() -> SiteIo {
 #[test]
 fn astro_site_matches_the_recorded_config() {
     let io = site_io();
-    let derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
-    let merged = merge_posto_config(&derived.config, Some(&posto_config(&io)));
+    let mut derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
+    let mut merged = merge_posto_config(&derived.config, Some(&posto_config(&io)));
+    for config in [&mut derived.config, &mut merged] {
+        ASTRO_ADAPTER.settle("/site", config, &io);
+    }
     let actual = json!({ "derived": derived, "merged": merged });
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/astro-site.json");
     if std::env::var_os("POSTO_RECORD").is_some() {

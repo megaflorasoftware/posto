@@ -62,8 +62,9 @@ pub(super) enum Syntax {
     Code,
 }
 
+/// A document's text with other addresses in it.
 #[derive(Debug, Default)]
-pub(super) struct Rewritten {
+pub struct Rewritten {
     pub text: String,
     pub count: usize,
     /// Something in it may be a moved file, and was left as it is.

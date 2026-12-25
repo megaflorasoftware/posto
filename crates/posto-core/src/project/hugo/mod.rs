@@ -5,27 +5,33 @@ pub(crate) mod archetype;
 mod cascade;
 pub(crate) mod config;
 mod content;
+mod layout;
+mod routes;
 mod shortcodes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::paths::{extension, joined, name_of};
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
-    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
+    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
+    StartingContent,
 };
-use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
+use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::entry_ids::EntryIdSource;
-use crate::project::generic::project_type_rules;
-use crate::project::layout::{hugo_layout, SiteLayout};
-use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
+use crate::project::layout::SiteLayout;
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::project::serving::{base_path, folder_or, with_output};
+use crate::project::settings::{base_path, folder_or, toml_settings, with_output};
 use crate::shortcodes::Shortcodes;
-use crate::types::{ProjectIo, SiteConfig};
+use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
-use config::{HugoConfig, DEVELOPMENT, PRODUCTION};
+use config::{HugoConfig, CONFIGS, DEVELOPMENT, OLD_CONFIGS, PRODUCTION};
+use layout::hugo_layout;
+use regex::Regex;
+use routes::{hugo_page_list, hugo_routes};
+use serde_json::{Map, Value};
 use shortcodes::HUGO_SHORTCODES;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 static HUGO: Tool = Tool {
     program: "hugo",
@@ -58,6 +64,32 @@ impl EntryIdSource for HugoEntryIds {
     }
 }
 
+/// What `ref` and `relref` can call the page with this file in the content.
+fn names_of(path: &str) -> Vec<String> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = name.split('.').next().unwrap_or(name);
+    let with_all = |page: &str, ends: &[&str]| {
+        let short = name_of(page);
+        let names = ends.iter().flat_map(|end| {
+            [
+                format!("/{page}{end}"),
+                format!("{page}{end}"),
+                format!("{short}{end}"),
+            ]
+        });
+        names.collect()
+    };
+    match stem {
+        "index" | "_index" if !folder.is_empty() => {
+            with_all(folder, &["", "/", &format!("/{name}"), &format!("/{stem}")])
+        }
+        _ => with_all(
+            &joined(folder, stem),
+            &["", &format!(".{}", extension(name).unwrap_or("md"))],
+        ),
+    }
+}
+
 fn read_config(root: &str, io: &dyn ProjectIo) -> HugoConfig {
     HugoConfig::read(root, DEVELOPMENT, io)
 }
@@ -65,6 +97,28 @@ fn read_config(root: &str, io: &dyn ProjectIo) -> HugoConfig {
 impl ProjectAdapter for HugoAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Hugo
+    }
+
+    fn markers(&self) -> Vec<Marker> {
+        let configs = CONFIGS.into_iter().map(Marker::Config);
+        // Others have a config by its old names. Zola's has a `base_url`.
+        let is_own = |found: &FoundConfig| {
+            let has_layout = found.has_folder("content") || found.has_folder("archetypes");
+            let base_url = |settings: &Map<String, Value>| settings.contains_key("base_url");
+            has_layout && !toml_settings(found.source).as_ref().is_some_and(base_url)
+        };
+        let old = OLD_CONFIGS.map(|path| Marker::SharedConfig(path, is_own));
+        configs
+            .chain([Marker::ConfigFolder("config/_default")])
+            .chain(old)
+            .chain(["content", "archetypes"].map(Marker::Nearby))
+            .collect()
+    }
+
+    /// Its config can be split over folders, and a theme has a config of its
+    /// own, and often an example site.
+    fn own_folders(&self) -> &'static [&'static str] {
+        &["themes", "config"]
     }
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
@@ -90,62 +144,42 @@ impl ProjectAdapter for HugoAdapter {
         BodySyntax::for_markdown(path, TemplateSyntax::HUGO, Some(shortcodes))
     }
 
-    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
-        None
-    }
-
-    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let globs = |paths: &[&str]| -> Vec<_> {
-            let paths = paths.iter();
-            paths
-                .map(|path| PathMatcher::glob(format!("{root}/{path}")))
-                .collect()
+    fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let rule = |refresh, paths: &[&str]| {
+            let settings = CONFIGS.iter().chain(&["config.*", "config/**"]);
+            InvalidationRule::new(refresh, settings.chain(paths).copied())
         };
-        let settings = [
-            globs(&marker_paths(ProjectEvidence::HugoConfig)),
-            globs(&["config.*", "config/**"]),
-        ]
-        .concat();
         // The fields of a collection are what its entries have, and a new
         // folder can be a section.
-        let mut described = globs(&["content/**", "**archetypes/**"]);
-        let collections = config.into_iter().flat_map(|config| &config.content);
-        for entry in collections {
-            let place = entry
-                .data_file
-                .as_ref()
-                .map_or(&entry.path, |file| &file.path);
-            if !place.is_empty() {
-                described.push(PathMatcher::prefix(format!("{root}/{place}")));
-            }
+        let described = ["content/**", "**archetypes/**", "data/**"];
+        let mut derived = rule(InvalidationScope::DerivedConfig, &described);
+        if let Some(config) = config {
+            let places = config.content.iter().map(|entry| {
+                let file = entry.data_file.as_ref();
+                file.map_or(&entry.path, |file| &file.path)
+            });
+            let places = places.filter(|place| !place.is_empty());
+            derived
+                .paths
+                .extend(places.map(|place| format!("{place}**")));
+            let folders = config.languages.iter();
+            let folders = folders.filter_map(|language| language.folder.as_ref());
+            derived
+                .paths
+                .extend(folders.map(|path| format!("{path}/**")));
         }
-        let folders = config.into_iter().flat_map(|config| &config.languages);
-        let folders = folders.filter_map(|language| language.folder.as_deref());
-        described.extend(folders.map(|path| PathMatcher::prefix(format!("{root}/{path}/"))));
-        described.extend(globs(&["data/**"]));
-        let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
-        rules.extend([
-            InvalidationRule {
-                paths: [globs(&["package.json", "**CNAME"]), settings.clone()].concat(),
-                refresh: InvalidationScope::SiteUrl,
-            },
-            InvalidationRule {
-                paths: [settings.clone(), described].concat(),
-                refresh: InvalidationScope::DerivedConfig,
-            },
+        vec![
+            rule(InvalidationScope::SiteUrl, &["package.json", "**CNAME"]),
+            derived,
             // Pages count too, but only when their fields change. Listing the
             // files finds that out.
-            InvalidationRule {
-                paths: [settings.clone(), globs(&["**.html"])].concat(),
-                refresh: InvalidationScope::Routes,
-            },
+            rule(InvalidationScope::Routes, &["**.html"]),
             // The config says which themes have more shortcodes.
-            InvalidationRule {
-                paths: [settings, globs(&["**shortcodes/**", "_vendor/modules.txt"])].concat(),
-                refresh: InvalidationScope::ComponentSchemas,
-            },
-        ]);
-        rules
+            rule(
+                InvalidationScope::ComponentSchemas,
+                &["**shortcodes/**", "_vendor/modules.txt"],
+            ),
+        ]
     }
 
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
@@ -179,10 +213,6 @@ impl ProjectAdapter for HugoAdapter {
             folder_or(read_config(root, io).text("publishDir"), "public"),
             &["resources", ".hugo_build.lock"],
         )
-    }
-
-    fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        Vec::new()
     }
 
     fn starting_content(
@@ -247,6 +277,29 @@ impl ProjectAdapter for HugoAdapter {
                 .collect(),
             notices: notices.into_iter().collect(),
         }))
+    }
+
+    /// An entry's path means nothing to Hugo, which has names for them.
+    fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
+        config.for_each_field(&mut |field| {
+            if field.kind == "reference" && field.options.value.is_none() {
+                field.options.id_scheme = Some(IdScheme::Framework);
+            }
+        });
+    }
+
+    fn page_names(&self, root: &str, io: &dyn ProjectIo) -> Option<PageNames> {
+        static LINKS: LazyLock<Regex> = LazyLock::new(|| {
+            let shortcode = r#"\{\{[<%]\s*(?:rel)?ref\s+(?:path\s*=\s*)?["`]"#;
+            let function = r#"\b(?:(?:[Rr]el)?[Rr]ef\s+\S+|GetPage)\s+["`]"#;
+            Regex::new(&format!(r#"(?:{shortcode}|{function})(?P<page>[^"`\n]+)"#)).expect("refs")
+        });
+        let folders = read_config(root, io).content_folders().into_iter();
+        Some(PageNames {
+            folders: folders.map(|folder| folder.path).collect(),
+            links: &LINKS,
+            of: names_of,
+        })
     }
 
     fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {

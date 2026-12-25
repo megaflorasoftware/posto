@@ -3,6 +3,7 @@
 
 use super::filename::collection_extension;
 use crate::js::glob_match;
+use crate::paths::{below, extension, joined};
 use crate::types::{Collection, EntryLayout, EntryType, FileEntry, FileGroup, SiteConfig};
 
 /// File types that can hold an entry, which are also the ones the sidebar
@@ -12,33 +13,15 @@ pub const CONTENT_EXTENSIONS: [&str; 14] = [
     "pug", "rst", "csv",
 ];
 
-/// `path` below `folder`, both without a trailing slash. Everything is below
-/// the empty folder, which is the site itself.
-fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
-    let folder = folder.trim_end_matches('/');
-    if folder.is_empty() {
-        return Some(path);
-    }
-    path.strip_prefix(folder)?.strip_prefix('/')
-}
-
-fn joined(folder: &str, name: &str) -> String {
-    match (folder.trim_end_matches('/'), name) {
-        ("", name) => name.to_string(),
-        (folder, "") => folder.to_string(),
-        (folder, name) => format!("{folder}/{name}"),
-    }
-}
-
-fn extension(path: &str) -> Option<&str> {
-    let name = path.rsplit('/').next()?;
-    name.rsplit_once('.').map(|(_, extension)| extension)
-}
-
 pub(crate) fn is_content_extension(extension: &str) -> bool {
     CONTENT_EXTENSIONS
         .iter()
         .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
+/// Whether a file is of a type that can hold an entry.
+pub fn is_content_file(path: &str) -> bool {
+    extension(path).is_some_and(is_content_extension)
 }
 
 /// Whether a bundle collection has an entry at `inner`: a folder's index file,
@@ -228,6 +211,11 @@ pub fn new_entry_extension(collection: &Collection, folder: &str) -> Option<Stri
         .into_iter()
         .chain(CONTENT_EXTENSIONS.map(str::to_string))
         .find(|extension| claim(collection, &new_entry(folder, extension)).is_some())
+}
+
+/// Whether the collection takes files of a type in `folder`.
+pub(crate) fn takes_type(collection: &Collection, folder: &str, extension: &str) -> bool {
+    claim(collection, &new_entry(folder, extension)).is_some()
 }
 
 fn new_entry(folder: &str, extension: &str) -> String {

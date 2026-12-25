@@ -794,9 +794,11 @@ impl EditorPane {
 
     fn header(&self, cx: &App) -> EditorHeader {
         let file = self.file.as_ref();
-        let root = self.site.as_ref().map(|site| site.read(cx).root());
+        let site = self.site.as_ref().map(|site| site.read(cx));
+        let layout = site.map(|site| site.data.schemas.config.layout.clone());
         editor_header(
-            &root.unwrap_or_default(),
+            &site.map(|site| site.root()).unwrap_or_default(),
+            &layout.unwrap_or_default(),
             self.path(),
             self.session.read(cx).file().content(),
             file.and_then(|file| file.entry.as_ref()),

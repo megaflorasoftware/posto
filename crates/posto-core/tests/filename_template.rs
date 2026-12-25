@@ -167,7 +167,7 @@ fn renames_keep_index_files_and_languages() {
         renamed_filename(pattern, &blog(), values.as_object().unwrap(), name)
     };
     let template = "{fields.title|slug}.md";
-    for name in ["index.md", "index.fr.md", "_index.md", "_index.pt-br.md"] {
+    for name in ["index.md", "index.fr.md", "index.pt-br.md"] {
         assert_eq!(renamed(template, name, "New"), None, "{name}");
     }
     for (name, expected) in [

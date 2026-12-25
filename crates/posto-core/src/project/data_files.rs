@@ -2,6 +2,7 @@
 //! Eleventy, `data/authors.toml` in Hugo. A list or a map of similar records
 //! has an entry for each of them, and any other record is one entry itself.
 
+use crate::paths::capitalized;
 use crate::posto::definition::data_format;
 use crate::project::data_document::{
     data_document_entries, data_document_format, parse_data_document, ParsedDataDocument,
@@ -68,7 +69,7 @@ pub fn data_collections(
             false => name,
         };
         names.insert(collection.name.clone());
-        collection.label = Some(label(stem));
+        collection.label = Some(capitalized(stem));
         collections.push(collection);
     }
     Ok(collections)
@@ -137,17 +138,6 @@ fn holds_one_list(map: &Map<String, Value>, parsed: &ParsedDataDocument) -> bool
     let entries = data_document_entries(parsed);
     let ids: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
     !items.is_empty() && ids.len() == items.len()
-}
-
-/// `ui-text` as `Ui text`.
-fn label(stem: &str) -> String {
-    let words = stem.replace(['-', '_'], " ");
-    let words = words.trim();
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => stem.to_string(),
-    }
 }
 
 /// The site's own config as one entry, to edit its title and other settings.

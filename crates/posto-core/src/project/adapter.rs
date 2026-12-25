@@ -5,18 +5,18 @@
 use crate::body_syntax::BodySyntax;
 use crate::frontmatter::FrontmatterFormat;
 use crate::js::ast::Import;
-use crate::project::detect::ProjectType;
+use crate::project::detect::{project_markers, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::shortcodes::{Content, Shortcodes, TagForm};
 use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub type ProjectDiagnostic = Diagnostic;
@@ -25,39 +25,6 @@ pub type ProjectDiagnostic = Diagnostic;
 pub struct DerivedConfig {
     pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathMatcher {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-}
-
-impl PathMatcher {
-    pub fn exact(path: impl Into<String>) -> Self {
-        Self {
-            exact: Some(path.into()),
-            ..Self::default()
-        }
-    }
-
-    pub fn prefix(path: impl Into<String>) -> Self {
-        Self {
-            prefix: Some(path.into()),
-            ..Self::default()
-        }
-    }
-
-    pub fn glob(pattern: impl Into<String>) -> Self {
-        Self {
-            glob: Some(pattern.into()),
-            ..Self::default()
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,10 +41,25 @@ pub enum InvalidationScope {
     WorkspaceLayout,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What to read again after a change to any of some files.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidationRule {
-    pub paths: Vec<PathMatcher>,
     pub refresh: InvalidationScope,
+    /// Relative to the site. `*` stands for part of a name, and `**` for
+    /// anything, so `**.html` is every such file.
+    pub paths: Vec<String>,
+}
+
+impl InvalidationRule {
+    pub fn new<S: Into<String>>(
+        refresh: InvalidationScope,
+        paths: impl IntoIterator<Item = S>,
+    ) -> Self {
+        Self {
+            refresh,
+            paths: paths.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// A file or folder to leave alone, relative to the site, except for some
@@ -203,7 +185,7 @@ pub trait ComponentSchemaSource: Send + Sync {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Capabilities {
     /// Whether the framework's own collections become the site's schemas, once
     /// it has generated or declared them.
@@ -261,36 +243,63 @@ pub struct StartingContent {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
+    /// What its sites are recognized by.
+    fn markers(&self) -> Vec<Marker>;
+    /// Folders in its sites that can look like sites themselves, as a theme
+    /// does with its own config.
+    fn own_folders(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Where the site keeps its static files and images. It has nothing in it
     /// that the framework's builds write.
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
+    /// `None` when the framework doesn't say, or hasn't yet, which collections
+    /// there are.
     fn load_derived_config(
         &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String>;
+        _root: &str,
+        _io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        Ok(None)
+    }
+    /// Settles what depends on where the site's collections are, once `.posto/`
+    /// has had its say about that: how new entries are named, and what fields
+    /// can refer to.
+    fn settle(&self, _root: &str, _config: &mut SiteConfig, _io: &dyn ProjectIo) {}
     /// What in a file's body isn't Markdown. `shortcodes` are the site's, from
     /// [`ComponentSchemaSource`].
     fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax;
     /// `None` when the framework has no schemas.
-    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources>;
-    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
+        None
+    }
+    /// What a change to the site's files affects, besides what kind of project
+    /// it is.
+    fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     /// The pages that the site's files make, as far as the framework's
     /// conventions and the site's settings tell. For a file with several, the
     /// likeliest comes first.
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute>;
     /// How the framework lists its pages itself, if it can.
-    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList>;
+    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
+        None
+    }
     /// The site's public address in the framework's config, as written there.
-    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String>;
+    fn site_address(&self, _root: &str, _io: &dyn ProjectIo) -> Option<String> {
+        None
+    }
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when
     /// listing, watching and, unless the site commits them, publishing.
-    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
+    fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
+        Vec::new()
+    }
     /// What else the framework writes by itself, such as its state. It's
     /// neither watched nor published.
-    fn watch_ignores(&self) -> Vec<IgnoreRule>;
+    fn watch_ignores(&self) -> Vec<IgnoreRule> {
+        Vec::new()
+    }
     /// What the framework, or the site for it, starts new entries with. `None`
     /// leaves it to the defaults of the collection's fields.
     fn starting_content(
@@ -300,83 +309,80 @@ pub trait ProjectAdapter: Send + Sync {
     ) -> Result<Option<StartingContent>, String> {
         Ok(None)
     }
-    /// The name an entry gets when the user asks for `wanted`, where part of
-    /// it means something, such as the date of a Jekyll post.
-    fn entry_name(&self, _collection: &Collection, _current: &str, wanted: &str) -> String {
+    /// The name the entry at `path`, relative to the site, gets when the user
+    /// asks for `wanted`, where part of it means something, such as the date of
+    /// a Jekyll post.
+    fn entry_name(&self, _path: &str, wanted: &str) -> String {
         wanted.to_string()
+    }
+    /// How links in the site's documents name its pages, if the framework has
+    /// a way of its own.
+    fn page_names(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageNames> {
+        None
     }
     /// Folders that hold packages, such as themes: a folder each, relative to
     /// the site. One that's fetched rather than part of the site isn't listed.
     fn package_folders(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
         Vec::new()
     }
-    fn capabilities(&self) -> Capabilities;
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
 }
 
-/// A glob as a regular expression.
-fn glob_pattern(glob: &str) -> String {
-    // JavaScript's `.` stops at line terminators.
-    const ANY: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
-    let mut pattern = String::from("^");
-    let mut chars = glob.chars().peekable();
-    while let Some(char) = chars.next() {
-        match char {
-            '*' if chars.peek() == Some(&'*') => {
-                chars.next();
-                pattern.push_str(ANY);
-                pattern.push('*');
-            }
-            '*' => pattern.push_str("[^/]*"),
-            '?' => pattern.push_str("[^/]"),
-            char => pattern.push_str(&regex::escape(&char.to_string())),
+/// Whether a rule's glob takes a path. These run for every file that a pull
+/// changes, so they aren't compiled.
+fn takes(glob: &[u8], path: &[u8]) -> bool {
+    match glob {
+        [] => path.is_empty(),
+        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|at| takes(rest, &path[at..])),
+        [b'*', rest @ ..] => {
+            let name = path.iter().take_while(|byte| **byte != b'/').count();
+            (0..=name).any(|at| takes(rest, &path[at..]))
         }
+        [first, rest @ ..] => path.first() == Some(first) && takes(rest, &path[1..]),
     }
-    pattern.push('$');
-    pattern
 }
 
-/// Whether any of the paths matches any of the matchers.
-fn any_match<S: AsRef<str>>(paths: &[S], matchers: &[PathMatcher]) -> bool {
-    let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-    let exact: HashSet<_> = matchers.iter().filter_map(|m| given(&m.exact)).collect();
-    let prefixes: Vec<_> = matchers.iter().filter_map(|m| given(&m.prefix)).collect();
-    let plain = paths
-        .iter()
-        .map(AsRef::as_ref)
-        .any(|path| exact.contains(path) || prefixes.iter().any(|prefix| path.starts_with(prefix)));
-    if plain {
-        return true;
-    }
-    // Compiling takes far longer than matching, so it's done once for all paths.
-    let globs = matchers.iter().filter_map(|matcher| given(&matcher.glob));
-    let mut globs = globs.filter_map(|glob| Regex::new(&glob_pattern(&glob)).ok());
-    globs.any(|glob| paths.iter().any(|path| glob.is_match(path.as_ref())))
-}
-
-/// Refresh scopes for the rules some changed path matches, de-duplicated in
-/// rule order.
+/// The scopes to read again after a change to these paths, relative to the
+/// site, in the order of the rules.
 pub fn invalidation_scopes_for_rules<S: AsRef<str>>(
     rules: &[InvalidationRule],
     paths: &[S],
 ) -> Vec<InvalidationScope> {
     let mut scopes = Vec::new();
     for rule in rules {
-        if !scopes.contains(&rule.refresh) && any_match(paths, &rule.paths) {
+        let is_hit = |path: &S| {
+            let path = path.as_ref().as_bytes();
+            rule.paths.iter().any(|glob| takes(glob.as_bytes(), path))
+        };
+        if !scopes.contains(&rule.refresh) && paths.iter().any(is_hit) {
             scopes.push(rule.refresh);
         }
     }
     scopes
 }
 
-/// Resolves changed paths to a de-duplicated set of adapter refresh scopes.
+/// The scopes to read again in the site at `root` after a change to these
+/// absolute paths.
 pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
     adapter: &dyn ProjectAdapter,
     root: &str,
     paths: &[S],
     config: Option<&SiteConfig>,
 ) -> Vec<InvalidationScope> {
-    if paths.is_empty() {
+    let paths = paths.iter().map(AsRef::as_ref);
+    let inside: Vec<&str> = paths
+        .filter_map(|path| path.strip_prefix(root)?.strip_prefix('/'))
+        .collect();
+    if inside.is_empty() {
         return Vec::new();
     }
-    invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
+    let markers = project_markers().into_iter().map(|marker| marker.path);
+    let mut rules = vec![InvalidationRule::new(
+        InvalidationScope::ProjectType,
+        markers,
+    )];
+    rules.extend(adapter.invalidations(config));
+    invalidation_scopes_for_rules(&rules, &inside)
 }
