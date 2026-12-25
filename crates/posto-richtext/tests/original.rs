@@ -276,6 +276,7 @@ const BLOCKS: &[&str] = &[
     "{{< a_b\n  c=\"*d*\" >}}",
     "{% if a %}\ntext {{ b_c }}\n{% endif %}",
     "[r]: /u 'v'",
+    "[t]: {{ a }}/b 'c'\n[r]: /c",
     "[x y]: <z>\n[r]: /again",
     "&nbsp;",
     "Text[^1].\n\n[^1]: Note\n\n    more",
