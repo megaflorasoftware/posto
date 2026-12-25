@@ -2,12 +2,13 @@
 //! They serialize to the same JSON, so golden fixtures generated from the
 //! TypeScript compare directly and the iOS app can adopt this crate later.
 
-use crate::frontmatter::FrontmatterFormat;
+use crate::frontmatter::{FrontMatter, FrontmatterFormat};
 use crate::posto::annotations::FieldDefaultSource;
 use crate::project::layout::SiteLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One step into a frontmatter or data document.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -198,6 +199,15 @@ pub struct FieldOptions {
     /// The field belongs to one branch of a union.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<FieldCondition>,
+    /// Values other entries have here, offered while typing. Any other is as
+    /// good, unlike in a select.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<String>>,
+    /// The field is a guess from what the site's entries have, for want of a
+    /// schema. `.posto` can change all of it, and an entry whose value is
+    /// another kind isn't wrong: see `schema::usage::fields_in`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inferred: Option<bool>,
     /// The media folder an image field uses, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -261,6 +271,8 @@ impl From<Map<String, Value>> for FieldOptions {
             build_default: take(&mut other, "buildDefault"),
             inherited: take(&mut other, "inherited"),
             when: take(&mut other, "when"),
+            suggestions: take(&mut other, "suggestions"),
+            inferred: take(&mut other, "inferred"),
             media: take(&mut other, "media"),
             default_from: take(&mut other, "defaultFrom"),
             media_source: take(&mut other, "mediaSource"),
@@ -405,6 +417,9 @@ pub enum EntryLayout {
     File,
     /// A folder per entry, holding an index file and its images.
     Bundle,
+    /// Either: a folder with an index file is one entry with all that's in it,
+    /// and other files are an entry each.
+    Mixed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -556,6 +571,16 @@ pub struct CdnSource {
     pub path_style: Option<bool>,
 }
 
+/// A language that a site has its content in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    /// As in file names: `fr` in `first.fr.md`.
+    pub code: String,
+    /// The folder of its content, relative to the site, if it has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteConfig {
@@ -572,6 +597,9 @@ pub struct SiteConfig {
     /// The frontmatter format of new files, when the site is set to one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<FrontmatterFormat>,
+    /// Empty for a site in one language, or whose framework has no way to say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<Language>,
     /// Where the site keeps its static files and images.
     #[serde(skip_serializing_if = "is_default")]
     pub layout: SiteLayout,
@@ -606,6 +634,9 @@ pub struct FileEntry {
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_entry: Option<DataEntryRef>,
+    /// The folder that is all of the entry, with its images, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl FileEntry {
@@ -644,6 +675,13 @@ pub trait ProjectIo: Send + Sync {
     fn path_exists(&self, path: &str, kind: Option<PathKind>) -> Result<bool, String>;
     /// `None` when the file doesn't exist.
     fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String>;
+    /// What the frontmatter of a file says. `None` when it can't be read or
+    /// has none. Adapters ask for that of every entry, so an implementation
+    /// had better remember it.
+    fn front_matter(&self, path: &str) -> Option<Arc<FrontMatter>> {
+        let source = self.read_text_file_optional(path).ok()??;
+        FrontMatter::read(&source).map(Arc::new)
+    }
     /// `None` when the directory doesn't exist. `extensions` have no dot.
     fn list_dir_files_optional(
         &self,

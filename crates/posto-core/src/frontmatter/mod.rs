@@ -12,7 +12,7 @@ use crate::document::EditableDoc;
 pub use crate::document::{DocumentFormat, SetOptions};
 use fences::Block;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt;
 
 /// The text files whose first lines can be frontmatter.
@@ -298,6 +298,32 @@ pub fn serialize_file(parsed: &ParsedFile) -> String {
         parsed.newline()
     };
     format!("{prefix}{open}{}{close}{gap}{body}", parsed.fields())
+}
+
+/// What a file's frontmatter says, for whoever only reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrontMatter {
+    /// Empty when the block can't be read.
+    pub values: Map<String, Value>,
+    /// The top-level scalars as the sidebar shows them.
+    pub scalars: Vec<(String, String)>,
+}
+
+impl FrontMatter {
+    /// `None` for a file without any.
+    pub fn read(content: &str) -> Option<Self> {
+        let parsed = parse_file(content);
+        if !parsed.had_frontmatter {
+            return None;
+        }
+        if parsed.error.is_some() {
+            return Some(Self::default());
+        }
+        Some(Self {
+            values: parsed.doc.plain_values(),
+            scalars: parsed.doc.scalars(),
+        })
+    }
 }
 
 /// Top-level scalar frontmatter values in their sidebar representation, in

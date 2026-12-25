@@ -3,9 +3,7 @@
 //! Every function blocks; call them off the UI thread.
 
 use fs2::FileExt;
-use posto_core::frontmatter::{
-    can_have_frontmatter, opens_frontmatter, scalar_frontmatter, FrontmatterFormat,
-};
+use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
 use posto_core::project::detect::detect_project;
 use posto_core::project::folders::is_skipped_folder;
 use posto_core::project::registry::project_adapter;
@@ -18,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use crate::front_matter::front_matter;
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
@@ -37,16 +36,9 @@ fn read_opening(path: &Path) -> Option<String> {
 }
 
 /// A file's top-level scalar frontmatter, for sidebar labels and sort keys.
-/// Only files that start like frontmatter are read whole.
-fn frontmatter_scalars(path: &Path) -> Option<std::collections::BTreeMap<String, String>> {
-    if !can_have_frontmatter(&path.to_text()) {
-        return None;
-    }
-    if !opens_frontmatter(&read_opening(path)?) {
-        return None;
-    }
-    let pairs = scalar_frontmatter(&std::fs::read_to_string(path).ok()?)?;
-    Some(pairs.into_iter().collect())
+fn frontmatter_scalars(path: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let scalars = front_matter(path)?.scalars.clone();
+    (!scalars.is_empty()).then(|| scalars.into_iter().collect())
 }
 
 /// The frontmatter format most of the content files under
@@ -114,7 +106,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .unwrap_or_default();
             // Code (.ts, .css, config files, …) isn't content.
             if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path);
+                let frontmatter = frontmatter_scalars(&path.to_text());
                 files.push(FileEntry {
                     title: frontmatter_title(frontmatter.as_ref()),
                     frontmatter,
@@ -553,6 +545,41 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
         })?;
     file.write_all(content.as_bytes())
         .map_err(|e| format!("Failed to create {path}: {e}"))
+}
+
+/// Copies a file to a place where there is none yet.
+pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
+    reject_hidden(to)?;
+    if Path::new(to).exists() {
+        return Err(format!("File already exists: {to}"));
+    }
+    if let Some(dir) = Path::new(to).parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(failed)
+}
+
+/// The names of what's directly in a folder: files and folders. Empty when
+/// there's no such folder.
+pub fn names_in(dir: &str) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Moves a folder with all that's in it, failing when the target exists.
+pub fn rename_folder(from: &str, to: &str) -> Result<(), String> {
+    rename_file(from.to_string(), to.to_string())
+}
+
+/// Deletes the folder that is all of an entry, given the entry's file in it.
+pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
+    if Path::new(file).parent() != Some(Path::new(folder)) || !Path::new(file).is_file() {
+        return Err(format!("{folder} isn't the folder of {file}"));
+    }
+    std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
 }
 
 /// Moves a file, failing when the target already exists — the auto-rename
@@ -1445,7 +1472,7 @@ mod tests {
         )
         .unwrap();
 
-        let actual = frontmatter_scalars(&fixture).unwrap();
+        let actual = frontmatter_scalars(&fixture.to_text()).unwrap();
         let expected = std::collections::BTreeMap::from([
             ("decimal".to_string(), "1.5".to_string()),
             ("disabled".to_string(), "false".to_string()),

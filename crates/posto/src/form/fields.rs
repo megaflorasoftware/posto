@@ -9,7 +9,7 @@ use crate::spelling;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -410,6 +410,7 @@ impl FieldForm {
                 rows,
                 disabled,
                 regenerate,
+                suggestions,
             } => {
                 let regenerate = regenerate
                     .clone()
@@ -439,7 +440,7 @@ impl FieldForm {
                         )
                     })
                     .when_some(regenerate, |input, button| input.suffix(button))
-                    .into_any_element()
+                    .map(|field| self.suggested(slot, &input, suggestions, field, window, cx))
             }
             Control::LongText { value } => {
                 let area = self.area(slot, value, None, placeholder, window, cx);
@@ -593,6 +594,56 @@ impl FieldForm {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child("No matches")
+            })
+            .into_any_element()
+    }
+
+    /// A text field with the values it suggests below it, while it's being
+    /// typed in.
+    fn suggested(
+        &mut self,
+        slot: Slot,
+        input: &Entity<InputState>,
+        suggestions: &[String],
+        field: Input,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if suggestions.is_empty() {
+            return field.into_any_element();
+        }
+        let group = window.use_keyed_state(
+            SharedString::from(format!("suggestions-{}", slot.id)),
+            cx,
+            |_, cx| cx.focus_handle(),
+        );
+        let group = group.read(cx).clone();
+        // Tab goes on to the suggestions, which stay while one has the focus.
+        let shown = group.contains_focused(window, cx);
+        let focus = input.focus_handle(cx);
+        let buttons = suggestions.iter().enumerate().map(|(index, value)| {
+            let (path, value) = (slot.path.clone(), value.clone());
+            let (label, input) = (SharedString::from(value.clone()), focus.clone());
+            Button::new(SharedString::from(format!(
+                "suggestion-{}-{index}",
+                slot.id
+            )))
+            .outline()
+            .xsmall()
+            .label(label.clone())
+            .accessibility_label(format!("Use {label}"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.edit(cx, |form| form.set_text(&path, &value));
+                input.focus(window, cx);
+            }))
+        });
+        v_flex()
+            .w_full()
+            .gap_1()
+            .track_focus(&group)
+            .child(field)
+            .when(shown, |field| {
+                field.child(h_flex().flex_wrap().gap_1().children(buttons))
             })
             .into_any_element()
     }

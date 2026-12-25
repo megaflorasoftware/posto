@@ -5,6 +5,7 @@ pub mod filename;
 pub mod infer;
 pub mod inherited;
 pub mod matching;
+pub mod usage;
 pub mod validate;
 pub mod values;
 

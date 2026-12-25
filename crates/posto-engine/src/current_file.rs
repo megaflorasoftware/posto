@@ -36,6 +36,7 @@
 //! ```
 
 use crate::data_entries::delete_data_document_entry;
+use crate::entry_files::rename_entry;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -116,7 +117,8 @@ pub enum StepKind {
         from: String,
         to: String,
     },
-    /// A file, or one entry of a data document.
+    /// A file, or the folder that is all of an entry, or one entry of a data
+    /// document.
     Delete {
         file: FileEntry,
     },
@@ -167,13 +169,13 @@ impl Step {
                 fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
             }
             StepKind::Read { path } => fs::read_text_file(path.clone()).map(StepOutput::Text),
-            StepKind::Rename { from, to } => {
-                fs::rename_file(from.clone(), to.clone()).map(|()| StepOutput::Done)
+            StepKind::Rename { from, to } => rename_entry(from, to).map(|()| StepOutput::Done),
+            StepKind::Delete { file } => match (&file.data_entry, &file.folder) {
+                (Some(_), _) => delete_data_document_entry(file),
+                (None, Some(folder)) => fs::delete_entry_folder(folder, &file.path),
+                (None, None) => fs::delete_file(file.path.clone()),
             }
-            StepKind::Delete { file } => match file.data_entry {
-                Some(_) => delete_data_document_entry(file).map(|()| StepOutput::Done),
-                None => fs::delete_file(file.path.clone()).map(|()| StepOutput::Done),
-            },
+            .map(|()| StepOutput::Done),
             StepKind::Exclusive => Ok(StepOutput::Done),
         }
     }
@@ -615,11 +617,22 @@ impl CurrentFile {
     /// finished. Deleting the open entry drops its pending edit first, so a
     /// late write can't bring it back, and closes it on success.
     pub fn delete_file(&mut self, file: FileEntry) -> RequestId {
-        let open = self.active_key.as_deref() == Some(file.key());
+        let open = self.goes_with(&file);
         if open {
             self.autosave = None;
         }
         self.enqueue(Op::Delete { file, open })
+    }
+
+    /// Whether the open file is the one, or is in the folder that is all of it.
+    fn goes_with(&self, file: &FileEntry) -> bool {
+        let folder = file.folder.as_ref().map(|folder| format!("{folder}/"));
+        let in_folder = |open: &str| {
+            let folder = folder.as_ref();
+            folder.is_some_and(|folder| open.starts_with(folder.as_str()))
+        };
+        self.active_key.as_deref() == Some(file.key())
+            || self.file_path.as_deref().is_some_and(in_folder)
     }
 
     /// Queues the caller's own work on files: [`CurrentFile::poll`] hands
@@ -899,13 +912,16 @@ impl CurrentFile {
 
     fn deleted(&mut self, request: RequestId, file: FileEntry, open: bool, result: StepResult) {
         let result = result.map(|_| ());
-        let still_open = open && self.active_key.as_deref() == Some(file.key());
+        let still_open = open && self.goes_with(&file);
         match &result {
             Ok(()) if still_open => {
                 // Edits typed while the delete ran belong to the deleted
                 // entry; writing them would bring it back.
-                self.queue
-                    .retain(|(_, op)| !matches!(op, Op::Save { path, .. } if *path == file.path));
+                let deleted = self.file_path.clone();
+                self.queue.retain(|(_, op)| {
+                    !matches!(op, Op::Save { path, .. }
+                        if *path == file.path || Some(path) == deleted.as_ref())
+                });
                 self.close_file();
             }
             Ok(()) => {

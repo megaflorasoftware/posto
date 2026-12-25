@@ -156,6 +156,7 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
                     path: locator.path,
                     format: data_file.format,
                 }),
+                folder: None,
             })
         })
         .collect();

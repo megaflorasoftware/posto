@@ -2,13 +2,17 @@
 //! settings applied, as a tree.
 
 use crate::collection_prefs::apply_collection_prefs;
+use crate::entry_files::{language_in_name, without_language};
+use crate::new_file::EntryName;
 use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
 use posto_core::posto::config::expand_entry_name;
 use posto_core::project::layout::{SiteLayout, StaticFolder};
-use posto_core::schema::matching::{collection_folder, match_collection_for_dir, match_entry};
-use posto_core::{Collection, EntryType, FileEntry, FileGroup, SiteConfig};
+use posto_core::schema::matching::{
+    collection_folder, match_collection_for_dir, match_entry, takes_entries,
+};
+use posto_core::{Collection, EntryType, FileEntry, FileGroup, Language, SiteConfig};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +111,119 @@ impl DisplayGroupNode {
     }
 }
 
+/// The site's folders with each entry that is a folder shown as one file in the
+/// folder above, by the folder's name, and so the page of a section. `None`
+/// when there are none.
+fn with_folder_entries(
+    groups: &[FileGroup],
+    config: &SiteConfig,
+    root: &str,
+) -> Option<Vec<FileGroup>> {
+    let folder_name = |file: &FileEntry| {
+        let (folder, own) = file.path.rsplit_once('/')?;
+        let entry = match_entry(config, root, &file.path)?;
+        let name = EntryName::of(root, &file.path, Some(entry));
+        let is_section = own.starts_with("_index.") && entry.kind != EntryType::File;
+        if !name.is_folder() && !is_section {
+            return None;
+        }
+        let (parent, name) = folder.rsplit_once('/')?;
+        // The first page of all has no folder to go by.
+        let base = joined_path(root, &collection_folder(entry)?);
+        let (parent, name) = match folder == base {
+            true => (folder, if is_section { "Home" } else { return None }),
+            false => (parent, name),
+        };
+        let name = match language_in_name(own, &config.languages) {
+            Some(language) => format!("{name} ({language})"),
+            None => name.to_string(),
+        };
+        Some((parent.to_string(), name))
+    };
+    let mut moved: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+    let mut kept = Vec::with_capacity(groups.len());
+    for group in groups {
+        if group.kind.is_some() || group.data_collection.is_some() {
+            kept.push(group.clone());
+            continue;
+        }
+        let mut files = Vec::with_capacity(group.files.len());
+        for file in &group.files {
+            match folder_name(file) {
+                Some((folder, name)) => moved.entry(folder).or_default().push(FileEntry {
+                    name,
+                    ..file.clone()
+                }),
+                None => files.push(file.clone()),
+            }
+        }
+        if !files.is_empty() || group.files.is_empty() {
+            kept.push(FileGroup {
+                files,
+                ..group.clone()
+            });
+        }
+    }
+    if moved.is_empty() {
+        return None;
+    }
+    for group in &mut kept {
+        if group.kind.is_none() && group.data_collection.is_none() {
+            if let Some(files) = moved.remove(&group.path) {
+                group.files.extend(files);
+                sort_files(&mut group.files);
+            }
+        }
+    }
+    kept.extend(moved.into_iter().map(|(path, mut files)| {
+        sort_files(&mut files);
+        FileGroup {
+            label: relative_path(root, &path).unwrap_or_default(),
+            path,
+            files,
+            ..FileGroup::default()
+        }
+    }));
+    // As the backend lists them: folders by name, then what isn't one.
+    kept.sort_by(|a, b| {
+        let made_up = |group: &FileGroup| group.kind.is_some() || group.data_collection.is_some();
+        let folders = (!made_up(a) && !made_up(b)).then(|| a.label.cmp(&b.label));
+        made_up(a)
+            .cmp(&made_up(b))
+            .then(folders.unwrap_or(Ordering::Equal))
+    });
+    Some(kept)
+}
+
+/// By title, else name, as the backend does.
+fn sort_files(files: &mut [FileEntry]) {
+    files.sort_by_cached_key(|file| file.title.as_ref().unwrap_or(&file.name).to_lowercase());
+}
+
+/// Puts each translation right after its original, in whatever order those are.
+fn beside_originals(files: Vec<FileEntry>, languages: &[Language]) -> Vec<FileEntry> {
+    let original = |file: &FileEntry| {
+        let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
+        format!("{folder}/{}", without_language(name, languages))
+    };
+    let mut place: HashMap<String, usize> = HashMap::new();
+    let mut entries: Vec<Vec<FileEntry>> = Vec::new();
+    for file in files {
+        let index = *place.entry(original(&file)).or_insert(entries.len());
+        match entries.get_mut(index) {
+            Some(entry) => entry.push(file),
+            None => entries.push(vec![file]),
+        }
+    }
+    for entry in &mut entries {
+        entry.sort_by_key(|file| {
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+            language_in_name(name, languages).map(str::to_string)
+        });
+    }
+    entries.into_iter().flatten().collect()
+}
+
 /// A folder's files by the collection they belong to, in the order found.
 fn files_by_collection<'a>(
     group: &FileGroup,
@@ -152,6 +269,8 @@ pub fn sidebar_display_groups(
         return groups.iter().cloned().map(plain).collect();
     };
 
+    let shown = with_folder_entries(groups, config, root);
+    let groups = shown.as_deref().unwrap_or(groups);
     // Groups of one collection share its entry instead of each copying it.
     let mut shared: HashMap<*const Collection, Arc<Collection>> = HashMap::new();
     let mut displays: Vec<(u8, DisplayGroup)> = Vec::new();
@@ -179,6 +298,9 @@ pub fn sidebar_display_groups(
             let folder = collection_folder(entry).map(|folder| joined_path(root, &folder));
             let exact = folder.is_none_or(|folder| normalized_path(&group.path) == folder);
             group.files = apply_collection_prefs(&group.files, entry);
+            if config.languages.len() > 1 {
+                group.files = beside_originals(group.files, &config.languages);
+            }
             if entry.kind == EntryType::File {
                 group.label = String::new();
                 for file in &mut group.files {
@@ -335,8 +457,16 @@ pub fn orderable_collections(config: Option<&SiteConfig>) -> Vec<&Collection> {
 }
 
 /// Static files are managed in the media library, not in this list of text
-/// files, unless pages are among them.
-pub fn can_create_file_in_group(root: &str, layout: &SiteLayout, group: &FileGroup) -> bool {
+/// files, unless pages are among them. A collection may take no new entries.
+pub fn can_create_file_in_group(root: &str, layout: &SiteLayout, display: &DisplayGroup) -> bool {
+    let group = &display.group;
+    if display
+        .collection
+        .as_ref()
+        .is_some_and(|entry| entry.kind == EntryType::Collection && !takes_entries(entry))
+    {
+        return false;
+    }
     let is_static = |folder: &StaticFolder| {
         !folder.path.is_empty()
             && normalized_path(&group.path) == format!("{}/{}", normalized_path(root), folder.path)
@@ -725,9 +855,14 @@ mod tests {
         assert_eq!(labels(&tree[1].children), ["pages"]);
         assert_eq!(labels(&tree[1].children[0].children), ["blog"]);
         let layout = SiteLayout::default();
-        assert!(!can_create_file_in_group("/site/", &layout, &groups[0]));
-        assert!(!can_create_file_in_group("/site", &layout, &groups[3]));
-        assert!(can_create_file_in_group("/site", &layout, &groups[1]));
+        let display = |index: usize| DisplayGroup {
+            group: groups[index].clone(),
+            collection: None,
+            exact: false,
+        };
+        assert!(!can_create_file_in_group("/site/", &layout, &display(0)));
+        assert!(!can_create_file_in_group("/site", &layout, &display(3)));
+        assert!(can_create_file_in_group("/site", &layout, &display(1)));
     }
 
     #[test]
