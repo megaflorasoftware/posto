@@ -75,14 +75,14 @@ fn read_first(
     })
 }
 
-/// A top-level string in the first of these YAML, TOML or JSON files to have
+/// A top-level setting in the first of these YAML, TOML or JSON files to have
 /// it. Hugo's keys come in any case.
 fn data_setting(
     root: &str,
     paths: impl IntoIterator<Item = String>,
     key: &str,
     io: &dyn ProjectIo,
-) -> Option<String> {
+) -> Option<Value> {
     paths.into_iter().find_map(|path| {
         let source = io
             .read_text_file_optional(&format!("{root}/{path}"))
@@ -92,7 +92,7 @@ fn data_setting(
             Value::Object(settings) => settings
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(key))
-                .and_then(|(_, value)| value.as_str().map(str::to_string)),
+                .map(|(_, value)| value.clone()),
             _ => None,
         }
     })
@@ -189,7 +189,7 @@ pub(crate) fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkSe
 }
 
 /// What `hugo server` reads, the most specific first.
-fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+pub(crate) fn hugo_config(root: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
     let files = ["config/development/", "config/_default/", ""]
         .iter()
         .flat_map(|folder| {
@@ -200,6 +200,14 @@ fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
             })
         });
     data_setting(root, files, key, io)
+}
+
+fn text(value: Value) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+    hugo_config(root, key, io).and_then(text)
 }
 
 pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
@@ -225,7 +233,7 @@ pub(crate) fn hugo_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
 
 fn jekyll_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
     let files = marker_paths(ProjectEvidence::JekyllConfig).into_iter();
-    data_setting(root, files.map(str::to_string), key, io)
+    data_setting(root, files.map(str::to_string), key, io).and_then(text)
 }
 
 pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {

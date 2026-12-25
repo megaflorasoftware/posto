@@ -9,6 +9,7 @@ use crate::project::adapter::{
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
+use crate::project::hugo::HUGO_SHORTCODES;
 use crate::project::serving::{
     eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
     plain_server,
@@ -111,6 +112,19 @@ impl ProjectAdapter for GenericAdapter {
             ],
             refresh: InvalidationScope::SiteUrl,
         });
+        if self.kind == ProjectType::Hugo {
+            // Its templates, and the config that says which theme has more.
+            let folders = ["layouts", "themes", "_vendor", "config"]
+                .map(|folder| PathMatcher::prefix(format!("{root}/{folder}/")));
+            let configs = ["hugo", "config"].iter().flat_map(|name| {
+                ["toml", "yaml", "yml", "json"]
+                    .map(|extension| PathMatcher::exact(format!("{root}/{name}.{extension}")))
+            });
+            rules.push(InvalidationRule {
+                paths: folders.into_iter().chain(configs).collect(),
+                refresh: InvalidationScope::ComponentSchemas,
+            });
+        }
         rules
     }
 
@@ -150,7 +164,10 @@ impl ProjectAdapter for GenericAdapter {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             derives_collections: false,
-            component_blocks: None,
+            component_blocks: match self.kind {
+                ProjectType::Hugo => Some(&HUGO_SHORTCODES),
+                _ => None,
+            },
             entry_ids: None,
         }
     }

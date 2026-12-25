@@ -296,7 +296,9 @@ fn components_are_listed_by_what_their_file_exports() {
     let imports: Vec<_> = listed
         .iter()
         .map(|component| {
-            blocks.import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+            blocks
+                .import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+                .unwrap()
         })
         .collect();
     assert_eq!(
@@ -310,7 +312,9 @@ fn components_are_listed_by_what_their_file_exports() {
         ]
     );
     assert_eq!(
-        blocks.import_for(&listed[2], "/site/src/pages/a.mdx", "Button2", &io),
+        blocks
+            .import_for(&listed[2], "/site/src/pages/a.mdx", "Button2", &io)
+            .unwrap(),
         "import { Button as Button2 } from '../components/button.tsx';"
     );
 }
@@ -338,7 +342,9 @@ fn a_folders_index_is_named_after_the_folder() {
         .unwrap()
         .iter()
         .map(|component| {
-            blocks.import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+            blocks
+                .import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+                .unwrap()
         })
         .collect();
     imports.sort();

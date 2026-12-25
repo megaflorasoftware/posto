@@ -229,7 +229,9 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout", &io),
+        source
+            .import_for(&refs[0], "/site/src/content/post.mdx", "Callout", &io)
+            .unwrap(),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(
@@ -261,4 +263,75 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         "component-props-not-found"
     );
     assert_eq!(without_props.diagnostics[0].feature, "component-blocks");
+}
+
+#[test]
+fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
+    use posto_core::project::adapter::SiteComponents;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::registry::project_adapter;
+    use posto_core::shortcodes::{Content, TagForm};
+    use posto_core::ComponentSyntax;
+    let io = MemoryIo::new([
+        ("/site/hugo.toml", "theme = [\"b\", \"a\"]"),
+        (
+            "/site/layouts/shortcodes/note.html",
+            "{{ .Inner | markdownify }}{{ .Get 0 }}",
+        ),
+        (
+            "/site/layouts/_shortcodes/ui/card.html",
+            "{{ .Get \"title\" }}",
+        ),
+        (
+            "/site/layouts/_shortcodes/figure.html",
+            "{{ .Get \"file\" }}",
+        ),
+        (
+            "/site/themes/a/layouts/shortcodes/note.html",
+            "{{ .Get \"not-this\" }}",
+        ),
+        (
+            "/site/themes/a/layouts/shortcodes/code.en.html",
+            "{{ .Inner }}",
+        ),
+        ("/site/themes/unused/layouts/shortcodes/other.html", ""),
+        ("/site/_vendor/modules.txt", "# example.org/m v1.0.0"),
+        (
+            "/site/_vendor/example.org/m/layouts/_shortcodes/mod.html",
+            "",
+        ),
+    ]);
+    let adapter = project_adapter(ProjectType::Hugo);
+    let source = adapter.capabilities().component_blocks.unwrap();
+    assert_eq!(source.form(), TagForm::Angle);
+    let site = SiteComponents::load(Some(source), "/site", &SiteConfig::default(), &io);
+    let names = |name: &str| -> Vec<&str> {
+        let fields = site.fields[name].fields.iter();
+        fields.map(|field| field.name.as_str()).collect()
+    };
+    assert_eq!(names("note"), ["0"]);
+    assert_eq!(names("ui/card"), ["title"]);
+    assert_eq!(names("figure"), ["file"]);
+    assert!(names("youtube").contains(&"id"));
+    assert!(site.fields.contains_key("mod") && !site.fields.contains_key("other"));
+
+    let content = |source: &str| site.shortcodes.scan(source).map(|tag| tag.content);
+    assert_eq!(
+        content("{{< note >}}a{{< /note >}}"),
+        Some(Content::Markdown)
+    );
+    assert_eq!(
+        content("{{< code >}}a{{< /code >}}"),
+        Some(Content::Verbatim)
+    );
+    assert_eq!(content("{{< figure >}}"), Some(Content::None));
+
+    let syntax = |kind, path| project_adapter(kind).body_syntax(path, &site.shortcodes);
+    let hugo = syntax(ProjectType::Hugo, "/site/content/a.md");
+    assert!(matches!(hugo.components, ComponentSyntax::Shortcodes(_)));
+    assert!(!hugo.templates.output && hugo.templates.shortcodes);
+    let astro = syntax(ProjectType::Astro, "/site/a.md");
+    assert!(astro.templates.is_none() && !astro.has_components());
+    assert!(syntax(ProjectType::Astro, "/site/a.mdx").is_mdx());
+    assert!(syntax(ProjectType::Jekyll, "/site/a.md").templates.tags);
 }

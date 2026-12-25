@@ -26,7 +26,7 @@ use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
 use crate::project::serving::{astro_output, astro_server, js_string_field};
-use crate::shortcodes::Shortcodes;
+use crate::shortcodes::{Shortcodes, TagForm};
 use crate::types::{
     CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
 };
@@ -131,6 +131,10 @@ fn default_export_name(dir: &str, path: &str) -> String {
 }
 
 impl ComponentSchemaSource for AstroComponentBlocks {
+    fn form(&self) -> TagForm {
+        TagForm::Jsx
+    }
+
     fn component_dirs(&self, root: &str) -> Vec<String> {
         vec![
             format!("{root}/src/components"),
@@ -181,8 +185,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                     "component-not-found",
                     format!("Component source not found: {}", component.path),
                 )],
-                slots: None,
-                has_default_slot: None,
+                ..ComponentFields::default()
             }));
         };
         let empty = SiteConfig::default();
@@ -253,6 +256,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             diagnostics,
             slots: Some(slots.named),
             has_default_slot: Some(slots.has_default),
+            verbatim_content: false,
         }))
     }
 
@@ -262,7 +266,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         document_path: &str,
         local: &str,
         io: &dyn ProjectIo,
-    ) -> String {
+    ) -> Option<String> {
         let binding = match component.export.as_deref() {
             None => local.to_string(),
             Some(name) if name == local => format!("{{ {name} }}"),
@@ -282,10 +286,10 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             }
         }
         // A quote in a folder's name would end the string.
-        match path.contains('\'') {
+        Some(match path.contains('\'') {
             true => format!("import {binding} from {};", Value::String(path)),
             false => format!("import {binding} from '{path}';"),
-        }
+        })
     }
 
     fn imported_component(
