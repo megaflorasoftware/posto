@@ -5,6 +5,7 @@ pub(crate) mod archetype;
 mod cascade;
 pub(crate) mod config;
 mod content;
+mod routes;
 mod shortcodes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
@@ -17,13 +18,13 @@ use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::generic::project_type_rules;
 use crate::project::layout::{hugo_layout, SiteLayout};
-use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{base_path, folder_or, with_output};
 use crate::shortcodes::Shortcodes;
 use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
 use config::{HugoConfig, DEVELOPMENT, PRODUCTION};
+use routes::{hugo_page_list, hugo_routes};
 use shortcodes::HUGO_SHORTCODES;
 use std::sync::Arc;
 

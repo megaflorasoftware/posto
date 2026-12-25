@@ -1,6 +1,8 @@
 //! The Jekyll adapter. Collections are the folders that Jekyll itself gives a
 //! meaning: posts, drafts, those in `_config.yml`, and the pages around them.
 
+mod routes;
+
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::js::glob_match;
 use crate::project::adapter::{
@@ -16,7 +18,6 @@ use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::generic::project_type_rules;
 use crate::project::layout::{jekyll_layout, SiteLayout};
-use crate::project::routes::jekyll::jekyll_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
     folder_or, jekyll_config, jekyll_output, jekyll_server, jekyll_setting,
@@ -24,6 +25,7 @@ use crate::project::serving::{
 use crate::schema::matching::{is_content_extension, new_entry_folder};
 use crate::shortcodes::Shortcodes;
 use crate::types::{Collection, Diagnostic, Field, InheritedValues, ProjectIo, SiteConfig};
+use routes::jekyll_routes;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;

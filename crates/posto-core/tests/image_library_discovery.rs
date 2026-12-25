@@ -2,8 +2,8 @@
 
 mod project_support;
 
-use posto_core::astro::collections::build_astro_config;
-use posto_core::astro::content_config::ContentConfig;
+use posto_core::project::astro::collections::build_astro_config;
+use posto_core::project::astro::content_config::ContentConfig;
 use posto_core::{Field, IdScheme, ListOption, SiteConfig};
 use project_support::{content_config, field, schemas};
 

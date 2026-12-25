@@ -2,7 +2,7 @@
 //! where each collection's files are, what its references point at, and which
 //! of its strings are images.
 //!
-//! [`crate::astro::config_source`] fills it from the config's source. It serializes, so
+//! [`crate::project::astro::config_source`] fills it from the config's source. It serializes, so
 //! something that runs the config can fill it instead, and save the result for
 //! a device that can't.
 

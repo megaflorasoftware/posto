@@ -2,9 +2,9 @@
 //! served at, read from the framework's config as far as that can be done
 //! without running it.
 
-use crate::astro::config_source::source_folder;
 use crate::js::{decode_uri_component, JsValue};
 use crate::media::paths::{normalize_path, relative_media_path};
+use crate::project::astro::config_source::source_folder;
 use crate::project::folders::{is_skipped, is_within};
 use crate::project::hugo::config::HugoConfig;
 use crate::project::serving::{

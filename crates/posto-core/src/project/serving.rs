@@ -1,7 +1,7 @@
 //! How each framework serves and builds its sites, read from its config as
 //! far as that can be done without running it.
 
-use crate::astro::config_source::ASTRO_CONFIGS;
+use crate::project::astro::config_source::ASTRO_CONFIGS;
 use crate::project::data_document::{data_document_format, parse_data_document};
 use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::dev_server::{FrameworkServer, SingleServer, Tool};

@@ -1,14 +1,14 @@
 //! Astro's pages: the files in `src/pages`, what its dynamic pages make of the
 //! entries of content collections, and Starlight's docs.
 
-use super::{split_path, FileRoute, SiteFiles};
-use crate::astro::config_source::source_folder;
 use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, External, Function, Node, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
+use crate::project::astro::config_source::source_folder;
 use crate::project::entry_ids::path_entry_id;
 use crate::project::js_config::{text, JsConfig};
+use crate::project::routes::{split_path, FileRoute, SiteFiles};
 use crate::project::serving::astro_config;
 use crate::schema::matching::{collection_files, path_in_collection};
 use crate::types::FileEntry;

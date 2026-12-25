@@ -2,8 +2,6 @@
 
 mod project_support;
 
-use posto_core::astro::collections::build_astro_config;
-use posto_core::astro::json_schema::schema_fields;
 use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::{
     cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
@@ -13,6 +11,8 @@ use posto_core::posto::annotations::{field_default_annotation, FieldDefault, Fie
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig,
 };
+use posto_core::project::astro::collections::build_astro_config;
+use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, image_srcset,
     with_image_details, DetailUpdate, ImageDetails, ImageDimensionFields, ImageLibraryHealth,

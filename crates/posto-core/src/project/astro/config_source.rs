@@ -2,13 +2,13 @@
 //! a base from an environment variable or a loader from a package, comes back
 //! unresolved with the reason, never as a guess.
 
-use crate::astro::content_config::{
-    site_path, CollectionSource, ContentConfig, FieldPath, ImageField, Location, ReferenceField,
-};
 use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, External, Node, Properties, Value};
 use crate::js::modules::Modules;
 use crate::posto::annotations::media_source_from_description;
+use crate::project::astro::content_config::{
+    site_path, CollectionSource, ContentConfig, FieldPath, ImageField, Location, ReferenceField,
+};
 use crate::project::js_config::config_options;
 use crate::types::ProjectIo;
 use std::cell::RefCell;

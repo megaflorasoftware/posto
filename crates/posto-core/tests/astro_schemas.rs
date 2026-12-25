@@ -3,9 +3,9 @@
 
 mod project_support;
 
-use posto_core::astro::collections::build_astro_config;
-use posto_core::astro::content_config::Location;
-use posto_core::astro::json_schema::schema_fields;
+use posto_core::project::astro::collections::build_astro_config;
+use posto_core::project::astro::content_config::Location;
+use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::schema::validate::validate_form;
 use posto_core::{Collection, Field, Pattern, SiteConfig};
 use project_support::content_config;

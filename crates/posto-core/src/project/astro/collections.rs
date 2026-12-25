@@ -5,8 +5,10 @@
 //! There are no labels, media folders or select labels: neither source has
 //! them.
 
-use crate::astro::content_config::{CollectionSource, ContentConfig, ImageField, Location};
 use crate::posto::annotations::annotated_fields;
+use crate::project::astro::content_config::{
+    CollectionSource, ContentConfig, ImageField, Location,
+};
 use crate::schema::matching::takes_entries;
 use crate::types::{
     Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, IdScheme,

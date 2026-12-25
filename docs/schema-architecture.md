@@ -17,7 +17,7 @@ differs, the code is what's left to change.
 - **Never damage a file.** Posto refuses an edit it can't write back faithfully,
   and syntax it doesn't understand is kept byte for byte.
 - **Framework knowledge lives in adapters.** Outside `posto_core::project` (and
-  a framework's own module, such as `posto_core::astro`), no code names a
+  a framework's own module, such as `posto_core::project::astro`), no code names a
   framework or assumes `public/`, `src/content` or Node.
 
 ## Where a schema comes from
@@ -215,10 +215,10 @@ which the backend uses too.
 ## Astro
 
 Field shapes come from the JSON schemas Astro generates. Those drop folders,
-reference targets and image fields, which `posto_core::astro::config_source`
+reference targets and image fields, which `posto_core::project::astro::config_source`
 reads from the content config's source. It follows names, imports and the
 site's own functions with `posto_core::js::eval`, and recognizes when it can't
-tell. The result is `posto_core::astro::content_config::ContentConfig`.
+tell. The result is `posto_core::project::astro::content_config::ContentConfig`.
 
 Posto doesn't run the config. That would only add what depends on the
 environment or on a loader Posto doesn't know, would execute the site's code to

@@ -8,11 +8,6 @@
 //! [`ProjectAdapter::file_routes`]: crate::project::adapter::ProjectAdapter::file_routes
 //! [`ProjectAdapter::page_list`]: crate::project::adapter::ProjectAdapter::page_list
 
-pub(crate) mod astro;
-pub(crate) mod eleventy;
-pub(crate) mod hugo;
-pub(crate) mod jekyll;
-
 use crate::js::decode_uri_component;
 use crate::types::{FileEntry, FileGroup, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
@@ -84,7 +79,7 @@ pub fn routes_equal(left: &str, right: &str) -> bool {
 
 /// Whether an address that a framework gives is that of a page rather than a
 /// feed or an image.
-fn is_page(route: &str) -> bool {
+pub(crate) fn is_page(route: &str) -> bool {
     let name = route.rsplit('/').next().unwrap_or_default();
     !name.contains('.') || name.ends_with(".html") || name.ends_with(".htm")
 }
@@ -186,14 +181,14 @@ impl<'a> SiteFiles<'a> {
     }
 
     /// A file's front matter, if it has any.
-    fn front_matter(&self, path: &str) -> Option<Map<String, Value>> {
+    pub(crate) fn front_matter(&self, path: &str) -> Option<Map<String, Value>> {
         let found = self.io.front_matter(&format!("{}/{path}", self.root))?;
         Some(found.values.clone())
     }
 }
 
 /// `folder/name.ext` as `folder/`, `name` and `ext`.
-fn split_path(path: &str) -> (&str, &str, &str) {
+pub(crate) fn split_path(path: &str) -> (&str, &str, &str) {
     let name = path.rfind('/').map_or(0, |slash| slash + 1);
     match path[name..].rfind('.') {
         Some(dot) => (
@@ -206,7 +201,7 @@ fn split_path(path: &str) -> (&str, &str, &str) {
 }
 
 /// The file and address of each page.
-type Listed = Vec<(String, String)>;
+pub(crate) type Listed = Vec<(String, String)>;
 
 /// How to have a framework list its pages.
 pub struct PageList {

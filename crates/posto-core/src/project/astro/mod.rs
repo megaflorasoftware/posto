@@ -1,10 +1,17 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
+//!
+//! Astro generates a JSON schema per collection ([`json_schema`]), and the
+//! site's content config has what those leave out ([`content_config`], read
+//! from its source by [`config_source`]). [`collections`] puts the two
+//! together.
 
-use crate::astro::collections::{build_astro_config, settle_references};
-use crate::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
-use crate::astro::content_config::Location;
-use crate::astro::json_schema::schema_fields;
+pub mod collections;
+pub mod config_source;
+pub mod content_config;
+pub mod json_schema;
+mod routes;
+
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
@@ -19,16 +26,20 @@ use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
     InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SchemaSources,
 };
+use crate::project::astro::collections::{build_astro_config, settle_references};
+use crate::project::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
+use crate::project::astro::content_config::Location;
+use crate::project::astro::json_schema::schema_fields;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
 use crate::project::layout::{astro_layout, SiteLayout};
-use crate::project::routes::astro::astro_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{astro_config, astro_output, astro_server};
 use crate::shortcodes::{Shortcodes, TagForm};
 use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
+use routes::astro_routes;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;

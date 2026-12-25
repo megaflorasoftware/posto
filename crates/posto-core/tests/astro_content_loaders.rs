@@ -3,9 +3,9 @@
 
 mod project_support;
 
-use posto_core::astro::collections::{build_astro_config, settle_references};
-use posto_core::astro::content_config::{ContentConfig, Location, ReferenceField};
 use posto_core::mdx::{astro_prop_field, AstroPropTypeContext, ContentType, PropDef, PropType};
+use posto_core::project::astro::collections::{build_astro_config, settle_references};
+use posto_core::project::astro::content_config::{ContentConfig, Location, ReferenceField};
 use posto_core::SiteConfig;
 use project_support::{content_config, content_config_of, field, read_fixture, schemas, strings};
 

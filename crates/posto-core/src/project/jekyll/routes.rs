@@ -1,8 +1,8 @@
 //! Jekyll's pages, by the rules in its own `url.rb`, `document.rb`, `page.rb`
 //! and `frontmatter_defaults.rb`. It has no way to list them.
 
-use super::{split_path, FileRoute, SiteFiles};
 use crate::project::jekyll::{Fields, JekyllSite, Part};
+use crate::project::routes::{split_path, FileRoute, SiteFiles};
 use crate::project::serving::folder_or;
 use crate::schema::inherited::is_for;
 use crate::types::FileEntry;

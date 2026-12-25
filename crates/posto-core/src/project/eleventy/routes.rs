@@ -1,9 +1,9 @@
 //! Eleventy's pages. It can list them itself. Until it has, they're where
 //! their files are, unless a `permalink` says otherwise.
 
-use super::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::project::dev_server::{options_of, site_command};
 use crate::project::eleventy::{listed_formats, EleventySite};
+use crate::project::routes::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::types::ProjectIo;
 use regex::Regex;
 use serde::Deserialize;
