@@ -34,7 +34,7 @@ use entities::Entities;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub use loss::{round_trip, would_lose_content, RoundTrip};
+pub use loss::{round_trip, Loss, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
 };
@@ -52,11 +52,17 @@ pub struct Style {
 
 impl Style {
     pub fn of(markdown: &str) -> Self {
-        let labels = js::js_re!(r"(?m)^[ >\t]*\[((?:\\.|[^\[\]\\\n])+)\]:")
-            .captures_iter(markdown)
-            .map(|found| label(&found[1]))
-            .filter(|label| !label.starts_with('^'))
-            .collect();
+        // One with a template in it is only known once that's been read.
+        let labels = js::js_re!(
+            r"(?m)^[ >	]*\[((?:\.|[^\[\]\
+])+)\]:([^
+]*)"
+        )
+        .captures_iter(markdown)
+        .filter(|found| !found[2].contains("{{") && !found[2].contains("{%"))
+        .map(|found| label(&found[1]))
+        .filter(|label| !label.starts_with('^'))
+        .collect();
         Self {
             entities: Entities::of(markdown),
             labels,

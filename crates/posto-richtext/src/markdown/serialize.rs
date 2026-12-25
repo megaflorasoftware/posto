@@ -33,7 +33,8 @@ pub(super) fn render(node: &Node, syntax: BodySyntax, style: &Style) -> String {
         true => braces::source_length(text),
         false => templates::template_length(text, syntax.templates),
     };
-    let masked = sources.mask(node, &length);
+    let atom = |node: &Node| Renderer { syntax }.node(node, None, 0, 0);
+    let masked = sources.mask(node, &length, &atom);
     let node = masked.as_ref().unwrap_or(node);
     let masked = style.entities.mask(node);
     let node = masked.as_ref().unwrap_or(node);
@@ -122,10 +123,34 @@ pub(crate) fn js_number_string(n: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// Inline code, with more backticks around it than are in it.
+pub(super) fn code_span(code: &str) -> String {
+    let runs = code.split(|ch| ch != '`').map(str::len);
+    let ticks = "`".repeat(runs.max().unwrap_or(0) + 1);
+    let spaced = code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty();
+    match spaced || code.starts_with('`') || code.ends_with('`') {
+        true => format!("{ticks} {code} {ticks}"),
+        false => format!("{ticks}{code}{ticks}"),
+    }
+}
+
+/// How many backticks go around code: more than it has at the start of a line.
+fn fence_length(code: &str) -> usize {
+    let runs = code.lines().map(|line| {
+        let line = line.trim_start();
+        line.len() - line.trim_start_matches('`').len()
+    });
+    runs.max().map_or(3, |longest| (longest + 1).max(3))
+}
+
 /// Whether `node` is a template tag, which isn't there any more when Markdown
 /// is read.
-pub(super) fn is_tag(node: &Node) -> bool {
+fn is_tag(node: &Node) -> bool {
     node.kind == NodeKind::RawBlock && is_template(&attr_string(&node.attrs, "source"))
+}
+
+pub(super) fn is_empty_paragraph(node: &Node) -> bool {
+    node.kind == NodeKind::Paragraph && node.content.is_empty()
 }
 
 fn goes_beside_marker(kind: NodeKind) -> bool {
@@ -136,6 +161,11 @@ fn goes_beside_marker(kind: NodeKind) -> bool {
             | NodeKind::Blockquote
             | NodeKind::BulletList
             | NodeKind::OrderedList
+            | NodeKind::HorizontalRule
+            | NodeKind::HtmlBlock
+            | NodeKind::BlockImage
+            | NodeKind::MarkdownBlock
+            | NodeKind::MdxComponent
     )
 }
 
@@ -383,10 +413,6 @@ fn split_leading_space(text: &mut String) -> String {
     }
 }
 
-fn link(node: &Node) -> Option<&Mark> {
-    node.marks.iter().find(|mark| mark.kind == MarkKind::Link)
-}
-
 /// A link's or image's title.
 fn quoted(title: &str) -> String {
     let escaped =
@@ -494,12 +520,8 @@ impl Renderer {
                 children(&node.content, "\n")
             }
             NodeKind::ListItem => {
-                let numbered = parent.is_some_and(|list| list.kind == NodeKind::OrderedList);
                 let block_first = matches!(&node.content[..], [text, block, ..]
-                if text.kind == NodeKind::Paragraph
-                    && text.content.is_empty()
-                    && (block.kind == NodeKind::OrderedList
-                        || numbered && goes_beside_marker(block.kind)));
+                    if is_empty_paragraph(text) && goes_beside_marker(block.kind));
                 // The text an item needs in the editor isn't there in the file.
                 let content = &node.content[usize::from(block_first)..];
                 let Some((first, rest)) = content.split_first() else {
@@ -556,10 +578,9 @@ impl Renderer {
                     Some(Value::String(s)) => s.clone(),
                     Some(other) => js_string(other),
                 };
-                if node.content.is_empty() {
-                    return format!("```{language}\n\n```");
-                }
-                format!("```{language}\n{}\n```", children(&node.content, ""))
+                let code = children(&node.content, "");
+                let fence = "`".repeat(fence_length(&code));
+                format!("{fence}{language}\n{code}\n{fence}")
             }
             NodeKind::HorizontalRule => "---".into(),
             NodeKind::HardBreak => "  \n".into(),
@@ -642,54 +663,6 @@ impl Renderer {
         }
     }
 
-    /// Links around images and other inline atoms. The TypeScript only writes
-    /// links around text, so here the nodes that share a link are written
-    /// without it and it goes around the result. Returns `None` when no link
-    /// holds anything but text.
-    fn linked_atoms(
-        &self,
-        nodes: &[Arc<Node>],
-        parent: Option<&Node>,
-        level: usize,
-    ) -> Option<String> {
-        let same_link = |a: &Arc<Node>, b: &Arc<Node>| match (link(a), link(b)) {
-            (Some(a), Some(b)) => same_mark(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        let holds_atom = |run: &[Arc<Node>]| {
-            link(&run[0]).is_some() && run.iter().any(|node| node.kind != NodeKind::Text)
-        };
-        if !nodes.chunk_by(same_link).any(holds_atom) {
-            return None;
-        }
-        let mut result = String::new();
-        // Runs without such a link stay together, as marks can span them.
-        let mut plain = 0;
-        let mut at = 0;
-        for run in nodes.chunk_by(same_link) {
-            if holds_atom(run) {
-                result.push_str(&self.nodes(&nodes[plain..at], parent, "", level));
-                let inside: Vec<Arc<Node>> = run
-                    .iter()
-                    .map(|node| {
-                        let mut node = Node::clone(node);
-                        node.marks.retain(|mark| mark.kind != MarkKind::Link);
-                        Arc::new(node)
-                    })
-                    .collect();
-                let mark = link(&run[0])?;
-                result.push_str(&mark_opening(mark, Opening::Markdown));
-                result.push_str(&self.nodes(&inside, parent, "", level));
-                result.push_str(&self.mark_closing(mark, Opening::Markdown));
-                plain = at + run.len();
-            }
-            at += run.len();
-        }
-        result.push_str(&self.nodes(&nodes[plain..], parent, "", level));
-        Some(result)
-    }
-
     /// `renderNodesWithMarkBoundaries`.
     fn nodes(
         &self,
@@ -698,9 +671,6 @@ impl Renderer {
         separator: &str,
         level: usize,
     ) -> String {
-        if let Some(linked) = self.linked_atoms(nodes, parent, level) {
-            return linked;
-        }
         let mut result: Vec<String> = Vec::with_capacity(nodes.len());
         let mut active = MarkMap::default();
         let mut reopen_with_html: Vec<MarkKind> = Vec::new();

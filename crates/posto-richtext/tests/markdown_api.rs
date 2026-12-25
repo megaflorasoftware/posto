@@ -7,9 +7,7 @@ use posto_richtext::markdown::media::{
     media_html, media_kind, media_node, media_output_path, public_media_output_path, MediaKind,
     MediaPick,
 };
-use posto_richtext::markdown::{
-    ensure_trailing_paragraph, round_trip, serialize, would_lose_content, BodySyntax,
-};
+use posto_richtext::markdown::{ensure_trailing_paragraph, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{Attrs, Node, NodeKind};
 use serde_json::json;
 use std::sync::Arc;
@@ -186,8 +184,9 @@ fn round_trip_report() {
     assert!(!rewritten.unchanged);
     assert!(!rewritten.loses_content, "{:?}", rewritten.reasons);
 
-    // A document the schema rejects.
-    assert!(would_lose_content("**`code` in bold**", options));
+    // Bold code isn't in TipTap's schema, but nothing happens to it.
+    let code = round_trip("**`code` in bold**", options);
+    assert!(!code.loses_content, "{:?}", code.reasons);
 
     // MDX cards come back verbatim.
     let mdx = round_trip("<Card title=\"x\">\n\nHello\n\n</Card>", BodySyntax::MDX);

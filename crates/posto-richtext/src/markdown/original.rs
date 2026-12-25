@@ -3,11 +3,12 @@
 //! edits to the others are made in their source.
 
 use super::js::js_re;
-use super::marked::Token;
+use super::loss::{difference, Loss};
+use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
-use super::serialize::{is_tag, render};
-use super::{document, extensions, BodySyntax, Style};
+use super::serialize::{is_empty_paragraph, render};
+use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ use std::sync::Arc;
 struct Piece {
     nodes: Vec<Arc<Node>>,
     source: Source,
+    /// What the source was read as, unless it's text without any Markdown.
+    token: Option<Token>,
 }
 
 /// What's between two pieces, or at the start or end.
@@ -58,7 +61,7 @@ pub struct Original {
     /// What's before each piece, and after the last.
     gaps: Vec<Gap>,
     /// Link definitions, which any block can use.
-    definitions: String,
+    links: Arc<HashMap<String, LinkDef>>,
     /// The piece each first node is in, by its address.
     by_address: HashMap<usize, usize>,
     by_hash: OnceCell<HashMap<u64, Vec<usize>>>,
@@ -74,6 +77,8 @@ struct Edited {
     text: String,
     /// Whether the text has all that was in the pieces' source.
     merged: bool,
+    /// Whether it reads the same as close to the blocks around it as they were.
+    fits: bool,
 }
 
 /// Part of the document: a piece, or another block.
@@ -93,8 +98,6 @@ struct Chunk<'a> {
     /// It's as it was, so what's around it can be too.
     exact: bool,
     empty: usize,
-    first: &'a Node,
-    last: &'a Node,
 }
 
 enum Text<'a> {
@@ -117,10 +120,6 @@ fn hash_of(node: &Node) -> u64 {
     let mut state = DefaultHasher::new();
     hash(node, &mut state);
     state.finish()
-}
-
-fn is_empty_paragraph(node: &Node) -> bool {
-    node.kind == NodeKind::Paragraph && node.content.is_empty()
 }
 
 fn is_blank(text: &str) -> bool {
@@ -170,7 +169,8 @@ impl Original {
     /// Reads a body, and the document for it.
     pub fn read(file: &str, syntax: BodySyntax) -> (Arc<Node>, Original) {
         let (text, breaks) = line_breaks(file);
-        let tokens = extensions::lexer(syntax).lex(&text);
+        let mut lexer = extensions::lexer(syntax);
+        let tokens = lexer.lex(&text);
         let blocks = Parser.parse_document(&tokens);
         let counts: Vec<usize> = blocks.iter().map(Vec::len).collect();
         let doc = document(&text, blocks);
@@ -184,12 +184,12 @@ impl Original {
             text,
             pieces: Vec::new(),
             gaps: Vec::new(),
-            definitions: String::new(),
+            links: Arc::new(lexer.links().clone()),
             by_address: HashMap::new(),
             by_hash: OnceCell::new(),
             written: RefCell::default(),
         };
-        original.split(&tokens, &counts, &doc, &breaks);
+        original.split(tokens, &counts, &doc, &breaks);
         (doc, original)
     }
 
@@ -197,7 +197,7 @@ impl Original {
     /// each other in the text.
     fn split(
         &mut self,
-        tokens: &[Token],
+        tokens: Vec<Token>,
         counts: &[usize],
         doc: &Node,
         breaks: &[(usize, &'static str)],
@@ -205,63 +205,59 @@ impl Original {
         let text = &self.text;
         let mut gap = Gap::default();
         let mut gap_start = 0;
+        let mut push = |range: Range<usize>, nodes: &[Arc<Node>], gap: &mut Gap, token| {
+            gap.source = source(text, gap_start..range.start, breaks);
+            gap_start = range.end;
+            self.gaps.push(std::mem::take(gap));
+            self.by_address
+                .insert(address(&nodes[0]), self.pieces.len());
+            self.pieces.push(Piece {
+                nodes: nodes.to_vec(),
+                source: source(text, range, breaks),
+                token,
+            });
+        };
+        let mut nodes = &doc.content[..];
         let mut at = 0;
-        let mut nodes = doc.content.iter();
-        let mut push =
-            |range: Range<usize>, nodes: Vec<Arc<Node>>, gap: &mut Gap, start: &mut usize| {
-                gap.source = source(text, *start..range.start, breaks);
-                *start = range.end;
-                self.gaps.push(std::mem::take(gap));
-                self.by_address
-                    .insert(address(&nodes[0]), self.pieces.len());
-                self.pieces.push(Piece {
-                    nodes,
-                    source: source(text, range, breaks),
-                });
+        let mut tokens = tokens.into_iter().zip(counts);
+        let whole = counts.iter().all(|count| *count == 0) && !is_blank(text);
+        // Where a token starts. marked leaves out definitions of a name that has
+        // one already.
+        let find = |token: &Token, at: usize| {
+            if text[at..].starts_with(&token.raw) {
+                return Some(at);
+            }
+            let skipped = text[at..].find(&format!("\n{}", token.raw))?;
+            text[at..]
+                .trim_start()
+                .starts_with('[')
+                .then_some(at + skipped + 1)
+        };
+        while let Some((token, count)) = tokens.next().filter(|_| !whole) {
+            let Some(from) = find(&token, at) else {
+                break;
             };
-        if counts.iter().all(|count| *count == 0) && !is_blank(text) {
-            // It's shown as the text it is.
-            let shown: Vec<_> = doc.content.to_vec();
-            let start = text.len() - text.trim_start().len();
-            if !shown.iter().all(|node| is_empty_paragraph(node)) {
-                push(
-                    start..text.trim_end().len(),
-                    shown,
-                    &mut gap,
-                    &mut gap_start,
-                );
-            }
-        } else {
-            for (token, count) in tokens.iter().zip(counts) {
-                let from = match text[at..].starts_with(&token.raw) {
-                    true => at,
-                    // marked leaves out definitions of a name that has one.
-                    false => match text[at..].find(&format!("\n{}", token.raw)) {
-                        Some(skipped) => {
-                            gap.hide(&text[at..at + skipped]);
-                            at + skipped + 1
-                        }
-                        None => at,
-                    },
-                };
-                at = (from + token.raw.len()).min(text.len());
-                let nodes: Vec<_> = nodes.by_ref().take(*count).cloned().collect();
-                if nodes.iter().all(|node| is_empty_paragraph(node)) {
-                    gap.empty += nodes.len();
-                    if nodes.is_empty() && token.kind != "space" {
-                        gap.hide(&token.raw);
-                        if token.kind == "def" {
-                            self.definitions.push_str(&token.raw);
-                            self.definitions.push('\n');
-                        }
-                    }
-                    continue;
+            gap.hide(&text[at..from]);
+            at = from + token.raw.len();
+            let (own, rest) = nodes.split_at(*count);
+            nodes = rest;
+            if own.iter().all(|node| is_empty_paragraph(node)) {
+                gap.empty += own.len();
+                if own.is_empty() && token.kind != "space" {
+                    gap.hide(&token.raw);
                 }
-                let raw = token.raw.trim_start_matches('\n');
-                let start = at - raw.len();
-                let end = start + raw.trim_end_matches([' ', '\t', '\n']).len();
-                push(start..end, nodes, &mut gap, &mut gap_start);
+                continue;
             }
+            let raw = token.raw.trim_start_matches('\n');
+            let start = at - raw.len();
+            let end = start + raw.trim_end_matches([' ', '\t', '\n']).len();
+            push(start..end, own, &mut gap, Some(token));
+        }
+        // Text without any Markdown, or what's after a token that isn't there.
+        let rest = &text[at..];
+        if nodes.iter().any(|node| !is_empty_paragraph(node)) {
+            let start = text.len() - rest.trim_start().len();
+            push(start..at + rest.trim_end().len(), nodes, &mut gap, None);
         }
         gap.source = source(text, gap_start..text.len(), breaks);
         self.gaps.push(gap);
@@ -354,6 +350,37 @@ impl Original {
         self.push(text, out);
     }
 
+    /// The first block that can't be written anew without changing what it says.
+    /// One that's never edited stays as it is all the same.
+    pub fn loss(&self) -> Option<Loss> {
+        let mut lexer = self.lexer();
+        self.pieces.iter().find_map(|piece| {
+            let before = &piece.source.text;
+            let after = self.render_anew(&piece.nodes);
+            let after = after.trim_end();
+            if after == before {
+                return None;
+            }
+            let near = difference(piece.token.as_ref()?, after, &mut lexer)?;
+            let at = before.find(&near).filter(|_| !near.is_empty());
+            // Without text around it, it's the first line that's different.
+            let same = |(a, b): &(&str, &str)| a == b;
+            let first = || before.lines().zip(after.lines()).take_while(same).count();
+            let line = at.map_or_else(first, |at| before[..at].matches('\n').count());
+            Some(Loss {
+                line: self.text[..piece.source.range.start].matches('\n').count() + line + 1,
+                source: before.lines().nth(line).unwrap_or("").to_string(),
+            })
+        })
+    }
+
+    /// A lexer for part of the body.
+    fn lexer(&self) -> Lexer {
+        let mut lexer = extensions::lexer(self.syntax);
+        lexer.known_links = self.links.clone();
+        lexer
+    }
+
     fn push(&self, text: &str, out: &mut String) {
         match self.newline {
             "\n" => out.push_str(text),
@@ -417,7 +444,7 @@ impl Original {
         })
     }
 
-    fn chunks<'a>(&'a self, nodes: &'a [Arc<Node>], units: &[Unit]) -> Vec<Chunk<'a>> {
+    fn chunks(&self, nodes: &[Arc<Node>], units: &[Unit]) -> Vec<Chunk<'_>> {
         let mut chunks: Vec<Chunk> = Vec::new();
         let kept = self.kept(units);
         // How far the units and pieces are covered.
@@ -444,14 +471,12 @@ impl Original {
                 let chunk = Chunk {
                     text: match run[0].piece.filter(|_| moved(&run[0])) {
                         Some(piece) => Text::File(self.pieces[piece].source.in_file()),
-                        None => Text::Written(self.edited(&nodes[range.clone()], &pieces)),
+                        None => Text::Written(self.edited(&nodes[range], &pieces)),
                     },
                     before: (!pieces.is_empty()).then_some(pieces.start),
                     after: (!pieces.is_empty()).then_some(pieces.end),
                     exact: false,
                     empty: run[0].empty,
-                    first: &nodes[range.start],
-                    last: &nodes[range.end - 1],
                 };
                 let exact = matches!(&chunk.text, Text::Written(edited)
                     if !pieces.is_empty() && edited.text == self.source_of(&pieces));
@@ -464,8 +489,6 @@ impl Original {
                     after: Some(end + 1),
                     exact: true,
                     empty: kept.empty,
-                    first: &nodes[kept.nodes.start],
-                    last: &nodes[kept.nodes.end - 1],
                 });
             }
             (unit, piece) = (at + 1, end + 1);
@@ -548,50 +571,94 @@ impl Original {
             })
             .cloned();
         known.unwrap_or_else(|| {
-            let theirs = self.render(nodes);
-            let merged = self.merged(&theirs, pieces);
+            let merged = self.merged(nodes, pieces);
+            let is_merged = merged.is_some();
+            let text = merged.unwrap_or_else(|| self.render(nodes));
             Edited {
                 pieces: pieces.clone(),
                 nodes: nodes.to_vec(),
-                merged: merged.is_some(),
-                text: merged.unwrap_or(theirs),
+                merged: is_merged,
+                fits: self.fits(&text, nodes, pieces),
+                text,
             }
         })
     }
 
-    fn merged(&self, theirs: &str, pieces: &Range<usize>) -> Option<String> {
-        if pieces.is_empty() || is_blank(theirs) {
+    fn merged(&self, nodes: &[Arc<Node>], pieces: &Range<usize>) -> Option<String> {
+        if pieces.is_empty() {
             return None;
         }
-        let ours = self.source_of(pieces);
-        let base: Vec<_> = pieces
-            .clone()
-            .flat_map(|piece| {
-                let empty = match piece == pieces.start {
-                    true => 0,
-                    false => self.gaps[piece].empty,
-                };
-                let empty = std::iter::repeat_with(empty_paragraph).take(empty);
-                empty.chain(self.pieces[piece].nodes.iter().cloned())
-            })
-            .collect();
-        let text = merge(&self.render(&base), ours, theirs)?;
-        let hidden = self.gaps[pieces.start + 1..pieces.end]
-            .iter()
-            .map(|gap| &gap.hidden);
-        if hidden
-            .into_iter()
-            .any(|hidden| !text.contains(hidden.as_str()))
+        let mut base = Vec::new();
+        for piece in pieces.clone() {
+            if piece > pieces.start {
+                base.extend(vec![empty_paragraph(); self.gaps[piece].empty]);
+            }
+            base.extend(self.pieces[piece].nodes.iter().cloned());
+        }
+        let theirs = self.render_anew(nodes);
+        let text = merge(&self.render_anew(&base), self.source_of(pieces), &theirs)?;
+        let hidden = self.gaps[pieces.start + 1..pieces.end].iter();
+        let whole = hidden.into_iter().all(|gap| text.contains(&gap.hidden));
+        (whole && !is_blank(&text) && self.reads_as(&text, nodes)).then_some(text)
+    }
+
+    /// Whether `text` can be where `pieces` were, with the same around it.
+    fn fits(&self, text: &str, nodes: &[Arc<Node>], pieces: &Range<usize>) -> bool {
+        if pieces.is_empty() || is_blank(text) {
+            return false;
+        }
+        // Other tools can see more in how close blocks are than Posto does.
+        let kind = |node: Option<&Arc<Node>>| node.map(|node| node.kind);
+        let (first, last) = (&self.pieces[pieces.start], &self.pieces[pieces.end - 1]);
+        if kind(nodes.first()) != kind(first.nodes.first())
+            || kind(nodes.last()) != kind(last.nodes.last())
         {
-            return None;
+            return false;
         }
-        let read = |text: &str| {
-            let doc = super::parse(&format!("{text}\n\n{}", self.definitions), self.syntax);
-            render(&doc, self.syntax, &self.style)
+        let (mut whole, mut all) = (String::new(), Vec::new());
+        if let Some(before) = pieces.start.checked_sub(1) {
+            all.extend(self.pieces[before].nodes.iter().cloned());
+            all.extend(vec![empty_paragraph(); self.gaps[pieces.start].empty]);
+            whole += &self.pieces[before].source.text;
+            whole += &self.gaps[pieces.start].source.text;
+        }
+        all.extend(nodes.iter().cloned());
+        whole += text;
+        if let Some(after) = self.pieces.get(pieces.end) {
+            all.extend(vec![empty_paragraph(); self.gaps[pieces.end].empty]);
+            all.extend(after.nodes.iter().cloned());
+            whole += &self.gaps[pieces.end].source.text;
+            whole += &after.source.text;
+        }
+        self.reads_as(&whole, &all)
+    }
+
+    /// Whether `text` is Markdown for these blocks.
+    fn reads_as(&self, text: &str, nodes: &[Arc<Node>]) -> bool {
+        // Tabs are as wide as what's before them leaves.
+        let tabs = text.contains('\t');
+        let same = |a: &str, b: &str| {
+            let (a, b) = (a.trim(), b.trim());
+            a == b || tabs && a.split_whitespace().eq(b.split_whitespace())
         };
-        let result = read(&text);
-        let same = result.trim_end() == theirs.trim_end();
-        (same || result == read(theirs)).then_some(text)
+        let read = |text: &str| {
+            let blocks = Parser.parse_document(&self.lexer().lex(text));
+            self.render_anew(&document(text, blocks).content)
+        };
+        let expected = self.render_anew(nodes);
+        let result = read(text);
+        same(&result, &expected) || same(&result, &read(&expected))
+    }
+
+    /// The same as [`Self::render`] with components written from what's in them
+    /// rather than as their source.
+    fn render_anew(&self, nodes: &[Arc<Node>]) -> String {
+        let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
+        render(
+            &clear_component_raw(&Arc::new(doc)),
+            self.syntax,
+            &self.style,
+        )
     }
 
     fn render(&self, nodes: &[Arc<Node>]) -> String {
@@ -639,35 +706,20 @@ impl Gap {
     /// next line can become part of what's above it.
     fn fits(&self, before: Option<&Chunk>, after: Option<&Chunk>) -> bool {
         let text = &self.source.text;
-        let exact = |chunk: Option<&Chunk>| chunk.is_none_or(|chunk| chunk.exact);
-        if exact(before) && exact(after) {
-            return true;
-        }
         let blank = |space: &str| space.matches('\n').count() > 1;
         let start = &text[..text.len() - text.trim_start().len()];
         let end = &text[text.trim_end().len()..];
-        if (before.is_none() || blank(start)) && (after.is_none() || blank(end)) {
-            return true;
-        }
-        let (Some(before), Some(after)) = (before, after) else {
-            return is_blank(text);
-        };
-        let heading =
-            before.first.kind == NodeKind::Heading && std::ptr::eq(before.first, before.last);
-        let interrupts = ["#", "```", "~~~"]
-            .iter()
-            .any(|start| after.text().starts_with(start));
-        is_blank(text)
-            && text.contains('\n')
-            && (heading || interrupts || is_tag(before.last) || is_tag(after.first))
+        let ends = before.is_none_or(|chunk| chunk.fits() || blank(start));
+        let starts = after.is_none_or(|chunk| chunk.fits() || blank(end));
+        ends && starts || before.is_none() && is_blank(text) || after.is_none() && is_blank(text)
     }
 }
 
 impl Chunk<'_> {
-    fn text(&self) -> &str {
+    fn fits(&self) -> bool {
         match &self.text {
-            Text::File(text) => text,
-            Text::Written(edited) => &edited.text,
+            Text::File(_) => self.exact,
+            Text::Written(edited) => self.exact || edited.fits,
         }
     }
 }

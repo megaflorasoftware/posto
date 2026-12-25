@@ -54,6 +54,16 @@ fn custom_token(kind: &str, raw: &str) -> Token {
     }
 }
 
+/// How far in a block starts. Four spaces make code.
+fn block_indent(src: &str) -> usize {
+    let indent = src.len() - src.trim_start_matches(' ').len();
+    if indent > 3 {
+        0
+    } else {
+        indent
+    }
+}
+
 /// Where the next line that matches starts, so a paragraph ends before it.
 ///
 /// `marked` leaves out the source's first character, so the start of `src` is
@@ -155,19 +165,23 @@ impl TokenizerExtension for HtmlBlock {
         Level::Block
     }
     fn start(&self, src: &str) -> Option<usize> {
-        line_start(src, |rest| starts_tag(rest, html_name_start))
+        line_start(src, |rest| {
+            starts_tag(&rest[block_indent(rest)..], html_name_start)
+        })
     }
     fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
-        let element = scan_html_element(src)?;
+        let indent = block_indent(src);
+        let element = scan_html_element(&src[indent..])?;
         // Known block elements are always claimed. Any other element only
         // when nothing but blanks follows it on its line.
-        let after = &src[element.raw.len()..];
+        let raw = &src[..indent + element.raw.len()];
+        let after = &src[raw.len()..];
         let alone = after
             .bytes()
             .find(|&b| !matches!(b, b' ' | b'\t' | b'\r'))
             .is_none_or(|b| b == b'\n');
         if is_block_html_tag(&element.name.to_ascii_lowercase()) || alone {
-            return Some(custom_token("htmlBlock", &element.raw));
+            return Some(custom_token("htmlBlock", raw));
         }
         None
     }
@@ -303,10 +317,13 @@ impl TokenizerExtension for MdxComponent {
         Level::Block
     }
     fn start(&self, src: &str) -> Option<usize> {
-        line_start(src, |rest| starts_tag(rest, |b| b.is_ascii_uppercase()))
+        line_start(src, |rest| {
+            starts_tag(&rest[block_indent(rest)..], |b| b.is_ascii_uppercase())
+        })
     }
     fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
-        let block = scan_jsx_block(src)?;
+        let indent = block_indent(src);
+        let block = scan_jsx_block(&src[indent..])?;
         let buckets = split_slots(block.children.as_deref());
         let mut nested: Vec<Vec<Token>> = Vec::new();
         let mut lex = |text: &str, nested: &mut Vec<Vec<Token>>| {
@@ -337,7 +354,7 @@ impl TokenizerExtension for MdxComponent {
                 parts,
             });
         }
-        let mut token = custom_token("mdxComponent", &block.raw);
+        let mut token = custom_token("mdxComponent", &src[..indent + block.raw.len()]);
         token.nested = nested;
         token.custom = Some(Arc::new(MdxComponentData { block, slots }));
         Some(token)
@@ -483,7 +500,8 @@ impl TokenizerExtension for Footnote {
         if nested {
             return Some(custom_token("footnote", &raw));
         }
-        let inline = lexer.inline_tokens(&raw);
+        // Later, as it can use definitions further down.
+        let inline = lexer.inline(&raw);
         Some(Token {
             kind: "paragraph".into(),
             text: Some(raw.clone()),
@@ -667,7 +685,7 @@ fn item_tokens(marker: &OrderedMarker, body: &[&str], lexer: &mut Lexer) -> Vec<
         first.extend(body[..blocks].iter().map(String::as_str));
         let text = js_trim(&first.join("\n")).to_string();
         if !text.is_empty() {
-            let inline = lexer.inline_tokens(&text);
+            let inline = lexer.inline(&text);
             tokens.push(Token {
                 kind: "paragraph".into(),
                 raw: text,

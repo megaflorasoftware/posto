@@ -283,15 +283,18 @@ impl Parser {
             }
             Handler::ListItem => self.list_item(token),
             Handler::CodeBlock => {
-                // Fences can be up to three spaces in. TypeScript drops those.
-                let fenced = token.raw.trim_start().starts_with("```")
-                    || token.raw.trim_start().starts_with("~~~");
                 let indented = token.code_block_style.as_deref() == Some("indented");
+                // Fences can be up to three spaces in. TypeScript drops those.
+                let raw = token.raw.trim_start();
+                let fenced = !indented && (raw.starts_with("```") || raw.starts_with("~~~"));
                 if !fenced && !indented {
                     return Some(Parsed::Nodes(Vec::new()));
                 }
                 let mut attrs = Map::new();
-                let language = token.lang.clone().filter(|l| !l.is_empty());
+                // What marked has for it is without its backslashes.
+                let info = raw.split('\n').next().unwrap_or("");
+                let info = info.trim_start_matches(['`', '~']).trim();
+                let language = (fenced && !info.is_empty()).then(|| info.to_string());
                 attrs.insert("language".into(), opt_string(&language));
                 let text = token.text.clone().unwrap_or_default();
                 let content = if text.is_empty() {
@@ -389,11 +392,11 @@ impl Parser {
             }
         }
         expression_to_text(&mut content);
-        // Something has to be there to type in. TypeScript makes text of a
-        // numbered list right after the bullet.
+        // Something has to be there to type in, which an item starts with.
+        // TypeScript makes text of a numbered list right after the bullet.
         if content
             .first()
-            .is_none_or(|first| first.kind == "orderedList")
+            .is_none_or(|first| first.kind != "paragraph")
         {
             content.insert(0, JNode::create("paragraph", None, Some(Vec::new())));
         }
@@ -592,10 +595,10 @@ fn closes_tag(raw: &str, name: &str) -> bool {
     last_is_word != next_is_word
 }
 
-/// Comments read as nothing, so they keep their source. TypeScript drops
-/// them.
+/// HTML that isn't a whole element, or not one Posto can read, and comments.
+/// They keep their source. TypeScript drops what the document has no nodes for.
 fn parse_html(token: &Token) -> Option<Vec<JNode>> {
-    if !token.raw.trim_start().starts_with("<!--") {
+    if js_re!(r"(?i)^<br\s*/?>$").is_match(token.raw.trim()) {
         return parse_html_token(token);
     }
     let (kind, source) = match token.block {
@@ -607,26 +610,23 @@ fn parse_html(token: &Token) -> Option<Vec<JNode>> {
     Some(vec![JNode::create(kind, Some(attrs), None)])
 }
 
-/// Whether `node` is a template, which is part of the text around it.
-fn is_template_node(node: &JNode) -> bool {
-    source_of(node).is_some_and(is_template)
-}
-
 fn source_of(node: &JNode) -> Option<&str> {
     let raw = matches!(node.kind.as_str(), "mdxRawBlock" | "mdxRawInline");
     node.attrs.as_ref().filter(|_| raw)?.get("source")?.as_str()
 }
 
 /// `applyMarkToContent`: the mark goes on text nodes, and recursively into
-/// other nodes' content. Links also go on images and other inline atoms,
-/// which TypeScript leaves out, so a linked image lost its link there.
+/// other nodes' content. It also goes on images and other inline atoms, which
+/// TypeScript leaves out, so a linked image lost its link there.
 fn apply_mark(kind: &str, content: Vec<JNode>, attrs: Option<&Map<String, Value>>) -> Vec<JNode> {
     content
         .into_iter()
         .map(|mut node| {
-            let linked = kind == "link"
-                && matches!(node.kind.as_str(), "image" | "htmlInline" | "mdxRawInline");
-            if node.is_text() || linked || is_template_node(&node) {
+            let inline = matches!(
+                node.kind.as_str(),
+                "text" | "image" | "htmlInline" | "mdxRawInline"
+            );
+            if inline {
                 node.marks.push(JMark {
                     kind: kind.to_string(),
                     attrs: attrs.cloned(),

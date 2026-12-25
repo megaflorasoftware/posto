@@ -4,6 +4,7 @@
 
 use super::entities;
 use super::js::js_re;
+use super::sources::is_stand_in;
 use super::Style;
 use crate::model::{MarkKind, Node, NodeKind};
 use std::collections::BTreeMap;
@@ -244,7 +245,7 @@ impl<'a> Text<'a> {
                     r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-_*])[-_* \t]*$|\d{1,9}([.)])(?:\s|$)|(>)|(`{3}|~{3})|(\[)[^\]^][^\]]*\]:)"
                 ),
                 false => js_re!(
-                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-=_*|:])[-=_*|: \t]*$|1([.)])\s|(>)|(`{3}|~{3}))"
+                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-=_*])[-=_* \t]*$|([|:])[-|: \t]*-[-|: \t]*$|1([.)])\s|(>)|(`{3}|~{3}))"
                 ),
             };
             let found = pattern.captures(&line).and_then(|caps| {
@@ -254,6 +255,9 @@ impl<'a> Text<'a> {
                     .next()
                     .map(|found| found.start())
             });
+            // A definition with a template in it isn't one here.
+            let found = found
+                .filter(|start| !line[*start..].starts_with('[') || !line.contains(is_stand_in));
             let task = (first && in_item && js_re!(r"^\[[ xX]\] ").is_match(&line)).then_some(0);
             let Some(start) = found.or(task) else {
                 continue;
@@ -361,6 +365,7 @@ impl<'a> Text<'a> {
         for (index, (run, open, close)) in runs.iter().enumerate() {
             let inside = match delimiter {
                 '~' => self.has(run.start, MarkKind::Strike),
+                '_' if run.len() < 2 => false,
                 _ => self.has(run.start, MarkKind::Bold) || self.has(run.start, MarkKind::Italic),
             };
             let touches =

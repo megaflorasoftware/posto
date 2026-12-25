@@ -747,7 +747,7 @@ impl Lexer {
             .multiple_space_global
             .replace_all(link_string, " ")
             .to_lowercase();
-        let Some(link) = self.links.get(&key).cloned() else {
+        let Some(link) = self.link(&key).cloned() else {
             let first = cap
                 .whole()
                 .chars()

@@ -2,6 +2,7 @@
 //! written, so that nothing in it is taken for Markdown.
 
 use super::js::js_re;
+use super::serialize::code_span;
 use super::templates::is_template;
 use crate::model::{MarkKind, Node, NodeKind};
 use serde_json::Value;
@@ -56,30 +57,43 @@ impl Sources {
 
     /// `node` with stand-ins for its templates, and for the parts of its text
     /// that start where `length` says how long they are. `None` if it has none.
-    pub fn mask(&mut self, node: &Node, length: &dyn Fn(&str) -> Option<usize>) -> Option<Node> {
+    /// So do images and the like that are in a link or in bold text, for them
+    /// to be written as part of it. `atom` has the Markdown for those.
+    pub fn mask(
+        &mut self,
+        node: &Node,
+        length: &dyn Fn(&str) -> Option<usize>,
+        atom: &dyn Fn(&Node) -> String,
+    ) -> Option<Node> {
         if node.kind == NodeKind::CodeBlock {
             return None;
         }
-        if node.kind == NodeKind::RawInline {
-            let source = node.attrs.get("source").and_then(Value::as_str)?;
-            return is_template(source).then(|| {
+        let is_atom = node.kind.is_inline() && node.text.is_none();
+        if is_atom && node.kind != NodeKind::HardBreak {
+            let source = node.attrs.get("source").and_then(Value::as_str);
+            return (!node.marks.is_empty() || source.is_some_and(is_template)).then(|| {
                 let mut text = String::new();
-                self.stand_in_lines(source, &mut text);
+                self.stand_in_lines(&atom(node), &mut text);
                 Node::text(text, node.marks.clone())
             });
         }
         if let Some(text) = &node.text {
-            let code = node.marks.iter().any(|mark| mark.kind == MarkKind::Code);
-            let masked = if code {
-                None
-            } else {
-                self.mask_text(text, length)
-            };
-            return masked.map(|text| Node::text(text, node.marks.clone()));
+            if !node.marks.iter().any(|mark| mark.kind == MarkKind::Code) {
+                let masked = self.mask_text(text, length);
+                return masked.map(|text| Node::text(text, node.marks.clone()));
+            }
+            // Formatting has to go around code, as there's none inside of it.
+            let plain = !text.contains('`') && text.trim() == &**text;
+            if plain && node.marks.len() == 1 {
+                return None;
+            }
+            let stand_in = self.stand_in(&code_span(text))?;
+            let marks = node.marks.iter().filter(|mark| mark.kind != MarkKind::Code);
+            return Some(Node::text(stand_in.to_string(), marks.cloned().collect()));
         }
         let mut masked: Option<Node> = None;
         for (index, child) in node.content.iter().enumerate() {
-            if let Some(child) = self.mask(child, length) {
+            if let Some(child) = self.mask(child, length, atom) {
                 masked.get_or_insert_with(|| node.clone()).content[index] = Arc::new(child);
             }
         }

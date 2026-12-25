@@ -67,6 +67,32 @@ const KEPT: &[&str] = &[
     "code-inline-with-html",
     "sub-sup-html",
     "raw-intraword-lbrace",
+    // Items that start with something other than text broke the schema.
+    "bullet-with-heading",
+    "bullet-with-image",
+    "image-in-list",
+    "html-in-list-item",
+    "mdx-component-in-list",
+    // Code with a fence in it ended at that one, and so did code with a
+    // backtick in it.
+    "code-inline-double-backticks",
+    "code-inline-padded",
+    "code-inline-only-spaces",
+    "fence-four-backticks",
+    // HTML that isn't a whole element lost its tags, or was escaped.
+    "html-unclosed-div",
+    "html-unclosed-open",
+    "html-close-only",
+    "html-cdata",
+    "html-inline-unclosed",
+    "html-inline-close-only",
+    "html-processing-instruction",
+    "html-declaration",
+    "html-indented",
+    "mdx-component-props-unparseable",
+    "mdx-component-unclosed",
+    "mdx-component-mismatched-close",
+    "mdx-component-close-only",
     // Characters that mean nothing where they are were escaped.
     "atx-trailing-hash-escaped",
     "intraword-underscore",
@@ -134,6 +160,8 @@ const KEPT: &[&str] = &[
 /// `ordered-with-code` is indented properly here, without the blank line it
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
+    // Components and HTML can be up to three spaces in.
+    "mdx-component-leading-indent",
     // An image between blocks is a block itself.
     "image-ref",
     "image-ref-collapsed",
@@ -200,11 +228,6 @@ const UNESCAPED: &[&str] = &[
     "escape-double-backslash",
     "special-underscore-words",
     "special-tilde-pair",
-    "mdx-component-props-unparseable",
-    "mdx-component-leading-indent",
-    "mdx-component-unclosed",
-    "mdx-component-mismatched-close",
-    "mdx-component-close-only",
     "mdx-component-fragment",
     "html-lt-not-tag",
     "html-lt-number",
@@ -317,9 +340,12 @@ fn run(label: &str, records: &[Value]) {
             let ours = round_trip(input, options).output;
             let theirs = record["afterTransaction"]["markdown"].as_str();
             let theirs = theirs.or(record["markdown"].as_str()).unwrap_or("");
-            let doc = |markdown| LoadedBody::load(markdown, options).doc;
+            let doc = |markdown| {
+                let doc = LoadedBody::load(markdown, options).doc;
+                serde_json::to_value(doc.as_ref()).expect("doc JSON")
+            };
+            checker.expect(name, "unescaped", &doc(&ours), &doc(theirs));
             assert!(ours.len() <= theirs.len(), "{name}: {ours}");
-            assert_eq!(doc(&ours), doc(theirs), "{name}");
             continue;
         }
         if KEPT.contains(&name) || kept_here.contains(&name) {

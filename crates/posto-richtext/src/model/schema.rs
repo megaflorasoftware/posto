@@ -368,6 +368,16 @@ impl std::error::Error for SchemaError {}
 /// excluded pairs, text only in text nodes and never empty, and no unknown
 /// attributes.
 pub fn check(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, true)
+}
+
+/// [`check`] without the rules on which marks go together. Bold code is common
+/// in Markdown, and does no harm.
+pub fn check_content(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, false)
+}
+
+fn check_with(node: &Node, marks: bool) -> Result<(), SchemaError> {
     let kind = node.kind;
     if kind.is_text() {
         match &node.text {
@@ -393,7 +403,9 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
             )));
         }
     }
-    check_mark_set(&node.marks)?;
+    if marks {
+        check_mark_set(&node.marks)?;
+    }
     if !super::content::valid_content(kind, &node.content) {
         let names: Vec<_> = node.content.iter().map(|child| child.kind.name()).collect();
         return Err(SchemaError(format!(
@@ -416,7 +428,7 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
                 ));
             }
         }
-        check(child)?;
+        check_with(child, marks)?;
     }
     Ok(())
 }
