@@ -1,5 +1,5 @@
 //! Rewrites the references in a site's content when media moves, is renamed or
-//! changes its alt text (`packages/editor/src/imageLibraryReferences.ts`).
+//! changes its alt text.
 //!
 //! Every write is planned before anything on disk changes. What mentions the
 //! media in a way that can't be followed is part of the plan too, so the user

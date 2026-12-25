@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
   cdnObjectForUrl,
-  cdnObjectKey,
   cdnObjectUrl,
   derivedImageSizes,
   srcsetFor,
@@ -11,7 +10,6 @@ import { mediaInputPath, type MediaLibrary } from "../src/site/config";
 import {
   discoverImageLibraryAssets,
   imageDetailUpdates,
-  imageDimensionFields,
   withImageDetails,
 } from "../src/project/mediaLibrary";
 
@@ -25,25 +23,7 @@ const bunny: CdnSource = {
   publicUrl: "https://media.example.com",
 };
 
-describe("CDN object keys", () => {
-  const sha256 = "1a2b3c4d".repeat(8);
-
-  test.each([
-    ["images", "trips", "harbor.jpg", "images/trips/harbor-1a2b3c4d.jpg"],
-    [undefined, "", "harbor.JPG", "harbor-1a2b3c4d.jpg"],
-    [
-      "images",
-      "My Trips/2026",
-      "Sunset at Sea (1).jpeg",
-      "images/My-Trips/2026/Sunset-at-Sea-1-1a2b3c4d.jpeg",
-    ],
-    ["images", "../secret/./", "..hidden.png", "images/secret/hidden-1a2b3c4d.png"],
-    ["images", "", "日本語.webp", "images/image-1a2b3c4d.webp"],
-    ["images", "", "no-extension", "images/no-extension-1a2b3c4d"],
-  ])("prefix %s, folder %s, file %s", (prefix, folder, filename, key) => {
-    expect(cdnObjectKey({ prefix }, folder, filename, sha256)).toBe(key);
-  });
-
+describe("CDN object URLs", () => {
   test("builds public URLs from keys", () => {
     const source = { publicUrl: "https://media.example.com/site" };
     expect(cdnObjectUrl(source, "images/a-1a2b3c4d.jpg")).toBe(
@@ -98,13 +78,6 @@ describe("library image dimensions", () => {
     ],
   };
 
-  test("finds annotated dimension fields anywhere in the entry", () => {
-    expect(imageDimensionFields(nested)).toEqual({
-      width: [["asset", "width"]],
-      height: [["asset", "height"]],
-    });
-  });
-
   test("ignores fields that are only named width and height", () => {
     const plain = {
       ...nested,
@@ -119,7 +92,6 @@ describe("library image dimensions", () => {
         },
       ],
     };
-    expect(imageDimensionFields(plain)).toBeNull();
     expect(withImageDetails(plain, {}, details)).toEqual({});
   });
 

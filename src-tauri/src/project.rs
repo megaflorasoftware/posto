@@ -4,11 +4,13 @@
 use posto_backend::fs::{FileEntry, FileGroup};
 use posto_core::project::adapter::{ComponentFields, ComponentRef, InvalidationScope};
 use posto_core::project::detect::ProjectType;
+use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, SiteConfig};
 use posto_engine::mobile::{
     self, CollectionPreferences, CreatedEntry, EntryDeletion, EntryFile, EntryPlace, FormFields,
-    ImportedComponent, InsertableComponent, KnownEntry, LoadedProject, Page, ReferenceEntry,
-    RenamedEntry, RepositoryProjects, SavedDataFile, SiteGroup,
+    ImportedComponent, InsertableComponent, KnownEntry, LoadedProject, MediaPublishPlan,
+    MediaQuestion, Page, ReferenceEntry, RenamedEntry, RepositoryProjects, SavedDataFile,
+    SiteGroup,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -240,4 +242,100 @@ pub fn update_field_template(
 #[tauri::command]
 pub fn update_collection_order(source: Option<String>, order: Vec<String>) -> String {
     mobile::update_collection_order(source, order)
+}
+
+#[tauri::command]
+pub async fn rename_media(
+    root: String,
+    config: SiteConfig,
+    media_root: String,
+    path: String,
+    filename: String,
+    agreed: bool,
+) -> Result<Option<MediaQuestion>, String> {
+    blocking(move || mobile::rename_media(root, config, media_root, path, filename, agreed)).await
+}
+
+#[tauri::command]
+pub async fn move_media(
+    root: String,
+    config: SiteConfig,
+    media_root: String,
+    files: Vec<String>,
+    folders: Vec<String>,
+    destination: String,
+    agreed: bool,
+) -> Result<Option<MediaQuestion>, String> {
+    blocking(move || {
+        mobile::move_media(
+            root,
+            config,
+            media_root,
+            files,
+            folders,
+            destination,
+            agreed,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn save_library_image(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    library: String,
+    asset: ImageLibraryAsset,
+    metadata: Map<String, Value>,
+    filename: Option<String>,
+    agreed: bool,
+) -> Result<Option<MediaQuestion>, String> {
+    blocking(move || {
+        mobile::save_library_image(
+            root, project, config, library, asset, metadata, filename, agreed,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn move_library_images(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    library: String,
+    entries: Vec<String>,
+    folders: Vec<String>,
+    destination: String,
+    agreed: bool,
+) -> Result<Option<MediaQuestion>, String> {
+    blocking(move || {
+        mobile::move_library_images(
+            root,
+            project,
+            config,
+            library,
+            entries,
+            folders,
+            destination,
+            agreed,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plan_media_publish(
+    root: String,
+    config: SiteConfig,
+) -> Result<MediaPublishPlan, String> {
+    blocking(move || mobile::plan_media_publish(root, config)).await
+}
+
+#[tauri::command]
+pub async fn count_pending_media(root: String, config: SiteConfig) -> Result<usize, String> {
+    blocking(move || mobile::count_pending_media(root, config)).await
 }

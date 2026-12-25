@@ -158,6 +158,7 @@ struct AssetEditorSheet: View {
     @State private var form: MetadataFormModel?
     @State private var filename = ""
     @State private var confirmingDelete = false
+    @State private var question: MediaQuestion?
     @State private var error: String?
 
     var body: some View {
@@ -185,7 +186,7 @@ struct AssetEditorSheet: View {
                         Text(asset.entryId)
                     } footer: {
                         if asset.filename != nil {
-                            Text("Renaming updates every document that uses this image.")
+                            Text("Renaming updates everything on the site that uses this image.")
                         }
                     }
                     if let form, let state = form.formState() {
@@ -203,13 +204,7 @@ struct AssetEditorSheet: View {
                 ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     AsyncButton {
-                        do {
-                            try await media.engine.run("media.saveAsset", ["filename": asset?.filename == nil ? .null : .string(filename)])
-                            await media.load(reload: true)
-                            dismiss()
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
+                        await save()
                     } label: {
                         Text("Save").bold()
                     }
@@ -244,20 +239,35 @@ struct AssetEditorSheet: View {
                 }
             }
             .errorAlert($error)
+            .mediaQuestion($question) { await save(agreed: true) }
         }
         // On the stack, not its page, which also disappears under a pushed
         // page: the asset closes when the sheet does.
         .onDisappear { Task { try? await media.engine.run("media.closeAsset") } }
     }
+
+    private func save(agreed: Bool = false) async {
+        do {
+            question = try await media.engine.call("media.saveAsset", [
+                "filename": asset?.filename == nil ? .null : .string(filename), "agreed": .bool(agreed),
+            ], as: MediaQuestion?.self)
+            guard question == nil else { return }
+            await media.load(reload: true)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
 
-/// Renames or deletes a `public` file; renaming rewrites references.
+/// Renames or deletes a static file; renaming rewrites references.
 struct PublicFileSheet: View {
     let media: MediaModel
     let item: MediaItem
     @Environment(\.dismiss) private var dismiss
     @State private var filename = ""
     @State private var confirmingDelete = false
+    @State private var question: MediaQuestion?
     @State private var error: String?
 
     var body: some View {
@@ -284,7 +294,7 @@ struct PublicFileSheet: View {
                         .noAutocapitalization()
                         .autocorrectionDisabled()
                 } footer: {
-                    Text("Renaming updates links to this file in your documents.")
+                    Text("Renaming updates everything on the site that uses this file.")
                 }
                 Section {
                     Button("Delete File", role: .destructive) { confirmingDelete = true }
@@ -296,11 +306,7 @@ struct PublicFileSheet: View {
                 ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     AsyncButton {
-                        if let failure = await media.renamePublic(item, to: filename) {
-                            error = failure
-                        } else {
-                            dismiss()
-                        }
+                        await rename()
                     } label: {
                         Text("Save").bold()
                     }
@@ -316,8 +322,18 @@ struct PublicFileSheet: View {
             }
             .onAppear { filename = item.name }
             .errorAlert($error)
+            .mediaQuestion($question) { await rename(agreed: true) }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func rename(agreed: Bool = false) async {
+        do {
+            question = try await media.renamePublic(item, to: filename, agreed: agreed)
+            if question == nil { dismiss() }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -326,15 +342,15 @@ struct MoveSheet: View {
     let media: MediaModel
     @Environment(\.dismiss) private var dismiss
     @State private var targets: [String]?
+    @State private var target = ""
+    @State private var question: MediaQuestion?
 
     var body: some View {
         NavigationStack {
             List(targets ?? [], id: \.self) { target in
                 Button {
-                    Task {
-                        await media.moveSelection(to: target)
-                        dismiss()
-                    }
+                    self.target = target
+                    Task { await move() }
                 } label: {
                     Label(target.isEmpty ? "Top level" : target, systemImage: target.isEmpty ? "tray" : "folder")
                         .foregroundStyle(.primary)
@@ -348,7 +364,13 @@ struct MoveSheet: View {
                 ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
             }
             .task { targets = await media.moveTargets() }
+            .mediaQuestion($question) { await move(agreed: true) }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func move(agreed: Bool = false) async {
+        question = await media.moveSelection(to: target, agreed: agreed)
+        if question == nil { dismiss() }
     }
 }

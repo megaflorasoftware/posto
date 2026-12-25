@@ -389,7 +389,7 @@ function LibraryImageEditDialog(props: {
   library: MediaLibrary;
   media: MediaEntry;
   request: EditableImageRequest;
-  config: SiteConfig;
+  project: LoadedProject;
   groups: FileGroup[];
   onBeforeChange: () => Promise<void>;
   onChanged: (options?: { silent?: boolean }) => void;
@@ -424,7 +424,7 @@ function LibraryImageEditDialog(props: {
     <ImageLibraryEditDialog
       root={props.root}
       library={props.library}
-      config={props.config}
+      project={props.project}
       groups={props.groups}
       asset={asset}
       onBeforeChange={props.onBeforeChange}
@@ -1190,7 +1190,7 @@ export function BodyEditor(props: {
                 library={libraryImage.library}
                 media={libraryImage.media}
                 request={editingImage}
-                config={props.config}
+                project={props.project}
                 groups={props.groups}
                 onBeforeChange={props.onBeforeMediaChange ?? (async () => undefined)}
                 onChanged={(options) => {

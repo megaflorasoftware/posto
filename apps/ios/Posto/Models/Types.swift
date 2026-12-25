@@ -562,6 +562,13 @@ struct DeploymentStatus: Codable, Sendable {
     }
 }
 
+/// What to ask before a change to media that some files can't follow. Nothing
+/// has changed yet; the same change with `agreed` goes on.
+struct MediaQuestion: Codable, Hashable, Sendable {
+    let title: String
+    let message: String
+}
+
 struct MediaTab: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let label: String

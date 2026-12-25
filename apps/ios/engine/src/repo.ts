@@ -165,7 +165,6 @@ export class RepoSession {
     this.git = new GitSync({
       root: () => this.root,
       config: () => this.config,
-      groups: () => this.files.groups,
       beforeSync: () => this.document?.flushPendingSave() ?? Promise.resolve(),
       afterPull: (dir) => this.refreshAfterPull(dir),
       refreshMediaLibraries: () => notify("media-changed", {}),

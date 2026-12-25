@@ -4,13 +4,12 @@ import type { SiteConfig } from "@posto/core/site/config";
 import { changedFilesPreview, invoke, publishMedia } from "@posto/ipc";
 import type {
   ChangedFile,
-  FileGroup,
   MediaCredential,
   MediaPublishProgress,
   MediaPublishRecovery,
 } from "@posto/ipc";
 import { flushRegisteredSaves } from "../autosave";
-import { countPendingCdnMedia, planCdnPublish, type CdnPublishPlan } from "../cdnPublish/plan";
+import { countPendingMedia, planMediaPublish, type MediaPublishPlan } from "../mediaChanges";
 import { refreshImageLibraryAssets } from "./useImageLibraryAssets";
 
 const FETCH_INTERVAL_MS = 30_000;
@@ -29,11 +28,8 @@ type Callbacks = {
   /** When set, publish skips onStatus entirely — progress is read from the
    * `publishing` flag and only failures are reported, through this. */
   onPublishError?: (message: string) => void;
-  /** The site's schemas and content, which CDN-bound media publishing reads. */
-  media?: {
-    config: () => SiteConfig | null;
-    groups: () => FileGroup[];
-  };
+  /** The site's schemas, which say what media goes to a CDN. */
+  config?: () => SiteConfig | null;
 };
 
 /** Where a publish is, for progress shown while the dialog stays open. */
@@ -48,9 +44,7 @@ export interface CredentialRequest {
 
 /** CDN media state the Publish dialog shows. */
 export interface MediaPublishState {
-  plan: CdnPublishPlan | null;
-  /** The site's CDN sources, for naming where images go. */
-  sources: CdnSource[];
+  plan: MediaPublishPlan | null;
   /** True until the plan and its preview are both ready. */
   planning: boolean;
   planError: string | null;
@@ -85,7 +79,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
   const [changes, setChanges] = useState<ChangedFile[] | null>(null);
   const [changesError, setChangesError] = useState<string | null>(null);
   const changedFilesRef = useRef<{ root: string; files: ChangedFile[] } | null>(null);
-  const [mediaPlan, setMediaPlan] = useState<CdnPublishPlan | null>(null);
+  const [mediaPlan, setMediaPlan] = useState<MediaPublishPlan | null>(null);
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [stage, setStage] = useState<PublishStage | null>(null);
@@ -116,7 +110,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
   }
 
   function mediaConfig(): SiteConfig | null {
-    const config = cb.current.media?.config() ?? null;
+    const config = cb.current.config?.() ?? null;
     return config?.cdnSources?.length ? config : null;
   }
 
@@ -181,7 +175,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
     const config = mediaConfig();
     // Only a clean tree needs the scan: any change already enables Publish.
     const count =
-      config && changed.length === 0 ? await countPendingCdnMedia(dir, config).catch(() => 0) : 0;
+      config && changed.length === 0 ? await countPendingMedia(dir, config).catch(() => 0) : 0;
     if (rootRef.current === dir) setPendingMediaCount(count);
   }
 
@@ -224,7 +218,6 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
    * list it would commit, for the dialog. */
   async function previewMediaPlan(dir: string) {
     const config = mediaConfig();
-    const groups = cb.current.media?.groups() ?? [];
     setPlanError(null);
     if (!config) {
       setMediaPlan(null);
@@ -233,7 +226,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
     }
     setPlanning(true);
     try {
-      const plan = await planCdnPublish({ root: dir, config, groups });
+      const plan = await planMediaPublish(dir, config);
       const preview =
         plan.writes.length + plan.removals.length > 0
           ? await changedFilesPreview(
@@ -342,11 +335,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
     const config = mediaConfig();
     if (!config) return invoke<string>("publish", { root: dir, message });
     setStage({ stage: "planning" });
-    const plan = await planCdnPublish({
-      root: dir,
-      config,
-      groups: cb.current.media?.groups() ?? [],
-    });
+    const plan = await planMediaPublish(dir, config);
     setMediaPlan(plan);
     if (plan.blockers.length > 0) throw new Error(plan.blockers.join(" "));
     if (plan.uploads.length === 0 && plan.deletes.length === 0) {
@@ -426,7 +415,6 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
 
   const mediaPublish: MediaPublishState = {
     plan: mediaPlan,
-    sources: mediaConfig()?.cdnSources ?? [],
     planning,
     planError,
     previewChanges,

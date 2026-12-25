@@ -265,16 +265,6 @@ fn files_never_land_in_what_the_build_writes() {
     let error = import(&MediaFolder::Static(output), "").unwrap_err();
     assert!(error.contains("written by the site's build"), "{error}");
     assert!(!site.exists("public/new.png"));
-    // The mobile apps' import doesn't say where to.
-    let imported = posto_backend::fs::import_public_media_file(
-        &backend,
-        posto_backend::fs::PublicMediaImportRequest {
-            repository_root: site.root.clone(),
-            source_file_path: from.abs("new.png"),
-            directory: String::new(),
-        },
-    );
-    assert_eq!(imported.unwrap(), site.abs("static/new.png"));
 }
 
 #[test]

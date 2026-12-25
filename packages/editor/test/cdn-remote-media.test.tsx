@@ -6,6 +6,7 @@ import { MantineProvider } from "@mantine/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
+import { EMPTY_PROJECT } from "@posto/core/project/project";
 import { deleteFileMediaItem, invoke, recordMediaDelete, thumbnailUrl } from "@posto/ipc";
 import { CachedImage } from "../src/components/CachedImage";
 import { ImageLibraryBrowser } from "../src/components/ImageLibraryBrowser";
@@ -112,7 +113,7 @@ test("the edit dialog shows the CDN URL and can't rename the object", async () =
     <ImageLibraryEditDialog
       root="/repo"
       library={library}
-      config={{ media: [], content: [] } as SiteConfig}
+      project={EMPTY_PROJECT}
       groups={[]}
       asset={published}
       onBeforeChange={vi.fn().mockResolvedValue(undefined)}

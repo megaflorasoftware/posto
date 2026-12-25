@@ -456,6 +456,12 @@
       "entryIds": true
     },
     "frontmatter": "yaml",
+    "staticFolders": [
+      {
+        "path": "public",
+        "label": "public"
+      }
+    ],
     "watch": {
       "workspace": ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"],
       "ignore": [

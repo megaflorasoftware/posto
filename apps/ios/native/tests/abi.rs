@@ -315,6 +315,45 @@ fn projects_load_with_their_schemas() {
     assert!(error("affected_by", args).contains("missing required key paths"));
 }
 
+#[test]
+fn media_is_renamed_with_what_mentions_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("static")).unwrap();
+    std::fs::create_dir_all(root.join("content")).unwrap();
+    std::fs::write(root.join("hugo.toml"), "").unwrap();
+    std::fs::write(root.join("static/a.png"), "image").unwrap();
+    let post = root.join("content/post.md");
+    std::fs::write(&post, "---\ncover: /a.png\n---\n![](a.png)\n").unwrap();
+    let config = ok("load_project", json!({ "root": root }))["config"].clone();
+    let rename = |from: &str, to: &str, agreed: bool| {
+        let args = json!({
+            "root": root,
+            "config": config,
+            "mediaRoot": root.join("static"),
+            "path": root.join("static").join(from),
+            "filename": to,
+            "agreed": agreed,
+        });
+        ok("rename_media", args)
+    };
+    assert_eq!(rename("a.png", "b.png", false), Value::Null);
+    assert!(std::fs::read_to_string(&post).unwrap().contains("/b.png"));
+
+    // Something that can't be updated is asked about before anything changes.
+    std::fs::write(root.join("content/bare.md"), "+++\ncover = /b.png\n+++\n").unwrap();
+    let question = rename("b.png", "c.png", false);
+    let message = question["message"].as_str().unwrap();
+    assert!(message.contains("content/bare.md"), "{message}");
+    assert!(root.join("static/b.png").exists());
+    assert_eq!(rename("b.png", "c.png", true), Value::Null);
+    assert!(root.join("static/c.png").exists());
+
+    let args = json!({ "root": root, "config": config });
+    assert_eq!(ok("count_pending_media", args.clone()), json!(0));
+    assert_eq!(ok("plan_media_publish", args)["uploads"], json!([]));
+}
+
 fn init_repo(root: &Path) -> git2::Repository {
     let repo = git2::Repository::init(root).unwrap();
     std::fs::write(root.join("README.md"), "hello\n").unwrap();

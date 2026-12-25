@@ -17,15 +17,11 @@ import type {
   ImageLibraryImportResult,
   MediaCredential,
   MediaDeleteIntent,
-  MediaFileInspection,
   MediaListing,
   MediaPublishProgress,
   MediaPublishRequest,
   MediaPublishSummary,
-  MoveFileMediaItemRequest,
-  PublicMediaImportRequest,
   RemoteDeriveRequest,
-  RenameFileMediaItemRequest,
 } from "../../../../packages/ipc/src/index";
 
 export type * from "../../../../packages/ipc/src/index";
@@ -72,10 +68,6 @@ export function recordMediaDelete(root: string, intent: MediaDeleteIntent): Prom
   return invoke("media_record_delete", { root, intent });
 }
 
-export function pendingMediaDeletes(root: string): Promise<MediaDeleteIntent[]> {
-  return invoke("media_pending_deletes", { root });
-}
-
 export function changedFilesPreview(
   root: string,
   writes: Array<{ path: string; content: string }>,
@@ -103,14 +95,6 @@ export function importImageLibraryAsset(
   return invoke("import_image_library_asset", { plan });
 }
 
-export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
-  return invoke("media_inspect_file", { path });
-}
-
-export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return invoke("import_public_media_file", { request });
-}
-
 export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {
   return invoke("import_file_media_item", { request });
 }
@@ -127,34 +111,10 @@ export function deleteFileMediaItem(request: FileMediaItemRequest): Promise<void
   return invoke("delete_media_file", { mediaRoot: request.mediaRoot, filePath: request.path });
 }
 
-export function renameFileMediaItem(request: RenameFileMediaItemRequest): Promise<void> {
-  return invoke("rename_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    targetFilePath: request.targetPath,
-  });
-}
-
 export function deleteFileMediaDirectory(request: FileMediaItemRequest): Promise<void> {
   return invoke("delete_media_directory", {
     mediaRoot: request.mediaRoot,
     directoryPath: request.path,
-  });
-}
-
-export function moveFileMediaItem(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
-}
-
-export function moveFileMediaDirectory(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-    destinationDirectory: request.destinationDirectory,
   });
 }
 

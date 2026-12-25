@@ -71,6 +71,16 @@ struct NativeSmoke {
         let tabs = try await engine.call("media.tabs", as: JSONValue.self)
         expect(tabs.arrayValue?.isEmpty == false, "media tabs: \(tabs.arrayValue?.compactMap { $0["label"]?.stringValue } ?? [])")
 
+        let (image, page) = ("\(repoRoot)/public/smoke.png", "\(repoRoot)/src/content/docs/smoke.md")
+        for (path, content) in [(image, "image"), (page, "---\ntitle: Smoke\n---\n![](/smoke.png)\n")] {
+            try Data(content.utf8).write(to: URL(fileURLWithPath: path))
+        }
+        let question = try await engine.call("media.renamePublic", [
+            "tab": "__posto_public__", "path": .string(image), "filename": "smoked.png", "agreed": false,
+        ], as: JSONValue.self)
+        let followed = try String(contentsOfFile: page, encoding: .utf8)
+        expect(question.isNull && followed.contains("![](/smoked.png)"), "Rust renames media with what mentions it")
+
         try await engine.run("repo.close")
         print(failures == 0 ? "native smoke: all checks passed" : "native smoke: \(failures) failed")
         exit(failures == 0 ? 0 : 1)

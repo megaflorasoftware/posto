@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CdnSource } from "@posto/core/media/sources";
 import type { SiteConfig } from "@posto/core/site/config";
 import { changedFilesPreview, invoke, publishMedia, type ChangedFile } from "@posto/ipc";
-import { countPendingCdnMedia, planCdnPublish, type CdnPublishPlan } from "../src/cdnPublish/plan";
+import { countPendingMedia, planMediaPublish, type MediaPublishPlan } from "../src/mediaChanges";
 import { PublishModal } from "../src/components/PublishModal";
 import { useGitSync, type MediaPublishState } from "../src/hooks/useGitSync";
 
@@ -39,9 +39,9 @@ vi.mock("@posto/ipc", () => ({
   invoke: vi.fn(),
   publishMedia: vi.fn(),
 }));
-vi.mock("../src/cdnPublish/plan", () => ({
-  planCdnPublish: vi.fn(),
-  countPendingCdnMedia: vi.fn(),
+vi.mock("../src/mediaChanges", () => ({
+  planMediaPublish: vi.fn(),
+  countPendingMedia: vi.fn(),
 }));
 vi.mock("../src/hooks/useImageLibraryAssets", () => ({ refreshImageLibraryAssets: vi.fn() }));
 
@@ -63,13 +63,15 @@ const upload = {
   size: 10,
   contentType: "image/jpeg",
 };
-const plan = (overrides: Partial<CdnPublishPlan> = {}): CdnPublishPlan => ({
+const plan = (overrides: Partial<MediaPublishPlan> = {}): MediaPublishPlan => ({
   uploads: [upload],
   writes: [{ path: "/site/src/data/photos/harbor.yaml", previous: "a", content: "b" }],
   removals: [upload.path],
   deletes: [],
-  warnings: [],
   blockers: [],
+  uploadNotes: ["1 image will be uploaded to Media CDN"],
+  deleteNote: null,
+  keptNotes: [],
   ...overrides,
 });
 
@@ -83,10 +85,7 @@ function setup(options: { config?: SiteConfig | null } = {}) {
     useGitSync("/site", {
       onStatus,
       afterPull,
-      media: {
-        config: () => (options.config === undefined ? config : options.config),
-        groups: () => [],
-      },
+      config: () => (options.config === undefined ? config : options.config),
     }),
   );
   return { ...hook, afterPull, onStatus };
@@ -95,8 +94,8 @@ function setup(options: { config?: SiteConfig | null } = {}) {
 beforeEach(() => {
   credentialSaved = false;
   changed = [{ status: "M", path: "index.md" }];
-  vi.mocked(planCdnPublish).mockReset().mockResolvedValue(plan());
-  vi.mocked(countPendingCdnMedia).mockReset().mockResolvedValue(0);
+  vi.mocked(planMediaPublish).mockReset().mockResolvedValue(plan());
+  vi.mocked(countPendingMedia).mockReset().mockResolvedValue(0);
   vi.mocked(publishMedia)
     .mockReset()
     .mockImplementation(async (_request, onProgress) => {
@@ -207,7 +206,9 @@ describe("publishing CDN media", () => {
   });
 
   test("blocking problems stop publishing before any upload", async () => {
-    vi.mocked(planCdnPublish).mockResolvedValue(plan({ blockers: ["Commit .astro/collections."] }));
+    vi.mocked(planMediaPublish).mockResolvedValue(
+      plan({ blockers: ["Commit .astro/collections."] }),
+    );
     const { result } = setup();
 
     await act(async () => {
@@ -235,7 +236,7 @@ describe("publishing CDN media", () => {
   test("deletes alone still publish through the transaction", async () => {
     credentialSaved = true;
     const deleted = { sourceName: "cdn", key: "images/old-1a2b3c4d.jpg", url: "https://x/y" };
-    vi.mocked(planCdnPublish).mockResolvedValue(
+    vi.mocked(planMediaPublish).mockResolvedValue(
       plan({ uploads: [], writes: [], removals: [], deletes: [deleted] }),
     );
     vi.mocked(publishMedia).mockResolvedValue({
@@ -256,7 +257,7 @@ describe("publishing CDN media", () => {
   });
 
   test("publishes normally when nothing needs uploading", async () => {
-    vi.mocked(planCdnPublish).mockResolvedValue(plan({ uploads: [], writes: [], removals: [] }));
+    vi.mocked(planMediaPublish).mockResolvedValue(plan({ uploads: [], writes: [], removals: [] }));
     const { result } = setup();
 
     await act(async () => {
@@ -274,13 +275,13 @@ describe("publishing CDN media", () => {
       await result.current.publish("ship it");
     });
 
-    expect(planCdnPublish).not.toHaveBeenCalled();
+    expect(planMediaPublish).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("publish", { root: "/site", message: "ship it" });
   });
 
   test("offers Publish when only a migration is pending", async () => {
     changed = [];
-    vi.mocked(countPendingCdnMedia).mockResolvedValue(3);
+    vi.mocked(countPendingMedia).mockResolvedValue(3);
     const { result } = setup();
 
     await act(async () => {
@@ -317,7 +318,7 @@ describe("previewing what Publish will commit", () => {
 
   test("a plan that changes no files keeps the plain change list", async () => {
     vi.mocked(changedFilesPreview).mockReset();
-    vi.mocked(planCdnPublish).mockResolvedValue(plan({ uploads: [], writes: [], removals: [] }));
+    vi.mocked(planMediaPublish).mockResolvedValue(plan({ uploads: [], writes: [], removals: [] }));
     const { result } = setup();
 
     await act(async () => {
@@ -362,7 +363,6 @@ describe("recovering an interrupted publish", () => {
 describe("the Publish dialog", () => {
   const media = (overrides: Partial<MediaPublishState> = {}): MediaPublishState => ({
     plan: plan(),
-    sources: [source],
     planning: false,
     planError: null,
     previewChanges: null,
@@ -433,23 +433,6 @@ describe("the Publish dialog", () => {
     expect(onRevert).toHaveBeenCalledWith({ status: "M", path: "index.md" });
   });
 
-  test("each CDN source gets its own upload line, named by its label", () => {
-    const photos = { ...source, name: "photos", label: "Photos (Bunny Storage)" };
-    const unnamed = { ...source, name: "archive", label: undefined };
-    const to = (sourceName: string, key: string) => ({ ...upload, sourceName, key });
-    dialog({
-      media: media({
-        sources: [photos, unnamed],
-        plan: plan({
-          uploads: [to("photos", "a.jpg"), to("photos", "b.jpg"), to("archive", "c.jpg")],
-        }),
-      }),
-    });
-
-    expect(screen.getByText("2 images will be uploaded to Photos (Bunny Storage)")).toBeTruthy();
-    expect(screen.getByText("1 image will be uploaded to archive")).toBeTruthy();
-  });
-
   test("uploads show a progress bar", () => {
     dialog({
       publishing: true,
@@ -466,32 +449,12 @@ describe("the Publish dialog", () => {
     expect(publishButton()).toHaveProperty("disabled", true);
   });
 
-  test("explains why local copies stay, grouped by cause", () => {
-    const names = Array.from({ length: 7 }, (_, index) => `/site/src/data/photos/p${index}.jpg`);
-    const warnings: CdnPublishPlan["warnings"] = [
-      ...names.map((path) => ({ path, reason: "referenced" as const, by: "src/pages/a.astro" })),
-      { path: "/site/src/assets/shared.jpg", reason: "outside-library" },
-      {
-        path: "/site/src/data/photos/gone.jpg",
-        reason: "unreadable",
-        error: "The file is missing",
-      },
-    ];
-    dialog({ media: media({ plan: plan({ warnings }) }) });
+  test("shows what Rust says of deletes and kept copies", () => {
+    const deleteNote = "1 deleted image will be removed from the CDN after publishing.";
+    const keptNotes = ["The local copy of 1 image will stay after uploading."];
+    dialog({ media: media({ plan: plan({ deleteNote, keptNotes }) }) });
 
-    expect(
-      screen.getByText(
-        "Local copies of 7 images will stay after uploading, because src/pages/a.astro still mentions them.",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        "The local copy of 1 image will stay after uploading, because it's outside the library's folder.",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText("1 image couldn't be read and won't upload: The file is missing."),
-    ).toBeTruthy();
+    for (const note of [deleteNote, ...keptNotes]) expect(screen.getByText(note)).toBeTruthy();
   });
 
   test("a Bunny source asks only for the zone password", () => {

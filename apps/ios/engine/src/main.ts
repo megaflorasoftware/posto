@@ -501,15 +501,14 @@ const methods: Record<string, Method> = {
     return null;
   },
   "media.moveTargets": (args) => requireMedia().moveTargets(args.tab as string),
-  "media.moveItems": async (args) => {
-    await requireMedia().moveItems(
+  "media.moveItems": (args) =>
+    requireMedia().moveItems(
       args.tab as string,
       args.ids as string[],
       args.folders as string[],
       args.destination as string,
-    );
-    return null;
-  },
+      args.agreed === true,
+    ),
   "media.validate": (args) =>
     requireMedia().validate(args.tab as string, args.ids as string[], args.folders as string[]),
   "media.submitCredential": (args) => {
@@ -518,10 +517,8 @@ const methods: Record<string, Method> = {
   },
   "media.openAsset": (args) => requireMedia().openAsset(args.tab as string, args.id as string),
   "media.assetView": () => requireMedia().assetView(),
-  "media.saveAsset": async (args) => {
-    await requireMedia().saveAsset((args.filename as string | null) ?? null);
-    return null;
-  },
+  "media.saveAsset": (args) =>
+    requireMedia().saveAsset((args.filename as string | null) ?? null, args.agreed === true),
   "media.deleteAsset": async () => {
     await requireMedia().deleteEditedAsset();
     return null;
@@ -530,12 +527,19 @@ const methods: Record<string, Method> = {
     requireMedia().assetEditor = null;
     return null;
   },
-  "media.renamePublic": async (args) => {
-    await requireMedia().renamePublicFile(args.path as string, args.filename as string);
-    return null;
-  },
+  "media.renamePublic": (args) =>
+    requireMedia().renamePublicFile(
+      args.tab as string,
+      args.path as string,
+      args.filename as string,
+      args.agreed === true,
+    ),
   "media.importPublic": (args) =>
-    requireMedia().importPublic((args.directory as string) ?? "", args.sources as string[]),
+    requireMedia().importPublic(
+      args.tab as string,
+      (args.directory as string) ?? "",
+      args.sources as string[],
+    ),
   "media.startImport": (args) =>
     requireMedia().startImport(
       args.tab as string,

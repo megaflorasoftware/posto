@@ -186,28 +186,13 @@ commands! {
     sync fs::read_text_file_optional(path);
     sync fs::write_text_file(path, content);
     sync fs::delete_media_file(media_root, file_path);
-    sync fs::rename_media_file(media_root, file_path, target_file_path);
-    sync fs::move_media_file(media_root, file_path, destination_directory);
     sync fs::delete_media_directory(media_root, directory_path);
-    sync fs::move_media_directory(media_root, directory_path, destination_directory);
     sync fs::create_image_library_directory(library_root, directory_path);
     sync fs::create_file_media_directory(repository_root, media_root, directory);
-    sync fs::create_public_media_directory(repository_root, directory);
     sync fs::delete_image_library_asset(library_root, image_path, metadata_path);
-    sync fs::move_image_library_asset(library_root, image_path, metadata_path, destination_directory);
-    sync fs::rename_image_library_asset(
-        library_root,
-        image_path,
-        metadata_path,
-        target_image_path,
-        target_metadata_path,
-        serialized_metadata
-    );
     sync fs::delete_image_library_directory(library_root, directory_path);
-    sync fs::move_image_library_directory(library_root, directory_path, destination_directory);
     sync fs::import_image_library_asset(backend, plan);
     sync fs::import_file_media_item(backend, request);
-    sync fs::import_public_media_file(backend, request);
     sync fs::write_temp_image(backend, bytes, extension);
     sync fs::read_image_bytes(path);
     sync fs::probe_image_is_heif(path);
@@ -215,7 +200,6 @@ commands! {
     async media::media_credential_save(source, credential, prefix);
     sync media::media_credential_delete(source);
     async media::media_list_objects(source, prefix);
-    sync media::media_inspect_file(path);
     sync media::media_placeholder(path);
     async media::media_derive_remote(request);
     sync media::media_image_details(path);
@@ -223,7 +207,6 @@ commands! {
     async media::media_publish(request, on_progress);
     sync media::media_publish_recover(root);
     sync media::media_record_delete(root, intent);
-    sync media::media_pending_deletes(root);
     sync settings::get_last_root(backend);
     sync settings::get_last_selection(backend);
     sync settings::get_work_dir(backend, root);
@@ -233,7 +216,6 @@ commands! {
     sync settings::set_last_root(backend, root, work_dir);
     sync git::changed_files(root);
     sync git::changed_files_preview(root, writes, removals);
-    sync git::ignored_paths(root, paths);
     sync git::revert_file(root, path, status);
     sync git::fetch_upstream(root);
     sync git::pull_upstream(app, root);
@@ -266,6 +248,21 @@ commands! {
     sync project::update_collection_preferences(source, preferences);
     sync project::update_field_template(source, path, schema);
     sync project::update_collection_order(source, order);
+    sync project::rename_media(root, config, media_root, path, filename, agreed);
+    sync project::move_media(root, config, media_root, files, folders, destination, agreed);
+    sync project::save_library_image(root, project, config, library, asset, metadata, filename, agreed);
+    sync project::move_library_images(
+        root,
+        project,
+        config,
+        library,
+        entries,
+        folders,
+        destination,
+        agreed
+    );
+    sync project::plan_media_publish(root, config);
+    sync project::count_pending_media(root, config);
     sync repos::clone_repo(app, backend, url);
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);

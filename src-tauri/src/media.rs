@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use posto_backend::media;
 use posto_backend::media::backfill::{RemoteDeriveRequest, RemoteDerived};
 use posto_backend::media::deletes::DeleteIntent;
-use posto_backend::media::probe::{FileInspection, ImageDetails};
+use posto_backend::media::probe::ImageDetails;
 use posto_backend::media::provider::{Credential, Listing, MediaSource};
 use posto_backend::media::publish::{
     PublishProgress, PublishRequest, PublishSummary, RecoveryOutcome,
@@ -49,11 +49,6 @@ pub async fn media_derive_remote(request: RemoteDeriveRequest) -> Result<RemoteD
 }
 
 #[tauri::command]
-pub async fn media_inspect_file(path: PathBuf) -> Result<FileInspection, String> {
-    blocking(move || media::media_inspect_file(path)).await
-}
-
-#[tauri::command]
 pub async fn media_remote_image_details(
     url: String,
     needs_date: bool,
@@ -81,11 +76,6 @@ pub async fn media_publish(
 #[tauri::command]
 pub async fn media_record_delete(root: String, intent: DeleteIntent) -> Result<(), String> {
     blocking(move || media::media_record_delete(root, intent)).await
-}
-
-#[tauri::command]
-pub async fn media_pending_deletes(root: String) -> Result<Vec<DeleteIntent>, String> {
-    blocking(move || media::media_pending_deletes(root)).await
 }
 
 #[tauri::command]

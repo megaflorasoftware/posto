@@ -1,12 +1,9 @@
 //! Moving public media and image-library entries between folders, with every
-//! reference in the site's content following them
-//! (`packages/editor/src/mediaMoves.ts`).
+//! reference in the site's content following them.
 //!
-//! The TypeScript takes an `onBeforeChange` callback that saves open edits
-//! between checking a move and making it. Here that's two calls: `prepare_*`
-//! checks the move and changes nothing, the app saves its open edits, then
-//! `execute` plans the reference rewrites, moves, and rewrites. A failure
-//! moves everything already moved back.
+//! `prepare_*` checks the move and changes nothing. `execute` plans the
+//! reference rewrites, moves, and rewrites. The app saves its open edits before
+//! that. A failure moves everything already moved back.
 
 use super::image_library_references::{
     apply_image_library_reference_updates, plan_reference_updates, ImageLibraryRelocation,
