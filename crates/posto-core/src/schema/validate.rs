@@ -2,8 +2,9 @@
 //! Keys are dotted paths ("author.email", "images.1.alt") so the form can show
 //! errors next to the offending control.
 
+use super::field_applies;
 use crate::jsext::{js_string, js_trim};
-use crate::types::{Field, Label, ListOption, Pattern};
+use crate::types::{Field, Label, ListOption, Pattern, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
 
 /// Errors by dotted path, in the order they were found. A JavaScript `Map`
@@ -147,10 +148,18 @@ fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut
         }
     }
     if let (true, Some(number)) = (field.kind == "number", value.as_f64()) {
-        if let Some(min) = limit(&options.min).filter(|min| number < *min) {
-            errors.set(key, format!("Must be at least {}", number_text(min)));
-        } else if let Some(max) = limit(&options.max).filter(|max| number > *max) {
-            errors.set(key, format!("Must be at most {}", number_text(max)));
+        let above = options.exclusive_min == Some(true);
+        let below = options.exclusive_max == Some(true);
+        let min = limit(&options.min).filter(|min| number < *min || (above && number == *min));
+        let max = limit(&options.max).filter(|max| number > *max || (below && number == *max));
+        if let Some(min) = min {
+            let bound = if above { "more than" } else { "at least" };
+            errors.set(key, format!("Must be {bound} {}", number_text(min)));
+        } else if let Some(max) = max {
+            let bound = if below { "less than" } else { "at most" };
+            errors.set(key, format!("Must be {bound} {}", number_text(max)));
+        } else if options.integer == Some(true) && number.fract() != 0.0 {
+            errors.set(key, "Must be a whole number".to_string());
         }
     }
 }
@@ -163,9 +172,13 @@ fn validate_one(field: &Field, value: Option<&Value>, key: &str, errors: &mut Er
             }
             return;
         }
-        let record = value.and_then(Value::as_object);
+        let empty = Map::new();
+        let record = value.and_then(Value::as_object).unwrap_or(&empty);
         for child in field.fields.iter().flatten() {
-            let child_value = record.and_then(|record| record.get(&child.name));
+            if !field_applies(child, record) {
+                continue;
+            }
+            let child_value = record.get(&child.name);
             validate_field(child, child_value, &format!("{key}.{}", child.name), errors);
         }
         return;
@@ -174,6 +187,10 @@ fn validate_one(field: &Field, value: Option<&Value>, key: &str, errors: &mut Er
 }
 
 fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut Errors) {
+    // Nobody could fix it in the form, so it never keeps a file from saving.
+    if field.kind == UNSUPPORTED {
+        return;
+    }
     if !field.is_list() {
         validate_one(field, value, key, errors);
         return;
@@ -213,7 +230,7 @@ fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut 
 pub fn validate_form(fields: &[Field], values: &Map<String, Value>) -> Errors {
     let mut errors = Errors::default();
     for field in fields {
-        if field.name == "body" {
+        if field.name == "body" || !field_applies(field, values) {
             continue;
         }
         validate_field(field, values.get(&field.name), &field.name, &mut errors);

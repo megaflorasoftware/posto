@@ -102,6 +102,17 @@ pub enum IdScheme {
     Framework,
 }
 
+/// The [`Field::kind`] of a value whose shape the form can't edit. It's shown
+/// as it is and never written.
+pub const UNSUPPORTED: &str = "unsupported";
+
+/// Limits a field to entries whose `field`, beside it, has one of `values`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FieldCondition {
+    pub field: String,
+    pub values: Vec<Value>,
+}
+
 /// Type-specific settings of a field.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Map<String, Value>")]
@@ -132,10 +143,27 @@ pub struct FieldOptions {
     pub min: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<Number>,
+    /// The number has to be above `min`, not equal to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_min: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_max: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integer: Option<bool>,
     #[serde(rename = "minlength", skip_serializing_if = "Option::is_none")]
     pub min_length: Option<Number>,
     #[serde(rename = "maxlength", skip_serializing_if = "Option::is_none")]
     pub max_length: Option<Number>,
+    /// The key has to be there, so an empty value is written as `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_as_null: Option<bool>,
+    /// What the site's build uses when the key is missing. It's shown, but not
+    /// written: unlike `default`, the file is complete without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_default: Option<Value>,
+    /// The field belongs to one branch of a union.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<FieldCondition>,
     /// The media folder an image field uses, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -183,8 +211,14 @@ impl From<Map<String, Value>> for FieldOptions {
             time: take(&mut other, "time"),
             min: take(&mut other, "min"),
             max: take(&mut other, "max"),
+            exclusive_min: take(&mut other, "exclusiveMin"),
+            exclusive_max: take(&mut other, "exclusiveMax"),
+            integer: take(&mut other, "integer"),
             min_length: take(&mut other, "minlength"),
             max_length: take(&mut other, "maxlength"),
+            empty_as_null: take(&mut other, "emptyAsNull"),
+            build_default: take(&mut other, "buildDefault"),
+            when: take(&mut other, "when"),
             media: take(&mut other, "media"),
             default_from: take(&mut other, "defaultFrom"),
             media_source: take(&mut other, "mediaSource"),

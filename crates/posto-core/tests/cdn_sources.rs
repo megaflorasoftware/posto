@@ -2,9 +2,9 @@
 
 mod project_support;
 
-use posto_core::astro::collections::{
-    build_astro_config, parse_collection_schema, parse_loader_config,
-};
+use posto_core::astro::collections::build_astro_config;
+use posto_core::astro::json_schema::schema_fields;
+use posto_core::astro::scan::scan_content_config;
 use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::{
     cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
@@ -20,10 +20,10 @@ use posto_core::project::media_library::{
     ImageLibraryMetadataFile, InitialFill,
 };
 use posto_core::{
-    CdnSource, CollectionSchema, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary,
-    MetadataExtension, SiteConfig,
+    CdnSource, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
+    SiteConfig,
 };
-use project_support::{field, strings};
+use project_support::{field, schemas, strings};
 use serde_json::{json, Map, Value};
 
 fn bunny() -> Value {
@@ -214,7 +214,7 @@ fn collection_order_updates_preserve_sources() {
 }
 
 fn bindings_config() -> SiteConfig {
-    let loaders = parse_loader_config(
+    let content_config = scan_content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -235,28 +235,23 @@ const posts = defineCollection({
 });
 export const collections = { photos, local, posts };
 "#,
-    )
-    .loaders;
+    );
     build_astro_config(
-        &[
-            CollectionSchema {
-                name: "photos".into(),
-                fields: vec![field("src", "string"), field("alt", "string")],
-            },
-            CollectionSchema {
-                name: "local".into(),
-                fields: vec![field("src", "string")],
-            },
-            CollectionSchema {
-                name: "posts".into(),
-                fields: vec![Field {
+        &schemas([
+            (
+                "photos",
+                vec![field("src", "string"), field("alt", "string")],
+            ),
+            ("local", vec![field("src", "string")]),
+            (
+                "posts",
+                vec![Field {
                     fields: Some(vec![field("hero", "string")]),
                     ..field("meta", "object")
                 }],
-            },
-        ],
-        &loaders,
-        &[],
+            ),
+        ]),
+        &content_config,
     )
 }
 
@@ -590,8 +585,7 @@ fn source(field: &[&str], value: FieldDefault, locked: bool) -> FieldDefaultSour
 
 #[test]
 fn parses_the_annotations_from_generated_schemas() {
-    let fields = parse_collection_schema(
-        "photos",
+    let fields = schema_fields(
         &json!({
             "type": "object",
             "properties": {
@@ -600,6 +594,7 @@ fn parses_the_annotations_from_generated_schemas() {
             },
         })
         .to_string(),
+        false,
     )
     .unwrap();
     let sources: Vec<Value> = fields
@@ -745,9 +740,7 @@ fn field_default_annotations() {
 
 #[test]
 fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
-    let fields = parse_collection_schema(
-        "photos",
-        &json!({
+    let fields = schema_fields(&json!({
             "type": "object",
             "properties": {
                 "taken_at": { "type": "string", "format": "date-time", "description": "initial=schema.image.capture-date" },
@@ -765,6 +758,7 @@ fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
             "required": ["alt"],
         })
         .to_string(),
+        false,
     )
     .unwrap();
     let by_name = |name: &str| fields.iter().find(|field| field.name == name).unwrap();
@@ -785,7 +779,7 @@ fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
 
 #[test]
 fn only_annotations_naming_the_librarys_image_field_are_used() {
-    let loaders = parse_loader_config(
+    let content_config = scan_content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -793,10 +787,8 @@ const photos = defineCollection({
 });
 export const collections = { photos };
 "#,
-    )
-    .loaders;
-    let fields = parse_collection_schema(
-        "photos",
+    );
+    let fields = schema_fields(
         &json!({
             "type": "object",
             "properties": {
@@ -806,16 +798,10 @@ export const collections = { photos };
             },
         })
         .to_string(),
+        false,
     )
     .unwrap();
-    let config = build_astro_config(
-        &[CollectionSchema {
-            name: "photos".into(),
-            fields,
-        }],
-        &loaders,
-        &[],
-    );
+    let config = build_astro_config(&schemas([("photos", fields)]), &content_config);
     let library = &config.media_libraries.as_ref().unwrap()[0];
     assert_eq!(
         image_dimension_fields(library),

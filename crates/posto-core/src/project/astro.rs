@@ -1,9 +1,10 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 
-use crate::astro::collections::{
-    astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
-};
+use crate::astro::collections::{astro_media, build_astro_config};
+use crate::astro::content_config::{ContentConfig, Location};
+use crate::astro::json_schema::schema_fields;
+use crate::astro::scan::scan_content_config;
 use crate::jsext::js_pattern;
 use crate::mdx::mdx::{
     component_name_from_file, parse_astro_exported_type, parse_astro_props, parse_astro_props_type,
@@ -22,6 +23,7 @@ use crate::types::{
     CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
 };
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
@@ -221,8 +223,31 @@ impl ComponentSchemaSource for AstroComponentBlocks {
     }
 }
 
+/// Where Astro looks for the content config, in its order.
+const CONTENT_CONFIGS: [&str; 8] = [
+    "src/content.config.mjs",
+    "src/content.config.js",
+    "src/content.config.mts",
+    "src/content.config.ts",
+    "src/content/config.mjs",
+    "src/content/config.js",
+    "src/content/config.mts",
+    "src/content/config.ts",
+];
+
+/// What the site's content config says. This is where a source that knows
+/// more than its text, such as running it, comes first.
+fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConfig, String> {
+    for path in CONTENT_CONFIGS {
+        if let Some(source) = io.read_text_file_optional(&format!("{root}/{path}"))? {
+            return Ok(scan_content_config(&source));
+        }
+    }
+    Ok(ContentConfig::default())
+}
+
 /// Reads `.astro/collections/*.schema.json` and the content config.
-/// `None` when the site has no generated schemas yet.
+/// `None` when Astro hasn't generated anything for the site yet.
 pub fn load_astro_derived_config(
     root: &str,
     io: &dyn ProjectIo,
@@ -233,7 +258,8 @@ pub fn load_astro_derived_config(
     else {
         return Ok(None);
     };
-    let mut collections = Vec::new();
+    let content_config = load_content_config(root, io)?;
+    let mut schemas = BTreeMap::new();
     for file in listed {
         let Some(name) = file.name.strip_suffix(SUFFIX) else {
             continue;
@@ -241,26 +267,16 @@ pub fn load_astro_derived_config(
         let Some(source) = io.read_text_file_optional(&file.path)? else {
             continue;
         };
-        if let Some(fields) =
-            parse_collection_schema(name, &source).filter(|fields| !fields.is_empty())
-        {
-            collections.push(CollectionSchema {
-                name: name.to_string(),
-                fields,
-            });
-        }
+        let items = content_config
+            .collections
+            .get(name)
+            .is_some_and(|source| matches!(source.location, Location::File { .. }));
+        schemas.insert(name.to_string(), schema_fields(&source, items));
     }
-    if collections.is_empty() {
+    let config = build_astro_config(&schemas, &content_config);
+    if config.content.is_empty() && config.collection_schemas.iter().flatten().next().is_none() {
         return Ok(None);
     }
-    let mut scanned = LoaderConfig::default();
-    for path in ["src/content.config.ts", "src/content/config.ts"] {
-        if let Some(source) = io.read_text_file_optional(&format!("{root}/{path}"))? {
-            scanned = parse_loader_config(&source);
-            break;
-        }
-    }
-    let config = build_astro_config(&collections, &scanned.loaders, &scanned.diagnostics);
     let diagnostics = config.diagnostics.clone().unwrap_or_default();
     Ok(Some(DerivedConfig {
         config,
@@ -313,13 +329,12 @@ impl ProjectAdapter for AstroAdapter {
     }
 
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/.astro/collections/"))];
+        schema_paths
+            .extend(CONTENT_CONFIGS.map(|path| PathMatcher::exact(format!("{root}/{path}"))));
         let mut rules = vec![
             InvalidationRule {
-                paths: vec![
-                    PathMatcher::prefix(format!("{root}/.astro/collections/")),
-                    PathMatcher::exact(format!("{root}/src/content.config.ts")),
-                    PathMatcher::exact(format!("{root}/src/content/config.ts")),
-                ],
+                paths: schema_paths,
                 refresh: InvalidationScope::DerivedConfig,
             },
             InvalidationRule {

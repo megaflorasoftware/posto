@@ -90,6 +90,8 @@ fn editable_collection<'a>(
         .as_ref()?
         .iter()
         .find(|entry| entry.kind == EntryType::Collection && entry.name == collection)
+        // Without knowing where its files are, there are none to pick from.
+        .filter(|entry| entry.unresolved != Some(true))
 }
 
 fn clone_field(field: &Field, name: &str) -> Field {

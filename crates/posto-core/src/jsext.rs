@@ -45,22 +45,6 @@ pub fn char_at(text: &str, index: usize) -> Option<char> {
     text[index..].chars().next()
 }
 
-/// Whether the character before byte `index` is an ASCII word character.
-pub fn word_before(text: &str, index: usize) -> bool {
-    index > 0 && is_word_byte(text.as_bytes()[index - 1])
-}
-
-/// Whether the byte at `index` is an ASCII word character.
-pub fn word_at(text: &str, index: usize) -> bool {
-    text.as_bytes()
-        .get(index)
-        .is_some_and(|byte| is_word_byte(*byte))
-}
-
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
 /// Advances past JavaScript whitespace starting at byte `index`.
 pub fn skip_js_whitespace(text: &str, mut index: usize) -> usize {
     while let Some(c) = char_at(text, index) {

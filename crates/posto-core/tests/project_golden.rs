@@ -1,5 +1,6 @@
-//! Compares the project, Astro and `.posto` ports with output recorded from
-//! the TypeScript by `scripts/golden/project.mjs`.
+//! Compares the `.posto` ports with output recorded from the TypeScript by
+//! `scripts/golden/project.mjs`, and a synthetic Astro site's config with the
+//! last one recorded here.
 
 mod project_support;
 
@@ -128,28 +129,41 @@ fn assert_same(actual: Value, expected: Value, context: &str) {
                 .join("\n")
         };
         panic!(
-            "{context} differs near line {line}\n--- rust\n{}\n--- typescript\n{}",
+            "{context} differs near line {line}\n--- actual\n{}\n--- recorded\n{}",
             window(&actual_text),
             window(&expected_text)
         );
     }
 }
 
-fn site_matches(dir: PathBuf, recorded: &Value) {
-    let io = SiteIo { dir };
-    let derived = load_astro_derived_config("/site", &io).unwrap();
-    assert_same(
-        serde_json::to_value(&derived).unwrap(),
-        recorded["derived"].clone(),
-        "derived config",
-    );
-    let merged =
-        derived.map(|derived| merge_posto_config(&derived.config, Some(&posto_config(&io))));
-    assert_same(
-        serde_json::to_value(&merged).unwrap(),
-        recorded["merged"].clone(),
-        "merged config",
-    );
+fn site_io() -> SiteIo {
+    SiteIo {
+        dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/astro-site"),
+    }
+}
+
+/// The fixture site's config, before and after `.posto` settings. Run with
+/// `POSTO_RECORD=1` to accept a change, and read the diff.
+#[test]
+fn astro_site_matches_the_recorded_config() {
+    let io = site_io();
+    let derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
+    let merged = merge_posto_config(&derived.config, Some(&posto_config(&io)));
+    let actual = json!({ "derived": derived, "merged": merged });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/astro-site.json");
+    if std::env::var_os("POSTO_RECORD").is_some() {
+        let text = serde_json::to_string_pretty(&actual).unwrap();
+        std::fs::write(&path, text + "\n").unwrap();
+    }
+    let recorded = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_same(actual, recorded, "site config");
+}
+
+#[test]
+fn site_settings_rewrites_match_typescript() {
+    let io = site_io();
+    let golden = golden();
+    let recorded = &golden["site"];
     let rewrites = recorded["rewrites"].as_array().unwrap();
     assert!(!rewrites.is_empty());
     for rewrite in rewrites {
@@ -183,22 +197,6 @@ fn site_matches(dir: PathBuf, recorded: &Value) {
         };
         assert_eq!(output, rewrite["output"].as_str().unwrap(), "{rewrite}");
     }
-}
-
-#[test]
-fn astro_site_matches_typescript() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/astro-site");
-    site_matches(dir, &golden()["site"]);
-}
-
-/// The local check against a real site; see `scripts/golden/project.mjs`.
-#[test]
-#[ignore = "needs POSTO_GOLDEN_SITE and POSTO_GOLDEN_SITE_OUT from the generator"]
-fn real_site_matches_typescript() {
-    let site = std::env::var("POSTO_GOLDEN_SITE").expect("POSTO_GOLDEN_SITE");
-    let out = std::env::var("POSTO_GOLDEN_SITE_OUT").expect("POSTO_GOLDEN_SITE_OUT");
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
-    site_matches(PathBuf::from(site), &recorded);
 }
 
 fn string(value: &Value) -> Option<String> {

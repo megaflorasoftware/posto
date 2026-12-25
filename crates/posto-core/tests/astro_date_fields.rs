@@ -1,7 +1,7 @@
-//! Port of `packages/core/test/astro-date-fields.test.ts`. The frontmatter
+//! How date schemas become fields. The frontmatter
 //! output those fields produce is checked with the frontmatter writer.
 
-use posto_core::astro::collections::parse_collection_schema;
+use posto_core::astro::json_schema::schema_fields;
 use posto_core::schema::plain_date_field;
 use posto_core::{Field, FieldOptions};
 use serde_json::{json, Value};
@@ -14,7 +14,7 @@ fn schema(properties: Value) -> String {
 }
 
 fn first(source: &str) -> Field {
-    parse_collection_schema("posts", source).unwrap().remove(0)
+    schema_fields(source, false).unwrap().remove(0)
 }
 
 fn quoted() -> FieldOptions {
@@ -54,7 +54,11 @@ fn iso_datetimes_keep_their_quotes_despite_the_date_time_format() {
     let field = first(&schema(
         json!({ "publish_date": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-" } }),
     ));
-    assert_eq!((field.kind.as_str(), field.options), ("date", quoted()));
+    let expected = FieldOptions {
+        time: Some(true),
+        ..quoted()
+    };
+    assert_eq!((field.kind.as_str(), field.options), ("date", expected));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! frontmatter half of `astro-date-fields.test.ts`, plus whole-file checks
 //! against npm `yaml` recorded by scripts/golden/yaml.mjs.
 
-use posto_core::astro::collections::parse_collection_schema;
+use posto_core::astro::json_schema::schema_fields;
 use posto_core::pagescms::frontmatter::{parse_file, serialize_file, set_value, SetOptions};
 use posto_core::pagescms::frontmatter_scalars::scalar_frontmatter;
 use posto_core::schema::plain_date_field;
@@ -47,7 +47,7 @@ fn scalar_frontmatter_is_none_for_absent_or_invalid_frontmatter() {
 const ISO_DATE_PATTERN: &str = r"^(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))$";
 
 fn date_frontmatter(schema: Value, value: &str) -> String {
-    let field = parse_collection_schema("posts", &schema.to_string())
+    let field = schema_fields(&schema.to_string(), false)
         .expect("schema parses")
         .remove(0);
     let mut doc = YamlDoc::empty_map();

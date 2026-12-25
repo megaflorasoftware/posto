@@ -1,0 +1,2093 @@
+{
+  "derived": {
+    "config": {
+      "media": [
+        {
+          "name": "src",
+          "input": "src",
+          "output": "src",
+          "relative": true
+        },
+        {
+          "name": "default",
+          "input": "public",
+          "output": "/"
+        }
+      ],
+      "content": [
+        {
+          "name": "clips",
+          "label": "Clips",
+          "type": "collection",
+          "path": "src/media/clips",
+          "include": [
+            "**/*.{yml,yaml}"
+          ],
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "video",
+              "type": "string",
+              "required": true,
+              "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "feed",
+          "label": "Feed",
+          "type": "collection",
+          "path": "",
+          "unresolved": true,
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "url",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "gallery",
+          "label": "Gallery",
+          "type": "collection",
+          "path": "src/media",
+          "include": [
+            "**/*.{yml,yaml}"
+          ],
+          "exclude": [
+            "clips/**/*.{yml,yaml}",
+            "photos/**/*.{yml,yaml}"
+          ],
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "pages",
+          "label": "Pages",
+          "type": "collection",
+          "path": "src/pages",
+          "subfolders": false,
+          "include": [
+            "*.mdx"
+          ],
+          "filenameFallback": "{primary}.mdx",
+          "extension": "mdx",
+          "fields": [
+            {
+              "name": "layout",
+              "type": "select",
+              "required": true,
+              "options": {
+                "values": [
+                  "../layouts/Page.astro",
+                  "../layouts/Wide.astro"
+                ]
+              }
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "published",
+              "type": "date"
+            }
+          ]
+        },
+        {
+          "name": "people",
+          "label": "People",
+          "type": "collection",
+          "path": "src/data/people.json",
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "avatar",
+              "type": "string"
+            }
+          ],
+          "dataFile": {
+            "format": "json",
+            "path": "src/data/people.json"
+          }
+        },
+        {
+          "name": "photos",
+          "label": "Photos",
+          "type": "collection",
+          "path": "src/media/photos",
+          "include": [
+            "**/*.{yml,yaml}"
+          ],
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "list": true,
+              "options": {
+                "buildDefault": []
+              }
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "label": "Posts",
+          "type": "collection",
+          "path": "src/posts",
+          "subfolders": false,
+          "include": [
+            "*.md",
+            "*.mdx"
+          ],
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 1,
+                "maxlength": 120
+              }
+            },
+            {
+              "name": "slug",
+              "type": "string",
+              "required": true,
+              "pattern": "^[a-z0-9-]+$"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "publish_date",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "updated",
+              "type": "date",
+              "pattern": {
+                "regex": "^\\d{4}-\\d{2}-\\d{2}$",
+                "message": "Must be a date like 2026-08-06"
+              },
+              "options": {
+                "quoted": true
+              }
+            },
+            {
+              "name": "icon",
+              "type": "select",
+              "options": {
+                "values": [
+                  "sun",
+                  "moon",
+                  "star"
+                ]
+              }
+            },
+            {
+              "name": "kind",
+              "type": "select",
+              "options": {
+                "values": [
+                  "article"
+                ]
+              }
+            },
+            {
+              "name": "draft",
+              "type": "boolean",
+              "options": {
+                "buildDefault": false
+              }
+            },
+            {
+              "name": "rating",
+              "type": "number",
+              "options": {
+                "min": 1,
+                "max": 6,
+                "exclusiveMax": true,
+                "integer": true
+              }
+            },
+            {
+              "name": "weight",
+              "type": "number"
+            },
+            {
+              "name": "mixed",
+              "type": "string",
+              "options": {
+                "buildDefault": 1
+              }
+            },
+            {
+              "name": "author",
+              "type": "reference",
+              "required": true,
+              "options": {
+                "collection": "people",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1.0,
+                "max": 5.0
+              }
+            },
+            {
+              "name": "hero",
+              "type": "image"
+            },
+            {
+              "name": "seo",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "image",
+                  "type": "image"
+                },
+                {
+                  "name": "noindex",
+                  "type": "boolean",
+                  "required": true
+                },
+                {
+                  "name": "keywords",
+                  "type": "string",
+                  "list": true,
+                  "options": {
+                    "buildDefault": []
+                  }
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "list": true,
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string",
+                  "pattern": {
+                    "regex": "^\\s*(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ss][Ss]?|[Ff][Tt][Pp]):[/\\\\]*[^\\s/\\\\?#]+(?:[/\\\\?#].*)?|(?![Hh][Tt][Tt][Pp][Ss]?:|[Ww][Ss][Ss]?:|[Ff][Tt][Pp]:)[A-Za-z][A-Za-z0-9+.\\-]*:.*)$",
+                    "message": "Must be a full URL, such as https://example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "matrix",
+              "type": "unsupported"
+            },
+            {
+              "name": "extra",
+              "type": "unsupported"
+            }
+          ]
+        },
+        {
+          "name": "topics",
+          "label": "Topics",
+          "type": "collection",
+          "path": "src/topics",
+          "include": [
+            "**/*.md"
+          ],
+          "filenameFallback": "{primary}.md",
+          "extension": "md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "opaqueEntryIds": true
+        }
+      ],
+      "collectionSchemas": [
+        {
+          "name": "clips",
+          "fields": [
+            {
+              "name": "video",
+              "type": "string",
+              "required": true,
+              "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "docs",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "feed",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "url",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "gallery",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "pages",
+          "fields": [
+            {
+              "name": "layout",
+              "type": "select",
+              "required": true,
+              "options": {
+                "values": [
+                  "../layouts/Page.astro",
+                  "../layouts/Wide.astro"
+                ]
+              }
+            },
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "published",
+              "type": "date"
+            }
+          ]
+        },
+        {
+          "name": "people",
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "avatar",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "name": "photos",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "list": true,
+              "options": {
+                "buildDefault": []
+              }
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 1,
+                "maxlength": 120
+              }
+            },
+            {
+              "name": "slug",
+              "type": "string",
+              "required": true,
+              "pattern": "^[a-z0-9-]+$"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "publish_date",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "updated",
+              "type": "date",
+              "pattern": {
+                "regex": "^\\d{4}-\\d{2}-\\d{2}$",
+                "message": "Must be a date like 2026-08-06"
+              },
+              "options": {
+                "quoted": true
+              }
+            },
+            {
+              "name": "icon",
+              "type": "select",
+              "options": {
+                "values": [
+                  "sun",
+                  "moon",
+                  "star"
+                ]
+              }
+            },
+            {
+              "name": "kind",
+              "type": "select",
+              "options": {
+                "values": [
+                  "article"
+                ]
+              }
+            },
+            {
+              "name": "draft",
+              "type": "boolean",
+              "options": {
+                "buildDefault": false
+              }
+            },
+            {
+              "name": "rating",
+              "type": "number",
+              "options": {
+                "min": 1,
+                "max": 6,
+                "exclusiveMax": true,
+                "integer": true
+              }
+            },
+            {
+              "name": "weight",
+              "type": "number"
+            },
+            {
+              "name": "mixed",
+              "type": "string",
+              "options": {
+                "buildDefault": 1
+              }
+            },
+            {
+              "name": "author",
+              "type": "reference",
+              "required": true,
+              "options": {
+                "collection": "people",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1.0,
+                "max": 5.0
+              }
+            },
+            {
+              "name": "hero",
+              "type": "image"
+            },
+            {
+              "name": "seo",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "image",
+                  "type": "image"
+                },
+                {
+                  "name": "noindex",
+                  "type": "boolean",
+                  "required": true
+                },
+                {
+                  "name": "keywords",
+                  "type": "string",
+                  "list": true,
+                  "options": {
+                    "buildDefault": []
+                  }
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "list": true,
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string",
+                  "pattern": {
+                    "regex": "^\\s*(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ss][Ss]?|[Ff][Tt][Pp]):[/\\\\]*[^\\s/\\\\?#]+(?:[/\\\\?#].*)?|(?![Hh][Tt][Tt][Pp][Ss]?:|[Ww][Ss][Ss]?:|[Ff][Tt][Pp]:)[A-Za-z][A-Za-z0-9+.\\-]*:.*)$",
+                    "message": "Must be a full URL, such as https://example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "matrix",
+              "type": "unsupported"
+            },
+            {
+              "name": "extra",
+              "type": "unsupported"
+            }
+          ]
+        },
+        {
+          "name": "topics",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ]
+        }
+      ],
+      "mediaLibraries": [
+        {
+          "collection": "gallery",
+          "base": "src/media",
+          "patterns": [
+            "**/*.{yml,yaml}",
+            "!clips/**/*.{yml,yaml}",
+            "!photos/**/*.{yml,yaml}"
+          ],
+          "metadataExtensions": [
+            "yml",
+            "yaml"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "credit",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "collection": "photos",
+          "base": "src/media/photos",
+          "patterns": [
+            "**/*.{yml,yaml}"
+          ],
+          "metadataExtensions": [
+            "yml",
+            "yaml"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true,
+              "options": {
+                "mediaSource": "photo-cdn"
+              }
+            },
+            {
+              "name": "alt",
+              "type": "string"
+            },
+            {
+              "name": "taken_at",
+              "type": "date",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "capture-date",
+                  "locked": false
+                }
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "list": true,
+              "options": {
+                "buildDefault": []
+              }
+            },
+            {
+              "name": "width",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "width",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "height",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "height",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "srcset",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "srcset",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "placeholder",
+              "type": "string",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "image"
+                  ],
+                  "value": "placeholder",
+                  "locked": true
+                }
+              }
+            },
+            {
+              "name": "focus",
+              "type": "number",
+              "options": {
+                "defaultFrom": {
+                  "field": [
+                    "picture"
+                  ],
+                  "value": "width",
+                  "locked": false
+                }
+              }
+            }
+          ],
+          "mediaSource": "photo-cdn"
+        }
+      ],
+      "diagnostics": [
+        {
+          "feature": "derived-config",
+          "collection": "feed",
+          "code": "unresolved-collection",
+          "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+        },
+        {
+          "feature": "media-library",
+          "collection": "photos",
+          "code": "unmatched-default-source",
+          "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+        },
+        {
+          "feature": "media-library",
+          "collection": "posts",
+          "code": "multiple-image-fields",
+          "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+        }
+      ]
+    },
+    "diagnostics": [
+      {
+        "feature": "derived-config",
+        "collection": "feed",
+        "code": "unresolved-collection",
+        "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+      },
+      {
+        "feature": "media-library",
+        "collection": "photos",
+        "code": "unmatched-default-source",
+        "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+      },
+      {
+        "feature": "media-library",
+        "collection": "posts",
+        "code": "multiple-image-fields",
+        "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+      }
+    ]
+  },
+  "merged": {
+    "media": [
+      {
+        "name": "src",
+        "input": "src",
+        "output": "src",
+        "relative": true
+      },
+      {
+        "name": "default",
+        "input": "public",
+        "output": "/"
+      }
+    ],
+    "content": [
+      {
+        "name": "clips",
+        "label": "Clips",
+        "type": "collection",
+        "path": "src/media/clips",
+        "include": [
+          "**/*.{yml,yaml}"
+        ],
+        "filenameFallback": "{primary}.md",
+        "fields": [
+          {
+            "name": "video",
+            "type": "string",
+            "required": true,
+            "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+          },
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          }
+        ]
+      },
+      {
+        "name": "feed",
+        "label": "Feed",
+        "type": "collection",
+        "path": "",
+        "unresolved": true,
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "url",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "gallery",
+        "label": "Gallery",
+        "type": "collection",
+        "path": "src/media",
+        "include": [
+          "**/*.{yml,yaml}"
+        ],
+        "exclude": [
+          "clips/**/*.{yml,yaml}",
+          "photos/**/*.{yml,yaml}"
+        ],
+        "filename": "{fields.alt|slug}.yaml",
+        "filenameFallback": "{primary}.md",
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true
+          },
+          {
+            "name": "alt",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "credit",
+            "type": "string"
+          }
+        ],
+        "order": 2.0
+      },
+      {
+        "name": "pages",
+        "label": "Pages",
+        "type": "collection",
+        "path": "src/pages",
+        "subfolders": false,
+        "include": [
+          "*.mdx"
+        ],
+        "filenameFallback": "{primary}.mdx",
+        "extension": "mdx",
+        "fields": [
+          {
+            "name": "layout",
+            "type": "select",
+            "required": true,
+            "options": {
+              "values": [
+                "../layouts/Page.astro",
+                "../layouts/Wide.astro"
+              ]
+            }
+          },
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "description",
+            "type": "string"
+          },
+          {
+            "name": "published",
+            "type": "date"
+          }
+        ],
+        "order": 0.0,
+        "sort": {
+          "by": "fields.title",
+          "direction": "desc"
+        },
+        "pinned": [
+          "index.mdx",
+          "about.mdx"
+        ],
+        "fieldSchemas": {
+          "filename": {
+            "editBehavior": "controlled"
+          }
+        }
+      },
+      {
+        "name": "people",
+        "label": "People",
+        "type": "collection",
+        "path": "src/data/people.json",
+        "fields": [
+          {
+            "name": "id",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "avatar",
+            "type": "string"
+          }
+        ],
+        "dataFile": {
+          "format": "json",
+          "path": "src/data/people.json"
+        }
+      },
+      {
+        "name": "photos",
+        "label": "Photos",
+        "type": "collection",
+        "path": "src/media/photos",
+        "include": [
+          "**/*.{yml,yaml}"
+        ],
+        "filenameFallback": "{primary}.md",
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true,
+            "options": {
+              "mediaSource": "photo-cdn"
+            }
+          },
+          {
+            "name": "alt",
+            "type": "string"
+          },
+          {
+            "name": "taken_at",
+            "type": "date",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "capture-date",
+                "locked": false
+              }
+            }
+          },
+          {
+            "name": "tags",
+            "type": "string",
+            "list": true,
+            "options": {
+              "buildDefault": []
+            }
+          },
+          {
+            "name": "width",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "width",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "height",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "height",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "srcset",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "srcset",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "placeholder",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "placeholder",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "focus",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "picture"
+                ],
+                "value": "width",
+                "locked": false
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "posts",
+        "label": "Articles",
+        "type": "collection",
+        "path": "src/posts",
+        "subfolders": false,
+        "include": [
+          "*.md",
+          "*.mdx"
+        ],
+        "filename": "{fields.slug}.mdx",
+        "filenameFallback": "{primary}.md",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true,
+            "options": {
+              "minlength": 1,
+              "maxlength": 120
+            }
+          },
+          {
+            "name": "slug",
+            "type": "string",
+            "required": true,
+            "pattern": "^[a-z0-9-]+$"
+          },
+          {
+            "name": "description",
+            "type": "string"
+          },
+          {
+            "name": "publish_date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "name": "updated",
+            "type": "date",
+            "pattern": {
+              "regex": "^\\d{4}-\\d{2}-\\d{2}$",
+              "message": "Must be a date like 2026-08-06"
+            },
+            "options": {
+              "quoted": true
+            }
+          },
+          {
+            "name": "icon",
+            "type": "select",
+            "options": {
+              "values": [
+                "sun",
+                "moon",
+                "star"
+              ]
+            }
+          },
+          {
+            "name": "kind",
+            "type": "select",
+            "options": {
+              "values": [
+                "article"
+              ]
+            }
+          },
+          {
+            "name": "draft",
+            "type": "boolean",
+            "options": {
+              "buildDefault": false
+            }
+          },
+          {
+            "name": "rating",
+            "type": "number",
+            "options": {
+              "min": 1,
+              "max": 6,
+              "exclusiveMax": true,
+              "integer": true
+            }
+          },
+          {
+            "name": "weight",
+            "type": "number"
+          },
+          {
+            "name": "mixed",
+            "type": "string",
+            "options": {
+              "buildDefault": 1
+            }
+          },
+          {
+            "name": "author",
+            "type": "reference",
+            "required": true,
+            "options": {
+              "collection": "people",
+              "idScheme": "framework"
+            }
+          },
+          {
+            "name": "tags",
+            "type": "string",
+            "required": true,
+            "list": {
+              "min": 1.0,
+              "max": 5.0
+            }
+          },
+          {
+            "name": "hero",
+            "type": "image"
+          },
+          {
+            "name": "seo",
+            "type": "object",
+            "required": true,
+            "fields": [
+              {
+                "name": "image",
+                "type": "image"
+              },
+              {
+                "name": "noindex",
+                "type": "boolean",
+                "required": true
+              },
+              {
+                "name": "keywords",
+                "type": "string",
+                "list": true,
+                "options": {
+                  "buildDefault": []
+                }
+              }
+            ]
+          },
+          {
+            "name": "links",
+            "type": "object",
+            "list": true,
+            "fields": [
+              {
+                "name": "label",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "url",
+                "type": "string",
+                "pattern": {
+                  "regex": "^\\s*(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ss][Ss]?|[Ff][Tt][Pp]):[/\\\\]*[^\\s/\\\\?#]+(?:[/\\\\?#].*)?|(?![Hh][Tt][Tt][Pp][Ss]?:|[Ww][Ss][Ss]?:|[Ff][Tt][Pp]:)[A-Za-z][A-Za-z0-9+.\\-]*:.*)$",
+                  "message": "Must be a full URL, such as https://example.com"
+                }
+              }
+            ]
+          },
+          {
+            "name": "matrix",
+            "type": "unsupported"
+          },
+          {
+            "name": "extra",
+            "type": "unsupported"
+          }
+        ],
+        "order": 1.0,
+        "entryName": "{fields.title}",
+        "sort": {
+          "by": "fields.publish_date",
+          "direction": "desc"
+        },
+        "pinned": [
+          "welcome.md"
+        ],
+        "fieldSchemas": {
+          "filename": {
+            "template": "{fields.slug}.mdx",
+            "editBehavior": "controlled"
+          },
+          "slug": {
+            "template": "{fields.title|slug}",
+            "editBehavior": "manual",
+            "rows": 1
+          },
+          "description": {
+            "editBehavior": "manual",
+            "rows": 3
+          }
+        }
+      },
+      {
+        "name": "topics",
+        "label": "Topics",
+        "type": "collection",
+        "path": "src/topics",
+        "include": [
+          "**/*.md"
+        ],
+        "filenameFallback": "{primary}.md",
+        "extension": "md",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "opaqueEntryIds": true
+      }
+    ],
+    "collectionSchemas": [
+      {
+        "name": "clips",
+        "fields": [
+          {
+            "name": "video",
+            "type": "string",
+            "required": true,
+            "pattern": "^\\.\\/.+\\.(mp4|webm)$"
+          },
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          }
+        ]
+      },
+      {
+        "name": "docs",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "feed",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "url",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "gallery",
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true
+          },
+          {
+            "name": "alt",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "credit",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "pages",
+        "fields": [
+          {
+            "name": "layout",
+            "type": "select",
+            "required": true,
+            "options": {
+              "values": [
+                "../layouts/Page.astro",
+                "../layouts/Wide.astro"
+              ]
+            }
+          },
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "description",
+            "type": "string"
+          },
+          {
+            "name": "published",
+            "type": "date"
+          }
+        ]
+      },
+      {
+        "name": "people",
+        "fields": [
+          {
+            "name": "id",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "avatar",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "photos",
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true,
+            "options": {
+              "mediaSource": "photo-cdn"
+            }
+          },
+          {
+            "name": "alt",
+            "type": "string"
+          },
+          {
+            "name": "taken_at",
+            "type": "date",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "capture-date",
+                "locked": false
+              }
+            }
+          },
+          {
+            "name": "tags",
+            "type": "string",
+            "list": true,
+            "options": {
+              "buildDefault": []
+            }
+          },
+          {
+            "name": "width",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "width",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "height",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "height",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "srcset",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "srcset",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "placeholder",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "placeholder",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "focus",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "picture"
+                ],
+                "value": "width",
+                "locked": false
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "posts",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true,
+            "options": {
+              "minlength": 1,
+              "maxlength": 120
+            }
+          },
+          {
+            "name": "slug",
+            "type": "string",
+            "required": true,
+            "pattern": "^[a-z0-9-]+$"
+          },
+          {
+            "name": "description",
+            "type": "string"
+          },
+          {
+            "name": "publish_date",
+            "type": "date",
+            "required": true
+          },
+          {
+            "name": "updated",
+            "type": "date",
+            "pattern": {
+              "regex": "^\\d{4}-\\d{2}-\\d{2}$",
+              "message": "Must be a date like 2026-08-06"
+            },
+            "options": {
+              "quoted": true
+            }
+          },
+          {
+            "name": "icon",
+            "type": "select",
+            "options": {
+              "values": [
+                "sun",
+                "moon",
+                "star"
+              ]
+            }
+          },
+          {
+            "name": "kind",
+            "type": "select",
+            "options": {
+              "values": [
+                "article"
+              ]
+            }
+          },
+          {
+            "name": "draft",
+            "type": "boolean",
+            "options": {
+              "buildDefault": false
+            }
+          },
+          {
+            "name": "rating",
+            "type": "number",
+            "options": {
+              "min": 1,
+              "max": 6,
+              "exclusiveMax": true,
+              "integer": true
+            }
+          },
+          {
+            "name": "weight",
+            "type": "number"
+          },
+          {
+            "name": "mixed",
+            "type": "string",
+            "options": {
+              "buildDefault": 1
+            }
+          },
+          {
+            "name": "author",
+            "type": "reference",
+            "required": true,
+            "options": {
+              "collection": "people",
+              "idScheme": "framework"
+            }
+          },
+          {
+            "name": "tags",
+            "type": "string",
+            "required": true,
+            "list": {
+              "min": 1.0,
+              "max": 5.0
+            }
+          },
+          {
+            "name": "hero",
+            "type": "image"
+          },
+          {
+            "name": "seo",
+            "type": "object",
+            "required": true,
+            "fields": [
+              {
+                "name": "image",
+                "type": "image"
+              },
+              {
+                "name": "noindex",
+                "type": "boolean",
+                "required": true
+              },
+              {
+                "name": "keywords",
+                "type": "string",
+                "list": true,
+                "options": {
+                  "buildDefault": []
+                }
+              }
+            ]
+          },
+          {
+            "name": "links",
+            "type": "object",
+            "list": true,
+            "fields": [
+              {
+                "name": "label",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "url",
+                "type": "string",
+                "pattern": {
+                  "regex": "^\\s*(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ss][Ss]?|[Ff][Tt][Pp]):[/\\\\]*[^\\s/\\\\?#]+(?:[/\\\\?#].*)?|(?![Hh][Tt][Tt][Pp][Ss]?:|[Ww][Ss][Ss]?:|[Ff][Tt][Pp]:)[A-Za-z][A-Za-z0-9+.\\-]*:.*)$",
+                  "message": "Must be a full URL, such as https://example.com"
+                }
+              }
+            ]
+          },
+          {
+            "name": "matrix",
+            "type": "unsupported"
+          },
+          {
+            "name": "extra",
+            "type": "unsupported"
+          }
+        ]
+      },
+      {
+        "name": "topics",
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "mediaLibraries": [
+      {
+        "collection": "gallery",
+        "base": "src/media",
+        "patterns": [
+          "**/*.{yml,yaml}",
+          "!clips/**/*.{yml,yaml}",
+          "!photos/**/*.{yml,yaml}"
+        ],
+        "metadataExtensions": [
+          "yml",
+          "yaml"
+        ],
+        "imageFieldPath": [
+          "image"
+        ],
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true
+          },
+          {
+            "name": "alt",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "credit",
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "collection": "photos",
+        "base": "src/media/photos",
+        "patterns": [
+          "**/*.{yml,yaml}"
+        ],
+        "metadataExtensions": [
+          "yml",
+          "yaml"
+        ],
+        "imageFieldPath": [
+          "image"
+        ],
+        "fields": [
+          {
+            "name": "image",
+            "type": "image",
+            "required": true,
+            "options": {
+              "mediaSource": "photo-cdn"
+            }
+          },
+          {
+            "name": "alt",
+            "type": "string"
+          },
+          {
+            "name": "taken_at",
+            "type": "date",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "capture-date",
+                "locked": false
+              }
+            }
+          },
+          {
+            "name": "tags",
+            "type": "string",
+            "list": true,
+            "options": {
+              "buildDefault": []
+            }
+          },
+          {
+            "name": "width",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "width",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "height",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "height",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "srcset",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "srcset",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "placeholder",
+            "type": "string",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "image"
+                ],
+                "value": "placeholder",
+                "locked": true
+              }
+            }
+          },
+          {
+            "name": "focus",
+            "type": "number",
+            "options": {
+              "defaultFrom": {
+                "field": [
+                  "picture"
+                ],
+                "value": "width",
+                "locked": false
+              }
+            }
+          }
+        ],
+        "mediaSource": "photo-cdn"
+      }
+    ],
+    "cdnSources": [
+      {
+        "name": "photo-cdn",
+        "label": "Photos",
+        "bucket": "example-zone",
+        "region": "ny",
+        "prefix": "photo",
+        "publicUrl": "https://media.example.com",
+        "images": {
+          "widths": [
+            480,
+            800,
+            1600
+          ],
+          "format": "webp",
+          "quality": 80
+        },
+        "provider": "bunny"
+      }
+    ],
+    "diagnostics": [
+      {
+        "feature": "derived-config",
+        "collection": "feed",
+        "code": "unresolved-collection",
+        "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+      },
+      {
+        "feature": "media-library",
+        "collection": "photos",
+        "code": "unmatched-default-source",
+        "message": "photos field focus takes its initial value from \"picture\", but the image field is \"image\", so Posto won't fill it."
+      },
+      {
+        "feature": "media-library",
+        "collection": "posts",
+        "code": "multiple-image-fields",
+        "message": "Collection posts has multiple image fields and cannot be managed as an image library."
+      }
+    ]
+  }
+}

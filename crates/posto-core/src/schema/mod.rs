@@ -7,6 +7,7 @@ pub mod matching;
 pub mod validate;
 
 use crate::types::{Collection, Field};
+use serde_json::{Map, Value};
 
 /// Fields that render in the form: everything except the special `body` key.
 pub fn frontmatter_fields(entry: &Collection) -> Vec<&Field> {
@@ -23,4 +24,14 @@ pub fn frontmatter_fields(entry: &Collection) -> Vec<&Field> {
 /// their quotes, since a bare `2026-08-06` would parse as a timestamp.
 pub fn plain_date_field(field: Option<&Field>) -> bool {
     field.is_some_and(|field| field.kind == "date" && field.options.quoted != Some(true))
+}
+
+/// Whether a field is part of `record`, the object it would be in. Fields of
+/// another branch of a union aren't.
+pub fn field_applies(field: &Field, record: &Map<String, Value>) -> bool {
+    field.options.when.as_ref().is_none_or(|condition| {
+        record
+            .get(&condition.field)
+            .is_some_and(|value| condition.values.contains(value))
+    })
 }

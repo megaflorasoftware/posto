@@ -2,12 +2,14 @@
 
 mod project_support;
 
-use posto_core::astro::collections::{build_astro_config, parse_loader_config, Loaders};
-use posto_core::{CollectionSchema, Field, IdScheme, ListOption, SiteConfig};
-use project_support::field;
+use posto_core::astro::collections::build_astro_config;
+use posto_core::astro::content_config::ContentConfig;
+use posto_core::astro::scan::scan_content_config;
+use posto_core::{Field, IdScheme, ListOption, SiteConfig};
+use project_support::{field, schemas};
 
-fn loaders() -> Loaders {
-    parse_loader_config(
+fn content_config() -> ContentConfig {
+    scan_content_config(
         r#"
 export const imageSchema = ({ image }) => z.object({
   asset: z.object({ source: image(), alt: z.string() }),
@@ -43,25 +45,17 @@ const blog = defineCollection({
 export const collections = { images, jsonImages, gallery, imageList, generatedImages, blog };
 "#,
     )
-    .loaders
 }
 
 #[test]
 fn parses_image_schema_paths_from_loader_config() {
-    let loaders = loaders();
+    let collections = content_config().collections;
     assert_eq!(
-        loaders["images"].images.as_ref().unwrap()[0].path.join("."),
+        collections["images"].images[0].path.join("."),
         "asset.source"
     );
-    assert_eq!(loaders["gallery"].images.as_ref().unwrap().len(), 2);
-    assert!(!loaders["imageList"].images.as_ref().unwrap()[0].writable);
-}
-
-fn schema(name: &str, fields: Vec<Field>) -> CollectionSchema {
-    CollectionSchema {
-        name: name.into(),
-        fields,
-    }
+    assert_eq!(collections["gallery"].images.len(), 2);
+    assert!(!collections["imageList"].images[0].writable);
 }
 
 fn required(field: Field) -> Field {
@@ -80,25 +74,25 @@ fn config() -> SiteConfig {
         ..field("asset", "object")
     };
     build_astro_config(
-        &[
-            schema("images", vec![nested]),
-            schema(
+        &schemas([
+            ("images", vec![nested]),
+            (
                 "jsonImages",
                 vec![field("image", "string"), field("caption", "string")],
             ),
-            schema(
+            (
                 "gallery",
                 vec![field("before", "string"), field("after", "string")],
             ),
-            schema(
+            (
                 "imageList",
                 vec![Field {
                     list: Some(ListOption::Enabled(true)),
                     ..field("images", "string")
                 }],
             ),
-            schema("generatedImages", vec![field("image", "string")]),
-            schema(
+            ("generatedImages", vec![field("image", "string")]),
+            (
                 "blog",
                 vec![
                     field("hero", "reference"),
@@ -110,9 +104,8 @@ fn config() -> SiteConfig {
                     },
                 ],
             ),
-        ],
-        &loaders(),
-        &[],
+        ]),
+        &content_config(),
     )
 }
 

@@ -132,3 +132,13 @@ pub fn field(name: &str, kind: &str) -> Field {
 pub fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
+
+/// Fields of generated schemas, as `build_astro_config` takes them.
+pub fn schemas<const N: usize>(
+    schemas: [(&str, Vec<Field>); N],
+) -> BTreeMap<String, Option<Vec<Field>>> {
+    schemas
+        .into_iter()
+        .map(|(name, fields)| (name.to_string(), Some(fields)))
+        .collect()
+}
