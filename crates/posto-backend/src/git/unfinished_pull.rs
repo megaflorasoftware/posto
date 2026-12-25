@@ -6,7 +6,7 @@
 //! done again at any point, and nothing is ever applied twice. Where a folder
 //! is in a file's way, or the other way around, only that file is affected.
 
-use super::submodules::is_submodule;
+use super::submodules::{index_entry, is_submodule, restage, staged_in};
 use super::{err_str, Client};
 use crate::fs::paths_for_yours;
 use crate::paths::PathExt as _;
@@ -383,29 +383,16 @@ impl Client {
 
     /// Has git's index say that these files are as they are at HEAD, so that
     /// nothing is staged.
-    fn unstage(&self, head: &Tree, paths: &BTreeSet<String>) -> Result<(), String> {
+    pub(super) fn unstage(&self, head: &Tree, paths: &BTreeSet<String>) -> Result<(), String> {
         let mut index = self.repo.index().map_err(err_str)?;
         for path in paths {
             let _ = index.conflict_remove(Path::new(path));
             index.remove_path(Path::new(path)).map_err(err_str)?;
             let found = head.get_path(Path::new(path)).ok();
             if let Some(found) = found.filter(|_| !is_folder(head, path)) {
-                let zero = git2::IndexTime::new(0, 0);
+                let mode = found.filemode().cast_unsigned();
                 index
-                    .add(&git2::IndexEntry {
-                        ctime: zero,
-                        mtime: zero,
-                        dev: 0,
-                        ino: 0,
-                        mode: found.filemode().cast_unsigned(),
-                        uid: 0,
-                        gid: 0,
-                        file_size: 0,
-                        id: found.id(),
-                        flags: 0,
-                        flags_extended: 0,
-                        path: path.clone().into_bytes(),
-                    })
+                    .add(&index_entry(path, found.id(), mode))
                     .map_err(err_str)?;
             }
         }
@@ -584,6 +571,14 @@ impl Client {
         restored.kept.sort();
         let paths = files.into_iter().map(|(path, ..)| path).collect();
         self.unstage(&head, &paths)?;
+        let staged = stash.parent(1).and_then(|index| index.tree());
+        let staged = staged.map_err(err_str)?;
+        let staged = self
+            .repo
+            .diff_tree_to_tree(Some(&base), Some(&staged), None);
+        let mut index = self.repo.index().map_err(err_str)?;
+        restage(&mut index, &head, &staged_in(&staged.map_err(err_str)?))?;
+        index.write().map_err(err_str)?;
         Ok(restored)
     }
 }

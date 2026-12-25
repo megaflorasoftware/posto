@@ -25,7 +25,7 @@ Some sites commit their build on purpose, for example to serve GitHub Pages from
 
 For Astro sites, the generated schemas in `.astro/collections` are still published, because [the mobile app needs them](/frameworks/astro/getting-started/#recommended-gitignore).
 
-A theme or other folder that is a Git submodule isn't published either, and the version of it that the site records stays what it was. To change that, use Git. If a folder is a Git repository of its own without being a submodule, Posto says so instead of publishing.
+A theme or other folder that is a Git submodule isn't published either, and the version of it that the site records stays what it was. To change that, stage another version with Git: it's then in the list of changes, and stays staged until you publish or revert it. If a folder is a Git repository of its own without being a submodule, Posto says so instead of publishing.
 
 ## Publishing CDN images
 
