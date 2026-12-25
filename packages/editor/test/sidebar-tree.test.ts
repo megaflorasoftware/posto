@@ -33,6 +33,23 @@ describe("sidebarDisplayTree", () => {
     );
   });
 
+  test("names an entry that only has a place in a list by what its values call it", () => {
+    const named = (positional: boolean) => ({
+      name: "1",
+      path: "/repo/_data/team.yml",
+      title: "Ada",
+      dataEntry: {
+        collection: "team",
+        id: "1",
+        path: [0],
+        format: "yaml" as const,
+        identity: { positional, id: null, content: "0", shared: false, list: "0" },
+      },
+    });
+    expect(sidebarFileLabel(named(true), null)).toBe("Ada");
+    expect(sidebarFileLabel(named(false), null)).toBe("1");
+  });
+
   test("models the docs app as one open collection with closed nested folders", () => {
     const root = "/repo/apps/docs";
     const directory = `${root}/src/content/docs`;

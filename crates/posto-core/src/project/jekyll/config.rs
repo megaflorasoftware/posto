@@ -268,9 +268,10 @@ static BUNDLER: Tool = Tool {
     version_argument: "--version",
     missing: "Not found. Install Ruby as described at jekyllrb.com/docs/installation, \
               then retry.",
-    // In all of its messages about gems that aren't installed.
+    // The first is in all of its messages about gems that aren't installed. When
+    // Jekyll itself is elsewhere, it only gives the error.
     packages: Some((
-        "`bundle install`",
+        &["`bundle install`", "Bundler::GemNotFound"],
         "This site's gems aren't installed. Run \"bundle install\" in the site's folder, \
          then retry.",
     )),

@@ -955,3 +955,28 @@ mod random {
         assert!(sum(0) > sum(1), "{} done, {} refused", sum(0), sum(1));
     }
 }
+
+#[test]
+fn entries_with_only_a_place_go_by_what_they_say() {
+    use posto_engine::data_entries::data_entry_name;
+    use posto_engine::sidebar_tree::sidebar_file_label;
+    let shown = |content: &str, positional: bool| -> Vec<String> {
+        let window = Window::new("nav.yml", content, positional);
+        let group = data_group(&window.root(), &window.collection, content).expect("entries");
+        let files = group.files.iter();
+        files
+            .map(|file| {
+                let label = sidebar_file_label(file, Some(&window.collection));
+                let mut values = serde_json::Map::new();
+                values.insert("label".into(), file.title.clone().into());
+                let entry = file.data_entry.as_ref().expect("an entry");
+                assert_eq!(data_entry_name(entry, &values), label);
+                label
+            })
+            .collect()
+    };
+    let list = "- label: Home\n  url: /\n- label: About\n  url: /about\n";
+    assert_eq!(shown(list, true), ["Home", "About"]);
+    let named = "ada:\n  label: Ada L.\n";
+    assert_eq!(shown(named, false), ["ada"]);
+}

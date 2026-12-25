@@ -576,7 +576,8 @@ pub fn can_create_file_in_group(root: &str, layout: &SiteLayout, display: &Displ
 }
 
 /// The collection's entry label template when it gives one, else the filename.
-/// A collection that is one file goes by its own label.
+/// A collection that is one file goes by its own label, and an entry that only
+/// has a place in a list by what its values call it.
 pub fn sidebar_file_label(file: &FileEntry, collection: Option<&Collection>) -> String {
     if let Some(collection) = collection.filter(|entry| entry.kind == EntryType::File) {
         return collection_label(collection).to_string();
@@ -585,6 +586,12 @@ pub fn sidebar_file_label(file: &FileEntry, collection: Option<&Collection>) -> 
         .and_then(|collection| collection.entry_name.as_deref())
         .filter(|template| !template.is_empty())
         .and_then(|template| expand_entry_name(template, file.frontmatter.as_ref()))
+        .or_else(|| {
+            let entry = file.data_entry.as_ref()?;
+            file.title
+                .clone()
+                .filter(|_| entry.identity.is_positional())
+        })
         .unwrap_or_else(|| file.name.clone())
 }
 

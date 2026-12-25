@@ -31,6 +31,13 @@ pub fn document_format(format: DataFormat) -> DocumentFormat {
     }
 }
 
+/// What to call an entry with these values: its ID, unless that's only its place
+/// in a list.
+pub fn data_entry_name(entry: &DataEntryRef, values: &Map<String, Value>) -> String {
+    let title = entry_title(values, true).filter(|_| entry.identity.is_positional());
+    title.unwrap_or(&entry.id).to_string()
+}
+
 /// What an entry's values call it, if anything.
 pub(crate) fn entry_title(values: &Map<String, Value>, positional: bool) -> Option<&str> {
     let text = |key: &&str| values.get(*key).and_then(Value::as_str);

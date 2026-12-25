@@ -33,6 +33,7 @@ use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
+use posto_engine::data_entries::data_entry_name;
 use posto_engine::editor_pane::{
     body_loss_notice, config_error_notice, editor_header, left_unsaved_notice, unsaved_notice,
     EditorHeader, PaneContent,
@@ -796,18 +797,23 @@ impl EditorPane {
         let file = self.file.as_ref();
         let site = self.site.as_ref().map(|site| site.read(cx));
         let layout = site.map(|site| site.data.schemas.config.layout.clone());
-        editor_header(
+        let data_entry = self.session.read(cx).file().data_entry();
+        let mut header = editor_header(
             &site.map(|site| site.root()).unwrap_or_default(),
             &layout.unwrap_or_default(),
             self.path(),
             self.session.read(cx).file().content(),
             file.and_then(|file| file.entry.as_ref()),
-            self.session.read(cx).file().data_entry(),
+            data_entry,
             self.tab,
             developer_mode(cx),
             // Or there would be no way back from it.
             file.is_some_and(|file| file.raw.is_some() || file.offers_raw(cx)),
-        )
+        );
+        if let (Some(entry), Some(file)) = (data_entry, file) {
+            header.file_name = data_entry_name(entry, file.fields.read(cx).form().values());
+        }
+        header
     }
 
     /// The buttons that choose what this pane shows. Their menus are the
