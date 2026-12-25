@@ -7,19 +7,20 @@ mod routes;
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::paths::joined;
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
-    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
+    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
+    StartingContent,
 };
 use crate::project::conventions::{date_of, like_siblings, starting_with, DATED};
-use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
+use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
-use crate::project::generic::project_type_rules;
 use crate::project::layout::SiteLayout;
-use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
-use config::{jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part};
+use config::{
+    jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part, CONFIGS,
+};
 use content::{layouts, load_jekyll_config};
 use routes::jekyll_routes;
 use std::sync::Arc;
@@ -31,6 +32,16 @@ pub static JEKYLL_ADAPTER: JekyllAdapter = JekyllAdapter;
 impl ProjectAdapter for JekyllAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Jekyll
+    }
+
+    fn markers(&self) -> Vec<Marker> {
+        // Hexo's config is named like Jekyll's.
+        let is_own = |found: &FoundConfig| {
+            let package = found.package;
+            !package.is_some_and(|package| package.depends_on("hexo"))
+        };
+        let markers = CONFIGS.map(|path| Marker::SharedConfig(path, is_own));
+        markers.to_vec()
     }
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
@@ -49,44 +60,21 @@ impl ProjectAdapter for JekyllAdapter {
         BodySyntax::for_markdown(path, TemplateSyntax::LIQUID, Some(shortcodes))
     }
 
-    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
-        None
-    }
-
-    fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let settings = marker_paths(ProjectEvidence::JekyllConfig);
-        let settings: Vec<_> = settings
-            .into_iter()
-            .chain(["Gemfile"])
-            .map(|path| PathMatcher::exact(format!("{root}/{path}")))
-            .collect();
-        let with = |globs: &[&str]| -> Vec<PathMatcher> {
-            let globs = globs.iter();
-            let globs = globs.map(|glob| PathMatcher::glob(format!("{root}/{glob}")));
-            settings.iter().cloned().chain(globs).collect()
+    fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let rule = |refresh, paths: &[&str]| {
+            let settings = CONFIGS.iter().chain(&["Gemfile"]);
+            InvalidationRule::new(refresh, settings.chain(paths).copied())
         };
-        let mut rules: Vec<_> = project_type_rules(root).collect();
-        rules.push(InvalidationRule {
-            paths: with(&["**CNAME"]),
-            refresh: InvalidationScope::SiteUrl,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&["**.html"]),
-            refresh: InvalidationScope::Routes,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&["**.yml", "**.yaml", "**.json", "**.toml", "**_layouts/**"]),
-            refresh: InvalidationScope::DerivedConfig,
-        });
-        rules
+        let data = ["**.yml", "**.yaml", "**.json", "**.toml", "**_layouts/**"];
+        vec![
+            rule(InvalidationScope::SiteUrl, &["**CNAME"]),
+            rule(InvalidationScope::Routes, &["**.html"]),
+            rule(InvalidationScope::DerivedConfig, &data),
+        ]
     }
 
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         jekyll_routes(site)
-    }
-
-    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
-        None
     }
 
     fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
@@ -99,10 +87,6 @@ impl ProjectAdapter for JekyllAdapter {
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         jekyll_output(root, io)
-    }
-
-    fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        Vec::new()
     }
 
     /// The layout that the others have. Without one, a post is a bare text.

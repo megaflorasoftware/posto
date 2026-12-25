@@ -3,12 +3,14 @@
 
 use crate::js::glob_match;
 use crate::paths::{joined, literal, name_of};
-use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::layout::{SiteLayout, StaticFolder};
 use crate::project::settings::{base_path, data_setting, folder_or, text_of, with_output};
 use crate::types::ProjectIo;
 use serde_json::{Map, Value};
+
+/// What the config can be called, in the order Jekyll looks for them.
+pub(crate) const CONFIGS: [&str; 3] = ["_config.yml", "_config.yaml", "_config.toml"];
 
 pub(crate) type Fields = Map<String, Value>;
 
@@ -284,8 +286,7 @@ static JEKYLL: Tool = Tool {
 };
 
 pub(crate) fn jekyll_config(root: &str, io: &dyn ProjectIo) -> Option<Map<String, Value>> {
-    let files = marker_paths(ProjectEvidence::JekyllConfig).into_iter();
-    data_setting(root, files.map(str::to_string), io, |settings| {
+    data_setting(root, CONFIGS.map(str::to_string), io, |settings| {
         Some(settings.clone())
     })
 }

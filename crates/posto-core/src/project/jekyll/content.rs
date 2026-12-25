@@ -2,7 +2,7 @@
 //! a meaning. Those are posts, drafts, the ones in `_config.yml`, and the pages
 //! around them.
 
-use super::config::{jekyll_output, JekyllSite, Part};
+use super::config::{jekyll_output, JekyllSite, Part, CONFIGS};
 use crate::paths::{capitalized, joined, literal, name_of};
 use crate::project::adapter::DerivedConfig;
 use crate::project::conventions::{
@@ -10,7 +10,6 @@ use crate::project::conventions::{
     suggesting, Entries,
 };
 use crate::project::data_files::{data_collections, settings_file};
-use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::schema::matching::is_content_extension;
 use crate::types::{Collection, Diagnostic, Field, InheritedValues, ProjectIo};
 use serde_json::{Map, Value};
@@ -255,9 +254,8 @@ pub(crate) fn load_jekyll_config(
     let site = JekyllSite::read(root, io);
     let source = site.folder("source", "");
     let layouts_folder = joined(&source, &site.folder("layouts_dir", "_layouts"));
-    let config_files = marker_paths(ProjectEvidence::JekyllConfig);
-    let mut config_file = config_files[0];
-    for path in config_files {
+    let mut config_file = CONFIGS[0];
+    for path in CONFIGS {
         if io.path_exists(&format!("{root}/{path}"), None)? {
             config_file = path;
             break;

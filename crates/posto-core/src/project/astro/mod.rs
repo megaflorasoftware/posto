@@ -16,21 +16,20 @@ mod routes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
-    ProjectAdapter, SchemaSources,
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, ProjectAdapter,
+    SchemaSources,
 };
-use crate::project::detect::ProjectType;
+use crate::project::detect::{Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
-use crate::project::generic::project_type_rules;
 use crate::project::layout::SiteLayout;
-use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::routes::{FileRoute, SiteFiles};
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use collections::{build_astro_config, settle_references};
 pub use components::ASTRO_COMPONENT_BLOCKS;
 use config::{astro_config, astro_layout, astro_output, astro_server};
-use config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
+use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_CONFIGS};
 use content_config::Location;
 use json_schema::schema_fields;
 use routes::astro_routes;
@@ -81,13 +80,18 @@ const GENERATED_SCHEMAS: &str = ".astro/collections";
 /// The site's scripts, and the settings that say what an import means. The
 /// configs, the components' props and the pages' paths can take something from
 /// any of them, wherever the site's source folder is.
-fn script_paths(root: &str) -> Vec<PathMatcher> {
-    let scripts = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
-        .map(|extension| PathMatcher::glob(format!("{root}/**.{extension}")));
-    let settings =
-        ["tsconfig.json", "jsconfig.json"].map(|name| PathMatcher::exact(format!("{root}/{name}")));
-    scripts.into_iter().chain(settings).collect()
-}
+const SCRIPTS: [&str; 10] = [
+    "**.ts",
+    "**.tsx",
+    "**.mts",
+    "**.cts",
+    "**.js",
+    "**.jsx",
+    "**.mjs",
+    "**.cjs",
+    "tsconfig.json",
+    "jsconfig.json",
+];
 
 pub struct AstroAdapter;
 
@@ -96,6 +100,13 @@ pub static ASTRO_ADAPTER: AstroAdapter = AstroAdapter;
 impl ProjectAdapter for AstroAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Astro
+    }
+
+    fn markers(&self) -> Vec<Marker> {
+        let configs = ASTRO_CONFIGS.into_iter().map(Marker::Config);
+        configs
+            .chain([Marker::Package("astro"), Marker::Leftover(".astro")])
+            .collect()
     }
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
@@ -130,66 +141,39 @@ impl ProjectAdapter for AstroAdapter {
         })
     }
 
-    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let scripts = script_paths(root);
-        let with_scripts = |paths: Vec<PathMatcher>| [paths, scripts.clone()].concat();
+    fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let rule = |refresh, paths: &[&str]| {
+            InvalidationRule::new(refresh, SCRIPTS.iter().chain(paths).copied())
+        };
+        let generated = format!("{GENERATED_SCHEMAS}/**");
         let mut rules = vec![
-            InvalidationRule {
-                paths: with_scripts(vec![PathMatcher::prefix(format!(
-                    "{root}/{GENERATED_SCHEMAS}/"
-                ))]),
-                refresh: InvalidationScope::DerivedConfig,
-            },
-            InvalidationRule {
-                paths: with_scripts(vec![
-                    PathMatcher::prefix(format!("{root}/components/")),
-                    PathMatcher::glob(format!("{root}/**/components/**")),
-                ]),
-                refresh: InvalidationScope::ComponentSchemas,
-            },
+            rule(InvalidationScope::DerivedConfig, &[&generated]),
+            rule(
+                InvalidationScope::ComponentSchemas,
+                &["components/**", "**/components/**"],
+            ),
+            rule(InvalidationScope::SiteUrl, &["package.json", "**CNAME"]),
+            rule(InvalidationScope::Routes, &["pages/**", "**/pages/**"]),
         ];
-        rules.extend(project_type_rules(root));
-        rules.push(InvalidationRule {
-            paths: with_scripts(vec![
-                PathMatcher::exact(format!("{root}/package.json")),
-                PathMatcher::glob(format!("{root}/**CNAME")),
-            ]),
-            refresh: InvalidationScope::SiteUrl,
-        });
-        rules.push(InvalidationRule {
-            paths: with_scripts(vec![
-                PathMatcher::prefix(format!("{root}/pages/")),
-                PathMatcher::glob(format!("{root}/**/pages/**")),
-            ]),
-            refresh: InvalidationScope::Routes,
-        });
         if let Some(config) = config {
-            for library in config.media_libraries.iter().flatten() {
-                rules.push(InvalidationRule {
-                    paths: vec![PathMatcher::prefix(format!("{root}/{}/", library.base))],
-                    refresh: InvalidationScope::MediaLibraries,
-                });
-            }
-            for data_file in config
-                .content
-                .iter()
-                .filter_map(|entry| entry.data_file.as_ref())
-            {
-                rules.push(InvalidationRule {
-                    paths: vec![PathMatcher::exact(format!("{root}/{}", data_file.path))],
-                    refresh: InvalidationScope::DataDocuments,
-                });
-            }
+            let libraries = config.media_libraries.iter().flatten();
+            let libraries = libraries.map(|library| format!("{}/**", library.base));
+            rules.push(InvalidationRule::new(
+                InvalidationScope::MediaLibraries,
+                libraries,
+            ));
+            let content = config.content.iter();
+            let documents = content.filter_map(|entry| Some(&entry.data_file.as_ref()?.path));
+            rules.push(InvalidationRule::new(
+                InvalidationScope::DataDocuments,
+                documents,
+            ));
         }
         rules
     }
 
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         astro_routes(site)
-    }
-
-    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
-        None
     }
 
     fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {

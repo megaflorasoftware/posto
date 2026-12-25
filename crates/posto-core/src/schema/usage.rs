@@ -113,8 +113,6 @@ struct KeyUsage {
     items: Shapes,
     /// What's in the objects here, or in a list of them.
     children: FieldUsage,
-    /// The first entry's value, while every other has the same.
-    shared: Option<Value>,
     /// The text entries have here, or in a list, and how often.
     texts: HashMap<String, usize>,
 }
@@ -123,11 +121,6 @@ impl KeyUsage {
     fn add(&mut self, value: &Value, in_template: bool) {
         self.in_template |= in_template;
         if !in_template {
-            if self.count == 0 {
-                self.shared = Some(value.clone());
-            } else if self.shared.as_ref() != Some(value) {
-                self.shared = None;
-            }
             self.count += 1;
             count_texts(value, &mut self.texts);
         }
@@ -252,12 +245,6 @@ impl FieldUsage {
         self.key(name)
             .map(|key| most_used(&key.texts))
             .unwrap_or_default()
-    }
-
-    /// The value that every entry has under a key.
-    pub fn shared_value(&self, name: &str) -> Option<&Value> {
-        let key = self.key(name).filter(|key| key.count == self.entries)?;
-        key.shared.as_ref()
     }
 
     /// A field for each key that's in a template, known to the framework, or
@@ -619,10 +606,6 @@ mod tests {
         ]);
         assert_eq!(all.used_values("tags"), ["a", "b"]);
         assert_eq!(all.used_values("missing"), [""; 0]);
-        assert_eq!(all.shared_value("layout"), Some(&json!("post")));
-        assert_eq!(all.shared_value("tags"), None);
-        // Not all of them have it.
-        assert_eq!(all.shared_value("draft"), None);
     }
 
     #[test]

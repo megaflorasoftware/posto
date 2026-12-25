@@ -6,7 +6,7 @@ use crate::body_syntax::TemplateSyntax;
 use crate::js::ast::Parameter;
 use crate::js::JsValue;
 use crate::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use crate::project::detect::{marker_paths, ProjectEvidence};
+use crate::project::eleventy::config::CONFIGS;
 use crate::project::js_config::{added_shortcodes, AddedShortcode};
 use crate::shortcodes::{Content, TagForm};
 use crate::types::{Field, Label, PathKind, ProjectIo, SiteConfig};
@@ -46,7 +46,7 @@ impl ComponentSchemaSource for EleventyShortcodes {
     }
 
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
-        let paths = marker_paths(ProjectEvidence::EleventyConfig).into_iter();
+        let paths = CONFIGS.into_iter();
         let mut paths = paths.map(|name| format!("{root}/{name}"));
         let config = paths.find(|path| io.path_exists(path, Some(PathKind::File)) == Ok(true));
         let Some(config) = config else {

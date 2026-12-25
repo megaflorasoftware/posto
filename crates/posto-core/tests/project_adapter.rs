@@ -4,7 +4,7 @@ mod project_support;
 
 use posto_core::project::adapter::{
     invalidation_scopes_for_paths, invalidation_scopes_for_rules, ComponentRef, InvalidationRule,
-    InvalidationScope, PathMatcher, ProjectAdapter,
+    InvalidationScope, ProjectAdapter,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::project::eleventy::ELEVENTY_ADAPTER;
@@ -92,16 +92,16 @@ fn invalidations_return_only_affected_refresh_scopes() {
 
 #[test]
 fn glob_invalidations_preserve_recursive_wildcard_semantics() {
-    let rules = [InvalidationRule {
-        paths: vec![PathMatcher::glob("/site/a/**/b/*.md")],
-        refresh: InvalidationScope::DerivedConfig,
-    }];
+    let rules = [InvalidationRule::new(
+        InvalidationScope::DerivedConfig,
+        ["a/**/b/*.md"],
+    )];
     assert_eq!(
-        invalidation_scopes_for_rules(&rules, &["/site/a/nested/deep/b/post.md"]),
+        invalidation_scopes_for_rules(&rules, &["a/nested/deep/b/post.md"]),
         [InvalidationScope::DerivedConfig]
     );
     assert_eq!(
-        invalidation_scopes_for_rules(&rules, &["/site/a/nested/b/post.txt"]),
+        invalidation_scopes_for_rules(&rules, &["a/nested/b/post.txt"]),
         []
     );
 }

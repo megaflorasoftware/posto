@@ -1,13 +1,20 @@
 //! Where an Eleventy site keeps things and how it's served, from its config.
 
-use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::js_config::JsConfig;
 use crate::project::settings::{base_path, folder_or, with_output};
 use crate::types::ProjectIo;
 
+/// What the config can be called, in the order Eleventy looks for them.
+pub(crate) const CONFIGS: [&str; 4] = [
+    ".eleventy.js",
+    "eleventy.config.js",
+    "eleventy.config.cjs",
+    "eleventy.config.mjs",
+];
+
 pub(crate) fn eleventy_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
-    JsConfig::read(root, marker_paths(ProjectEvidence::EleventyConfig), io)
+    JsConfig::read(root, CONFIGS, io)
 }
 
 pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {

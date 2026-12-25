@@ -1,13 +1,12 @@
 //! Which files an Eleventy site's pages are made of, and the data files that
 //! give them values.
 
-use super::config::{eleventy_config, eleventy_input};
+use super::config::{eleventy_config, eleventy_input, CONFIGS};
 use super::content::{known_field, Known};
 use crate::js::{glob_match, JsValue};
 use crate::jsext::parse_json;
 use crate::media::paths::normalize_path;
 use crate::paths::{below, name_of};
-use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::folders::is_within;
 use crate::project::js_config::{exported_data, text, JsConfig};
 use crate::types::{InheritedValues, ProjectIo};
@@ -51,7 +50,6 @@ impl EleventySite {
             true => folder("layouts", "setLayoutsDirectory", ""),
             false => includes.clone(),
         };
-        let files = marker_paths(ProjectEvidence::EleventyConfig);
         let is_there = |path: &&str| io.path_exists(&format!("{root}/{path}"), None) == Ok(true);
         let mut ignores = Vec::new();
         let git = (!config.given_false("setUseGitIgnore")).then_some(("", ".gitignore"));
@@ -66,7 +64,7 @@ impl EleventySite {
         ignores.extend(config.ignores().iter().map(|path| resolved("", path)));
         Self {
             data: folder("data", "setDataDirectory", "_data"),
-            config_file: files.iter().copied().find(is_there).unwrap_or(files[0]),
+            config_file: CONFIGS.into_iter().find(is_there).unwrap_or(CONFIGS[0]),
             data_name: config.given("setDataFileBaseName"),
             includes,
             layouts,

@@ -8,6 +8,11 @@ use serde_json::{Map, Value};
 
 const EXTENSIONS: [&str; 4] = ["toml", "yaml", "yml", "json"];
 
+/// What the config can be called, in the order Hugo looks for them.
+pub(crate) const CONFIGS: [&str; 4] = ["hugo.toml", "hugo.yaml", "hugo.yml", "hugo.json"];
+pub(crate) const OLD_CONFIGS: [&str; 4] =
+    ["config.toml", "config.yaml", "config.yml", "config.json"];
+
 /// What `hugo server` and `hugo` run as.
 pub(crate) const DEVELOPMENT: &str = "development";
 pub(crate) const PRODUCTION: &str = "production";
@@ -72,10 +77,8 @@ impl HugoConfig {
             true
         };
         // Only the first of these counts.
-        let mut main = ["hugo", "config"]
-            .iter()
-            .flat_map(|name| EXTENSIONS.map(|extension| format!("{root}/{name}.{extension}")));
-        main.any(|path| add(&path, &[]));
+        let mut main = CONFIGS.iter().chain(&OLD_CONFIGS);
+        main.any(|name| add(&format!("{root}/{name}"), &[]));
         for folder in ["_default", environment] {
             let folder = format!("{root}/config/{folder}");
             let files = io.list_dir_files_optional(&folder, &EXTENSIONS);

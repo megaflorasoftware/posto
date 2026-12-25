@@ -29,7 +29,7 @@ fn scan_dir(dir: &Path, depth: usize, output: &mut Vec<ProjectInventory>) {
         })
         .collect();
     let text = dir.to_text();
-    let is_there = |marker: &ProjectMarker| match marker.path.split_once('/') {
+    let is_there = |marker: ProjectMarker| match marker.path.split_once('/') {
         None => Ok(entries.get(marker.path) == Some(&marker.kind)),
         Some((folder, _)) if entries.get(folder) == Some(&PathKind::Directory) => {
             NativeIo.path_exists(&format!("{text}/{}", marker.path), Some(marker.kind))
@@ -38,7 +38,7 @@ fn scan_dir(dir: &Path, depth: usize, output: &mut Vec<ProjectInventory>) {
     };
     // One that can't be read doesn't keep the others from being found.
     if let Ok(inventory) = project_inventory(&text, &NativeIo, is_there) {
-        if !inventory.markers.is_empty() {
+        if !inventory.is_empty() {
             output.push(inventory);
         }
     }
@@ -85,20 +85,15 @@ mod tests {
 
         let inventory = scan_projects(dir.path().to_text()).unwrap();
         assert_eq!(inventory.len(), 2);
-        assert!(inventory
+        assert!(inventory.iter().any(|item| item.has_workspaces));
+        assert!(inventory.iter().any(|item| item
+            .signals
             .iter()
-            .any(|item| item.markers.contains(&"pnpm-workspace.yaml".into())));
-        assert!(inventory
-            .iter()
-            .any(|item| item.markers.contains(&"astro.config.mjs".into())));
+            .any(|(_, signal)| signal == "astro.config.mjs")));
         let site = inventory
             .iter()
             .find(|item| item.dir.ends_with("apps/site"))
             .unwrap();
         assert_eq!(site.posto_index.as_deref(), Some(r#"{"project":"hugo"}"#));
-        assert!(!site
-            .markers
-            .iter()
-            .any(|marker| marker.starts_with("project:")));
     }
 }

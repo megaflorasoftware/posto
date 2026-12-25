@@ -25,6 +25,15 @@ pub(crate) fn data_setting<T>(
     })
 }
 
+/// The top-level settings in a TOML file.
+pub(crate) fn toml_settings(source: &str) -> Option<Map<String, Value>> {
+    let format = data_document_format("config.toml")?;
+    match parse_data_document(source, format).current_value()? {
+        Value::Object(settings) => Some(settings),
+        _ => None,
+    }
+}
+
 /// A top-level setting, by a name in any case.
 pub(crate) fn value_of<'a>(settings: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     let mut settings = settings.iter();

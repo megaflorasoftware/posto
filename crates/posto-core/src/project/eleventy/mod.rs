@@ -9,18 +9,17 @@ mod site;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
-    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
+    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
+    StartingContent,
 };
 use crate::project::conventions::{like_siblings, starting_with};
-use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
+use crate::project::detect::{Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
-use crate::project::generic::project_type_rules;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
-use config::{eleventy_output, eleventy_server};
+use config::{eleventy_output, eleventy_server, CONFIGS};
 use content::load_eleventy_config;
 use layout::eleventy_layout;
 use routes::{eleventy_page_list, eleventy_routes};
@@ -34,6 +33,11 @@ pub static ELEVENTY_ADAPTER: EleventyAdapter = EleventyAdapter;
 impl ProjectAdapter for EleventyAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Eleventy
+    }
+
+    fn markers(&self) -> Vec<Marker> {
+        let configs = CONFIGS.into_iter().map(Marker::Config);
+        configs.chain([Marker::Package("@11ty/eleventy")]).collect()
     }
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
@@ -52,43 +56,30 @@ impl ProjectAdapter for EleventyAdapter {
         BodySyntax::for_markdown(path, TemplateSyntax::ELEVENTY, Some(shortcodes))
     }
 
-    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
-        None
-    }
-
-    fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let settings = marker_paths(ProjectEvidence::EleventyConfig);
-        let settings: Vec<_> = settings
-            .into_iter()
-            .map(|path| PathMatcher::exact(format!("{root}/{path}")))
-            .collect();
-        let with = |globs: &[&str]| -> Vec<PathMatcher> {
-            let globs = globs.iter();
-            let globs = globs.map(|glob| PathMatcher::glob(format!("{root}/{glob}")));
-            settings.iter().cloned().chain(globs).collect()
-        };
+    fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         // The config and data files can be made of other scripts.
-        let data = [
+        const DATA: [&str; 7] = [
             "**.js", "**.cjs", "**.mjs", "**.json", "**.yml", "**.yaml", "**.toml",
         ];
-        let mut rules: Vec<_> = project_type_rules(root).collect();
-        rules.push(InvalidationRule {
-            paths: with(&["package.json", "**CNAME"]),
-            refresh: InvalidationScope::SiteUrl,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&[&data[..], &["**.njk", "**.liquid", "**.html"]].concat()),
-            refresh: InvalidationScope::Routes,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&[&data[..], &["**ignore", "**_includes/**", "**_layouts/**"]].concat()),
-            refresh: InvalidationScope::DerivedConfig,
-        });
-        rules.push(InvalidationRule {
-            paths: with(&["**.js", "**.cjs", "**.mjs", "**.ts"]),
-            refresh: InvalidationScope::ComponentSchemas,
-        });
-        rules
+        let rule = |refresh, paths: &[&[&str]]| {
+            let settings = CONFIGS.iter().chain(paths.iter().copied().flatten());
+            InvalidationRule::new(refresh, settings.copied())
+        };
+        vec![
+            rule(InvalidationScope::SiteUrl, &[&["package.json", "**CNAME"]]),
+            rule(
+                InvalidationScope::Routes,
+                &[&DATA, &["**.njk", "**.liquid", "**.html"]],
+            ),
+            rule(
+                InvalidationScope::DerivedConfig,
+                &[&DATA, &["**ignore", "**_includes/**", "**_layouts/**"]],
+            ),
+            rule(
+                InvalidationScope::ComponentSchemas,
+                &[&["**.js", "**.cjs", "**.mjs", "**.ts"]],
+            ),
+        ]
     }
 
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
@@ -99,20 +90,12 @@ impl ProjectAdapter for EleventyAdapter {
         Some(eleventy_page_list(root, io))
     }
 
-    fn site_address(&self, _root: &str, _io: &dyn ProjectIo) -> Option<String> {
-        None
-    }
-
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
         Ok(eleventy_server(root, io))
     }
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         eleventy_output(root, io)
-    }
-
-    fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        Vec::new()
     }
 
     /// The layout and tags that the others have themselves. Without its tag, a

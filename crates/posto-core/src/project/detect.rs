@@ -1,57 +1,14 @@
-//! Classifies a working directory as Astro, Eleventy, Hugo, Jekyll or generic.
+//! Tells which framework a folder is a site of, by the markers that each
+//! adapter names.
 
+pub use crate::project::registry::{ProjectType, PROJECT_TYPES};
+
+use crate::posto::config::{parse_posto_index, POSTO_DIR, POSTO_INDEX_PATH};
 use crate::project::package_json::PackageJson;
-use crate::project::workspace::{classify, ProjectInventory};
+use crate::project::registry::project_adapter;
+use crate::project::workspace::ProjectInventory;
 use crate::types::{PathKind, ProjectIo};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::sync::LazyLock;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProjectType {
-    Astro,
-    Eleventy,
-    Hugo,
-    Jekyll,
-    Generic,
-}
-
-pub const PROJECT_TYPES: [ProjectType; 5] = [
-    ProjectType::Astro,
-    ProjectType::Eleventy,
-    ProjectType::Hugo,
-    ProjectType::Jekyll,
-    ProjectType::Generic,
-];
-
-impl ProjectType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Astro => "astro",
-            Self::Eleventy => "eleventy",
-            Self::Hugo => "hugo",
-            Self::Jekyll => "jekyll",
-            Self::Generic => "generic",
-        }
-    }
-
-    /// The framework's name, if it is one.
-    pub fn framework(self) -> Option<&'static str> {
-        match self {
-            Self::Astro => Some("Astro"),
-            Self::Eleventy => Some("Eleventy"),
-            Self::Hugo => Some("Hugo"),
-            Self::Jekyll => Some("Jekyll"),
-            Self::Generic => None,
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        PROJECT_TYPES.into_iter().find(|kind| kind.as_str() == text)
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,162 +21,187 @@ pub struct ProjectInfo {
     pub diagnostic: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectEvidence {
-    AstroConfig,
-    AstroState,
-    EleventyConfig,
-    HugoConfig,
-    HugoGenericConfig,
-    HugoLayout,
-    JekyllConfig,
-    Manifest,
-    Posto,
-    PostoIndex,
-    Workspace,
+/// What in a folder says that it's a framework's site, or can. A framework's
+/// own config file says more than a dependency, and that more than what could
+/// be left over or belong to something else.
+#[derive(Clone, Copy, Debug)]
+pub enum Marker {
+    /// A config file that only this framework has.
+    Config(&'static str),
+    /// A folder that's as good as one.
+    ConfigFolder(&'static str),
+    /// In the dependencies in `package.json`.
+    Package(&'static str),
+    /// A config file that others have by the same name, and whether one is
+    /// this framework's.
+    SharedConfig(&'static str, fn(&FoundConfig) -> bool),
+    /// A folder that it writes, which can be left over.
+    Leftover(&'static str),
+    /// A folder that says nothing by itself, but that a check of a
+    /// [`Marker::SharedConfig`] looks for.
+    Nearby(&'static str),
 }
 
+/// A config file, and what's around it.
+pub struct FoundConfig<'a> {
+    pub source: &'a str,
+    pub package: Option<&'a PackageJson>,
+    has_folder: &'a dyn Fn(&'static str) -> bool,
+}
+
+impl FoundConfig<'_> {
+    pub fn has_folder(&self, path: &'static str) -> bool {
+        (self.has_folder)(path)
+    }
+}
+
+impl Marker {
+    /// Greater for one that says more.
+    fn strength(&self) -> u8 {
+        match self {
+            Self::Config(_) | Self::ConfigFolder(_) => 4,
+            Self::Package(_) => 3,
+            Self::SharedConfig(..) => 2,
+            Self::Leftover(_) => 1,
+            Self::Nearby(_) => 0,
+        }
+    }
+
+    fn path(&self) -> Option<ProjectMarker> {
+        let (path, kind) = match self {
+            Self::Config(path) | Self::SharedConfig(path, _) => (*path, PathKind::File),
+            Self::ConfigFolder(path) | Self::Leftover(path) | Self::Nearby(path) => {
+                (*path, PathKind::Directory)
+            }
+            Self::Package(_) => return None,
+        };
+        Some(ProjectMarker { path, kind })
+    }
+
+    /// What to say of it.
+    fn signal(&self) -> String {
+        match self {
+            Self::Package(name) => format!("{name} dependency"),
+            Self::Leftover(path) => format!("{path} directory"),
+            Self::Config(path)
+            | Self::ConfigFolder(path)
+            | Self::SharedConfig(path, _)
+            | Self::Nearby(path) => path.to_string(),
+        }
+    }
+}
+
+/// A path that detection looks at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectMarker {
     pub path: &'static str,
     pub kind: PathKind,
-    pub evidence: ProjectEvidence,
 }
 
-const fn file(path: &'static str, evidence: ProjectEvidence) -> ProjectMarker {
+const fn file(path: &'static str) -> ProjectMarker {
     ProjectMarker {
         path,
         kind: PathKind::File,
-        evidence,
     }
 }
 
-const fn directory(path: &'static str, evidence: ProjectEvidence) -> ProjectMarker {
-    ProjectMarker {
-        path,
-        kind: PathKind::Directory,
-        evidence,
-    }
+const PACKAGE: ProjectMarker = file("package.json");
+const POSTO: ProjectMarker = ProjectMarker {
+    path: POSTO_DIR,
+    kind: PathKind::Directory,
+};
+const POSTO_INDEX: ProjectMarker = file(POSTO_INDEX_PATH);
+
+/// Files at the top of a repository that say it has several packages.
+pub const WORKSPACE_MANIFESTS: [&str; 3] = ["pnpm-workspace.yaml", "lerna.json", "turbo.json"];
+
+fn adapter_markers() -> impl Iterator<Item = (ProjectType, Marker)> {
+    PROJECT_TYPES.iter().flat_map(|kind| {
+        let markers = project_adapter(*kind).markers().into_iter();
+        markers.map(|marker| (*kind, marker))
+    })
 }
 
 /// Every path that detection looks at. Finding projects in a folder, watching
-/// it and the adapters' invalidation rules all use this list.
-pub const PROJECT_MARKERS: &[ProjectMarker] = {
-    use ProjectEvidence::*;
-    &[
-        file("astro.config.mjs", AstroConfig),
-        file("astro.config.ts", AstroConfig),
-        file("astro.config.js", AstroConfig),
-        file("astro.config.mts", AstroConfig),
-        file("astro.config.cjs", AstroConfig),
-        file(".eleventy.js", EleventyConfig),
-        file("eleventy.config.js", EleventyConfig),
-        file("eleventy.config.cjs", EleventyConfig),
-        file("eleventy.config.mjs", EleventyConfig),
-        file("hugo.toml", HugoConfig),
-        file("hugo.yaml", HugoConfig),
-        file("hugo.yml", HugoConfig),
-        file("hugo.json", HugoConfig),
-        directory("config/_default", HugoConfig),
-        file("config.toml", HugoGenericConfig),
-        file("config.yaml", HugoGenericConfig),
-        file("config.yml", HugoGenericConfig),
-        file("config.json", HugoGenericConfig),
-        file("_config.yml", JekyllConfig),
-        file("_config.yaml", JekyllConfig),
-        file("_config.toml", JekyllConfig),
-        file("package.json", Manifest),
-        file("pnpm-workspace.yaml", Workspace),
-        file("lerna.json", Workspace),
-        file("turbo.json", Workspace),
-        directory(".posto", Posto),
-        file(".posto/index.json", PostoIndex),
-        directory(".astro", AstroState),
-        directory("content", HugoLayout),
-        directory("archetypes", HugoLayout),
-    ]
-};
-
-/// `package.json` declares a workspace.
-pub(crate) const PACKAGE_WORKSPACES: &str = "package.json#workspaces";
-
-/// The paths that count as `evidence`, in order of precedence.
-pub fn marker_paths(evidence: ProjectEvidence) -> Vec<&'static str> {
-    PROJECT_MARKERS
-        .iter()
-        .filter(|marker| marker.evidence == evidence)
-        .map(|marker| marker.path)
-        .collect()
+/// it and the rules for what a change affects all use this list.
+pub fn project_markers() -> Vec<ProjectMarker> {
+    let own = [PACKAGE, POSTO, POSTO_INDEX].into_iter();
+    let mut markers: Vec<_> = own.chain(WORKSPACE_MANIFESTS.map(file)).collect();
+    for marker in adapter_markers().filter_map(|(_, marker)| marker.path()) {
+        if !markers.contains(&marker) {
+            markers.push(marker);
+        }
+    }
+    markers
 }
 
 /// The files that a project of any kind has in its own folder.
 pub fn project_files() -> impl Iterator<Item = &'static str> {
-    let markers = PROJECT_MARKERS.iter();
+    let markers = project_markers().into_iter();
     let files = markers.filter(|marker| marker.kind == PathKind::File);
     files
         .map(|marker| marker.path)
         .chain([".git", "Cargo.toml"])
 }
 
-/// Other generators have a config file of the same name: Zola's has a
-/// `base_url`.
-fn is_other_config(marker: &ProjectMarker, source: &str) -> bool {
-    static ZOLA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*base_url\s*=").unwrap());
-    marker.evidence == ProjectEvidence::HugoGenericConfig && ZOLA.is_match(source)
-}
-
-/// The markers in `dir`, given which paths are there. Besides those paths,
-/// `dependency:<name>` for a framework in `package.json`, and
-/// `package.json#workspaces`.
+/// What there is in `dir` that says what kind of project it is.
 pub fn project_inventory(
     dir: &str,
     io: &dyn ProjectIo,
-    is_there: impl Fn(&ProjectMarker) -> Result<bool, String>,
+    is_there: impl Fn(ProjectMarker) -> Result<bool, String>,
 ) -> Result<ProjectInventory, String> {
-    use ProjectEvidence::*;
     let dir = dir.strip_suffix('/').unwrap_or(dir);
-    let mut inventory = ProjectInventory {
-        dir: dir.to_string(),
-        ..ProjectInventory::default()
+    let read = |marker: ProjectMarker| match is_there(marker)? {
+        true => io.read_text_file_optional(&format!("{dir}/{}", marker.path)),
+        false => Ok(None),
     };
-    let mut package = None;
-    for marker in PROJECT_MARKERS {
-        if !is_there(marker)? {
-            continue;
-        }
-        if matches!(marker.evidence, HugoGenericConfig | Manifest | PostoIndex) {
-            let source = io.read_text_file_optional(&format!("{dir}/{}", marker.path))?;
-            let source = source.unwrap_or_default();
-            if is_other_config(marker, &source) {
-                continue;
-            }
-            match marker.evidence {
-                Manifest => package = PackageJson::parse(&source).ok(),
-                PostoIndex => inventory.posto_index = Some(source),
-                _ => {}
-            }
-        }
-        inventory.markers.push(marker.path.to_string());
+    let package = read(PACKAGE)?;
+    let has_package = package.is_some();
+    let package = package.and_then(|source| PackageJson::parse(&source).ok());
+    let mut has_workspaces = package.as_ref().is_some_and(PackageJson::has_workspaces);
+    for manifest in WORKSPACE_MANIFESTS {
+        has_workspaces |= is_there(file(manifest))?;
     }
-    if let Some(package) = package {
-        // Hexo's config is named like Jekyll's.
-        if package.depends_on("hexo") {
-            let jekyll = marker_paths(JekyllConfig);
-            inventory
-                .markers
-                .retain(|marker| !jekyll.contains(&marker.as_str()));
-        }
-        if package.has_workspaces() {
-            inventory.markers.push(PACKAGE_WORKSPACES.to_string());
-        }
-        for dependency in ["astro", "@11ty/eleventy"] {
-            if package.depends_on(dependency) {
-                inventory.markers.push(format!("dependency:{dependency}"));
+    let has_folder = |path| {
+        let kind = PathKind::Directory;
+        is_there(ProjectMarker { path, kind }) == Ok(true)
+    };
+    let mut signals = Vec::new();
+    for (kind, marker) in adapter_markers() {
+        let is_own = match (marker, marker.path()) {
+            (Marker::Nearby(_), _) => false,
+            (Marker::Package(name), _) => {
+                let package = package.as_ref();
+                package.is_some_and(|package| package.depends_on(name))
             }
+            (Marker::SharedConfig(_, is_own), Some(path)) => read(path)?.is_some_and(|source| {
+                is_own(&FoundConfig {
+                    source: &source,
+                    package: package.as_ref(),
+                    has_folder: &has_folder,
+                })
+            }),
+            (_, Some(path)) => is_there(path)?,
+            (_, None) => false,
+        };
+        if is_own {
+            signals.push((marker.strength(), kind, marker.signal()));
         }
     }
-    inventory.markers.sort();
-    Ok(inventory)
+    signals.sort_by_key(|(strength, ..)| std::cmp::Reverse(*strength));
+    // Several of one strength say the same.
+    signals.dedup_by_key(|(strength, kind, _)| (*strength, *kind));
+    Ok(ProjectInventory {
+        dir: dir.to_string(),
+        signals: signals
+            .into_iter()
+            .map(|(_, kind, signal)| (kind, signal))
+            .collect(),
+        has_package,
+        has_workspaces,
+        has_posto: is_there(POSTO)?,
+        posto_index: read(POSTO_INDEX)?,
+    })
 }
 
 /// Classifies one selected working directory.
@@ -228,77 +210,35 @@ pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, Str
     let inventory = project_inventory(root, io, |marker| {
         io.path_exists(&format!("{dir}/{}", marker.path), Some(marker.kind))
     })?;
-    Ok(classify(Some(&inventory)))
+    Ok(classify(&inventory))
 }
 
-/// Classifies a folder by its markers. A framework's own config file says more
-/// than a dependency, and that more than what could be left over or belong to
-/// something else.
-pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
-    use ProjectEvidence::*;
-    let marker_set: HashSet<&str> = markers.iter().map(AsRef::as_ref).collect();
-    let has = |marker: &str| marker_set.contains(marker);
-    let project_override = markers
-        .iter()
-        .map(AsRef::as_ref)
-        .find_map(|marker| marker.strip_prefix("project:"));
-    let has_posto_dir = has(".posto") || has(".posto/index.json");
-    let info = |kind: ProjectType, signals: Vec<String>, diagnostic: Option<String>| ProjectInfo {
+/// The kind of project that a folder is: what `.posto/` says, or else what the
+/// strongest signal does.
+pub fn classify(inventory: &ProjectInventory) -> ProjectInfo {
+    let info = |kind: ProjectType, signals: Vec<String>| ProjectInfo {
         kind,
         signals,
-        has_posto_dir,
-        diagnostic,
+        has_posto_dir: inventory.has_posto || inventory.posto_index.is_some(),
+        diagnostic: None,
     };
-    if let Some(name) = project_override.filter(|name| !name.is_empty()) {
-        let recognized = ProjectType::parse(name);
-        let kind = recognized.unwrap_or(ProjectType::Generic);
-        let diagnostic = match recognized {
-            Some(_) => None,
-            None => Some(format!(
-                "Posto doesn't know the project type \"{name}\" from .posto/index.json, \
-                 so it treats this site as a generic one."
-            )),
+    let index = inventory.posto_index.as_deref().map(parse_posto_index);
+    if let Some(name) = index.and_then(|index| index.project) {
+        let known = ProjectType::parse(&name);
+        let kind = known.unwrap_or(ProjectType::Generic);
+        return ProjectInfo {
+            diagnostic: known.is_none().then(|| {
+                format!(
+                    "Posto doesn't know the project type \"{name}\" from {POSTO_INDEX_PATH}, \
+                     so it treats this site as a generic one."
+                )
+            }),
+            ..info(kind, vec!["overridden via .posto".into()])
         };
-        return info(kind, vec!["overridden via .posto".into()], diagnostic);
     }
-    let first_of = |evidence: ProjectEvidence| {
-        marker_paths(evidence)
-            .into_iter()
-            .find(|marker| has(marker))
+    let Some((kind, _)) = inventory.signals.first() else {
+        return info(ProjectType::Generic, Vec::new());
     };
-    let has_layout = first_of(HugoLayout).is_some();
-    let signals = [
-        (ProjectType::Astro, first_of(AstroConfig)),
-        (ProjectType::Eleventy, first_of(EleventyConfig)),
-        (ProjectType::Hugo, first_of(HugoConfig)),
-        (
-            ProjectType::Astro,
-            has("dependency:astro").then_some("astro dependency"),
-        ),
-        (
-            ProjectType::Eleventy,
-            has("dependency:@11ty/eleventy").then_some("@11ty/eleventy dependency"),
-        ),
-        (
-            ProjectType::Hugo,
-            first_of(HugoGenericConfig).filter(|_| has_layout),
-        ),
-        (ProjectType::Jekyll, first_of(JekyllConfig)),
-        (
-            ProjectType::Astro,
-            has(".astro").then_some(".astro directory"),
-        ),
-    ];
-    let Some(kind) = signals
-        .iter()
-        .find_map(|(kind, signal)| signal.map(|_| *kind))
-    else {
-        return info(ProjectType::Generic, Vec::new(), None);
-    };
-    let found = signals
-        .iter()
-        .filter(|(other, _)| *other == kind)
-        .filter_map(|(_, signal)| signal.map(str::to_string))
-        .collect();
-    info(kind, found, None)
+    let own = inventory.signals.iter().filter(|(other, _)| other == kind);
+    info(*kind, own.map(|(_, signal)| signal.clone()).collect())
 }

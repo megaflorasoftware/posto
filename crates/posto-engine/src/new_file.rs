@@ -756,12 +756,8 @@ mod tests {
         ) -> posto_core::project::layout::SiteLayout {
             GENERIC_ADAPTER.layout(root, io)
         }
-        fn load_derived_config(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Result<Option<posto_core::project::adapter::DerivedConfig>, String> {
-            Ok(None)
+        fn markers(&self) -> Vec<posto_core::project::detect::Marker> {
+            Vec::new()
         }
         fn body_syntax(
             &self,
@@ -770,16 +766,8 @@ mod tests {
         ) -> posto_core::BodySyntax {
             GENERIC_ADAPTER.body_syntax(path, shortcodes)
         }
-        fn schema_sources(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Option<posto_core::project::adapter::SchemaSources> {
-            None
-        }
         fn invalidations(
             &self,
-            _: &str,
             _: Option<&SiteConfig>,
         ) -> Vec<posto_core::project::adapter::InvalidationRule> {
             Vec::new()
@@ -790,31 +778,12 @@ mod tests {
         ) -> Vec<posto_core::project::routes::FileRoute> {
             Vec::new()
         }
-        fn page_list(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Option<posto_core::project::routes::PageList> {
-            None
-        }
-        fn site_address(&self, _: &str, _: &dyn ProjectIo) -> Option<String> {
-            None
-        }
         fn dev_server(
             &self,
             root: &str,
             io: &dyn ProjectIo,
         ) -> Result<posto_core::project::dev_server::FrameworkServer, String> {
             GENERIC_ADAPTER.dev_server(root, io)
-        }
-        fn output_paths(&self, _: &str, _: &dyn ProjectIo) -> Vec<String> {
-            Vec::new()
-        }
-        fn watch_ignores(&self) -> Vec<posto_core::project::adapter::IgnoreRule> {
-            Vec::new()
-        }
-        fn capabilities(&self) -> posto_core::project::adapter::Capabilities {
-            GENERIC_ADAPTER.capabilities()
         }
     }
 
