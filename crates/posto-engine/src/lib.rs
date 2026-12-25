@@ -21,6 +21,7 @@ pub mod github_session;
 pub mod media;
 pub mod mobile;
 pub mod new_file;
+pub mod page_links;
 pub mod publish;
 pub mod reference_entry;
 pub mod schemas;

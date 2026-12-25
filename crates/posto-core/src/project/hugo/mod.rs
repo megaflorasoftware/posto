@@ -10,6 +10,7 @@ mod routes;
 mod shortcodes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::paths::{extension, joined, name_of};
 use crate::project::adapter::{
     Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
     StartingContent,
@@ -18,6 +19,7 @@ use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::settings::{base_path, folder_or, toml_settings, with_output};
 use crate::shortcodes::Shortcodes;
@@ -25,10 +27,11 @@ use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
 use config::{HugoConfig, CONFIGS, DEVELOPMENT, OLD_CONFIGS, PRODUCTION};
 use layout::hugo_layout;
+use regex::Regex;
 use routes::{hugo_page_list, hugo_routes};
 use serde_json::{Map, Value};
 use shortcodes::HUGO_SHORTCODES;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 static HUGO: Tool = Tool {
     program: "hugo",
@@ -58,6 +61,32 @@ impl EntryIdSource for HugoEntryIds {
             name if folder.is_empty() => name.to_string(),
             name => format!("{folder}/{name}"),
         }
+    }
+}
+
+/// What `ref` and `relref` can call the page with this file in the content.
+fn names_of(path: &str) -> Vec<String> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = name.split('.').next().unwrap_or(name);
+    let with_all = |page: &str, ends: &[&str]| {
+        let short = name_of(page);
+        let names = ends.iter().flat_map(|end| {
+            [
+                format!("/{page}{end}"),
+                format!("{page}{end}"),
+                format!("{short}{end}"),
+            ]
+        });
+        names.collect()
+    };
+    match stem {
+        "index" | "_index" if !folder.is_empty() => {
+            with_all(folder, &["", "/", &format!("/{name}"), &format!("/{stem}")])
+        }
+        _ => with_all(
+            &joined(folder, stem),
+            &["", &format!(".{}", extension(name).unwrap_or("md"))],
+        ),
     }
 }
 
@@ -257,6 +286,20 @@ impl ProjectAdapter for HugoAdapter {
                 field.options.id_scheme = Some(IdScheme::Framework);
             }
         });
+    }
+
+    fn page_names(&self, root: &str, io: &dyn ProjectIo) -> Option<PageNames> {
+        static LINKS: LazyLock<Regex> = LazyLock::new(|| {
+            let shortcode = r#"\{\{[<%]\s*(?:rel)?ref\s+(?:path\s*=\s*)?["`]"#;
+            let function = r#"\b(?:(?:[Rr]el)?[Rr]ef\s+\S+|GetPage)\s+["`]"#;
+            Regex::new(&format!(r#"(?:{shortcode}|{function})(?P<page>[^"`\n]+)"#)).expect("refs")
+        });
+        let folders = read_config(root, io).content_folders().into_iter();
+        Some(PageNames {
+            folders: folders.map(|folder| folder.path).collect(),
+            links: &LINKS,
+            of: names_of,
+        })
     }
 
     fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {

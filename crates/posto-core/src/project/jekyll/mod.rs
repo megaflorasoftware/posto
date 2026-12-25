@@ -14,6 +14,7 @@ use crate::project::conventions::{keeping_date, like_siblings, starting_with, DA
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::layout::SiteLayout;
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
 use crate::shortcodes::Shortcodes;
@@ -22,8 +23,21 @@ use config::{
     jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part, CONFIGS,
 };
 use content::{layouts, load_jekyll_config};
+use regex::Regex;
 use routes::jekyll_routes;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+/// What `link` can call the page with this file, and `post_url` a post.
+fn names_of(path: &str) -> Vec<String> {
+    let mut names = vec![path.to_string(), format!("/{path}")];
+    let categories = path.split_once("_posts/");
+    if let Some((categories, post)) = categories {
+        let post = post.rsplit_once('.').map_or(post, |(post, _)| post);
+        let whole = format!("{categories}{post}");
+        names.extend([whole.clone(), format!("/{whole}"), post.to_string()]);
+    }
+    names
+}
 
 pub struct JekyllAdapter;
 
@@ -143,6 +157,17 @@ impl ProjectAdapter for JekyllAdapter {
             true => keeping_date(path, wanted),
             false => wanted.to_string(),
         }
+    }
+
+    fn page_names(&self, root: &str, io: &dyn ProjectIo) -> Option<PageNames> {
+        static LINKS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\{%-?\s*(?:post_url|link)\s+(?P<page>[^\s%]+)").expect("link tags")
+        });
+        Some(PageNames {
+            folders: vec![JekyllSite::read(root, io).folder("source", "")],
+            links: &LINKS,
+            of: names_of,
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

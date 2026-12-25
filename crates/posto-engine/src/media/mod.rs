@@ -3,7 +3,7 @@
 //! media components). Functions that touch disk block; call them off the UI
 //! thread.
 
-mod addresses;
+pub(crate) mod addresses;
 pub mod dropped_images;
 pub mod entry_save;
 pub mod files;

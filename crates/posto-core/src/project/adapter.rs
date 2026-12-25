@@ -9,6 +9,7 @@ use crate::project::detect::{project_markers, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::shortcodes::{Content, Shortcodes, TagForm};
 use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
@@ -313,6 +314,11 @@ pub trait ProjectAdapter: Send + Sync {
     /// a Jekyll post.
     fn entry_name(&self, _path: &str, wanted: &str) -> String {
         wanted.to_string()
+    }
+    /// How links in the site's documents name its pages, if the framework has
+    /// a way of its own.
+    fn page_names(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageNames> {
+        None
     }
     /// Folders that hold packages, such as themes: a folder each, relative to
     /// the site. One that's fetched rather than part of the site isn't listed.

@@ -18,6 +18,7 @@ pub(crate) mod js_config;
 pub mod layout;
 pub mod media_library;
 pub mod package_json;
+pub mod page_names;
 pub mod registry;
 pub mod routes;
 mod settings;

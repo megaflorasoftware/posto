@@ -15,12 +15,14 @@ use crate::project::conventions::{keeping_date, like_siblings, starting_with};
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::layout::{SiteLayout, StaticFolder};
+use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::project::settings::{base_path, folder_or, toml_settings};
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use config::{ZolaConfig, CONFIG, OLD_CONFIG};
-use std::sync::Arc;
+use regex::Regex;
+use std::sync::{Arc, LazyLock};
 
 static ZOLA: Tool = Tool {
     program: "zola",
@@ -146,6 +148,17 @@ impl ProjectAdapter for ZolaAdapter {
             true => keeping_date(folder_of(path), wanted),
             false => keeping_date(path, wanted),
         }
+    }
+
+    fn page_names(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageNames> {
+        static LINKS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"[("'<]\s*(?P<page>@/[^\s"')>]+)"#).expect("internal links")
+        });
+        Some(PageNames {
+            folders: vec!["content".into()],
+            links: &LINKS,
+            of: |path| vec![format!("@/{path}")],
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

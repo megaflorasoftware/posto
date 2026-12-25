@@ -193,6 +193,7 @@ impl FileMediaMove {
             moved: self.relocations(),
             folders: folders.collect(),
             library: None,
+            links: None,
         });
         if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
             return Ok(MediaOutcome::Asks(plan.left_behind));
@@ -452,6 +453,7 @@ impl ImageLibraryMove {
                 entry_ids: input.entry_ids,
                 relocations: &self.relocations(),
             }),
+            links: None,
         });
         if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
             return Ok(MediaOutcome::Asks(plan.left_behind));

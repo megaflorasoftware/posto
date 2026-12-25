@@ -47,6 +47,7 @@ use posto_backend::settings::{self, RootSelection};
 use posto_core::project::routes::FileRoute;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
 use posto_engine::media::media_browser::MediaTab;
+use posto_engine::page_links::LinkPlan;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 pub use unsaved::{quit, quit_with};
@@ -124,6 +125,9 @@ pub struct Workspace {
     /// The file whose page the preview is to show, and where that was when it
     /// was last looked up. `None` once the user goes elsewhere in the page.
     followed: Option<(String, Vec<FileRoute>)>,
+    /// The links that follow the file being renamed, and whether the user knows
+    /// of those that can't.
+    links: Option<(String, LinkPlan, bool)>,
     /// What the editor's pane has shown.
     history: History,
     /// The user closed the open file, which may take a save.
@@ -253,6 +257,7 @@ impl Workspace {
             show_opened_page: true,
             file_over_library: false,
             followed: None,
+            links: None,
             history: History::default(),
             closing: false,
             preview,
