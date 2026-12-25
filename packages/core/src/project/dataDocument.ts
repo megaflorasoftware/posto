@@ -7,6 +7,7 @@ import {
   moveListItem,
   removeListItem,
   setValue,
+  withLineEndings,
   type ValuePath,
 } from "../pagescms/frontmatter";
 
@@ -20,6 +21,8 @@ export interface DataEntryLocator {
 
 export interface ParsedDataDocument {
   format: DataDocumentFormat;
+  /** The text it was read from. */
+  source: string;
   value: unknown;
   yaml?: Document;
   error?: string;
@@ -60,16 +63,18 @@ export function parseDataDocument(source: string, format: DataDocumentFormat): P
     if (format === "yaml") {
       const yaml = parseDocument(source);
       const error = yaml.errors[0]?.message;
-      return { format, yaml, value: error ? undefined : yaml.toJS(), error };
+      return { format, source, yaml, value: error ? undefined : yaml.toJS(), error };
     }
     return {
       format,
+      source,
       value: format === "json" ? JSON.parse(source) : parseToml(source),
       ...(format === "toml" && source.includes("#") ? { readOnly: TOML_COMMENTS } : {}),
     };
   } catch (error) {
     return {
       format,
+      source,
       value: undefined,
       error: error instanceof Error ? error.message : String(error),
     };
@@ -225,9 +230,12 @@ export function moveDataListItem(
 }
 
 export function serializeDataDocument(parsed: ParsedDataDocument): string {
-  if (parsed.yaml) return parsed.yaml.toString({ lineWidth: 0 });
-  if (parsed.format === "json") return JSON.stringify(parsed.value, null, 2) + "\n";
-  return stringifyToml(parsed.value as Record<string, unknown>);
+  const text = () => {
+    if (parsed.yaml) return parsed.yaml.toString({ lineWidth: 0 });
+    if (parsed.format === "json") return JSON.stringify(parsed.value, null, 2) + "\n";
+    return stringifyToml(parsed.value as Record<string, unknown>);
+  };
+  return withLineEndings(text(), parsed.source);
 }
 
 export function removeDataEntry(parsed: ParsedDataDocument, locator: DataEntryLocator): void {

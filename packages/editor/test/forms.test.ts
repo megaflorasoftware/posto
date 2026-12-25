@@ -200,6 +200,40 @@ describe("files this can't write back", () => {
   });
 });
 
+describe("Windows line endings", () => {
+  const windows = (text: string) => text.replaceAll("\n", "\r\n");
+
+  test("stay in every line that an edit writes", () => {
+    const notes: Field = { name: "notes", type: "text" };
+    const content = windows("---\ntitle: Hi # keep\nnotes: |\n  a\n  b\n---\n\nOne\nTwo\n");
+    const post = form(content, [title, notes]);
+    expect(post.values().notes).toBe("a\nb\n");
+    expect(post.edit(["title"], "Hello").content).toBe(
+      windows('---\ntitle: "Hello" # keep\nnotes: |\n  a\n  b\n---\n\nOne\nTwo\n'),
+    );
+    expect(post.setBody("New\nText\n").content).toBe(
+      windows('---\ntitle: "Hello" # keep\nnotes: |\n  a\n  b\n---\n\nNew\nText\n'),
+    );
+    // The editor knows its own text again.
+    expect(post.body()).toBe("New\nText\n");
+  });
+
+  test("stay in a block that isn't edited here, and in data files", () => {
+    const toml = windows('+++\ntitle = "Hi"\n+++\nOne\n');
+    expect(form(toml, [title]).setBody("Two\nThree\n").content).toBe(
+      windows('+++\ntitle = "Hi"\n+++\nTwo\nThree\n'),
+    );
+    const people = { ...entry([title]), dataFile: { format: "yaml" as const, path: "a.yml" } };
+    const at = { id: "ada", path: ["ada"], format: "yaml" as const };
+    const data = windows("ada:\n  title: Ada\nbob:\n  title: Bob\n");
+    const given = { fields: [title], error: null };
+    const ada = new DataEntryForm(data, given, at, () => people);
+    expect(ada.edit(["title"], "A").content).toBe(
+      windows('ada:\n  title: "A"\nbob:\n  title: Bob\n'),
+    );
+  });
+});
+
 describe("fields that are guesses", () => {
   const guess = (name: string, type: string): Field => ({
     name,

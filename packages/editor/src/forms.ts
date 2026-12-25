@@ -25,6 +25,7 @@ import {
   removeListItem,
   serializeFile,
   setValue,
+  withLineEndings,
   type ParsedFile,
   type ValuePath,
 } from "@posto/core/pagescms/frontmatter";
@@ -366,13 +367,20 @@ export class FrontmatterForm extends DocumentForm {
   /** The block as it was read, for as long as no field changes. */
   private block: string | null;
   private readonly bodyPrefix: string;
+  /** The body as the editor last gave it, whose lines can end otherwise. */
+  private shownBody: string;
   readonly hasNull = true;
 
-  constructor(content: string, given: FormFields, currentEntry: () => ContentEntry | null) {
+  constructor(
+    private readonly content: string,
+    given: FormFields,
+    currentEntry: () => ContentEntry | null,
+  ) {
     super(given, currentEntry);
     this.parsed = parseFile(content);
     this.block = content.slice(0, content.length - this.parsed.body.length);
     this.bodyPrefix = this.parsed.body.match(/^\r?\n/)?.[0] ?? "";
+    this.shownBody = this.parsed.body.slice(this.bodyPrefix.length);
   }
 
   protected get documentError() {
@@ -388,11 +396,12 @@ export class FrontmatterForm extends DocumentForm {
 
   /** The body as the editor shows it: without the frontmatter's blank line. */
   body(): string {
-    return this.parsed.body.slice(this.bodyPrefix.length);
+    return this.shownBody;
   }
 
   setBody(text: string): FormEmit {
-    this.parsed.body = this.bodyPrefix + text;
+    this.shownBody = text;
+    this.parsed.body = this.bodyPrefix + withLineEndings(text, this.content);
     return this.emit();
   }
 

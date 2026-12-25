@@ -1,4 +1,4 @@
-import { Document, Scalar, YAMLSeq, isSeq, parseDocument, visit } from "yaml";
+import { Document, Scalar, YAMLSeq, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { parse as parseToml } from "smol-toml";
 
 // Frontmatter round-tripping. Edits go through the retained YAML Document so
@@ -16,6 +16,13 @@ export interface ParsedFile {
   error?: string;
   /** A block this can't edit, with its fences. */
   kept?: { format: string; text: string };
+  /** The block's lines end as Windows has them. */
+  crlf?: boolean;
+}
+
+/** `text` with the line endings that `like` has, going by its first. */
+export function withLineEndings(text: string, like: string): string {
+  return /^[^\n]*\r\n/.test(like) ? text.replace(/\r?\n/g, "\r\n") : text;
 }
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n?---(\r?\n|$)/;
@@ -104,7 +111,7 @@ export function parseFile(content: string): ParsedFile {
   const doc = parseDocument(match[1]);
   const body = content.slice(match[0].length);
   const error = doc.errors.length > 0 ? doc.errors[0].message : undefined;
-  return { doc, body, hadFrontmatter: true, error };
+  return { doc, body, hadFrontmatter: true, error, crlf: match[0].startsWith("---\r\n") };
 }
 
 export function serializeFile(parsed: ParsedFile): string {
@@ -116,7 +123,8 @@ export function serializeFile(parsed: ParsedFile): string {
   if (!parsed.hadFrontmatter && empty) return parsed.body;
   // lineWidth: 0 disables wrapping so long scalar values stay on one line.
   const yamlText = empty ? "" : parsed.doc.toString({ lineWidth: 0 });
-  return `---\n${yamlText}---\n${parsed.body}`;
+  const block = `---\n${yamlText}---\n`;
+  return (parsed.crlf ? withLineEndings(block, "\r\n") : block) + parsed.body;
 }
 
 /** Throws rather than letting an edit of a block that is only kept get lost. */
@@ -166,13 +174,17 @@ export function setValue(
   value: unknown,
   options?: { dateField?: boolean },
 ): void {
+  const node = quotedNode(doc, value);
   if (options?.dateField && typeof value === "string" && YAML_TIMESTAMP_RE.test(value)) {
-    const node = doc.createNode(value) as Scalar;
-    node.type = Scalar.PLAIN;
-    doc.setIn(path, node);
-    return;
+    (node as Scalar).type = Scalar.PLAIN;
   }
-  doc.setIn(path, quotedNode(doc, value));
+  const previous = doc.getIn(path, true);
+  if (isScalar(previous) && isScalar(node)) {
+    node.comment = previous.comment;
+    node.commentBefore = previous.commentBefore;
+    node.spaceBefore = previous.spaceBefore;
+  }
+  doc.setIn(path, node);
 }
 
 export function deleteValue(doc: Document, path: ValuePath): void {
