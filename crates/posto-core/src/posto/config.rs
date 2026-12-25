@@ -19,11 +19,12 @@
 
 use super::check::{child, Report};
 use super::definition::{field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD};
+use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::parse_cdn_sources;
 use crate::types::{
-    CdnSource, Collection, CollectionSort, DataFormat, Diagnostic, Field, FieldTemplateSchema,
-    MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
+    CdnSource, Collection, CollectionSort, Diagnostic, Field, FieldTemplateSchema, MediaEntry,
+    SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -72,7 +73,7 @@ pub struct PostoConfig {
     /// Folders images are picked from, besides the framework's.
     pub media_folders: Vec<MediaEntry>,
     /// Frontmatter format of new files.
-    pub frontmatter: Option<DataFormat>,
+    pub frontmatter: Option<FrontmatterFormat>,
     /// What's wrong with the files.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -82,9 +83,11 @@ pub struct PostoConfig {
 pub struct PostoIndex {
     pub collection_order: Option<Vec<String>>,
     pub project: Option<String>,
+    /// Starts the site's dev server, on the port that `{port}` stands for.
+    pub dev_command: Option<String>,
     pub media_sources: Option<Vec<CdnSource>>,
     pub media_folders: Vec<MediaEntry>,
-    pub frontmatter: Option<DataFormat>,
+    pub frontmatter: Option<FrontmatterFormat>,
 }
 
 fn optional_string(value: Option<&Value>) -> Option<String> {
@@ -113,16 +116,18 @@ pub fn parse_posto_index(source: &str) -> PostoIndex {
         return PostoIndex::default();
     };
     let collections = doc.get("collections").and_then(Value::as_object);
+    let dev = doc.get("dev").and_then(Value::as_object);
     let media = doc.get("media").and_then(Value::as_object);
     PostoIndex {
         collection_order: collections
             .and_then(|collections| string_array(collections.get("order"))),
         project: optional_string(doc.get("project")),
+        dev_command: dev.and_then(|dev| optional_string(dev.get("command"))),
         media_sources: media.and_then(|media| parse_cdn_sources(media.get("sources"))),
         media_folders: media.map(parse_media_folders).unwrap_or_default(),
         frontmatter: doc
             .get("frontmatter")
-            .and_then(|format| DataFormat::deserialize(format).ok()),
+            .and_then(|format| FrontmatterFormat::deserialize(format).ok()),
     }
 }
 
@@ -248,6 +253,9 @@ pub fn merge_posto_config(config: &SiteConfig, posto: Option<&PostoConfig>) -> S
             Some(known) => known.clone_from(folder),
             None => merged.media.push(folder.clone()),
         }
+    }
+    if let Some(format) = posto.and_then(|posto| posto.frontmatter) {
+        merged.frontmatter = Some(format);
     }
     let sources = posto
         .and_then(|posto| posto.media_sources.as_deref())

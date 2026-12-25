@@ -4,8 +4,8 @@ mod project_support;
 
 use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{
-    decide_workspace, scan_workspace, workspace_layout_changed, workspace_projects,
-    ProjectInventory, WorkspaceDecision,
+    decide_workspace, is_project_marker, scan_workspace, workspace_layout_changed,
+    workspace_projects, ProjectInventory, WorkspaceDecision,
 };
 use project_support::strings;
 
@@ -98,6 +98,45 @@ fn workspace_classification_uses_the_canonical_posto_parser() {
     );
     assert_eq!(scan.root.kind, ProjectType::Hugo);
     assert_eq!(scan.root.signals, ["overridden via .posto"]);
+}
+
+#[test]
+fn a_hugo_sites_themes_and_config_folders_are_not_projects() {
+    let scan = scan_workspace(
+        "/repo",
+        &[
+            inventory("/repo", &["config/_default"]),
+            inventory("/repo/config/_default", &["hugo.toml"]),
+            inventory("/repo/config/production", &["hugo.toml"]),
+            inventory("/repo/themes/plain", &["hugo.toml"]),
+            inventory("/repo/themes/plain/exampleSite", &["hugo.toml"]),
+            inventory("/repo/docs", &["astro.config.mjs"]),
+        ],
+    );
+    let candidates: Vec<&str> = scan.candidates.iter().map(|item| &*item.dir).collect();
+    assert_eq!(candidates, ["/repo/docs"]);
+}
+
+#[test]
+fn only_markers_near_the_top_and_outside_installed_packages_count() {
+    let counts = |path: &str| is_project_marker("/repo", path);
+    for path in [
+        "/repo/hugo.yml",
+        "/repo/apps/new-site/astro.config.mjs",
+        "/repo/packages/site/.posto/index.json",
+        "/repo/a/b/c/config/_default",
+    ] {
+        assert!(counts(path), "{path}");
+    }
+    for path in [
+        "/repo/a/b/c/d/astro.config.mjs",
+        "/repo/node_modules/theme/astro.config.mjs",
+        "/repo/my-hugo.yml",
+        "/repository/hugo.yml",
+        "/repo",
+    ] {
+        assert!(!counts(path), "{path}");
+    }
 }
 
 #[test]

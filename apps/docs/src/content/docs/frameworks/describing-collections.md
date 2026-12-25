@@ -79,7 +79,7 @@ static/
   "$schema": "https://raw.githubusercontent.com/megaflorasoftware/posto/main/crates/posto-core/schemas/posto-index.schema.json",
   "version": 0,
   "collections": { "order": ["home", "posts", "authors"] },
-  "frontmatter": "yaml",
+  "frontmatter": "toml",
   "media": {
     "folders": [
       { "name": "images", "input": "static/images", "output": "/images" }
@@ -100,7 +100,7 @@ A collection is in one place, named by one of these keys. All paths are relative
 | ---------- | ----------------------------------------------------------------------------- |
 | `path`     | A folder of Markdown or other text files, one per entry. `"."` is the site.   |
 | `dataFile` | One JSON, YAML, or TOML file with many entries.                               |
-| `file`     | One file and nothing else, such as a home page or `src/_data/site.json`.      |
+| `file`     | One file and nothing else, such as a home page, `src/_data/site.json`, or `_config.yml`. |
 
 A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key.
 
@@ -140,7 +140,7 @@ Any field also takes:
 - **`template`** and **`editBehavior`** — fill a string from other fields, such as `{fields.title|slug}`. `"controlled"` keeps it in step, and `"manual"` waits for the refresh button.
 - **`rows`** — lines the text box shows.
 
-`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change.
+`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language.
 
 ## Collections that the framework defines
 
@@ -170,12 +170,14 @@ Two things can be added to Astro's schema:
 
 | Key                 | Meaning                                                                                                     |
 | ------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `project`           | `astro`, `eleventy`, `hugo`, or `generic`, for a site Posto doesn't recognize.                              |
+| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, or `generic`, for a site Posto doesn't recognize.                    |
 | `collections.order` | Collection names in sidebar order.                                                                          |
-| `frontmatter`       | `yaml`, `toml`, or `json`, for new files.                                                                   |
+| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                                          |
 | `dev.command`       | The command that serves the preview. `{port}` stands for the port.                                          |
 | `media.folders`     | Folders that images are picked from. The first is the default.                                              |
 | `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                            |
+
+Without `frontmatter`, a new file gets the format that most files in its collection have. Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
 
 Each of `media.folders` has a `name` for fields to use, the folder as `input`, and the address its files have on the site as `output`. With `"relative": true` content stores paths relative to the document instead, and `output` isn't needed.
 

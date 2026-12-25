@@ -1,18 +1,23 @@
-//! The generic fallback adapter, and the Eleventy and Hugo adapters built on it.
+//! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
+//! adapters built on it.
 
 use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SiteUrlSource,
+    PathMatcher, ProjectAdapter, SchemaSources, SiteUrlSource,
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
+use crate::project::dev_server::FrameworkServer;
+use crate::project::serving::{
+    eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
+};
 use crate::types::{MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Generic behavior under one project type. Eleventy adds a conservative
-/// markdown route; Hugo detection is reserved, so unsupported versions
-/// deliberately behave generically.
+/// Generic behavior under one project type, which decides how the site is
+/// served and what its builds write. Eleventy adds a conservative markdown
+/// route.
 pub struct GenericAdapter {
     kind: ProjectType,
 }
@@ -25,6 +30,9 @@ pub static ELEVENTY_ADAPTER: GenericAdapter = GenericAdapter {
 };
 pub static HUGO_ADAPTER: GenericAdapter = GenericAdapter {
     kind: ProjectType::Hugo,
+};
+pub static JEKYLL_ADAPTER: GenericAdapter = GenericAdapter {
+    kind: ProjectType::Jekyll,
 };
 
 /// Detection markers changing can change the project type.
@@ -76,6 +84,10 @@ impl ProjectAdapter for GenericAdapter {
         Ok(None)
     }
 
+    fn schema_sources(&self) -> Option<SchemaSources> {
+        None
+    }
+
     fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
         rules.push(InvalidationRule {
@@ -97,6 +109,24 @@ impl ProjectAdapter for GenericAdapter {
 
     fn site_url_sources(&self, _root: &str) -> Vec<SiteUrlSource> {
         Vec::new()
+    }
+
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+        match self.kind {
+            ProjectType::Eleventy => Ok(eleventy_server(root, io)),
+            ProjectType::Hugo => Ok(hugo_server(root, io)),
+            ProjectType::Jekyll => jekyll_server(root, io),
+            _ => Ok(FrameworkServer::default()),
+        }
+    }
+
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        match self.kind {
+            ProjectType::Eleventy => eleventy_output(root, io),
+            ProjectType::Hugo => hugo_output(root, io),
+            ProjectType::Jekyll => jekyll_output(root, io),
+            _ => Vec::new(),
+        }
     }
 
     fn watch_ignores(&self) -> Vec<IgnoreRule> {

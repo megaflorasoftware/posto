@@ -20,8 +20,9 @@ use posto_engine::media::media_browser::{
 };
 use posto_engine::publish::git_sync::CredentialRequest;
 use posto_engine::publish::publish_modal::{
-    close_action, commit_message_to_send, publish_dialog, revert_label, ChangeRow, CloseAction,
-    MediaNotes, PublishBody, DEFAULT_COMMIT_MESSAGE, DELETE_NEW_FILE_CONFIRM,
+    close_action, commit_message_to_send, left_out_note, publish_dialog, revert_label, ChangeRow,
+    CloseAction, LeftOutNote, MediaNotes, PublishBody, DEFAULT_COMMIT_MESSAGE,
+    DELETE_NEW_FILE_CONFIRM, IGNORE_LEFT_OUT, LEFT_OUT_REASON,
 };
 
 /// One opening of the dialog: it starts over with the default message each
@@ -30,6 +31,7 @@ pub struct PublishDialog {
     git: Entity<SiteGit>,
     message: Entity<InputState>,
     list_open: bool,
+    left_out_open: bool,
     /// The new file whose delete waits for a second click.
     confirming: Option<String>,
     /// Its "Delete file?" button, which takes the keyboard so that leaving
@@ -62,6 +64,7 @@ impl PublishDialog {
             git,
             message,
             list_open: false,
+            left_out_open: false,
             confirming: None,
             confirm_focus,
             form: None,
@@ -188,23 +191,12 @@ impl PublishDialog {
                 let open = self.list_open;
                 v_flex()
                     .child(
-                        // Lined up with the notes below, icon over icon.
-                        Button::new("publish-changes-toggle")
-                            .ghost()
-                            .small()
-                            .px_0()
-                            .justify_start()
-                            .icon(Icon::new(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            }))
-                            .label(toggle)
-                            .aria_expanded(open)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        fold("publish-changes-toggle", toggle, open).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.list_open = !this.list_open;
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .when(open, |list| {
                         list.child(self.render_rows(rows, publishing, cx))
@@ -212,6 +204,61 @@ impl PublishDialog {
                     .into_any_element()
             }
         }
+    }
+
+    fn render_left_out(
+        &self,
+        note: LeftOutNote,
+        publishing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let open = self.left_out_open;
+        let paths = note.paths.into_iter().map(move |path| {
+            div()
+                .truncate()
+                .text_sm()
+                .font_family(mono.clone())
+                .child(path)
+        });
+        v_flex()
+            .child(
+                fold("left-out-toggle", note.toggle, open)
+                    .text_color(muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.left_out_open = !this.left_out_open;
+                        cx.notify();
+                    })),
+            )
+            .when(open, |section| {
+                section.child(
+                    v_flex()
+                        .mt_1()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .id("left-out-list")
+                                .max_h(px(140.))
+                                .overflow_y_scroll()
+                                .children(paths),
+                        )
+                        .child(div().text_sm().text_color(muted).child(LEFT_OUT_REASON))
+                        .child(
+                            h_flex().child(
+                                Button::new("ignore-left-out")
+                                    .outline()
+                                    .small()
+                                    .label(IGNORE_LEFT_OUT)
+                                    .disabled(publishing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.git
+                                            .update(cx, |git, cx| git.ignore_left_out(window, cx))
+                                    })),
+                            ),
+                        ),
+                )
+            })
     }
 
     fn render_media(&self, notes: MediaNotes) -> impl IntoElement {
@@ -274,6 +321,7 @@ impl Render for PublishDialog {
             git.sync.media.credential_request.clone(),
         );
         let scope = git.scope_label();
+        let left_out = left_out_note(&git.sync.left_out);
         let state = publish_dialog(
             git.sync.changes.as_deref(),
             git.sync.changes_error.as_deref(),
@@ -340,6 +388,11 @@ impl Render for PublishDialog {
             .when(has_media, |dialog| {
                 dialog.child(div().mt_3().child(self.render_media(state.media_notes)))
             })
+            .children(left_out.map(|note| {
+                div()
+                    .mt_1()
+                    .child(self.render_left_out(note, publishing, cx))
+            }))
             .children(
                 state
                     .publish_error
@@ -347,6 +400,22 @@ impl Render for PublishDialog {
             )
             .child(bottom)
     }
+}
+
+/// Shows or hides what's under it. Lined up with the notes, icon over icon.
+fn fold(id: &'static str, label: String, open: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .px_0()
+        .justify_start()
+        .icon(Icon::new(if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        }))
+        .label(label)
+        .aria_expanded(open)
 }
 
 /// A line with an icon that stays beside its first line when it wraps.

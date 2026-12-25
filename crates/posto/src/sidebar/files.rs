@@ -40,7 +40,7 @@ pub struct FilesSidebar {
     developer_mode: bool,
     /// How many collections the order dialog would list.
     orderable: usize,
-    /// What reading the site's schemas had to say.
+    /// What there is to know about the project and its schemas.
     notices: Rc<Vec<Diagnostic>>,
     scroll: UniformListScrollHandle,
     /// The tree takes one stop of Tab; arrow keys move between its rows.
@@ -93,12 +93,12 @@ impl FilesSidebar {
         }
         self.tree = sidebar_display_tree(groups, config, root);
         self.orderable = orderable_collections(config).len();
-        self.notices = Rc::new(
-            config
-                .and_then(|config| config.diagnostics.clone())
-                .unwrap_or_default(),
-        );
         self.refresh_rows(cx);
+    }
+
+    pub fn set_notices(&mut self, notices: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        self.notices = Rc::new(notices);
+        cx.notify();
     }
 
     /// What's in the folder that `path` leads to.
@@ -408,11 +408,11 @@ impl FilesSidebar {
     }
 }
 
-/// What to know about the site's schemas, in a popover.
+/// What to know about the site, in a popover.
 fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
     let count = notices.len();
     let noun = if count == 1 { "notice" } else { "notices" };
-    let label = SharedString::from(format!("{count} schema {noun}"));
+    let label = SharedString::from(format!("{count} site {noun}"));
     let trigger = Button::new("schema-notices-button")
         .ghost()
         .small()

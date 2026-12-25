@@ -1,7 +1,7 @@
 //! Which views of the open file the editor offers: the form and body
 //! ("content") or the file's raw text.
 
-use posto_core::pagescms::frontmatter::parse_file;
+use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontmatterError};
 use posto_core::{Collection, DataEntryRef};
 use serde::{Deserialize, Serialize};
 
@@ -31,9 +31,22 @@ pub fn default_editor_tab_for_file(
     }
 }
 
+/// Why the open file's frontmatter can't be edited as fields.
+pub fn frontmatter_error(
+    file_path: &str,
+    file_content: &str,
+    entry: Option<&Collection>,
+) -> Option<FrontmatterError> {
+    let data_file = entry.is_some_and(|entry| entry.data_file.is_some());
+    if data_file || !can_have_frontmatter(file_path) {
+        return None;
+    }
+    parse_file(file_content).error
+}
+
 /// Tabs for the open file, in display order. Raw is normally a
-/// developer-only escape hatch, but malformed frontmatter can't be repaired
-/// through the form, so such files open only in Raw for everyone.
+/// developer-only escape hatch, but frontmatter Posto can't read can't be
+/// edited through the form, so such files open only in Raw for everyone.
 pub fn editor_tabs_for_file(
     file_path: Option<&str>,
     file_content: &str,
@@ -47,7 +60,7 @@ pub fn editor_tabs_for_file(
     if entry.is_none() && !markdown {
         return vec![EditorTab::Raw];
     }
-    if markdown && parse_file(file_content).error.is_some() {
+    if frontmatter_error(file_path, file_content, entry).is_some() {
         return vec![EditorTab::Raw];
     }
     if developer_mode {
@@ -122,6 +135,35 @@ mod tests {
                 [EditorTab::Raw]
             );
         }
+    }
+
+    #[test]
+    fn opens_unreadable_frontmatter_in_raw_mode_for_every_user() {
+        let entry: Collection = serde_json::from_value(serde_json::json!({
+            "name": "pages", "type": "collection", "path": "pages",
+            "fields": [{"name": "title", "type": "string"}]
+        }))
+        .expect("entry");
+        for (path, content) in [
+            ("/site/pages/a.md", "---js\n{}\n---\n"),
+            ("/site/pages/a.njk", "---\ntitle: x\n"),
+        ] {
+            assert_eq!(
+                editor_tabs_for_file(Some(path), content, Some(&entry), false),
+                [EditorTab::Raw]
+            );
+        }
+        let data = Collection {
+            data_file: Some(posto_core::DataFile {
+                path: "pages.yml".into(),
+                format: DataFormat::Yaml,
+            }),
+            ..entry
+        };
+        assert_eq!(
+            editor_tabs_for_file(Some("/site/pages.yml"), "---\na: 1\n", Some(&data), false),
+            [EditorTab::Content]
+        );
     }
 
     #[test]

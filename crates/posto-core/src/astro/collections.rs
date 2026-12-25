@@ -1132,8 +1132,8 @@ pub fn build_astro_config(
         content,
         collection_schemas: Some(collection_schemas),
         media_libraries: Some(libraries),
-        cdn_sources: None,
         diagnostics: Some(diagnostics),
+        ..SiteConfig::default()
     }
 }
 

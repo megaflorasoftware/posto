@@ -26,16 +26,13 @@ use crate::date_values::{
 };
 use crate::form_model::{
     apply_controlled_templates, as_string, controlled_templates, dotted_path, field_at,
-    materialize_defaults, new_item_value, plain_values, reference_options, select_values,
-    SelectValue,
+    new_item_value, reference_options, select_values, SelectValue,
 };
+use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
+use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
 use posto_core::js::decode_uri_component;
 use posto_core::media::paths::{media_input_path, resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
-use posto_core::pagescms::frontmatter::{
-    append_list_item, delete_value, get_value, move_list_item, parse_file, remove_list_item,
-    serialize_file, set_value, ParsedFile, SetOptions,
-};
 use posto_core::posto::annotations::is_locked_field;
 use posto_core::project::data_document::{
     append_data_list_item, collection_entries, data_entry_values, delete_data_value,
@@ -48,7 +45,6 @@ use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{collection_files, new_entry_extension, new_entry_folder};
 use posto_core::schema::validate::{validate_form, Errors};
 use posto_core::schema::{frontmatter_fields, plain_date_field};
-use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
     CdnSource, Collection, DataEntryRef, Field, FileEntry, FileGroup, IdScheme, Label, ListOption,
     MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
@@ -69,8 +65,8 @@ pub struct FormChange {
 /// Why the form can't be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormNotice {
-    /// The frontmatter isn't valid YAML; the user fixes it in Raw.
-    FrontmatterError,
+    /// The frontmatter can't be edited as fields; the user edits it in Raw.
+    FrontmatterError(FrontmatterError),
     /// The data document doesn't parse.
     DataError(String),
     /// The entry is gone from its data document.
@@ -81,9 +77,20 @@ impl FormNotice {
     /// The text the TypeScript shows.
     pub fn message(&self) -> String {
         match self {
-            Self::FrontmatterError => "Form editing is unavailable: the frontmatter has a YAML syntax error. Fix it in the raw file view.".to_string(),
+            Self::FrontmatterError(error) => {
+                let fix = match error {
+                    FrontmatterError::Unsupported { .. } => "Edit",
+                    _ => "Fix",
+                };
+                format!(
+                    "Form editing is unavailable: {} {fix} it in the raw file view.",
+                    error.summary()
+                )
+            }
             Self::DataError(error) => format!("Form editing is unavailable: {error}"),
-            Self::MissingEntry => "This entry no longer exists in the backing data file.".to_string(),
+            Self::MissingEntry => {
+                "This entry no longer exists in the backing data file.".to_string()
+            }
         }
     }
 }
@@ -264,7 +271,7 @@ enum Document {
         entry: DataEntryRef,
     },
     /// An entry being created from a reference field, held in memory.
-    Draft { doc: YamlDoc },
+    Draft { doc: EditableDoc },
     /// An MDX component's props: plain values with their own field list.
     Props { fields: Vec<Field> },
 }
@@ -513,7 +520,7 @@ impl Form {
         let parsed = parse_file(content);
         let body_prefix = body_prefix(&parsed.body);
         let body = parsed.body[body_prefix.len()..].to_string();
-        let values = plain_values(&parsed.doc);
+        let values = parsed.doc.plain_values();
         let mut form = Self {
             path: path.to_string(),
             entry,
@@ -582,7 +589,10 @@ impl Form {
                 format!("{root}/{folder}/untitled.{extension}")
             }
         };
-        let doc = YamlDoc::from_value(&Value::Object(values.clone()), StringStyle::Plain);
+        let mut doc = EditableDoc::empty(DocumentFormat::Yaml);
+        for (name, value) in &values {
+            doc.set(&[name.as_str().into()], value, SetOptions::default());
+        }
         let mut form = Self {
             path,
             entry: Some(collection),
@@ -722,7 +732,7 @@ impl Form {
     /// values as of the last edit.
     fn current_value(&self, path: &[PathSegment]) -> Option<Value> {
         match &self.document {
-            Document::Draft { doc } => get_value(doc, path),
+            Document::Draft { doc } => doc.get(path),
             _ => value_in(&self.values, path).cloned(),
         }
     }
@@ -739,7 +749,7 @@ impl Form {
     pub fn notice(&self) -> Option<FormNotice> {
         match &self.document {
             Document::Frontmatter { parsed, .. } => {
-                parsed.error.as_ref().map(|_| FormNotice::FrontmatterError)
+                parsed.error.clone().map(FormNotice::FrontmatterError)
             }
             Document::Data {
                 parsed, locator, ..
@@ -759,7 +769,7 @@ impl Form {
         match &self.document {
             Document::Frontmatter { parsed, .. } => serialize_file(parsed),
             Document::Data { parsed, .. } => serialize_data_document(parsed),
-            Document::Draft { doc } => doc.to_yaml(),
+            Document::Draft { doc } => doc.source().to_string(),
             Document::Props { .. } => String::new(),
         }
     }
@@ -767,7 +777,7 @@ impl Form {
     /// The draft's values, for saving it.
     pub fn draft_values(&self) -> Map<String, Value> {
         match &self.document {
-            Document::Draft { doc } => plain_values(doc),
+            Document::Draft { doc } => doc.plain_values(),
             _ => self.values.clone(),
         }
     }
@@ -791,7 +801,7 @@ impl Form {
                 *parsed = parse_file(content);
                 *prefix = body_prefix(&parsed.body);
                 *body = parsed.body[prefix.len()..].to_string();
-                self.values = plain_values(&parsed.doc);
+                self.values = parsed.doc.plain_values();
             }
             Document::Data {
                 parsed,
@@ -828,9 +838,7 @@ impl Form {
         self.defaults_applied = true;
         let fields = self.fields();
         match &mut self.document {
-            Document::Frontmatter { parsed, .. } => {
-                materialize_defaults(&mut parsed.doc, &fields, &[])
-            }
+            Document::Frontmatter { parsed, .. } => parsed.doc.materialize_defaults(&fields, &[]),
             Document::Data {
                 parsed, locator, ..
             } => materialize_data_defaults(parsed, locator, &fields, &[]),
@@ -840,11 +848,11 @@ impl Form {
 
     fn emit(&mut self) -> FormChange {
         self.values = match &self.document {
-            Document::Frontmatter { parsed, .. } => plain_values(&parsed.doc),
+            Document::Frontmatter { parsed, .. } => parsed.doc.plain_values(),
             Document::Data {
                 parsed, locator, ..
             } => data_entry_values(parsed, locator).unwrap_or_default(),
-            Document::Draft { doc } => plain_values(doc),
+            Document::Draft { doc } => doc.plain_values(),
             Document::Props { .. } => std::mem::take(&mut self.values),
         };
         self.errors = validate_form(&self.fields(), &self.values);
@@ -872,18 +880,23 @@ impl Form {
         let date_field = plain_date_field(field_at(&fields, path));
         let entry = self.entry.clone();
         // Inferred fields exist only while their key does, so a cleared
-        // control writes "" instead of deleting it.
-        let value = match value {
-            None if self.infers_fields() => Some(Value::String(String::new())),
-            value => value,
+        // control writes "" instead of deleting it, or null where text would be
+        // the wrong kind.
+        let value = match (value, field_at(&fields, path)) {
+            (None, Some(field))
+                if self.infers_fields()
+                    && matches!(field.kind.as_str(), "date" | "number" | "boolean") =>
+            {
+                Some(Value::Null)
+            }
+            (None, _) if self.infers_fields() => Some(Value::String(String::new())),
+            (value, _) => value,
         };
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => {
                 match value {
-                    None => delete_value(&mut parsed.doc, path),
-                    Some(value) => {
-                        set_value(&mut parsed.doc, path, &value, SetOptions { date_field })
-                    }
+                    None => parsed.doc.delete(path),
+                    Some(value) => parsed.doc.set(path, &value, SetOptions { date_field }),
                 }
                 apply_controlled_templates(&mut parsed.doc, entry.as_ref());
             }
@@ -899,8 +912,8 @@ impl Form {
             }
             Document::Draft { doc } => {
                 match value {
-                    None => delete_value(doc, path),
-                    Some(value) => set_value(doc, path, &value, SetOptions::default()),
+                    None => doc.delete(path),
+                    Some(value) => doc.set(path, &value, SetOptions::default()),
                 }
                 apply_controlled_templates(doc, entry.as_ref());
             }
@@ -963,7 +976,7 @@ impl Form {
     /// a referenced field is empty.
     pub fn regenerate(&mut self, path: &[PathSegment], template: &str) -> Option<FormChange> {
         let values = match &self.document {
-            Document::Draft { doc } => plain_values(doc),
+            Document::Draft { doc } => doc.plain_values(),
             _ => self.template_values(),
         };
         let expanded = expand_field_template(template, &values)?;
@@ -992,12 +1005,16 @@ impl Form {
         let len = self.list_len(path);
         self.list_rows(path, len);
         self.before_edit();
+        let fields = self.fields();
         match &mut self.document {
-            Document::Frontmatter { parsed, .. } => append_list_item(&mut parsed.doc, path, &value),
+            Document::Frontmatter { parsed, .. } => match field_at(&fields, path) {
+                Some(field) => parsed.doc.push_field(path, field, &value),
+                None => parsed.doc.push(path, &value),
+            },
             Document::Data {
                 parsed, locator, ..
             } => append_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), &value),
-            Document::Draft { doc } => append_list_item(doc, path, &value),
+            Document::Draft { doc } => doc.push(path, &value),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -1039,11 +1056,11 @@ impl Form {
         });
         self.before_edit();
         match &mut self.document {
-            Document::Frontmatter { parsed, .. } => remove_list_item(&mut parsed.doc, path, index),
+            Document::Frontmatter { parsed, .. } => parsed.doc.remove_item(path, index),
             Document::Data {
                 parsed, locator, ..
             } => remove_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), index),
-            Document::Draft { doc } => remove_list_item(doc, path, index),
+            Document::Draft { doc } => doc.remove_item(path, index),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -1094,11 +1111,11 @@ impl Form {
         self.remap_nested(&key, remap);
         self.before_edit();
         match &mut self.document {
-            Document::Frontmatter { parsed, .. } => move_list_item(&mut parsed.doc, path, from, to),
+            Document::Frontmatter { parsed, .. } => parsed.doc.move_item(path, from, to),
             Document::Data {
                 parsed, locator, ..
             } => move_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), from, to),
-            Document::Draft { doc } => move_list_item(doc, path, from, to),
+            Document::Draft { doc } => doc.move_item(path, from, to),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -2014,7 +2031,130 @@ mod tests {
     #[test]
     fn broken_frontmatter_shows_a_notice_and_refuses_edits() {
         let mut form = Form::frontmatter("/site/a.md", "---\ntitle: [\n---\n", None);
-        assert_eq!(form.notice(), Some(FormNotice::FrontmatterError));
+        assert_eq!(form.notice().map(|notice| notice.message()).as_deref(), Some("Form editing is unavailable: the frontmatter has a YAML syntax error. Fix it in the raw file view."));
         assert!(form.set_text(&[key("title")], "x").is_none());
+    }
+
+    /// A schema whose defaults the first edit writes, even of the body.
+    fn posts() -> Collection {
+        serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fields": [
+                {"name": "title", "type": "string"},
+                {"name": "date", "type": "date"},
+                {"name": "draft", "type": "boolean", "default": false},
+                {"name": "gallery", "type": "object", "list": true, "fields": [
+                    {"name": "src", "type": "string"}
+                ]}
+            ]
+        }))
+        .expect("entry")
+    }
+
+    #[test]
+    fn edits_keep_each_files_frontmatter_format() {
+        let cases = [
+            (
+                "+++\ntitle = 'One' # c\ndate = 2024-02-01\n+++\n\nBody\n",
+                "+++\ntitle = \"Two\" # c\ndate = 2025-01-02\ndraft = false\n\n[[gallery]]\nsrc = \"a.png\"\n+++\n\nNew\n",
+            ),
+            (
+                "{\n  \"title\": \"One\",\n  \"date\": \"2024-02-01\"\n}\n\nBody\n",
+                "{\n  \"title\": \"Two\",\n  \"date\": \"2025-01-02\",\n  \"draft\": false,\n  \"gallery\": [\n    {\n      \"src\": \"a.png\"\n    }\n  ]\n}\n\nNew\n",
+            ),
+            (
+                "\u{feff}--- \r\ntitle: One\r\ndate: 2024-02-01\r\n---\r\n\r\nBody\r\n",
+                "\u{feff}--- \r\ntitle: \"Two\"\r\ndate: 2025-01-02\r\ndraft: false\r\ngallery:\r\n  - src: \"a.png\"\r\n---\r\n\r\nNew\n",
+            ),
+        ];
+        for (before, after) in cases {
+            let mut form = Form::frontmatter("/site/posts/a.md", before, Some(posts()));
+            assert_eq!(form.content(), before);
+            form.set_text(&[key("title")], "Two").expect("editable");
+            form.set_date(&[key("date")], "2025-01-02")
+                .expect("editable");
+            form.list_append(&[key("gallery")]).expect("editable");
+            form.set_text(&[key("gallery"), 0.into(), key("src")], "a.png")
+                .expect("editable");
+            let change = form.edit_body("New\n").expect("editable");
+            assert_eq!(change.content, after);
+        }
+    }
+
+    #[test]
+    fn a_body_edit_writes_defaults_into_the_block_there_is() {
+        let mut form = Form::frontmatter(
+            "/site/posts/a.md",
+            "+++\ntitle = 'One'\n+++\nBody",
+            Some(posts()),
+        );
+        let change = form.edit_body("New").expect("editable");
+        assert_eq!(
+            change.content,
+            "+++\ntitle = 'One'\ndraft = false\n+++\nNew"
+        );
+    }
+
+    #[test]
+    fn unreadable_frontmatter_is_read_only() {
+        let cases = [
+            (
+                "---js\n{ title: 1 }\n---\nBody\n",
+                "Posto can't read ---js frontmatter. Edit it",
+            ),
+            (
+                "---\ntitle: x\n",
+                "the frontmatter that starts with --- is never closed. Fix it",
+            ),
+            (
+                "+++\ntitle = \n+++\n",
+                "the frontmatter has a TOML syntax error. Fix it",
+            ),
+        ];
+        for (content, message) in cases {
+            let mut form = Form::frontmatter("/site/posts/a.md", content, Some(posts()));
+            assert_eq!(
+                form.notice().map(|notice| notice.message()),
+                Some(format!(
+                    "Form editing is unavailable: {message} in the raw file view."
+                ))
+            );
+            assert_eq!(form.set_text(&[key("title")], "x"), None);
+            assert_eq!(form.edit_body("x"), None);
+            assert_eq!(form.content(), content);
+        }
+    }
+
+    #[test]
+    fn values_without_a_schema_keep_their_kind() {
+        let content = "---\ndate: 2024-02-01 10:00:00\nzoned: 2024-02-01 10:00:00 +0200\nquoted: '2024-02-01'\ncount: 2\n---\n";
+        let mut form = Form::frontmatter("/site/a.md", content, None);
+        for name in ["date", "zoned"] {
+            assert_eq!(
+                form.fields()
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.kind.as_str()),
+                Some("date")
+            );
+            form.set_date(&[key(name)], "2025-03-04T11:30:00")
+                .expect("editable");
+        }
+        form.set_date(&[key("quoted")], "2025-03-04")
+            .expect("editable");
+        form.set_number(&[key("count")], Some(3.0))
+            .expect("editable");
+        assert_eq!(
+            form.content(),
+            "---\ndate: 2025-03-04 11:30:00\nzoned: 2025-03-04 11:30:00 +0200\nquoted: \"2025-03-04\"\ncount: 3\n---\n"
+        );
+        form.set_number(&[key("count")], None).expect("editable");
+        form.set_date(&[key("date")], "").expect("editable");
+        assert_eq!(form.value(&[key("count")]), Some(Value::Null));
+        assert_eq!(form.value(&[key("date")]), Some(Value::Null));
+        // The date's row is still there, and still writes a date.
+        form.set_date(&[key("date")], "2025-03-04")
+            .expect("editable");
+        assert!(form.content().contains("\ndate: 2025-03-04\n"));
     }
 }

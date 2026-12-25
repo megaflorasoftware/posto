@@ -12,6 +12,7 @@ The preview pane shows the running site:
 - Selecting a file moves the preview to that file's route when Posto can resolve one.
 - Clicking a link in the preview opens the source file behind that page when Posto can map it.
 - Saving refreshes the running site through its development server.
+- A site that is published under a path (Astro's `base`, Eleventy's `pathPrefix`, Hugo's `baseURL`, or Jekyll's `baseurl`) opens at that path.
 - **Home** returns to the site root, and **Restart Preview** restarts the development server.
 
 The live preview is desktop only; it depends on the local development server, which the mobile app does not run.

@@ -5,6 +5,7 @@
 //! without changing anything. Files and git are read through `posto-backend`;
 //! images through [`MediaIo`].
 
+use crate::editor_tabs::is_markdown;
 use crate::media::image_library_references::{
     data_format, default_library_media, group_paths, is_image_value_field, object_values,
     rewrite_markdown_media_destinations, value_at, visit_string_values,
@@ -12,6 +13,10 @@ use crate::media::image_library_references::{
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
+use posto_backend::NativeIo;
+use posto_core::frontmatter::{
+    can_have_frontmatter, parse_file, serialize_file, ParsedFile, SetOptions,
+};
 use posto_core::js::{decode_uri_component, encode_uri_component, locale_compare};
 use posto_core::media::paths::{
     expand_media_entry, media_input_path, media_output_path, resolve_media,
@@ -20,17 +25,16 @@ use posto_core::media::paths::{
 use posto_core::media::sources::{
     cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
 };
-use posto_core::pagescms::frontmatter::{
-    parse_file, serialize_file, set_value, ParsedFile, SetOptions,
-};
 use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, ParsedDataDocument,
 };
+use posto_core::project::detect::detect_project;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, uses_placeholder,
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::project::registry::project_adapter;
 use posto_core::schema::matching::match_entry;
 use posto_core::{
     CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
@@ -47,16 +51,6 @@ use std::collections::{HashMap, HashSet};
 const REFERENCE_EXTENSIONS: [&str; 22] = [
     "astro", "cjs", "css", "html", "js", "json", "jsx", "less", "markdown", "md", "mdx", "mjs",
     "njk", "sass", "scss", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml",
-];
-const CONTENT_CONFIG_PATHS: [&str; 8] = [
-    "src/content.config.ts",
-    "src/content.config.mts",
-    "src/content.config.js",
-    "src/content.config.mjs",
-    "src/content/config.ts",
-    "src/content/config.mts",
-    "src/content/config.js",
-    "src/content/config.mjs",
 ];
 
 /// A CDN object whose library entry was deleted, removed after Publish lands.
@@ -134,7 +128,7 @@ struct DocumentRecord {
     base_path: Vec<PathSegment>,
 }
 
-/// One parsed content file, whether Markdown frontmatter or a data document.
+/// One parsed content file, whether text with frontmatter or a data document.
 enum OpenDocument {
     Markdown {
         parsed: Box<ParsedFile>,
@@ -156,9 +150,7 @@ impl OpenDocument {
     fn set(&mut self, path: &[PathSegment], value: &str) {
         let value = Value::String(value.to_string());
         match self {
-            Self::Markdown { parsed, .. } => {
-                set_value(&mut parsed.doc, path, &value, SetOptions::default())
-            }
+            Self::Markdown { parsed, .. } => parsed.doc.set(path, &value, SetOptions::default()),
             Self::Data { parsed, .. } => {
                 set_data_value(parsed.as_mut(), path, &value, SetOptions::default())
             }
@@ -246,12 +238,17 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
     if resolved {
         return Ok(Vec::new());
     }
-    for path in CONTENT_CONFIG_PATHS {
+    let project = detect_project(context.root, &NativeIo)?;
+    let Some(schemas) = project_adapter(project.kind).schema_sources() else {
+        return Ok(Vec::new());
+    };
+    for path in schemas.definitions {
         let source =
             posto_backend::fs::read_text_file_optional(format!("{}/{path}", context.root))?;
         if source.is_some_and(|source| source.contains("value=posto.media.")) {
             return Ok(vec![format!(
-                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit .astro/collections, then publish again."
+                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit {}, then publish again.",
+                schemas.generated
             )]);
         }
     }
@@ -383,11 +380,6 @@ fn collect_deletes(context: &PlanContext) -> Result<Vec<CdnDelete>, String> {
         .collect())
 }
 
-fn is_markdown_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
-}
-
 fn read_documents(
     context: &PlanContext,
     groups: &[FileGroup],
@@ -397,7 +389,7 @@ fn read_documents(
         let Some(entry) = match_entry(context.config, context.root, &path) else {
             continue;
         };
-        if entry.data_file.is_none() && !is_markdown_path(&path) {
+        if entry.data_file.is_none() && !can_have_frontmatter(&path) {
             continue;
         }
         documents.push(ContentDocument {
@@ -435,7 +427,7 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
         });
     }
     let parsed = parse_file(previous);
-    if let Some(error) = &parsed.error {
+    if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
         return Err(format!("{path}: {error}"));
     }
     let records = vec![DocumentRecord {
@@ -659,6 +651,9 @@ fn rewrite_document(
         open.set(path, url);
     }
     changed |= !updates.is_empty();
+    if !is_markdown(&document.path) {
+        return changed.then(|| open.serialize());
+    }
     if let OpenDocument::Markdown { parsed, records } = open {
         let values = records
             .first()
@@ -942,7 +937,8 @@ pub fn plan_cdn_publish(
     .into_iter()
     .map(|file| file.path)
     .collect();
-    // Ignored files, such as build caches, never reach the site.
+    // Ignored files and what the site's tools write, such as a build, don't
+    // reach the site.
     let ignored: HashSet<String> =
         posto_backend::git::ignored_paths(root.to_string(), listed.clone())
             .unwrap_or_default()

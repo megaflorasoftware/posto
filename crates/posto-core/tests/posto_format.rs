@@ -1,6 +1,7 @@
 //! `.posto/` as a schema format: collections it defines, how it adjusts the
 //! framework's, and what it says about mistakes.
 
+use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::posto::check::{
     check_posto_collection, check_posto_index, COLLECTION_SCHEMA, INDEX_SCHEMA,
 };
@@ -293,11 +294,11 @@ fn mistakes_name_the_file_and_the_key() {
         ),
         (
             json!({ "project": "gatsby" }),
-            "project must be one of astro, eleventy, hugo, generic",
+            "project must be one of astro, eleventy, hugo, jekyll, generic",
         ),
         (
             json!({ "frontmatter": "ini" }),
-            "frontmatter must be one of yaml, toml, json",
+            "frontmatter must be one of yaml, toml, json, fenced-json",
         ),
         (
             json!({ "collections": { "order": ["a", 1] } }),
@@ -376,7 +377,7 @@ fn media_folders_join_the_frameworks() {
         ] } })
         .to_string(),
     );
-    assert_eq!(index.frontmatter, Some(DataFormat::Toml));
+    assert_eq!(index.frontmatter, Some(FrontmatterFormat::Toml));
     let posto = PostoConfig {
         media_folders: index.media_folders,
         ..PostoConfig::default()
@@ -538,9 +539,8 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         assert_eq!(field(doc).definition.fields[0].kind, kind.as_str().unwrap());
     }
 
-    // Read by the dev server.
-    let elsewhere = ["$schema", "version", "dev"];
-    let samples = json!({
+    let elsewhere = ["$schema", "version"];
+    let samples = json!({ "dev": { "command": "make serve" },
         "project": "hugo", "collections": { "order": ["a"] }, "frontmatter": "json",
         "media": { "folders": [{ "name": "a", "input": "a", "output": "/" }] }
     });
@@ -557,6 +557,9 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         .map(|kind| json!(kind.as_str()))
         .collect();
     assert_eq!(index["properties"]["project"]["enum"], json!(projects));
+    let formats = index["properties"]["frontmatter"]["enum"].clone();
+    let read: Vec<FrontmatterFormat> = serde_json::from_value(formats).unwrap();
+    assert_eq!(read.len(), 4);
 
     let source = json!({
         "name": "a", "label": "a", "provider": "s3", "bucket": "a", "region": "a", "prefix": "a",

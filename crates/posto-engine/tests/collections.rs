@@ -352,3 +352,65 @@ fn posto_describes_a_site_of_any_framework() {
         );
     }
 }
+
+/// Finding F11: a framework's data and config files, which the sidebar leaves
+/// out, open where `.posto/` names them.
+#[test]
+fn data_and_config_files_open_where_posto_names_them() {
+    let cases = [
+        (
+            "_config.yml",
+            "# Site\ntitle: Old\nplugins:\n  - feed\n",
+            "# Site\ntitle: \"New\"\nplugins:\n  - feed\n",
+        ),
+        (
+            "data/site.toml",
+            "# Site\ntitle = 'Old'\n[params]\na = 1\n",
+            "# Site\ntitle = \"New\"\n[params]\na = 1\n",
+        ),
+        (
+            "_data/site.json",
+            "{ \"title\": \"Old\", \"nav\": [{ \"id\": \"a\" }] }",
+            "{\n  \"title\": \"New\",\n  \"nav\": [\n    {\n      \"id\": \"a\"\n    }\n  ]\n}\n",
+        ),
+    ];
+    for (path, before, after) in cases {
+        let settings = format!("{{ \"file\": \"{path}\" }}");
+        let mut site = Site::new(
+            json!({}),
+            &[(path, before), (".posto/collections/site.json", &settings)],
+        );
+        let adapter = project_adapter(ProjectType::Generic);
+        let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
+        assert_eq!(schemas.config.diagnostics, None);
+        site.config = (*schemas.config).clone();
+        assert_eq!(site.sidebar(), ["Site"]);
+        let file = site.groups().remove(0).files.remove(0);
+        let entry = file.data_entry.expect("a data entry");
+        let mut form = Form::data(&file.path, before, site.config.content[0].clone(), entry);
+        let change = form.set_text(&["title".into()], "New").expect("a change");
+        assert_eq!(change.content, after, "{path}");
+    }
+}
+
+/// `frontmatter` in `.posto/index.json` decides for new files.
+#[test]
+fn new_files_have_the_frontmatter_the_site_is_set_to() {
+    let mut site = Site::new(
+        json!({}),
+        &[
+            (".posto/index.json", r#"{ "frontmatter": "toml" }"#),
+            ("content/a.md", "---\ntitle: A\n---\n"),
+        ],
+    );
+    let adapter = project_adapter(ProjectType::Hugo);
+    let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
+    site.config = (*schemas.config).clone();
+    let group = FileGroup {
+        path: format!("{}/content", site.root),
+        ..FileGroup::default()
+    };
+    create_new_file(&site.root, &group, &site.config).expect("created");
+    let content = site.read("content/untitled.md");
+    assert_eq!(content, "+++\ntitle = \"Untitled\"\n+++\n");
+}

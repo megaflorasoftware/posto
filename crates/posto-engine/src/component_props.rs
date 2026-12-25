@@ -3,8 +3,11 @@
 //!
 //! Props the component's schema declares, and whose value suits the field,
 //! are edited as that field. Anything else is edited as the source text
-//! between the quotes or braces, so nothing is lost by opening a card.
+//! between the quotes or braces, so nothing is lost by opening a card. An
+//! expression is only written while it is one: a half-typed one would stop the
+//! page from building.
 
+use posto_core::js::ast::is_expression;
 use posto_core::mdx::{
     assemble_slot_children, js_value_prop, prop_js_value, serialize_jsx, split_slots, value_fits,
     JsValue, MdxProp, MdxPropKind, PropValue,
@@ -59,13 +62,19 @@ fn find<'a>(props: &'a [MdxProp], name: &str) -> Option<&'a MdxProp> {
         .find(|prop| prop.kind != MdxPropKind::Spread && prop.name == name)
 }
 
-fn is_quoted(prop: Option<&MdxProp>, declared: Option<&str>) -> bool {
-    match prop {
-        Some(prop) => prop.kind == MdxPropKind::String,
-        None => {
-            declared.is_some_and(|kind| kind.split_whitespace().collect::<String>() == "string")
-        }
+/// The text of a prop that is a string however it's written, as in
+/// `title={"It's 6\" tall"}`.
+fn string_value(prop: &MdxProp) -> Option<String> {
+    match prop_js_value(prop) {
+        PropValue::Value(JsValue::String(text)) => Some(text),
+        _ => None,
     }
+}
+
+/// The boolean a prop has when it isn't passed.
+fn boolean_default(field: &Field) -> Option<bool> {
+    let is_boolean = field.kind == "boolean" && !field.is_list();
+    field.default.as_ref().filter(|_| is_boolean)?.as_bool()
 }
 
 /// The rows for a component's props: the declared ones in the component's
@@ -89,7 +98,12 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
             }
         } else {
             let declared = field.options.mdx_declared_type.clone().or(raw_type);
-            let quoted = is_quoted(prop, declared.as_deref());
+            let text = field.options.mdx_text == Some(true);
+            let quoted = match prop {
+                Some(prop) if text => string_value(prop).is_some(),
+                Some(prop) => prop.kind == MdxPropKind::String,
+                None => text,
+            };
             let field = text_field(&field.name, &field.name);
             PropRow {
                 field,
@@ -108,7 +122,7 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
             });
         } else if !declared.iter().any(|field| field.name == prop.name) {
             let kind = Kind::Raw {
-                quoted: is_quoted(Some(prop), None),
+                quoted: prop.kind == MdxPropKind::String,
             };
             rows.push(PropRow {
                 field: text_field(&prop.name, &prop.name),
@@ -126,11 +140,13 @@ pub fn prop_values(rows: &[PropRow], props: &[MdxProp]) -> Map<String, Value> {
     for row in rows {
         let name = &row.field.name;
         let value = match row.kind {
-            Kind::Field => find(props, name).and_then(|prop| match prop_js_value(prop) {
-                PropValue::Value(value) => value.to_json(),
-                PropValue::Unparsed => None,
-            }),
-            Kind::Raw { .. } => find(props, name).map(|prop| prop.value.clone().into()),
+            Kind::Field => match find(props, name).map(prop_js_value) {
+                Some(PropValue::Value(value)) => value.to_json(),
+                Some(PropValue::Unparsed) => None,
+                None => boolean_default(&row.field).map(Value::Bool),
+            },
+            Kind::Raw { quoted: true } => find(props, name).and_then(string_value).map(Value::from),
+            Kind::Raw { quoted: false } => find(props, name).map(|prop| prop.value.clone().into()),
             Kind::Spread => name
                 .strip_prefix("spread-")
                 .and_then(|index| props.get(index.parse::<usize>().ok()?))
@@ -161,21 +177,35 @@ pub fn edited_props(
         let next = match row.kind {
             Kind::Spread => continue,
             Kind::Field => {
-                let value = value.map_or(JsValue::Undefined, JsValue::from_json);
-                js_value_prop(name, &value, row.field.required == Some(true))
+                let required = row.field.required == Some(true);
+                let default = boolean_default(&row.field);
+                if !required && default.is_some() && value.and_then(Value::as_bool) == default {
+                    None
+                } else {
+                    let value = value.map_or(JsValue::Undefined, JsValue::from_json);
+                    js_value_prop(
+                        name,
+                        &value,
+                        required || row.field.options.mdx_explicit == Some(true),
+                    )
+                }
             }
             Kind::Raw { quoted } => {
                 let value = value
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                let kind = match find(&edited, name).map(|prop| prop.kind) {
+                let written = find(&edited, name).map(|prop| prop.kind);
+                let kind = match written {
+                    _ if quoted => MdxPropKind::String,
                     // `<Card wide />` edited to anything else needs the braces.
-                    Some(MdxPropKind::Boolean) if value != "true" => MdxPropKind::Expression,
-                    Some(kind) => kind,
-                    None if quoted => MdxPropKind::String,
-                    None => MdxPropKind::Expression,
+                    Some(MdxPropKind::Boolean) if value == "true" => MdxPropKind::Boolean,
+                    _ => MdxPropKind::Expression,
                 };
+                let is_empty = value.trim().is_empty();
+                if kind == MdxPropKind::Expression && !is_empty && !is_expression(&value) {
+                    continue;
+                }
                 Some(MdxProp {
                     name: name.to_string(),
                     value,
@@ -352,5 +382,101 @@ mod tests {
             [(Some("footer".into()), String::new())]
         );
         assert_eq!(slot_texts(None, None), [(None, String::new())]);
+    }
+
+    /// Edits one prop of a component whose fields are given as JSON.
+    fn edit_field(field: Value, source: &str, value: Option<Value>) -> String {
+        let name = field["name"].as_str().expect("a name").to_string();
+        let schema = json!({"fields": [field], "diagnostics": []});
+        let schema: ComponentFields = serde_json::from_value(schema).expect("schema");
+        let props = parse_props(source).expect("props");
+        let rows = prop_rows(Some(&schema), &props);
+        let before = prop_values(&rows, &props);
+        let mut after = before.clone();
+        match value {
+            Some(value) => after.insert(name, value),
+            None => after.remove(&name),
+        };
+        let props = edited_props(&rows, &props, &before, &after);
+        inline_source("Card", Some(&props), "", None)
+    }
+
+    #[test]
+    fn a_boolean_is_written_when_it_differs_from_its_default() {
+        let on = json!({"name": "open", "type": "boolean", "default": true, "options": {"mdxExplicit": true}});
+        let props = parse_props("").expect("props");
+        let schema = json!({"fields": [on], "diagnostics": []});
+        let schema: ComponentFields = serde_json::from_value(schema).expect("schema");
+        let rows = prop_rows(Some(&schema), &props);
+        assert_eq!(prop_values(&rows, &props)["open"], json!(true));
+
+        assert_eq!(
+            edit_field(on.clone(), "", Some(json!(false))),
+            "<Card open={false} />"
+        );
+        assert_eq!(
+            edit_field(on, " open={false}", Some(json!(true))),
+            "<Card />"
+        );
+        let off = json!({"name": "open", "type": "boolean"});
+        assert_eq!(
+            edit_field(off.clone(), "", Some(json!(true))),
+            "<Card open />"
+        );
+        assert_eq!(edit_field(off, " open", Some(json!(false))), "<Card />");
+        // Nothing says what leaving it out means.
+        let unknown = json!({"name": "open", "type": "boolean", "options": {"mdxExplicit": true}});
+        assert_eq!(
+            edit_field(unknown, " open", Some(json!(false))),
+            "<Card open={false} />"
+        );
+    }
+
+    #[test]
+    fn text_with_both_quotes_or_lines_is_an_expression() {
+        let title = json!({"name": "title", "type": "string"});
+        let edit = |text: &str| edit_field(title.clone(), "", Some(json!(text)));
+        assert_eq!(edit("It's 6\" tall"), r#"<Card title={"It's 6\" tall"} />"#);
+        assert_eq!(edit("6\" tall"), r#"<Card title='6" tall' />"#);
+        assert_eq!(edit("a\nb"), r#"<Card title={"a\nb"} />"#);
+        assert_eq!(
+            edit("It's 6\" &amp; tall"),
+            r#"<Card title="It's 6&quot; &amp; tall" />"#
+        );
+    }
+
+    #[test]
+    fn a_type_that_was_not_found_takes_text() {
+        let size = json!({"name": "size", "type": "text", "options": {"mdxRawType": "Size", "mdxText": true}});
+        let edit = |source: &str, text: &str| edit_field(size.clone(), source, Some(json!(text)));
+        assert_eq!(edit("", "sm"), r#"<Card size="sm" />"#);
+        assert_eq!(edit(r#" size="sm""#, "lg"), r#"<Card size="lg" />"#);
+        assert_eq!(edit(r#" size={"sm"}"#, "lg"), r#"<Card size="lg" />"#);
+        // An expression stays one.
+        assert_eq!(edit(" size={big}", "small"), "<Card size={small} />");
+        let tall = r#" size={"It's 6\" tall"}"#;
+        assert_eq!(
+            edit(tall, "It's 7\" tall"),
+            r#"<Card size={"It's 7\" tall"} />"#
+        );
+    }
+
+    #[test]
+    fn an_expression_is_written_once_it_is_one() {
+        let half = |text: &str| edit(" onClick={go}", "onClick", Some(json!(text)));
+        for text in [
+            "go(",
+            "() =>",
+            "}",
+            "{a: 1",
+            "a b",
+            "x as string",
+            "/* a */",
+        ] {
+            assert_eq!(half(text), "<Card onClick={go} />", "{text}");
+        }
+        assert_eq!(half("() => go()"), "<Card onClick={() => go()} />");
+        assert_eq!(half("{a: 1}"), "<Card onClick={{a: 1}} />");
+        assert_eq!(half(""), "<Card />");
     }
 }

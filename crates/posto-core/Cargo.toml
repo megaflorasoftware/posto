@@ -21,6 +21,13 @@ fancy-regex = "0.21"
 url = "2.5"
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# js::ast: TypeScript and JavaScript source (component props, imports, Astro's
+# configs). The newest version the mobile apps' pinned Rust can build.
+oxc_allocator = { version = "0.158", default-features = false }
+oxc_ast = { version = "0.158", default-features = false }
+oxc_ast_visit = { version = "0.158", default-features = false }
+oxc_parser = { version = "0.158", default-features = false }
+oxc_span = { version = "0.158", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

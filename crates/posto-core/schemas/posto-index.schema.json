@@ -12,7 +12,7 @@
     },
     "project": {
       "description": "The site's framework, when Posto doesn't recognize it.",
-      "enum": ["astro", "eleventy", "hugo", "generic"]
+      "enum": ["astro", "eleventy", "hugo", "jekyll", "generic"]
     },
     "collections": {
       "type": "object",
@@ -26,8 +26,8 @@
       }
     },
     "frontmatter": {
-      "description": "Frontmatter format of new files. Existing files keep theirs.",
-      "enum": ["yaml", "toml", "json"]
+      "description": "Frontmatter format of new files. Without it, they get the one that most files beside them have. `json` is a bare object, `fenced-json` is between `---json` and `---`.",
+      "enum": ["yaml", "toml", "json", "fenced-json"]
     },
     "dev": {
       "type": "object",

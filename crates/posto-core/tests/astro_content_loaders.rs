@@ -4,7 +4,7 @@
 use posto_core::astro::collections::{
     build_astro_config, parse_loader_config, LoaderKind, Loaders,
 };
-use posto_core::mdx::{astro_prop_field, AstroPropDef, AstroPropTypeContext};
+use posto_core::mdx::{astro_prop_field, AstroPropTypeContext, ContentType, PropDef, PropType};
 use posto_core::{CollectionSchema, Field, SiteConfig};
 
 fn loaders() -> Loaders {
@@ -94,10 +94,14 @@ fn builds_sidebar_config_and_a_type_registry_from_loaders() {
 #[test]
 fn keeps_custom_generated_entry_ids_as_manual_strings() {
     let config = astro_config();
-    let definition = AstroPropDef {
+    let definition = PropDef {
         name: "customId".into(),
-        kind: "CollectionEntry<'customIds'>['id']".into(),
         optional: false,
+        kind: PropType::Content(ContentType::Entry {
+            collection: "customIds".into(),
+            path: vec!["id".into()],
+        }),
+        text: "CollectionEntry<'customIds'>['id']".into(),
     };
     let context = AstroPropTypeContext {
         collections: config.collection_schemas.clone().unwrap_or_default(),

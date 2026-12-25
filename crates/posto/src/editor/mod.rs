@@ -983,6 +983,12 @@ impl Render for EditorPane {
                     .p_2()
                     .child(Alert::warning("schema-notice", notice).small())
             }))
+            .children(state.raw_notice.clone().map(|notice| {
+                div()
+                    .flex_none()
+                    .p_2()
+                    .child(Alert::warning("raw-notice", notice).small())
+            }))
             .child(
                 div()
                     .flex_1()

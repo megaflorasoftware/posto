@@ -37,6 +37,7 @@ use crate::types::PathSegment;
 use edit::{child, deepest, locate, Editor, Place, Spliced};
 use empties::BlockEmpties;
 use model::{MKind, MNode};
+use saphyr_parser::ScalarStyle;
 use serde_json::{Map, Value};
 use std::fmt;
 use tree::{Kind, Tree};
@@ -162,15 +163,6 @@ impl YamlDoc {
         }
     }
 
-    /// Says that the surrounding file ends its lines with CRLF, which a
-    /// document of one line can't show.
-    pub fn in_crlf_file(mut self) -> Self {
-        if !self.text.contains('\n') {
-            self.newline = "\r\n";
-        }
-        self
-    }
-
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -205,6 +197,13 @@ impl YamlDoc {
             },
             None => None,
         }
+    }
+
+    /// Whether the scalar at `path` is written without quotes.
+    pub fn is_plain(&self, path: &[PathSegment]) -> bool {
+        locate(&self.tree, path).is_some_and(|(node, _)| {
+            matches!(&node.kind, Kind::Scalar { style, .. } if *style == ScalarStyle::Plain)
+        })
     }
 
     pub fn set(&mut self, path: &[PathSegment], value: &Value, style: StringStyle) {

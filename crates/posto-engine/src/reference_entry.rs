@@ -14,7 +14,7 @@
 use crate::data_entries::create_data_document_entry;
 use crate::form::FormContext;
 use crate::form_model::{reference_template, root_relative};
-use crate::new_file::new_entry_file;
+use crate::new_file::{collection_format, new_entry_file};
 use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, FileGroup, IdScheme};
 use serde_json::{Map, Value};
@@ -59,7 +59,8 @@ pub fn create_reference_entry(
         files: existing.unwrap_or_default(),
         ..FileGroup::default()
     };
-    let created = new_entry_file(collection, &group, values);
+    let format = collection_format(context.root, collection, context.config);
+    let created = new_entry_file(collection, &group, values, format);
     posto_backend::fs::create_text_file(created.path.clone(), created.content.clone())?;
     Ok(reference_value(
         collection,

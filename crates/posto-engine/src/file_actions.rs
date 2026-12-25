@@ -19,8 +19,10 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
-use crate::new_file::{build_new_file, new_file_folder, rename_target_for_content};
-use posto_core::pagescms::frontmatter::parse_file;
+use crate::new_file::{
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content,
+};
+use posto_core::frontmatter::parse_file;
 use posto_core::schema::filename::renamed_filename;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
@@ -72,7 +74,8 @@ pub fn create_new_file(
         files,
         ..FileGroup::default()
     };
-    let created = build_new_file(root, &folder, config);
+    let format = new_file_format(root, &folder.path, config);
+    let created = build_new_file(root, &folder, config, format);
     posto_backend::fs::create_text_file(created.path.clone(), created.content)?;
     let lower = created.path.to_ascii_lowercase();
     let content_tab = (lower.ends_with(".md") || lower.ends_with(".mdx"))
