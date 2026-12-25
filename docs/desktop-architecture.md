@@ -36,7 +36,8 @@ packages/, apps/ios, apps/mobile
   none of it, so a framework adapter is written once. Its calls are stateless
   and answer for a whole list or form, because JavaScript has to wait for them.
 - **Some logic exists twice**, in Rust for desktop and in TypeScript for mobile:
-  the form, media libraries, publishing plans and the Markdown body. Mobile's
+  the form, listing, importing into and validating media libraries, the steps of
+  a publish and the Markdown body. Mobile's
   form follows desktop's rules for what an edit writes, but Rust gives it its
   fields: fitted to the values of the one file, with what that inherits
   (`mobile::form_fields`). It only edits YAML frontmatter; other formats can be
@@ -44,6 +45,10 @@ packages/, apps/ios, apps/mobile
   on one side is easy to find on the other.
 - **Rust makes, renames and deletes entries** for every app, because an entry can
   be a folder, have translations, or be one of many in a data file.
+- **Rust renames and moves media** for every app, with everything on the site that
+  mentions it, and works out what a publish does with media for a CDN. A change
+  that some files can't follow comes back as a question first
+  (`mobile::media::MediaQuestion`).
 
 ## Golden fixtures
 
