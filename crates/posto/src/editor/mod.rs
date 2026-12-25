@@ -1097,7 +1097,8 @@ fn language(path: &str) -> &'static str {
         "json" => "json",
         "yml" | "yaml" => "yaml",
         "toml" => "toml",
-        "html" => "html",
+        // Tags of a template language are plain text in it.
+        "html" | "htm" | "njk" | "liquid" => "html",
         "css" => "css",
         "js" | "mjs" => "javascript",
         "ts" => "typescript",
