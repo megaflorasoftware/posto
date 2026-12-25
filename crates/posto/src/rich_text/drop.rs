@@ -315,7 +315,7 @@ mod tests {
     use super::{beside_node, nearest_boundary, Neighbor};
     use gpui_kit::{point, px, size, Bounds, Pixels};
     use posto_richtext::document::LoadedBody;
-    use posto_richtext::markdown::MarkdownOptions;
+    use posto_richtext::markdown::BodySyntax;
     use posto_richtext::model::NodeKind;
     use std::ops::Range;
 
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn blocks_land_between_blocks() {
-        let options = MarkdownOptions::for_path("post.md");
+        let options = BodySyntax::for_path("post.md");
         let doc = LoadedBody::load("one\n\n- two\n- three\n\nfour", options).doc;
         let list = doc.content[0].node_size();
         let content = rect(0., 0., 200., 400.);

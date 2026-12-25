@@ -45,11 +45,33 @@ so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
 
 The TypeScript editor, which Android uses, loses some content on save: tables,
 comments, links around images, what's nested under numbered items, task list
-checkboxes, footnotes, entities such as `&copy;`, escapes such as `1986\.`, and
-in MDX escaped braces and expressions inside of text.
-The desktop app keeps it, so
-those records are listed as `KEPT` in `posto-richtext/tests/markdown_golden.rs`
-and must save unchanged.
+checkboxes, footnotes, entities such as `&copy;`, HTML that isn't a whole
+element, escapes such as `1986\.`, and in MDX escaped braces and expressions
+inside of text. It also escapes characters that mean nothing where they are.
+The desktop app keeps all of that, so those records are listed as `KEPT` in
+`posto-richtext/tests/markdown_golden.rs` and must save unchanged.
+
+## Saving a body
+
+A body is never written from the document alone. `markdown::Original` remembers
+the source of each top-level block and of what's between them:
+
+- A block that wasn't edited is written as the file has it.
+- An edit to a block is made in its source, with a three-way merge between what
+  Posto would write for the block before and after it. The result is only used if
+  it reads as the edited block.
+- Otherwise, and for new blocks, `serialize` writes Markdown, with only the
+  escapes the text needs.
+
+`BodySyntax` in `posto-core` says which template tags are kept as opaque nodes
+(`RawBlock`, `RawInline`) and which components are blocks. It's chosen by file
+extension in one place, `BodyEditor::new`, until adapters supply it.
+
+`Original::loss` finds the first block that `serialize` would change the meaning
+of. A file that has one opens as text, with a notice.
+
+`tests/corpus/` has bodies as Hugo, Jekyll, Eleventy and Astro sites write them.
+Editing any text in one may change nothing else.
 
 ## Preview and overlays
 

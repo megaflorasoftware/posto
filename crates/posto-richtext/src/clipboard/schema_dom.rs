@@ -37,6 +37,13 @@ fn element(name: &str, attrs: &[(&str, &Value)]) -> Element {
     el
 }
 
+/// The element for a node that keeps its source. TypeScript leaves out the
+/// source, so copying one gave an empty node.
+fn source_element(name: &str, kind: &str, attrs: &Attrs) -> Element {
+    let source = get(attrs, "source");
+    element(name, &[(kind, &json!("")), ("source", source)])
+}
+
 fn get<'a>(attrs: &'a Attrs, name: &str) -> &'a Value {
     attrs.get(name).unwrap_or(&Value::Null)
 }
@@ -170,8 +177,8 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
                 ("height", get(attrs, "height")),
             ],
         ),
-        NodeKind::HtmlInline => element("span", &[("data-html-inline", &json!(""))]),
-        NodeKind::HtmlBlock => element("div", &[("data-html-block", &json!(""))]),
+        NodeKind::HtmlInline => source_element("span", "data-html-inline", attrs),
+        NodeKind::HtmlBlock => source_element("div", "data-html-block", attrs),
         NodeKind::MarkdownBlock => element("div", &[("data-markdown-block", get(attrs, "source"))]),
         NodeKind::MdxImport => element("div", &[("data-mdx-import", get(attrs, "statement"))]),
         NodeKind::MdxComponent => element("div", &[("data-mdx-component", get(attrs, "name"))]),
@@ -182,8 +189,8 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
             };
             element("div", &[("data-mdx-slot", &slot)])
         }
-        NodeKind::MdxRawBlock => element("div", &[("data-mdx-raw", &json!(""))]),
-        NodeKind::MdxRawInline => element("span", &[("data-mdx-raw-inline", &json!(""))]),
+        NodeKind::RawBlock => source_element("div", "data-mdx-raw", attrs),
+        NodeKind::RawInline => source_element("span", "data-mdx-raw-inline", attrs),
         NodeKind::Doc => Element::new("div"),
         NodeKind::Text => Element::new("span"),
     };
@@ -513,12 +520,12 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             attrs.insert("slot".into(), slot.map_or(Value::Null, |s| json!(s)));
             node_match(NodeKind::MdxSlot, read_attrs(el, &["slot"], attrs))
         }
-        "div" if mdx && el.has_attr("data-mdx-raw") => node_match(
-            NodeKind::MdxRawBlock,
+        "div" if el.has_attr("data-mdx-raw") => node_match(
+            NodeKind::RawBlock,
             read_attrs(el, &["source"], Attrs::new()),
         ),
-        "span" if mdx && el.has_attr("data-mdx-raw-inline") => node_match(
-            NodeKind::MdxRawInline,
+        "span" if el.has_attr("data-mdx-raw-inline") => node_match(
+            NodeKind::RawInline,
             read_attrs(el, &["source"], Attrs::new()),
         ),
         _ => None,

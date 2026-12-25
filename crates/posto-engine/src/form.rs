@@ -1274,8 +1274,13 @@ impl Form {
         else {
             return None;
         };
+        // A body of one line doesn't say how the file's lines end.
+        let text = match parsed.newline() == "\r\n" && !text.contains("\r\n") {
+            true => text.replace('\n', "\r\n"),
+            false => text.to_string(),
+        };
         parsed.body = format!("{body_prefix}{text}");
-        *body = text.to_string();
+        *body = text;
         let content = serialize_file(parsed);
         self.last_emitted = Some(content.clone());
         // Validity as of the last field edit, as in the TypeScript.
@@ -2098,6 +2103,14 @@ mod tests {
     }
 
     #[test]
+    fn bodies_get_the_line_endings_of_the_frontmatter() {
+        let content = "---\r\ntitle: a\r\n---\r\nOne";
+        let mut form = Form::frontmatter("/site/posts/a.md", content, None);
+        let change = form.edit_body("One\n\nTwo").expect("editable");
+        assert_eq!(change.content, "---\r\ntitle: a\r\n---\r\nOne\r\n\r\nTwo");
+    }
+
+    #[test]
     fn edits_keep_the_documents_date_spelling_and_echoes_are_ignored() {
         let entry: Collection = serde_json::from_value(json!({
             "name": "posts", "type": "collection", "path": "posts",
@@ -2206,7 +2219,7 @@ mod tests {
             ),
             (
                 "\u{feff}--- \r\ntitle: One\r\ndate: 2024-02-01\r\n---\r\n\r\nBody\r\n",
-                "\u{feff}--- \r\ntitle: \"Two\"\r\ndate: 2025-01-02\r\ndraft: false\r\ngallery:\r\n  - src: \"a.png\"\r\n---\r\n\r\nNew\n",
+                "\u{feff}--- \r\ntitle: \"Two\"\r\ndate: 2025-01-02\r\ndraft: false\r\ngallery:\r\n  - src: \"a.png\"\r\n---\r\n\r\nNew\r\n",
             ),
         ];
         for (before, after) in cases {

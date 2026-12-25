@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{parse, serialize_with, Entities, MarkdownOptions};
+use crate::markdown::{BodySyntax, Loss, Original};
 use crate::model::{Node, NodeKind};
 use posto_core::js::ast::{Arena, Module};
 use posto_core::mdx::{import_bindings, import_info, scan_braces, split_leading_imports};
@@ -31,11 +31,14 @@ pub struct ManagedImport {
 pub struct ManagedImports {
     mdx: bool,
     list: Vec<ManagedImport>,
+    /// The file's imports as they are, for as long as they don't change.
+    source: Option<String>,
+    crlf: bool,
 }
 
 impl ManagedImports {
     /// `toManagedImports(statements, body)`.
-    pub fn new(statements: &[String], body: &str, options: MarkdownOptions) -> Self {
+    pub fn new(statements: &[String], body: &str, syntax: BodySyntax) -> Self {
         let used = used_names(body);
         let list = statements
             .iter()
@@ -50,8 +53,10 @@ impl ManagedImports {
             })
             .collect();
         ManagedImports {
-            mdx: options.mdx,
+            mdx: syntax.is_mdx(),
             list,
+            source: None,
+            crlf: false,
         }
     }
 
@@ -76,7 +81,7 @@ impl ManagedImports {
             let text = |name: &str| node.attrs.get(name).and_then(Value::as_str);
             match node.kind {
                 NodeKind::MdxImport => statements.extend(text("statement").map(str::to_string)),
-                NodeKind::MdxRawBlock => {
+                NodeKind::RawBlock => {
                     let arena = Arena::default();
                     let exported = text("source").filter(|source| source.starts_with("export"));
                     let module = exported.map(|s| Module::parse_javascript(&arena, s));
@@ -103,6 +108,7 @@ impl ManagedImports {
         let name = names
             .find(|name| !taken.contains(name))
             .unwrap_or_else(|| component.name.clone());
+        self.source = None;
         self.list.push(ManagedImport {
             statement: source.import_for(component, document_path, &name, io),
             names: vec![name.clone()],
@@ -119,6 +125,7 @@ impl ManagedImports {
             return body.to_string();
         }
         let used = used_names(body);
+        let before = self.list.len();
         self.list.retain_mut(|imp| {
             if imp.names.is_empty() {
                 return true;
@@ -129,11 +136,23 @@ impl ManagedImports {
             }
             imp.pinned
         });
+        if self.list.len() < before {
+            self.source = None;
+        }
+        if let Some(source) = &self.source {
+            if body.is_empty() || source.ends_with('\n') {
+                return format!("{source}{body}");
+            }
+        }
         if self.list.is_empty() {
             return body.to_string();
         }
-        let statements: Vec<&str> = self.list.iter().map(|imp| imp.statement.as_str()).collect();
-        format!("{}\n\n{body}", statements.join("\n"))
+        let statements = self.list.iter().map(|imp| imp.statement.trim_end());
+        let imports = statements.collect::<Vec<_>>().join("\n") + "\n\n";
+        match self.crlf {
+            true => imports.replace("\r\n", "\n").replace('\n', "\r\n") + body,
+            false => imports + body,
+        }
     }
 }
 
@@ -218,32 +237,50 @@ pub struct LoadedBody {
     /// leading imports in MDX mode).
     pub body: String,
     pub imports: ManagedImports,
-    /// The entities to write characters as.
-    pub entities: Entities,
-    pub options: MarkdownOptions,
+    pub original: Original,
 }
 
 impl LoadedBody {
     /// Loads a body (the file content after its frontmatter).
-    pub fn load(value: &str, options: MarkdownOptions) -> Self {
-        let (statements, body) = if options.mdx {
+    pub fn load(value: &str, syntax: BodySyntax) -> Self {
+        let (statements, body) = if syntax.is_mdx() {
             let split = split_leading_imports(value);
-            (split.imports, split.body)
+            let blank = if split.imports.is_empty() {
+                &[][..]
+            } else {
+                &['\r', '\n']
+            };
+            (
+                split.imports,
+                split.body.trim_start_matches(blank).to_string(),
+            )
         } else {
             (Vec::new(), value.to_string())
         };
+        let mut imports = ManagedImports::new(&statements, &body, syntax);
+        let source = value.strip_suffix(&body).unwrap_or_default();
+        imports.source = (!statements.is_empty() && !source.is_empty()).then(|| source.to_string());
+        imports.crlf = source.contains("\r\n");
+        let (doc, original) = Original::read(&body, syntax);
         LoadedBody {
-            doc: parse(&body, options),
-            imports: ManagedImports::new(&statements, &body, options),
-            entities: Entities::of(&body),
+            doc,
+            imports,
+            original,
             body,
-            options,
         }
+    }
+
+    /// See [`Original::loss`]. The line is the one in the whole body.
+    pub fn loss(&self) -> Option<Loss> {
+        let above = self.imports.source.as_deref().unwrap_or_default();
+        self.original.loss().map(|loss| Loss {
+            line: above.matches('\n').count() + loss.line,
+            ..loss
+        })
     }
 
     /// The markdown to save for `doc`, imports included.
     pub fn compose(&mut self, doc: &Node) -> String {
-        let markdown = serialize_with(doc, self.options, &self.entities);
-        self.imports.compose(&markdown)
+        self.imports.compose(&self.original.write(doc))
     }
 }

@@ -10,9 +10,7 @@ use posto_richtext::markdown::media::{
     media_html, media_kind, media_node, media_output_path, public_media_output_path, MediaKind,
     MediaPick,
 };
-use posto_richtext::markdown::{
-    ensure_trailing_paragraph, round_trip, serialize, would_lose_content, MarkdownOptions,
-};
+use posto_richtext::markdown::{ensure_trailing_paragraph, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{Attrs, Node, NodeKind};
 use posto_richtext::state::{EditorConfig, EditorState, Selection};
 use serde_json::json;
@@ -36,7 +34,7 @@ fn render_pick(pick: &MediaPick) -> String {
     } else {
         Arc::new(Node::new(NodeKind::Doc, Attrs::new(), vec![node]))
     };
-    serialize(&ensure_trailing_paragraph(&doc), MarkdownOptions::MARKDOWN)
+    serialize(&ensure_trailing_paragraph(&doc), BodySyntax::MARKDOWN)
 }
 
 #[test]
@@ -148,14 +146,14 @@ fn media_paths() {
 #[test]
 fn managed_imports() {
     let value = "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n";
-    let mut loaded = LoadedBody::load(value, MarkdownOptions::MDX);
+    let mut loaded = LoadedBody::load(value, BodySyntax::MDX);
     assert_eq!(loaded.body, "<Card />\n");
     assert_eq!(loaded.imports.list().len(), 3);
     // Unused imports stay pinned; used ones and side-effect ones are kept.
     let doc = loaded.doc.clone();
     assert_eq!(
         loaded.compose(&doc),
-        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
+        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n"
     );
     // Once the body stops using Card, its import goes for good.
     assert_eq!(
@@ -166,7 +164,7 @@ fn managed_imports() {
         loaded.imports.compose("<Card />"),
         "import Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
     );
-    let mut plain = ManagedImports::new(&[], "", MarkdownOptions::MARKDOWN);
+    let mut plain = ManagedImports::new(&[], "", BodySyntax::MARKDOWN);
     assert_eq!(plain.compose("import x"), "import x");
     let names: Vec<String> = used_names("<A.B x/> <C> <d> <E\n").into_iter().collect();
     assert_eq!(names, ["A", "C", "E"]);
@@ -174,7 +172,7 @@ fn managed_imports() {
 
 /// What saving gives once `body` is all that's left below `imports`.
 fn compose_after(value: &str, body: &str) -> String {
-    let mut loaded = LoadedBody::load(value, MarkdownOptions::MDX);
+    let mut loaded = LoadedBody::load(value, BodySyntax::MDX);
     loaded.imports.compose(body)
 }
 
@@ -212,7 +210,7 @@ fn import_statements_keep_their_lines_and_comments() {
         "import {\n  // one }\n  a,\n} from './a';",
     ] {
         let value = format!("{imports}\n\n<A /><B /><Card />{{a}}");
-        let mut loaded = LoadedBody::load(&value, MarkdownOptions::MDX);
+        let mut loaded = LoadedBody::load(&value, BodySyntax::MDX);
         assert_eq!(loaded.body, "<A /><B /><Card />{a}");
         let body = loaded.body.clone();
         assert_eq!(loaded.imports.compose(&body), value);
@@ -225,7 +223,7 @@ fn deleting_a_component_keeps_an_import_an_expression_uses() {
         let markdown = format!(
             "Text\n\nimport Chart, {{ rows }} from './Chart.astro';\n\n<Chart />\n\n{used}"
         );
-        let doc = LoadedBody::load(&markdown, MarkdownOptions::MDX).doc;
+        let doc = LoadedBody::load(&markdown, BodySyntax::MDX).doc;
         let mut chart = None;
         doc.descendants(|node, position, _, _| {
             if node.kind == NodeKind::MdxComponent {
@@ -235,13 +233,13 @@ fn deleting_a_component_keeps_an_import_an_expression_uses() {
         });
         let (from, to) = chart.expect("a component");
         let config = EditorConfig {
-            mdx: true,
+            syntax: BodySyntax::MDX,
             ..EditorConfig::default()
         };
         let state = EditorState::with_selection(doc, Selection::text_unchecked(1, 1), config);
         let mut tr = state.tr();
         tr.delete(from, to).expect("deletes");
-        serialize(&state.apply(tr).doc, MarkdownOptions::MDX)
+        serialize(&state.apply(tr).doc, BodySyntax::MDX)
     };
     assert!(after("{rows.length}").contains("import Chart"));
     assert!(!after("rows").contains("import Chart"));
@@ -287,7 +285,7 @@ fn inserted_components_get_a_name_of_their_own() {
         export: export.map(str::to_string),
     };
     let insert = |value: &str, component: &ComponentRef| {
-        let mut loaded = LoadedBody::load(value, MarkdownOptions::MDX);
+        let mut loaded = LoadedBody::load(value, BodySyntax::MDX);
         let doc = loaded.doc.clone();
         let path = "/site/src/pages/a.mdx";
         let name = loaded
@@ -340,7 +338,7 @@ fn inserted_components_get_a_name_of_their_own() {
 
 #[test]
 fn round_trip_report() {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = BodySyntax::MARKDOWN;
     let clean = round_trip("# Title\n\nSome *text* and [a link](/x).", options);
     assert!(clean.unchanged && !clean.loses_content);
 
@@ -349,20 +347,18 @@ fn round_trip_report() {
     assert!(!rewritten.unchanged);
     assert!(!rewritten.loses_content, "{:?}", rewritten.reasons);
 
-    // A document the schema rejects.
-    assert!(would_lose_content("**`code` in bold**", options));
+    // Bold code isn't in TipTap's schema, but nothing happens to it.
+    let code = round_trip("**`code` in bold**", options);
+    assert!(!code.loses_content, "{:?}", code.reasons);
 
     // MDX cards come back verbatim.
-    let mdx = round_trip(
-        "<Card title=\"x\">\n\nHello\n\n</Card>",
-        MarkdownOptions::MDX,
-    );
+    let mdx = round_trip("<Card title=\"x\">\n\nHello\n\n</Card>", BodySyntax::MDX);
     assert!(!mdx.loses_content, "{:?}", mdx.reasons);
 }
 
 #[test]
 fn images_side_by_side_stay_separate() {
-    let options = MarkdownOptions::for_path("post.mdx");
+    let options = BodySyntax::for_path("post.mdx");
     let markdown = "![b](b.png)![a](a.png)\n\nText";
     let doc = LoadedBody::load(markdown, options).doc;
     let kinds: Vec<_> = doc.content[0]
