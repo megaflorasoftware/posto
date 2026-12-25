@@ -504,3 +504,98 @@ fn new_files_start_with_values_of_the_right_kind() {
         );
     }
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) as usize % below
+    }
+}
+
+/// Random edits to a list of objects that have lists of their own, against a
+/// plain model of it where `None` is an item without a value: the form shows
+/// all of it, and the file has the rest.
+#[test]
+fn whatever_happens_to_a_list_the_file_has_the_items_with_values() {
+    let entry = || {
+        collection(
+            json!([{"name": "rows", "type": "object", "list": true, "fields": [
+                {"name": "nums", "type": "number", "list": true, "options": {"min": 0}}
+            ]}]),
+        )
+    };
+    for seed in 0..150 {
+        let mut rng = Lcg(seed);
+        let format = FORMATS[rng.next(3)];
+        let content = file(format, &json!({"title": "T"}), "Body\n");
+        let mut form = Form::frontmatter(FILE, &content, Some(entry()));
+        let mut model: Vec<Vec<Option<i64>>> = Vec::new();
+        for step in 0..60 {
+            let row = rng.next(model.len().max(1));
+            let nums = path(&format!("rows.{row}.nums"));
+            let len = model.get(row).map_or(0, Vec::len);
+            let index = rng.next(len.max(1));
+            let to = rng.next(len.max(1));
+            let item = path(&format!("rows.{row}.nums.{index}"));
+            match rng.next(9) {
+                0 => {
+                    form.list_append(&path("rows"));
+                    model.push(Vec::new());
+                }
+                1 if model.len() > 1 => {
+                    let to = rng.next(model.len());
+                    form.list_move(&path("rows"), row, to);
+                    let moved = model.remove(row);
+                    model.insert(to, moved);
+                }
+                2 if model.len() > 3 => {
+                    form.list_remove(&path("rows"), row);
+                    model.remove(row);
+                }
+                3 | 4 if !model.is_empty() => {
+                    form.list_append(&nums);
+                    model[row].push(None);
+                }
+                5 if len > 0 => {
+                    let value = rng.next(100) as i64;
+                    form.set_number(&item, Some(value as f64));
+                    model[row][index] = Some(value);
+                }
+                6 if len > 0 => {
+                    form.set_number(&item, None);
+                    model[row][index] = None;
+                }
+                7 if len > 0 => {
+                    form.list_move(&nums, index, to);
+                    let moved = model[row].remove(index);
+                    model[row].insert(to, moved);
+                }
+                8 if len > 2 => {
+                    form.list_remove(&nums, index);
+                    model[row].remove(index);
+                }
+                _ => {}
+            }
+            let context = format!("seed {seed}, step {step}, {format:?}:\n{}", form.content());
+            let shown = form.value(&path("rows"));
+            let nums = |row: &Value| row["nums"].as_array().cloned().unwrap_or_default();
+            let rows = |value: Option<&Value>| -> Vec<Vec<Value>> {
+                let rows = value.and_then(Value::as_array).into_iter().flatten();
+                rows.map(nums).collect()
+            };
+            assert_eq!(json!(rows(shown.as_ref())), json!(model), "{context}");
+            let filled: Vec<Vec<i64>> = model
+                .iter()
+                .map(|row| row.iter().flatten().copied().collect())
+                .collect();
+            let saved = saved(&form);
+            assert_eq!(json!(rows(saved.get("rows"))), json!(filled), "{context}");
+            assert!(form.unsaved().is_empty(), "{context}");
+        }
+    }
+}

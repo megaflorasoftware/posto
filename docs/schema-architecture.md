@@ -53,6 +53,18 @@ read-only, never as an empty text box, and is kept as it is in the file.
 
 **References** are resolved by field path, not field name.
 
+**What the form writes.** Only what the user changed. A field's `default` goes
+into new entries and new list items, never into a file that's already there.
+Required means the key is there with a value of the right kind: `""` and `[]`
+count unless the schema has a minimum. New entries and objects start with such
+values (`schema::values`), and leave out what only the user can give.
+
+A form's document can always be saved. A value the schema rejects never gets
+into it: the form holds it beside the document (`posto_engine::form::held`),
+shows it in place as not saved, and writes it once it's valid. The same goes for
+list items without a value yet. Problems a file already had are shown, and block
+nothing.
+
 ## `.posto/`
 
 JSON, tolerant of mistakes, unknown keys preserved on write.
