@@ -2,6 +2,7 @@
 //! sections are collections, and their fields what its pages have.
 
 pub(crate) mod archetype;
+mod cascade;
 pub(crate) mod config;
 mod content;
 

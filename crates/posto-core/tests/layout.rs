@@ -144,6 +144,15 @@ fn eleventy_never_gets_its_output_folder() {
     let config = "export default () => ({ dir: { output: 'public' } })";
     let site = layout(Eleventy, &[("eleventy.config.js", config)]);
     assert_eq!(folders(&site), [("static", "")]);
+    // A guess, so importing into it says what's missing.
+    let notice = site.static_folders[0].unserved.as_deref().unwrap();
+    assert!(
+        notice.contains(r#"addPassthroughCopy({ "static": "/" })"#),
+        "{notice}"
+    );
+    let config = "export default (c) => { c.addPassthroughCopy('img'); }";
+    let site = layout(Eleventy, &[("eleventy.config.js", config)]);
+    assert_eq!(site.static_folders[0].unserved, None);
 }
 
 #[test]

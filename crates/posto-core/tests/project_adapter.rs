@@ -7,8 +7,10 @@ use posto_core::project::adapter::{
     InvalidationScope, PathMatcher, ProjectAdapter,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
-use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER, JEKYLL_ADAPTER};
+use posto_core::project::eleventy::ELEVENTY_ADAPTER;
+use posto_core::project::generic::GENERIC_ADAPTER;
 use posto_core::project::hugo::HUGO_ADAPTER;
+use posto_core::project::jekyll::JEKYLL_ADAPTER;
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
@@ -19,19 +21,6 @@ fn astro_owns_its_entry_id_behavior() {
     assert_eq!(ids.derive("Hello World/index.md", None), "hello-world");
     assert_eq!(ids.derive("post.md", Some("custom-id")), "custom-id");
     assert!(GENERIC_ADAPTER.capabilities().entry_ids.is_none());
-}
-
-#[test]
-fn eleventy_proves_the_seam_without_framework_only_capabilities() {
-    let capabilities = ELEVENTY_ADAPTER.capabilities();
-    assert!(!capabilities.derives_collections);
-    assert!(capabilities.component_blocks.is_none() && capabilities.entry_ids.is_none());
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .load_derived_config("/site", &MemoryIo::default())
-            .unwrap(),
-        None
-    );
 }
 
 #[test]
@@ -61,7 +50,7 @@ fn invalidations_return_only_affected_refresh_scopes() {
         (
             &ELEVENTY_ADAPTER,
             "eleventy.config.js",
-            "src/posts/posts.json",
+            "src/posts/list.njk",
         ),
         (
             &HUGO_ADAPTER,
@@ -81,6 +70,13 @@ fn invalidations_return_only_affected_refresh_scopes() {
         };
         assert_eq!(of("content/a.md"), content, "{settings}");
     }
+    // A folder's data says what its entries inherit.
+    let data = "/site/src/posts/posts.json";
+    assert_eq!(scopes(&ELEVENTY_ADAPTER, data), [Routes, DerivedConfig]);
+    assert_eq!(
+        scopes(&JEKYLL_ADAPTER, "/site/_data/nav.yml"),
+        [DerivedConfig]
+    );
     assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(
         scopes(&GENERIC_ADAPTER, "/site/astro.config.mjs"),

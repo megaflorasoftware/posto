@@ -378,3 +378,74 @@ fn what_an_archetype_cannot_have_is_said() {
     assert_eq!(started.notices.len(), 1);
     assert!(started.notices[0].contains("{{ .File.UniqueID }}"));
 }
+
+/// What a file gets from elsewhere, and from which file.
+fn given(config: &SiteConfig, path: &str, name: &str) -> Option<(serde_json::Value, String)> {
+    let path = format!("/site/{path}");
+    let entry = match_entry(config, "/site", &path)?;
+    let own = posto_core::schema::inherited::for_file(entry, "/site", &path);
+    let field = own.fields.into_iter().find(|field| field.name == name)?;
+    let inherited = field.options.inherited?;
+    Some((inherited.value?, inherited.source))
+}
+
+#[test]
+fn pages_say_what_their_sections_cascade() {
+    let (config, _) = site(&[
+        ("hugo.toml", "[[cascade]]\ntype = 'plain'\n"),
+        (
+            "content/_index.md",
+            "---\ntitle: Home\ncascade:\n  - _target: { path: '/posts/**' }\n    showDate: true\n  - _target: { lang: fr }\n    type: odd\n---\n",
+        ),
+        (
+            "content/posts/_index.md",
+            "---\ntitle: Posts\ncascade:\n  type: article\n---\n",
+        ),
+        ("content/posts/a.md", PAGE),
+        ("content/docs/b.md", PAGE),
+    ]);
+    let posts = "content/posts/a.md";
+    let source = |path: &str| path.to_string();
+    assert_eq!(
+        given(&config, posts, "type"),
+        Some(("article".into(), source("content/posts/_index.md")))
+    );
+    assert_eq!(
+        given(&config, posts, "showDate"),
+        Some((true.into(), source("content/_index.md")))
+    );
+    let docs = "content/docs/b.md";
+    assert_eq!(
+        given(&config, docs, "type"),
+        Some(("plain".into(), source("the site's config")))
+    );
+    assert_eq!(given(&config, docs, "showDate"), None);
+}
+
+#[test]
+fn a_cascade_stays_in_its_language() {
+    let cascade = |kind: &str| format!("---\ntitle: P\ncascade:\n  type: {kind}\n---\n");
+    let (english, french) = (cascade("en-type"), cascade("fr-type"));
+    let (config, _) = site(&[
+        (
+            "hugo.toml",
+            "[languages.en]\n[languages.fr]\n[languages.de]\n",
+        ),
+        ("content/posts/_index.md", &english),
+        ("content/posts/_index.fr.md", &french),
+        ("content/posts/a.md", PAGE),
+        ("content/posts/a.fr.md", PAGE),
+        ("content/posts/a.de.md", PAGE),
+        ("content/posts/trip/index.md", PAGE),
+        ("content/posts/trip/index.fr.md", PAGE),
+    ]);
+    let value = |path: &str| {
+        let found = given(&config, &format!("content/posts/{path}"), "type")?;
+        found.0.as_str().map(str::to_string)
+    };
+    assert_eq!(value("a.md").as_deref(), Some("en-type"));
+    assert_eq!(value("a.fr.md").as_deref(), Some("fr-type"));
+    assert_eq!(value("a.de.md"), None);
+    assert_eq!(value("trip/index.md").as_deref(), Some("en-type"));
+    assert_eq!(value("trip/index.fr.md").as_deref(), Some("fr-type"));
+}

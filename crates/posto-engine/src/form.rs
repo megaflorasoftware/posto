@@ -32,6 +32,7 @@ use crate::media::files::Reference;
 use crate::select_options::suggestions;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
+use posto_core::js::scalar_string;
 use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::posto::annotations::is_locked_field;
@@ -51,9 +52,9 @@ use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme, Label,
-    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
-    UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme,
+    Inherited, Label, ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
+    TemplateEditBehavior, UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
@@ -263,6 +264,8 @@ pub struct FieldRow {
     pub label: Option<String>,
     pub required: bool,
     pub description: Option<String>,
+    /// What the file gets here from elsewhere in the site, if it's in use.
+    pub inherited: Option<String>,
     pub error: Option<String>,
     /// The error keeps this value from being saved. Otherwise it's about what
     /// the file has.
@@ -466,6 +469,27 @@ fn yaml_text(value: Option<&Value>) -> String {
             doc.to_yaml().trim_end().to_string()
         }
         scalar => as_string(scalar),
+    }
+}
+
+/// Says what a file inherits. A control shows a single value itself.
+fn inherited_text(inherited: &Inherited) -> String {
+    let source = &inherited.source;
+    let text = match &inherited.value {
+        None => return format!("Set in {source}"),
+        Some(Value::Array(items))
+            if !items.iter().any(|item| item.is_array() || item.is_object()) =>
+        {
+            let items: Vec<String> = items.iter().map(scalar_string).collect();
+            items.join(", ")
+        }
+        Some(Value::Array(_) | Value::Object(_)) => return format!("Set in {source}"),
+        Some(value) if inherited.joined => scalar_string(value),
+        Some(_) => return format!("From {source}"),
+    };
+    match inherited.joined {
+        true => format!("Added by {source}: {text}"),
+        false => format!("From {source}: {text}"),
     }
 }
 
@@ -1518,6 +1542,10 @@ impl Form {
         let text = matches!(field.kind.as_str(), "string" | "text" | "number");
         let default = field.options.build_default.as_ref().filter(|_| text);
         let error = self.errors.get(&key).map(str::to_string);
+        let inherited = field.options.inherited.as_ref();
+        let inherited = inherited
+            .filter(|inherited| inherited.joined || value.is_none())
+            .map(inherited_text);
         FieldRow {
             unsaved: self.is_unsaved(&path),
             hint: hint(field, value.as_ref()).filter(|_| error.is_none()),
@@ -1532,6 +1560,7 @@ impl Form {
             label,
             required: field.required == Some(true),
             description: field.description.clone().filter(|text| !text.is_empty()),
+            inherited,
             locked: is_locked_field(field),
             actions,
             control,
@@ -2350,5 +2379,64 @@ mod tests {
         form.set_date(&[key("date")], "2025-03-04")
             .expect("editable");
         assert!(form.content().contains("\ndate: 2025-03-04\n"));
+    }
+
+    /// Values from a folder's data file are shown, and stay out of the file.
+    #[test]
+    fn inherited_values_are_shown_but_not_written() {
+        let entry: Collection = serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fields": [
+                {"name": "title", "type": "string"},
+                {"name": "layout", "type": "string"},
+                {"name": "comments", "type": "boolean"},
+                {"name": "permalink", "type": "string"},
+                {"name": "tags", "type": "string", "list": true}
+            ],
+            "inherited": [
+                {"path": "", "source": "_config.yml", "values": {"layout": "base", "tags": ["all"]}, "joined": ["tags"]},
+                {"path": "posts", "source": "posts/posts.json", "joined": ["tags"],
+                 "values": {"layout": "post", "comments": true, "permalink": null, "tags": "post"}},
+                {"path": "posts/old", "source": "posts/old/old.json", "values": {"layout": "old"}}
+            ]
+        }))
+        .expect("entry");
+        let open = |path: &str, content: &str| {
+            let entry = posto_core::schema::inherited::for_file(&entry, "/site", path);
+            Form::frontmatter(path, content, Some(entry))
+        };
+        let config = SiteConfig::default();
+        let shown = |form: &Form| -> Vec<String> {
+            let rows = form.rows(&context(&config)).into_iter();
+            rows.filter_map(|row| Some(format!("{}: {}", row.name, row.inherited?)))
+                .collect()
+        };
+        let content = "---\ntitle: A\ntags: [mine]\n---\n";
+        let mut form = open("/site/posts/a.md", content);
+        assert_eq!(
+            shown(&form),
+            [
+                "layout: From posts/posts.json",
+                "comments: From posts/posts.json",
+                "permalink: Set in posts/posts.json",
+                "tags: Added by posts/posts.json: all, post",
+            ]
+        );
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[1].placeholder.as_deref(), Some("post"));
+        assert_eq!(rows[2].control, Control::Boolean { checked: true });
+        form.set_text(&[key("title")], "B").expect("editable");
+        let change = form.list_append_value(&[key("tags")], "new".into());
+        assert_eq!(
+            change.expect("editable").content,
+            "---\ntitle: \"B\"\ntags: [mine, \"new\"]\n---\n"
+        );
+        // The nearest folder's comes last, and the file's own before that.
+        let form = open("/site/posts/old/a.md", "---\ncomments: false\n---\n");
+        let inherited = shown(&form);
+        assert_eq!(inherited[0], "layout: From posts/old/old.json");
+        assert_eq!(inherited.len(), 3);
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[2].control, Control::Boolean { checked: false });
     }
 }

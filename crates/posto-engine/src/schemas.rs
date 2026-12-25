@@ -9,7 +9,7 @@ use posto_core::posto::config::{
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
-use posto_core::{ProjectIo, SiteConfig};
+use posto_core::{Field, IdScheme, ProjectIo, SiteConfig};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -127,6 +127,15 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
     Ok((config != PostoConfig::default()).then_some(config))
 }
 
+fn name_entries(fields: &mut [Field]) {
+    for field in fields {
+        if field.kind == "reference" && field.options.value.is_none() {
+            field.options.id_scheme = Some(IdScheme::Framework);
+        }
+        name_entries(field.fields.as_deref_mut().unwrap_or_default());
+    }
+}
+
 fn resolve_effective_config(
     derived: Option<&SiteConfig>,
     posto: Option<&PostoConfig>,
@@ -139,6 +148,12 @@ fn resolve_effective_config(
         config.media = layout.media();
     }
     config.layout = layout;
+    // An entry's path means nothing to a framework that has names for them.
+    if adapter.capabilities().entry_ids.is_some() {
+        for collection in &mut config.content {
+            name_entries(&mut collection.fields);
+        }
+    }
     if let Some(posto) = posto {
         let mut found = posto.diagnostics.clone();
         // Until the framework has generated its schemas, any name may be one
@@ -325,7 +340,7 @@ mod tests {
         assert!(names(&other).is_empty());
         assert!(other.error.is_some());
 
-        let other = load_at("/site", ProjectType::Jekyll, &broken, Some(&good));
+        let other = load_at("/site", ProjectType::Generic, &broken, Some(&good));
         assert!(names(&other).is_empty());
     }
 

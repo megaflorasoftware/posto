@@ -345,6 +345,19 @@ mod tests {
         );
     }
 
+    /// Jekyll leaves out a post without a date in its name.
+    #[test]
+    fn a_jekyll_post_keeps_its_date_when_renamed() {
+        let adapter = &posto_core::project::jekyll::JEKYLL_ADAPTER;
+        let from = "/site/posts/2024-01-05-a.md";
+        let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], adapter);
+        let expected = FilenameRename::Rename {
+            from: from.into(),
+            to: "/site/posts/2024-01-05-b.md".into(),
+        };
+        assert_eq!(renamed, expected);
+    }
+
     /// Finding F2: a template renamed bundles, sections and translations.
     #[test]
     fn templates_leave_index_files_and_languages_alone() {

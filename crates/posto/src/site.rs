@@ -194,6 +194,19 @@ impl SiteData {
             next.site_url_revision += 1;
         }
         next.list_files(&root)?;
+        // Collections that follow from the site's folders change with those.
+        let folders = |groups: &[FileGroup]| -> Vec<String> {
+            groups.iter().map(|group| group.path.clone()).collect()
+        };
+        let guessed = |entry: &posto_core::Collection| entry.guessed == Some(true);
+        if Arc::ptr_eq(&next.schemas, &self.schemas)
+            && self.schemas.config.content.iter().any(guessed)
+            && folders(&next.groups) != folders(&self.groups)
+        {
+            let schemas = Schemas::load(&root, self.adapter(), &NativeIo, Some(&self.schemas));
+            next.schemas = Arc::new(schemas);
+            next.list_files(&root)?;
+        }
         // Files' fields are listed with them.
         if scopes.contains(&InvalidationScope::Routes)
             || !Arc::ptr_eq(&next.schemas, &self.schemas)

@@ -3,12 +3,17 @@
 //! schemas, so their fields are what archetypes and the pages have.
 
 use super::archetype::{humanize, render, Archetype, Page, BUILT_IN};
+use super::cascade::{inherited, SectionPage};
 use super::config::{ContentFolder, HugoConfig};
 use crate::frontmatter::FrontMatter;
 use crate::project::adapter::DerivedConfig;
 use crate::project::data_files::data_collections;
+use crate::project::folders::is_within;
+use crate::schema::matching::named_folders;
 use crate::schema::usage::{sample, FieldUsage};
-use crate::types::{Collection, EntryLayout, Field, ListOption, ProjectIo, SiteConfig};
+use crate::types::{
+    Collection, EntryLayout, Field, InheritedValues, ListOption, ProjectIo, SiteConfig,
+};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -333,6 +338,22 @@ impl Fields<'_> {
         Some(field)
     }
 
+    /// What pages only get from the sections above them can be set in one too.
+    fn add_inherited(&self, fields: &mut Vec<Field>, inherited: &[InheritedValues]) {
+        let mut usage = FieldUsage::ignoring_case();
+        for given in inherited {
+            usage.add_template(&given.values);
+        }
+        for field in usage.fields(&|name| self.known(name, &usage)) {
+            let mut known = fields.iter();
+            let is_known = known.any(|known| known.name.eq_ignore_ascii_case(&field.name));
+            let useful = field.kind == "boolean" || known_field(&field.name).is_some();
+            if !is_known && useful {
+                fields.push(field);
+            }
+        }
+    }
+
     /// `section` has archetypes; the pages of sections and terms don't get
     /// theirs from any in particular.
     fn of(&self, group: &Group, section: Option<&str>) -> Vec<Field> {
@@ -364,6 +385,18 @@ impl Fields<'_> {
         }
         fields
     }
+}
+
+/// Whether any of a collection's files can get these values.
+fn can_reach(collection: &Collection, given: &InheritedValues) -> bool {
+    let folder = given.path.split("/**").next().unwrap_or(&given.path);
+    let mut named = named_folders(collection);
+    if named.is_empty() {
+        named.push(collection.path.clone());
+    }
+    named
+        .iter()
+        .any(|named| is_within(named, folder) || is_within(folder, named))
 }
 
 pub(crate) fn derived_config(
@@ -406,6 +439,22 @@ pub(crate) fn derived_config(
             })
             .collect(),
     };
+
+    let section_pages = [&content.section_pages]
+        .into_iter()
+        .chain(content.terms.values())
+        .flat_map(|group| &group.entries);
+    let fronts: Vec<_> = section_pages
+        .filter_map(|entry| Some((entry, io.front_matter(&format!("{root}/{}", entry.path))?)))
+        .collect();
+    let pages: Vec<_> = fronts
+        .iter()
+        .map(|(entry, front)| SectionPage {
+            path: &entry.path,
+            values: &front.values,
+        })
+        .collect();
+    let inherited = inherited(config, &pages);
 
     let mut collections = Vec::new();
     let excluding = |mut found: Collection, group: &Group, section_pages: bool| {
@@ -488,6 +537,17 @@ pub(crate) fn derived_config(
             found.name = format!("data-{}", found.name);
         }
         collections.push(found);
+    }
+    for collection in &mut collections {
+        collection.guessed = Some(true);
+        if collection.data_file.is_none() {
+            let given = inherited
+                .iter()
+                .filter(|given| can_reach(collection, given));
+            let given: Vec<_> = given.cloned().collect();
+            fields.add_inherited(&mut collection.fields, &given);
+            collection.inherited = (!given.is_empty()).then_some(given);
+        }
     }
     Ok(DerivedConfig {
         config: SiteConfig {

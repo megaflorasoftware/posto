@@ -185,12 +185,6 @@ impl<'a> SiteFiles<'a> {
             })
     }
 
-    /// The text of a file, if it can be read.
-    fn read(&self, path: &str) -> Option<String> {
-        let path = format!("{}/{path}", self.root);
-        self.io.read_text_file_optional(&path).ok().flatten()
-    }
-
     /// A file's front matter, if it has any.
     fn front_matter(&self, path: &str) -> Option<Map<String, Value>> {
         let found = self.io.front_matter(&format!("{}/{path}", self.root))?;

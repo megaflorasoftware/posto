@@ -116,6 +116,34 @@ pub struct FieldCondition {
     pub values: Vec<Value>,
 }
 
+/// A value a file has without it being in the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Inherited {
+    /// `None` when it can't be told without running the site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// The file it's from, relative to the site.
+    pub source: String,
+    /// The file's own value is added to it instead of replacing it.
+    #[serde(default)]
+    pub joined: bool,
+}
+
+/// What one file in the site gives to others.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InheritedValues {
+    /// The file or folder that gets them, relative to the site: empty for all
+    /// of it. Can have `*`.
+    pub path: String,
+    /// The file they're from, relative to the site.
+    pub source: String,
+    /// `null` for one that can't be told without running the site.
+    pub values: Map<String, Value>,
+    /// The names of those that a file's own are added to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<String>,
+}
+
 /// Type-specific settings of a field.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Map<String, Value>")]
@@ -164,6 +192,10 @@ pub struct FieldOptions {
     /// written: unlike `default`, the file is complete without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_default: Option<Value>,
+    /// What the open file gets here from somewhere else in the site. Filled in
+    /// by [`crate::schema::inherited::for_file`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<Inherited>,
     /// The field belongs to one branch of a union.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<FieldCondition>,
@@ -237,6 +269,7 @@ impl From<Map<String, Value>> for FieldOptions {
             max_length: take(&mut other, "maxlength"),
             empty_as_null: take(&mut other, "emptyAsNull"),
             build_default: take(&mut other, "buildDefault"),
+            inherited: take(&mut other, "inherited"),
             when: take(&mut other, "when"),
             suggestions: take(&mut other, "suggestions"),
             inferred: take(&mut other, "inferred"),
@@ -425,6 +458,14 @@ pub struct Collection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
     pub fields: Vec<Field>,
+    /// The collection is what the site's folders look like, for want of a
+    /// config that says so. One in `.posto` for the same place replaces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
+    /// What entries get from elsewhere in the site. Later ones replace those
+    /// before them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<Vec<InheritedValues>>,
     // `.posto` overlay settings, filled by `posto::config::merge_posto_config`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<f64>,

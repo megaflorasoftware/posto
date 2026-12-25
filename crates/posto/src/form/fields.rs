@@ -263,12 +263,17 @@ impl FieldForm {
                     .children(actions)
             }))
             .child(control)
-            .children(row.description.clone().map(|description| {
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(description)
-            }))
+            .children(
+                [&row.inherited, &row.description]
+                    .into_iter()
+                    .flatten()
+                    .map(|text| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(text.clone())
+                    }),
+            )
             .children(row.error.clone().map(|error| {
                 let error = match row.unsaved {
                     true => format!("Not saved: {error}"),
