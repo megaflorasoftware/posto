@@ -479,6 +479,7 @@ impl Workspace {
                 .flatten()
                 .map(|source| source.public_url.clone())
                 .collect(),
+            address: self.git.read(cx).site_url.clone(),
         };
         self.preview
             .update(cx, |preview, cx| preview.set_seo_site(seo, cx));
