@@ -201,59 +201,57 @@ pub(crate) fn visit_string_values(
 ) {
     fn visit(
         field: &Field,
-        path: Vec<PathSegment>,
+        value: &Value,
+        path: &[PathSegment],
         list_item: bool,
-        values: &Map<String, Value>,
-        base_len: usize,
         visitor: &mut dyn FnMut(&Field, &[PathSegment], &str),
     ) {
-        let value = value_at(values, &path[base_len..]);
-        if field.is_list() && !list_item {
-            if let Some(Value::Array(items)) = value {
-                for index in 0..items.len() {
-                    visit(
-                        field,
-                        with(&path, PathSegment::Index(index)),
-                        true,
-                        values,
-                        base_len,
-                        visitor,
-                    );
+        let children = field.fields.as_ref();
+        let children = children.filter(|children| !children.is_empty());
+        match (value, children) {
+            (Value::Array(items), _) if field.is_list() && !list_item => {
+                for (index, item) in items.iter().enumerate() {
+                    let path = with(path, PathSegment::Index(index));
+                    visit(field, item, &path, true, visitor);
                 }
             }
-            return;
-        }
-        if let Some(children) = field
-            .fields
-            .as_ref()
-            .filter(|children| !children.is_empty())
-        {
-            for child in children {
-                visit(
-                    child,
-                    with(&path, key(&child.name)),
-                    false,
-                    values,
-                    base_len,
-                    visitor,
-                );
+            _ if field.is_list() && !list_item => {}
+            (Value::Object(values), Some(children)) => {
+                visit_all(&children.iter().collect::<Vec<_>>(), values, path, visitor);
             }
-            return;
-        }
-        if let Some(Value::String(text)) = value {
-            visitor(field, &path, text);
+            (Value::String(text), None) => visitor(field, path, text),
+            _ => {}
         }
     }
-    for field in fields.iter().filter(|field| field.name != "body") {
-        visit(
-            field,
-            with(base_path, key(&field.name)),
-            false,
-            values,
-            base_path.len(),
-            visitor,
-        );
+    fn visit_all(
+        fields: &[&Field],
+        values: &Map<String, Value>,
+        base_path: &[PathSegment],
+        visitor: &mut dyn FnMut(&Field, &[PathSegment], &str),
+    ) {
+        for field in fields {
+            if let Some(value) = values.get(&field.name) {
+                let path = with(base_path, key(&field.name));
+                visit(field, value, &path, false, visitor);
+            }
+        }
+        // What YAML merges in from an anchor elsewhere, or from several.
+        let path = with(base_path, key("<<"));
+        match values.get("<<") {
+            Some(Value::Object(merged)) => visit_all(fields, merged, &path, visitor),
+            Some(Value::Array(all)) => {
+                for (index, merged) in all.iter().enumerate() {
+                    if let Value::Object(merged) = merged {
+                        let path = with(&path, PathSegment::Index(index));
+                        visit_all(fields, merged, &path, visitor);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    let fields = fields.iter().filter(|field| field.name != "body");
+    visit_all(&fields.collect::<Vec<_>>(), values, base_path, visitor);
 }
 
 struct FieldUpdate {
@@ -508,6 +506,23 @@ pub struct LibraryChange<'a> {
     pub relocations: &'a [ImageLibraryRelocation],
 }
 
+/// What becomes of something that refers to a file that moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mention {
+    Renamed(String),
+    /// It may be about another file, so it stays, and the user is told.
+    Unsure,
+}
+
+impl Mention {
+    pub fn known(self) -> Option<String> {
+        match self {
+            Mention::Renamed(next) => Some(next),
+            Mention::Unsure => None,
+        }
+    }
+}
+
 /// What else in a site is about the files that move.
 pub trait Mentions {
     /// Whether a text could have a value that [`Mentions::reference`] knows, so
@@ -516,7 +531,7 @@ pub trait Mentions {
     /// A document, by its path, with what its text says changed.
     fn rewrite(&self, path: &str, text: &str) -> Rewritten;
     /// What a reference field has instead of a value.
-    fn reference(&self, field: &Field, value: &str) -> Option<String>;
+    fn reference(&self, field: &Field, value: &str) -> Option<Mention>;
 }
 
 /// A change to a site's media that hasn't been made yet.
@@ -727,20 +742,20 @@ impl Planner<'_> {
             return self.update_text(path, previous, Syntax::Code);
         }
         let mut updates = Vec::new();
+        let mut unsure = false;
         for entry in entries {
             for locator in collection_entries(entry, &parsed) {
                 if let Some(values) = data_entry_values(&parsed, &locator) {
-                    let own = self.field_updates(&entry.fields, &values, &locator.path, path);
-                    updates.extend(own);
+                    let (fields, at) = (&entry.fields, &locator.path);
+                    unsure |= self.field_updates(fields, &values, at, path, &mut updates);
                 }
             }
         }
         if let (Some(schema), Some(Value::Object(values))) = (schema, parsed.current_value()) {
-            updates.extend(self.field_updates(&schema.fields, &values, &[], path));
+            unsure |= self.field_updates(&schema.fields, &values, &[], path, &mut updates);
         }
-        let mut unsure = false;
         if let Some(values) = parsed.current_value() {
-            unsure = self.add_text_updates(path, &values, &mut updates);
+            unsure |= self.add_text_updates(path, &values, &mut updates);
         }
         for update in &updates {
             let value = Value::String(update.value.clone());
@@ -777,11 +792,12 @@ impl Planner<'_> {
         }
         let values = object_values(parsed.doc.to_value());
         let entry = match_entry(self.change.config, self.change.root, path);
-        let mut updates = entry.map_or_else(Vec::new, |entry| {
-            self.field_updates(&entry.fields, &values, &[], path)
+        let mut updates = Vec::new();
+        let mut unsure = entry.is_some_and(|entry| {
+            self.field_updates(&entry.fields, &values, &[], path, &mut updates)
         });
         let all = Value::Object(values);
-        let unsure = self.add_text_updates(path, &all, &mut updates);
+        unsure |= self.add_text_updates(path, &all, &mut updates);
         for update in &updates {
             let value = Value::String(update.value.clone());
             parsed.doc.set(&update.path, &value, SetOptions::default());
@@ -855,17 +871,18 @@ impl Planner<'_> {
                 .any(|file| is_image(&file))
     }
 
-    /// The changes to an entry's image fields and to its references to the
-    /// library.
+    /// Adds the changes to an entry's image fields and to its references.
+    /// Whether one was left that may be to another entry.
     fn field_updates(
         &self,
         fields: &[Field],
         values: &Map<String, Value>,
         base_path: &[PathSegment],
         document_path: &str,
-    ) -> Vec<FieldUpdate> {
+        updates: &mut Vec<FieldUpdate>,
+    ) -> bool {
         let library = self.change.library.as_ref();
-        let mut updates = Vec::new();
+        let mut unsure = false;
         visit_string_values(fields, values, base_path, &mut |field, path, value| {
             let references_library = field.kind == "reference"
                 && library.is_some_and(|change| {
@@ -879,7 +896,9 @@ impl Planner<'_> {
                     .map(|moved| moved.new_entry_id.clone())
             } else if field.kind == "reference" {
                 let mentions = self.change.mentions;
-                mentions.and_then(|mentions| mentions.reference(field, value))
+                let mention = mentions.and_then(|mentions| mentions.reference(field, value));
+                unsure |= mention == Some(Mention::Unsure);
+                mention.and_then(Mention::known)
             } else if is_image_value_field(field) && self.moves.named_in(value) {
                 let media = resolve_media_for_value(self.change.config, field, value, values);
                 match self.moved_value(document_path, value, media.as_ref(), values) {
@@ -896,7 +915,7 @@ impl Planner<'_> {
                 });
             }
         });
-        updates
+        unsure
     }
 
     /// A value that is an address as a whole, with what may follow its path.

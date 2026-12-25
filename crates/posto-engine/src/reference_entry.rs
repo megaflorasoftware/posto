@@ -104,19 +104,29 @@ pub fn reference_value(
         frontmatter: Some(frontmatter),
         ..FileEntry::default()
     };
+    value_of_file(collection, field, &created, context)
+}
+
+/// The value a reference field stores for a file.
+pub(crate) fn value_of_file(
+    collection: &Collection,
+    field: &Field,
+    file: &FileEntry,
+    context: &FormContext,
+) -> String {
     match (field.options.id_scheme, context.entry_ids) {
         (Some(IdScheme::Framework), Some(ids)) => {
-            let relative = path_in_collection(collection, context.root, path);
-            let slug = created
+            let relative = path_in_collection(collection, context.root, &file.path);
+            let slug = file
                 .frontmatter
                 .as_ref()
                 .and_then(|frontmatter| frontmatter.get("slug"))
                 .map(String::as_str);
-            ids.derive(relative.unwrap_or(path), slug)
+            ids.derive(relative.unwrap_or(&file.path), slug)
         }
         _ => match &field.options.value {
-            Some(template) => reference_template(template, context.root, &created),
-            None => root_relative(context.root, path),
+            Some(template) => reference_template(template, context.root, file),
+            None => root_relative(context.root, &file.path),
         },
     }
 }

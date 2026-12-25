@@ -3,16 +3,18 @@
 //!
 //! A page is linked to by the path of its file, by a name that the framework
 //! has for it (`ref "posts/first"` in Hugo), or by its address, and an entry
-//! is referred to by its ID. What names it exactly is changed along with it. What only might, or leads to an
-//! address that nobody can tell beforehand, is reported.
+//! is referred to by its ID. What names it exactly is changed along with it. What
+//! only might, or leads to an address that nobody can tell beforehand, is
+//! reported. An address that a redirect leads away from stays as it is.
 
 use crate::entry_files::moves_with;
 use crate::entry_references::{DataEntry, MovedEntry, References};
 use crate::media::addresses::Rewritten;
 use crate::media::image_library_references::{
     apply_image_library_reference_updates, plan_reference_updates, protected_ranges,
-    ImageLibraryReferenceUpdatePlan, MediaChange, MediaRelocation, Mentions,
+    ImageLibraryReferenceUpdatePlan, MediaChange, MediaRelocation, Mention, Mentions,
 };
+use crate::redirects::{purpose, Purpose};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::page_names::PageNames;
@@ -180,6 +182,7 @@ fn plan(
             site.config,
             site.adapter,
             site.io,
+            site.groups,
             entries.collect(),
             deleted,
             gone,
@@ -437,7 +440,7 @@ impl Mentions for Links<'_> {
         self.references.concerns(text)
     }
 
-    fn reference(&self, field: &Field, value: &str) -> Option<String> {
+    fn reference(&self, field: &Field, value: &str) -> Option<Mention> {
         self.references.renamed(field, value)
     }
 
@@ -525,8 +528,13 @@ impl Links<'_> {
                         "" => before,
                         base => before.strip_suffix(base).unwrap_or(before),
                     };
-                    if starts_address(before, start < fields) {
-                        found.push((start..end, page.to.clone()));
+                    if !starts_address(before, start < fields) {
+                        continue;
+                    }
+                    match purpose(before, &text[end..]) {
+                        Purpose::Link => found.push((start..end, page.to.clone())),
+                        Purpose::Former => {}
+                        Purpose::Unclear => found.push((start..end, None)),
                     }
                 }
             }

@@ -24,6 +24,7 @@ pub mod mobile;
 pub mod new_file;
 pub mod page_links;
 pub mod publish;
+mod redirects;
 pub mod reference_entry;
 pub mod schemas;
 pub mod select_options;
