@@ -6,7 +6,7 @@ use posto_core::media::paths::{
     media_input_path, media_output_path, relative_media_path, resolve_media_for_value,
     resolve_relative_media_path,
 };
-use posto_core::{Collection, EntryType, FieldOptions, MediaEntry, SiteConfig};
+use posto_core::{FieldOptions, MediaEntry, SiteConfig};
 use project_support::field;
 use serde_json::{json, Map};
 
@@ -35,7 +35,7 @@ fn resolves_the_owning_media_folder_for_a_value() {
     let src = field("src", "string");
     let empty = Map::new();
     let owner = |field, path| {
-        resolve_media_for_value(&config(), field, path, None, &empty).map(|media| media.name)
+        resolve_media_for_value(&config(), field, path, &empty).map(|media| media.name)
     };
     assert_eq!(
         owner(&src, "/projects/posto.jpg").as_deref(),
@@ -92,27 +92,16 @@ fn round_trips_astro_image_paths_relative_to_the_content_document() {
 }
 
 #[test]
-fn expands_collection_scoped_media_sources() {
-    let entry = Collection {
-        name: "blog".into(),
-        kind: EntryType::Collection,
-        path: "src/blog".into(),
-        media: Some(media(
-            "post",
-            "src/blog/{slug}/images",
-            "/blog/{slug}/images",
-        )),
-        ..Collection::default()
-    };
+fn expands_fields_in_a_media_folder() {
+    let mut config = config();
+    config.media.push(media(
+        "post",
+        "src/blog/{slug}/images",
+        "/blog/{slug}/images",
+    ));
     let values = json!({ "slug": "hello" }).as_object().unwrap().clone();
-    let scoped = resolve_media_for_value(
-        &config(),
-        &field("src", "string"),
-        "/blog/hello/images/hero.jpg",
-        Some(&entry),
-        &values,
-    )
-    .unwrap();
-    assert_eq!(scoped.name, "post");
-    assert_eq!(scoped.input, "src/blog/hello/images");
+    let value = "/blog/hello/images/hero.jpg";
+    let found = resolve_media_for_value(&config, &field("src", "string"), value, &values).unwrap();
+    assert_eq!(found.name, "post");
+    assert_eq!(found.input, "src/blog/hello/images");
 }

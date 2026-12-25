@@ -14,7 +14,7 @@ Use this checklist to enable the parts of Posto your site needs. The collection 
 2. **Commit the generated schemas** so typed forms work where no development server is running, including mobile and fresh clones. See [Recommended `.gitignore`](#recommended-gitignore).
 3. **Shape image collections as media libraries** — a collection pairing each image with its alt text and other metadata, entered once and reused everywhere the image appears. The rules are in [Media libraries](/frameworks/astro/media-libraries/).
 4. **Keep content components in `src/components`** so they appear in the MDX component palette with recognized props as form fields. See [Components and MDX](/frameworks/astro/components-and-mdx/).
-5. **Optionally commit Posto presentation settings.** Developer mode can create a `.posto/` overlay for collection order, entry labels, sorting, pinned entries, and field templates. It changes how Posto presents the derived collections without replacing the Astro schemas.
+5. **Optionally commit Posto presentation settings.** Developer mode can create a `.posto/` overlay for collection order, entry labels, sorting, pinned entries, and field templates. It changes how Posto presents the derived collections without replacing the Astro schemas. See [Describing collections](/frameworks/describing-collections/) for what the files can say.
 6. **Deploy through GitHub Actions** if you want the in-app [deployment indicator](/deployment/github/tracking-deployment-status/) to show when a publish is live.
 
 ## How Posto reads the project
@@ -22,7 +22,7 @@ Use this checklist to enable the parts of Posto your site needs. The collection 
 Posto does not execute `content.config.ts` or its Zod schemas. It combines two static sources:
 
 1. **Generated collection schemas.** Astro writes a JSON Schema for each collection to `.astro/collections/<name>.schema.json` when it runs `astro sync`, `astro dev`, or `astro build`. Posto uses these files for field shapes and validation.
-2. **A static scan of `content.config.ts`.** Generated schemas do not preserve which fields use `image()` or `reference()`, or how each collection is loaded. Posto scans the source to recover that information.
+2. **The source of `content.config.ts`** and the files it imports. Generated schemas do not preserve which fields use `image()` or `reference()`, or how each collection is loaded. Posto reads the source to recover that information.
 
 The desktop app runs the development server, which keeps generated schemas current. The mobile app reads the schema files committed to the repository.
 

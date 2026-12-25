@@ -2,6 +2,7 @@
 //! They serialize to the same JSON, so golden fixtures generated from the
 //! TypeScript compare directly and the iOS app can adopt this crate later.
 
+use crate::frontmatter::FrontmatterFormat;
 use crate::posto::annotations::FieldDefaultSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -173,12 +174,19 @@ pub struct FieldOptions {
     /// The CDN source that stores the field's images.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_source: Option<String>,
-    /// The declared type of a component prop only editable as an expression.
+    /// The declared type of a component prop without a control: a text input
+    /// when `mdx_text` is set, and an expression otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mdx_raw_type: Option<String>,
     /// The declared type of a component prop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mdx_declared_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdx_text: Option<bool>,
+    /// The prop's `false` or empty list has to be written, because leaving it
+    /// out means something else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdx_explicit: Option<bool>,
     /// Keys Posto doesn't know, and known ones with a value of the wrong
     /// shape, kept as they are.
     #[serde(flatten)]
@@ -224,6 +232,8 @@ impl From<Map<String, Value>> for FieldOptions {
             media_source: take(&mut other, "mediaSource"),
             mdx_raw_type: take(&mut other, "mdxRawType"),
             mdx_declared_type: take(&mut other, "mdxDeclaredType"),
+            mdx_text: take(&mut other, "mdxText"),
+            mdx_explicit: take(&mut other, "mdxExplicit"),
             other,
         }
     }
@@ -345,6 +355,10 @@ pub struct DataFile {
     pub path: String,
 }
 
+/// Code of the diagnostic for a collection that is `unresolved`. Saying in
+/// `.posto` where it is settles it.
+pub const UNRESOLVED_COLLECTION: &str = "unresolved-collection";
+
 /// How a collection's entries are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -363,6 +377,8 @@ pub struct Collection {
     pub label: Option<String>,
     #[serde(rename = "type")]
     pub kind: EntryType,
+    /// The folder its files are in, relative to the site. Empty is the site's
+    /// own folder, unless the collection is `unresolved`.
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subfolders: Option<bool>,
@@ -402,9 +418,6 @@ pub struct Collection {
     /// Order matters (controlled templates run in it), so this is a list.
     #[serde(skip_serializing_if = "Option::is_none", with = "ordered_map")]
     pub field_schemas: Option<Vec<(String, FieldTemplateSchema)>>,
-    /// Collection-scoped media source, preferred over the global list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media: Option<MediaEntry>,
     /// The glob loader has a custom `generateId`, so ids can't be derived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_entry_ids: Option<bool>,
@@ -514,6 +527,9 @@ pub struct SiteConfig {
     pub cdn_sources: Option<Vec<CdnSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Vec<Diagnostic>>,
+    /// The frontmatter format of new files, when the site is set to one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<FrontmatterFormat>,
 }
 
 /// A logical entry inside an Astro file-loader data document.

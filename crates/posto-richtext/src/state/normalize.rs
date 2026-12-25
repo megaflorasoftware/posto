@@ -5,6 +5,8 @@
 
 use super::{EditorState, Transaction};
 use crate::clipboard::PasteRuleGroup;
+use crate::document::used_names;
+use crate::markdown::{serialize, MarkdownOptions};
 use crate::model::{Attrs, Node, NodeKind};
 use crate::transform::Mappable;
 use serde_json::Value;
@@ -429,7 +431,7 @@ fn import_cleanup(
     if dropped.is_empty() {
         return None;
     }
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut ranges: Vec<(usize, usize, Vec<String>)> = Vec::new();
     new.doc.descendants(|node, pos, _, _| {
         if node.kind != NodeKind::MdxImport {
             return true;
@@ -444,15 +446,18 @@ fn import_cleanup(
             && names.iter().all(|name| !after.contains(name))
             && names.iter().any(|name| dropped.contains(name))
         {
-            ranges.push((pos, pos + node.node_size()));
+            ranges.push((pos, pos + node.node_size(), names));
         }
         false
     });
     if ranges.is_empty() {
         return None;
     }
+    // The names can be used without a tag too, as in `{rows.length}`.
+    let used = used_names(&serialize(&new.doc, MarkdownOptions::MDX));
+    ranges.retain(|(_, _, names)| names.iter().all(|name| !used.contains(name)));
     let mut tr = new.tr();
-    for (from, to) in ranges.into_iter().rev() {
+    for (from, to, _) in ranges.into_iter().rev() {
         tr.delete(from, to).ok()?;
     }
     Some(tr)

@@ -41,11 +41,19 @@ differs, the code is what's left to change.
   and publishing all use one membership function.
 - `layout`: `file` (one file per entry) or `bundle` (`<entry>/index.md` with its
   images beside it). `dataFile` remains for many entries in one file.
-- When two collections could hold a file, the more specific one wins: explicit
-  globs over a whole folder, then the longer base.
+- When two collections could hold a file, the more specific one wins: a single
+  file, then explicit globs over a whole folder, then the longer base. A glob is
+  explicit when it names a folder or a file (`blog/**/*.md`, `**/_index.md`).
+  `**/*.md` only names a type, so it counts as the whole folder.
+- A collection can be one file (`EntryType::File`): a home page, or a data file
+  that is a single entry, such as a site's settings.
+
+`posto_core::schema::matching` decides all of this. A reference may name any
+file its collection holds, also one that a more specific collection edits.
 
 **Unresolved.** A collection whose location isn't known has no `path`. It
-matches no files, isn't given a guessed folder, and carries a diagnostic.
+matches no files, isn't given a guessed folder, and carries a diagnostic with
+the code `UNRESOLVED_COLLECTION`. A place in `.posto/` settles it.
 
 **Fields.** Known options are typed (`FieldOptions`), and unknown keys are kept.
 A value whose shape the form can't edit has type `unsupported`: it's shown
@@ -64,6 +72,13 @@ into it: the form holds it beside the document (`posto_engine::form::held`),
 shows it in place as not saved, and writes it once it's valid. The same goes for
 list items without a value yet. Problems a file already had are shown, and block
 nothing.
+
+**Unions.** The fields of one branch carry `options.when`, a sibling field and
+the values that pick the branch. Two branches may have a field of the same name,
+so look fields up with the record they're in (`field_applies`).
+
+**Defaults.** `default` is Posto's own, for new entries. One the framework's
+build applies is `options.buildDefault`: the form shows it and never writes it.
 
 ## `.posto/`
 
@@ -86,7 +101,9 @@ JSON, tolerant of mistakes, unknown keys preserved on write.
 ```
 
 `.posto/collections/<name>.json`. Every key is optional. `path` makes the file
-define a collection when the framework has none of that name:
+define a collection when the framework has none of that name, as do `dataFile`
+(many entries in one JSON, YAML or TOML file) and `file` (one file that is all
+there is). On a derived collection they replace the location:
 
 ```json
 {
@@ -106,10 +123,20 @@ define a collection when the framework has none of that name:
 
 `fields` is the map that already holds templates and rows, extended. On a
 derived field it changes presentation (label, description, hidden, rows,
-template, select labels) and can't loosen or change the framework's type, except
+template, select labels, an image's media folder) and can't loosen or change the framework's type, except
 to give a type to an `unsupported` one. A field the framework doesn't have is
 added only when it has a `type`. In a collection `.posto/` defines, `fields` is
-the whole schema. Existing files keep working unchanged.
+the whole schema; without any, fields are inferred. Existing files keep working
+unchanged.
+
+`frontmatter` decides for new files, whatever format the ones beside them have:
+someone who sets it means it, and a site that mixes formats while it moves to one
+needs it. Without it, a new file follows its collection.
+
+Mistakes become diagnostics that name the file and key. The JSON Schemas in
+`crates/posto-core/schemas` are both what editors complete from and what
+`posto::check` walks, so a new key goes there first. A test checks that the
+parser reads every key they offer.
 
 ## What an adapter provides
 
@@ -117,8 +144,8 @@ Beyond detection, derived config, routes, invalidation, site URL sources,
 components and entry IDs, which exist today:
 
 - **Layout:** the static folder and its public URL (Astro `public/`, Hugo
-  `static/`), folders the build writes (skipped when listing and watching), and
-  source media folders.
+  `static/`), folders the build writes (skipped when listing and watching, and
+  not published unless the site commits them), and source media folders.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
 - **Frontmatter:** the formats the framework reads and its default for new
@@ -138,8 +165,11 @@ reference targets and image fields. In order of preference, they come from:
 
 1. **Running the site's content config** (desktop only) with stand-ins for
    `astro:content` and `astro/loaders`, using the site's own Node modules.
-2. **Scanning the config's source**, which must recognize when it can't tell.
+2. **Reading the config's source** (`posto_core::astro::config_source`), which
+   follows names, imports and the site's own functions with
+   `posto_core::js::eval`, and recognizes when it can't tell.
 
-The result of either is the same intermediate type, so the rest of the pipeline
-doesn't know which one ran. Desktop saves the evaluated result where mobile can
+The result of either is the same intermediate type
+(`posto_core::astro::content_config::ContentConfig`), so the rest of the
+pipeline doesn't know which one ran. Desktop saves the evaluated result where mobile can
 read it.

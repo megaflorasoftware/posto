@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "const": "article"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "layout",
+        "title"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "const": "link"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "layout",
+        "title",
+        "url"
+      ]
+    }
+  ]
+}

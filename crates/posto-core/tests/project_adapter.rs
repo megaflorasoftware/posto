@@ -99,7 +99,7 @@ fn eleventy_supplies_a_conservative_markdown_route() {
 #[test]
 fn eleventy_proves_the_seam_without_framework_only_capabilities() {
     let capabilities = ELEVENTY_ADAPTER.capabilities();
-    assert!(!capabilities.data_documents);
+    assert!(!capabilities.derives_collections);
     assert!(capabilities.component_blocks.is_none() && capabilities.entry_ids.is_none());
     assert_eq!(
         ELEVENTY_ADAPTER
@@ -117,8 +117,22 @@ fn invalidations_return_only_affected_refresh_scopes() {
     };
     assert_eq!(
         scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
+        [DerivedConfig, ComponentSchemas]
+    );
+    for path in ["src/types.ts", "src/lib/ui/types.ts", "tsconfig.json"] {
+        let path = format!("/site/{path}");
+        // Both the content config and components may import it.
+        assert_eq!(
+            scopes(&ASTRO_ADAPTER, &path),
+            [DerivedConfig, ComponentSchemas],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        scopes(&ASTRO_ADAPTER, "/site/app/content.config.mjs"),
         [DerivedConfig]
     );
+    assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(
         scopes(&GENERIC_ADAPTER, "/site/astro.config.mjs"),
         [ProjectType]
@@ -165,11 +179,13 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         [
             ComponentRef {
                 name: "Callout".into(),
-                path: component_path.into()
+                path: component_path.into(),
+                export: None,
             },
             ComponentRef {
                 name: "Counter".into(),
-                path: island_path.into()
+                path: island_path.into(),
+                export: None,
             },
         ]
     );
@@ -213,7 +229,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx"),
+        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout"),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(
@@ -232,6 +248,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             &ComponentRef {
                 name: "Empty".into(),
                 path: "/site/src/components/empty.astro".into(),
+                export: None,
             },
             &empty,
             None,

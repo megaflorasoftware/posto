@@ -1,0 +1,455 @@
+//! What `.posto/collections/<name>.json` says a collection is: where its
+//! entries are and which fields they have. On a collection the framework
+//! defines, the framework's own types stand and the rest is adjusted.
+
+use super::check::{child, Report};
+use crate::jsext::js_trim;
+use crate::schema::matching::{new_entry_extension, new_entry_folder};
+use crate::types::{
+    Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
+    MediaEntry, UNSUPPORTED,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+const FIELD_TYPES: [&str; 9] = [
+    "string",
+    "text",
+    "number",
+    "boolean",
+    "date",
+    "select",
+    "image",
+    "reference",
+    "object",
+];
+
+/// Where a collection's entries are, relative to the site.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// A folder with a file or folder per entry.
+    Folder(String),
+    /// One document with many entries.
+    DataFile(DataFile),
+    /// One file that is all there is.
+    File(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Definition {
+    pub place: Option<Place>,
+    pub include: Option<Vec<String>>,
+    pub exclude: Option<Vec<String>>,
+    pub layout: Option<EntryLayout>,
+    /// Without a type, a field only says how the framework's own looks.
+    pub fields: Vec<Field>,
+}
+
+/// A path in the site, without a slash at either end: empty for the site
+/// itself, `None` for one that leads out of it.
+pub(super) fn site_path(text: &str) -> Option<String> {
+    let text = js_trim(text).replace('\\', "/");
+    if text.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = text
+        .split('/')
+        .filter(|segment| !matches!(*segment, "" | "."))
+        .collect();
+    (!segments.contains(&"..")).then(|| segments.join("/"))
+}
+
+pub(super) fn data_format(path: &str) -> Option<DataFormat> {
+    let (_, extension) = path.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "json" => Some(DataFormat::Json),
+        "yaml" | "yml" => Some(DataFormat::Yaml),
+        "toml" => Some(DataFormat::Toml),
+        _ => None,
+    }
+}
+
+/// Whether a glob is for what it doesn't match, which one among others can't
+/// say.
+pub(super) fn is_negated(glob: &str) -> bool {
+    glob.starts_with('!') && !glob.starts_with("!(")
+}
+
+/// One of `media.folders`.
+pub(super) fn media_folder(value: &Value) -> Option<MediaEntry> {
+    let text = |key: &str| {
+        let text = js_trim(value.get(key)?.as_str()?);
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    let input = site_path(&text("input")?)?;
+    let relative = value.get("relative").and_then(Value::as_bool);
+    // Files stored by their path from the document have no address.
+    let output = text("output").or_else(|| (relative == Some(true)).then(|| input.clone()))?;
+    Some(MediaEntry {
+        name: text("name")?,
+        label: text("label"),
+        input,
+        output,
+        relative,
+    })
+}
+
+pub(super) fn takes_children(kind: &str) -> bool {
+    kind == "object"
+}
+
+/// Whether an option does something on a type of field. `None` for one that
+/// isn't an option of `.posto` fields.
+pub(super) fn field_option_applies(kind: &str, option: &str) -> Option<bool> {
+    let kinds: &[&str] = match option {
+        "values" => &["select"],
+        "collection" | "value" | "label" => &["reference"],
+        "media" | "mediaSource" => &["image"],
+        "time" | "quoted" => &["date"],
+        "min" | "max" => &["number"],
+        "minlength" | "maxlength" => &["string", "text"],
+        _ => return None,
+    };
+    Some(kinds.contains(&kind))
+}
+
+fn take<T: DeserializeOwned>(map: &Map<String, Value>, key: &str) -> Option<T> {
+    T::deserialize(map.get(key)?).ok()
+}
+
+pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
+    let path = |key: &str| site_path(doc.get(key)?.as_str()?);
+    let data_file = |path: String| {
+        let format = data_format(&path)?;
+        Some(Place::DataFile(DataFile { format, path }))
+    };
+    let globs = |key: &str| {
+        let globs: Vec<String> = doc
+            .get(key)?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|glob| !is_negated(glob))
+            .map(|glob| glob.strip_prefix("./").unwrap_or(glob).to_string())
+            .collect();
+        (!globs.is_empty()).then_some(globs)
+    };
+    Definition {
+        place: path("path")
+            .map(Place::Folder)
+            .or_else(|| path("dataFile").and_then(data_file))
+            .or_else(|| {
+                path("file")
+                    .filter(|path| !path.is_empty())
+                    .map(Place::File)
+            }),
+        include: globs("include"),
+        exclude: globs("exclude"),
+        layout: take(doc, "layout"),
+        fields: doc
+            .get("fields")
+            .and_then(Value::as_object)
+            .map(|fields| parse_fields(fields, true))
+            .unwrap_or_default(),
+    }
+}
+
+/// The fields that say more than how a template fills them.
+fn parse_fields(fields: &Map<String, Value>, top: bool) -> Vec<Field> {
+    let reserved = |name: &str| name == "body" || (top && name == "filename");
+    fields
+        .iter()
+        .filter(|(name, _)| !reserved(name))
+        .filter_map(|(name, value)| Some(parse_field(name, value.as_object()?)))
+        .filter(|field| {
+            *field
+                != Field {
+                    name: field.name.clone(),
+                    ..Field::default()
+                }
+        })
+        .collect()
+}
+
+fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
+    let mut options = Map::new();
+    if let Some(given) = map.get("options").and_then(Value::as_object) {
+        options.extend(
+            given
+                .iter()
+                .filter(|(option, _)| field_option_applies("", option).is_some())
+                .map(|(option, value)| (option.clone(), value.clone())),
+        );
+    }
+    let mut options = FieldOptions::from(options);
+    options.other.clear();
+    let kind: Option<String> = take(map, "type");
+    let children = map.get("fields").and_then(Value::as_object);
+    Field {
+        name: name.to_string(),
+        kind: kind
+            .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
+            .unwrap_or_default(),
+        label: take(map, "label").filter(|label| *label != Label::Hidden(true)),
+        description: take(map, "description"),
+        required: take(map, "required"),
+        hidden: take(map, "hidden"),
+        default: map.get("default").cloned(),
+        list: take(map, "list"),
+        pattern: take(map, "pattern"),
+        options,
+        fields: children.map(|children| parse_fields(children, false)),
+    }
+}
+
+/// Fields that stand by themselves, which takes a type.
+fn typed(fields: &[Field]) -> Vec<Field> {
+    fields
+        .iter()
+        .filter(|field| !field.kind.is_empty())
+        .map(|field| Field {
+            fields: field.fields.as_deref().map(typed),
+            ..field.clone()
+        })
+        .collect()
+}
+
+impl Definition {
+    /// The collection this file makes, if it says where the entries are.
+    pub(super) fn define(&self, name: &str, report: &mut Report) -> Option<Collection> {
+        self.place.as_ref()?;
+        let mut collection = Collection {
+            name: name.to_string(),
+            label: Some(capitalized(name)),
+            fields: typed(&self.fields),
+            ..Collection::default()
+        };
+        self.locate(&mut collection);
+        report_untyped(&self.fields, "fields", report);
+        Some(collection)
+    }
+
+    /// Adjusts a collection the framework defines.
+    pub(super) fn adjust(&self, collection: &mut Collection, report: &mut Report) {
+        self.locate(collection);
+        if self.place.is_none()
+            && (collection.kind == EntryType::File || collection.data_file.is_some())
+        {
+            for (key, given) in [
+                ("include", self.include.is_some()),
+                ("exclude", self.exclude.is_some()),
+                ("layout", self.layout.is_some()),
+            ] {
+                if given {
+                    report.add(
+                        "unused-key",
+                        key,
+                        "isn't used: the collection is a single file",
+                    );
+                }
+            }
+        }
+        adjust_fields(&mut collection.fields, &self.fields, "fields", report);
+    }
+
+    /// What's said here about the location replaces what was known of it.
+    fn locate(&self, collection: &mut Collection) {
+        if let Some(place) = &self.place {
+            collection.unresolved = None;
+            collection.include = None;
+            collection.exclude = None;
+            collection.layout = None;
+            collection.kind = EntryType::Collection;
+            collection.data_file = None;
+            match place {
+                Place::Folder(path) => collection.path.clone_from(path),
+                Place::DataFile(data_file) => {
+                    collection.path.clone_from(&data_file.path);
+                    collection.data_file = Some(data_file.clone());
+                }
+                Place::File(path) => {
+                    collection.kind = EntryType::File;
+                    collection.path.clone_from(path);
+                    collection.data_file = data_format(path).map(|format| DataFile {
+                        format,
+                        path: path.clone(),
+                    });
+                }
+            }
+        }
+        if collection.kind == EntryType::File || collection.data_file.is_some() {
+            return;
+        }
+        if self.exclude.is_some() {
+            collection.exclude.clone_from(&self.exclude);
+        }
+        if self.layout.is_some() {
+            collection.layout = self.layout;
+        }
+        if self.include.is_some() {
+            collection.include.clone_from(&self.include);
+        }
+        if self.place.is_some() || self.include.is_some() {
+            // These said the same of the location that was replaced.
+            collection.subfolders = None;
+            collection.extension = None;
+            collection.filename_fallback = None;
+            let folder = new_entry_folder(collection);
+            let extension = folder.and_then(|folder| new_entry_extension(collection, &folder));
+            let extension = extension.as_deref().unwrap_or("md");
+            collection.filename_fallback = Some(format!("{{primary}}.{extension}"));
+        }
+    }
+}
+
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn report_untyped(fields: &[Field], key: &str, report: &mut Report) {
+    for field in fields {
+        let key = child(key, &field.name);
+        if field.kind.is_empty() {
+            report.add("missing-key", &key, "needs a \"type\" to be a field");
+        }
+        report_untyped(field.fields.as_deref().unwrap_or_default(), &key, report);
+    }
+}
+
+/// The field a name or a dotted path leads to.
+pub(super) fn field_mut<'a>(fields: &'a mut [Field], path: &str) -> Option<&'a mut Field> {
+    if let Some(index) = fields.iter().position(|field| field.name == path) {
+        return fields.get_mut(index);
+    }
+    let (parent, rest) = path.split_once('.')?;
+    let parent = fields.iter_mut().find(|field| field.name == parent)?;
+    field_mut(parent.fields.as_mut()?, rest)
+}
+
+/// What to say of settings for a field that isn't there.
+pub(super) const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
+
+fn adjust_fields(fields: &mut Vec<Field>, changes: &[Field], key: &str, report: &mut Report) {
+    for change in changes {
+        let key = child(key, &change.name);
+        if let Some(field) = field_mut(fields, &change.name) {
+            adjust_field(field, change, &key, report);
+        } else if change.kind.is_empty() {
+            report.add("unknown-field", &key, NO_SUCH_FIELD);
+        } else {
+            report_untyped(change.fields.as_deref().unwrap_or_default(), &key, report);
+            let added = typed(std::slice::from_ref(change));
+            let nested = change.name.rsplit_once('.').and_then(|(parent, name)| {
+                let parent = field_mut(fields, parent)?.fields.as_mut()?;
+                Some((parent, name))
+            });
+            match nested {
+                Some((parent, name)) => parent.extend(added.into_iter().map(|field| Field {
+                    name: name.to_string(),
+                    ..field
+                })),
+                None => fields.extend(added),
+            }
+        }
+    }
+}
+
+fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Report) {
+    if field.kind == UNSUPPORTED && !change.kind.is_empty() {
+        let children = change.fields.as_deref();
+        report_untyped(children.unwrap_or_default(), key, report);
+        let known = std::mem::take(field);
+        *field = Field {
+            name: known.name,
+            label: change.label.clone().or(known.label),
+            description: change.description.clone().or(known.description),
+            required: known.required.or(change.required),
+            fields: children.map(typed),
+            ..change.clone()
+        };
+        return;
+    }
+    let mut fixed = |name: &str, given: bool| {
+        if given {
+            let reason = "is set by the site's own schema, which Posto follows";
+            report.add("fixed-key", &child(key, name), reason);
+        }
+    };
+    let differs = |given: &str, known: &str| !given.is_empty() && given != known;
+    fixed("type", differs(&change.kind, &field.kind));
+    fixed(
+        "required",
+        change.required.is_some() && change.required != field.required,
+    );
+    fixed(
+        "default",
+        change.default.is_some() && change.default != field.default,
+    );
+    fixed("list", change.list.is_some() && change.list != field.list);
+    fixed(
+        "pattern",
+        change.pattern.is_some() && change.pattern != field.pattern,
+    );
+    if change.label.is_some() {
+        field.label.clone_from(&change.label);
+    }
+    if change.description.is_some() {
+        field.description.clone_from(&change.description);
+    }
+    if change.hidden.is_some() {
+        field.hidden = change.hidden;
+    }
+    adjust_options(field, &change.options, key, report);
+    if let Some(changes) = &change.fields {
+        match &mut field.fields {
+            Some(fields) => adjust_fields(fields, changes, key, report),
+            None => report.add("bad-fields", key, "has fields, which only an object can"),
+        }
+    }
+}
+
+/// A select's labels and the folder an image is picked from aren't part of
+/// the value, so those can change.
+fn adjust_options(field: &mut Field, change: &FieldOptions, key: &str, report: &mut Report) {
+    let key = child(key, "options");
+    if field.kind == "image" && change.media.is_some() {
+        field.options.media.clone_from(&change.media);
+    }
+    if field.kind == "select" {
+        for choice in change.values.iter().flatten() {
+            let value = choice_value(choice);
+            let known = field.options.values.iter_mut().flatten();
+            match known.into_iter().find(|known| choice_value(known) == value) {
+                Some(known) => *known = choice.clone(),
+                None => {
+                    let reason = format!("has {value}, which the site's own schema doesn't allow");
+                    report.add("fixed-key", &child(&key, "values"), reason);
+                }
+            }
+        }
+    }
+    let as_map = |options: &FieldOptions| match serde_json::to_value(options) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    let known = as_map(&field.options);
+    for (option, value) in as_map(change) {
+        let adjustable = matches!(
+            (field.kind.as_str(), option.as_str()),
+            ("image", "media") | ("select", "values")
+        );
+        if !adjustable && known.get(&option) != Some(&value) {
+            let reason = "is set by the site's own schema, which Posto follows";
+            report.add("fixed-key", &child(&key, &option), reason);
+        }
+    }
+}
+
+fn choice_value(choice: &Value) -> &Value {
+    let named = choice.get("value").or_else(|| choice.get("name"));
+    named.unwrap_or(choice)
+}

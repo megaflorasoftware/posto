@@ -7,7 +7,6 @@ use posto_core::{Collection, Field, FileEntry, FileGroup, PathSegment, SiteConfi
 use posto_engine::form::{Control, FieldRow, Form, FormContext};
 use posto_engine::new_file::build_new_file;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 
 const FILE: &str = "/site/posts/a.md";
 const FORMATS: [FrontmatterFormat; 3] = [
@@ -96,7 +95,6 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         groups: &[],
         entry_ids: None,
         developer_mode: false,
-        reference_files: &HashMap::new(),
     })
 }
 

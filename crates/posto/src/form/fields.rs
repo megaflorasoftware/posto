@@ -17,10 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_core::media::paths::media_output_path;
-use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, PathSegment, ValuePath};
+use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
-    reference_listings, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,
-    FormContext, ImageControl,
+    Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext, ImageControl,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -98,9 +97,6 @@ pub struct FieldForm {
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
-    /// The files in each collection that a reference can point to.
-    pub(super) listings: HashMap<String, Vec<FileEntry>>,
-    _listing: Task<()>,
     _site: Subscription,
 }
 
@@ -116,7 +112,6 @@ impl FieldForm {
         let subscription = cx.subscribe(&site, |this, _, event, cx| {
             if matches!(event, SiteEvent::Refreshed) {
                 this.refresh(cx);
-                this.list_references(cx);
             }
         });
         // Developer mode adds controls to some rows.
@@ -132,12 +127,9 @@ impl FieldForm {
             opens_media: false,
             controls: HashMap::new(),
             previous: HashMap::new(),
-            listings: HashMap::new(),
-            _listing: Task::ready(()),
             _site: subscription,
         };
         this.refresh(cx);
-        this.list_references(cx);
         this
     }
 
@@ -180,7 +172,6 @@ impl FieldForm {
         self.form = form;
         self.hints = hints;
         self.refresh(cx);
-        self.list_references(cx);
     }
 
     /// Makes one of the user's edits and tells the owner.
@@ -213,36 +204,9 @@ impl FieldForm {
             groups: &data.groups,
             entry_ids: data.adapter().capabilities().entry_ids,
             developer_mode: crate::preferences::developer_mode(cx),
-            reference_files: &self.listings,
         };
         self.rows = self.form.rows(&context).into();
         cx.notify();
-    }
-
-    /// Reads the folders that reference fields choose from. The sidebar only
-    /// knows text files, but a reference can point at any kind.
-    fn list_references(&mut self, cx: &mut Context<Self>) {
-        let site = self.site.read(cx);
-        let config = &site.data.schemas.config;
-        let listings = reference_listings(&self.form.fields(), config, &site.root());
-        if listings.is_empty() {
-            return;
-        }
-        let listed = cx.background_executor().spawn(async move {
-            let files = listings.into_iter().map(|listing| {
-                let files = listing.load();
-                (listing.collection, files)
-            });
-            files.collect::<HashMap<_, _>>()
-        });
-        self._listing = cx.spawn(async move |this, cx| {
-            let listings = listed.await;
-            this.update(cx, |this, cx| {
-                this.listings = listings;
-                this.refresh(cx);
-            })
-            .ok();
-        });
     }
 
     /// `id` names the field's controls for as long as it's in the form, even

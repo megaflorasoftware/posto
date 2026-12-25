@@ -126,11 +126,6 @@ impl Form {
         doc.get(&[base, &self.file_path(path)].concat())
     }
 
-    /// Whether the fields come from a schema, not from the values themselves.
-    fn has_schema(&self) -> bool {
-        self.entry.is_some() || !matches!(self.document, Document::Frontmatter { .. })
-    }
-
     /// Where an item of the list at `list` is in the document, which lacks the
     /// held ones before it.
     pub(super) fn file_index(&self, list: &[PathSegment], index: usize) -> usize {
@@ -210,7 +205,7 @@ impl Form {
         let object = field.is_some_and(|field| field.kind == "object");
         let item = is_index(path.last()) && !object;
         let new_item = self.is_held_item(path);
-        let schema = field.filter(|_| self.has_schema());
+        let schema = field.filter(|_| !self.infers_fields());
         let hold = |value, item, error| Held {
             path: path.to_vec(),
             value,
@@ -359,7 +354,7 @@ impl Form {
 
     /// Makes the lists and objects `inside` that aren't in the document yet.
     pub(super) fn open_containers(&mut self, inside: &[PathSegment]) {
-        if !self.has_schema() {
+        if self.infers_fields() {
             return;
         }
         let fields = self.fields();
@@ -409,9 +404,9 @@ impl Form {
             }
         }
         // Fields read from the values have nothing to say about them.
-        self.errors = match self.has_schema() {
-            true => validate_form(&fields, &values),
-            false => Errors::default(),
+        self.errors = match self.infers_fields() {
+            true => Errors::default(),
+            false => validate_form(&fields, &values),
         };
         self.values = values;
         for held in &self.held {

@@ -3,7 +3,7 @@
 
 use super::field_applies;
 use super::validate::validate_value;
-use crate::types::{Field, ListOption, UNSUPPORTED};
+use crate::types::{Field, ListOption};
 use serde_json::{Map, Value};
 
 /// What a required field holds while it's empty: `null` where the schema takes
@@ -38,12 +38,13 @@ pub fn empty_value(field: &Field) -> Option<Value> {
 /// it's required. `None` leaves it out: it's optional, or only the user can
 /// give it a value.
 pub fn starting_value(field: &Field, record: &Map<String, Value>) -> Option<Value> {
-    if field.kind == UNSUPPORTED || !field_applies(field, record) {
+    if !field_applies(field, record) {
         return None;
     }
     if let Some(default) = field.default.as_ref().filter(|default| !default.is_null()) {
         return Some(default.clone());
     }
+    // `z.any()` has to be there too, whatever it holds.
     let expected = field.required == Some(true) || field.options.empty_as_null == Some(true);
     expected.then(|| empty_value(field)).flatten()
 }

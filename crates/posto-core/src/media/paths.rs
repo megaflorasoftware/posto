@@ -3,7 +3,7 @@
 
 use crate::media::sources::is_remote_media_url;
 use crate::schema::filename::expand_field_template;
-use crate::types::{Collection, Field, MediaEntry, SiteConfig};
+use crate::types::{Field, MediaEntry, SiteConfig};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
@@ -19,19 +19,15 @@ pub fn default_media() -> Vec<MediaEntry> {
     }]
 }
 
-/// Media source for an image field: `options.media` by name, else the entry's
-/// collection-scoped source, else the first global.
+/// Media source for an image field: `options.media` by name, else the first.
 pub fn resolve_media(
     config: &SiteConfig,
     field: &Field,
-    entry: Option<&Collection>,
     values: Option<&Map<String, Value>>,
 ) -> Option<MediaEntry> {
     let media = match &field.options.media {
         Some(name) => config.media.iter().find(|media| media.name == *name),
-        None => entry
-            .and_then(|entry| entry.media.as_ref())
-            .or(config.media.first()),
+        None => config.media.first(),
     }?;
     match values {
         Some(values) => expand_media_entry(media, values),
@@ -41,27 +37,24 @@ pub fn resolve_media(
 
 /// Media source that owns an existing stored output path. Explicit
 /// `options.media` remains authoritative; otherwise the most specific output
-/// prefix wins (`/projects` before `/`). Collection-scoped media participates
-/// alongside globals and wins an equal-prefix tie.
+/// prefix wins (`/projects` before `/`).
 pub fn resolve_media_for_value(
     config: &SiteConfig,
     field: &Field,
     output_path: &str,
-    entry: Option<&Collection>,
     values: &Map<String, Value>,
 ) -> Option<MediaEntry> {
     if field.options.media.is_some() {
-        return resolve_media(config, field, entry, Some(values));
+        return resolve_media(config, field, Some(values));
     }
     let value = if output_path.starts_with('/') {
         output_path.to_string()
     } else {
         format!("/{output_path}")
     };
-    let mut matches: Vec<(usize, MediaEntry, String)> = entry
-        .and_then(|entry| entry.media.as_ref())
-        .into_iter()
-        .chain(&config.media)
+    let mut matches: Vec<(usize, MediaEntry, String)> = config
+        .media
+        .iter()
         .filter_map(|media| expand_media_entry(media, values))
         .enumerate()
         .map(|(index, media)| {
@@ -73,7 +66,7 @@ pub fn resolve_media_for_value(
     matches.sort_by(|a, b| b.2.len().cmp(&a.2.len()).then(a.0.cmp(&b.0)));
     match matches.into_iter().next() {
         Some((_, media, _)) => Some(media),
-        None => resolve_media(config, field, entry, Some(values)),
+        None => resolve_media(config, field, Some(values)),
     }
 }
 

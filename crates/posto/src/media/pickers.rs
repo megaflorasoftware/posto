@@ -29,7 +29,7 @@ use posto_engine::media::media_browser::{
 };
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo};
 use posto_engine::media::public_media_files::import_public_media;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -486,9 +486,6 @@ fn picker_actions(first: Button, second: Button) -> impl IntoElement {
 /// The document that media is being chosen for.
 pub struct MediaTarget {
     pub document_path: String,
-    /// The media folder its collection is set up with.
-    pub media: Option<MediaEntry>,
-    pub frontmatter: Map<String, Value>,
 }
 
 type OnPick = Rc<dyn Fn(Vec<MarkdownMediaPick>, &mut Window, &mut App)>;
@@ -509,8 +506,6 @@ pub fn pick_media(
         &context.root(cx),
         &target.document_path,
         &context.config(cx),
-        target.media.as_ref(),
-        &target.frontmatter,
         importing,
     );
     let on_pick: OnPick = Rc::new(on_pick);
@@ -542,20 +537,14 @@ fn import_for(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let RichTextPickerGrid::Library {
-        library,
-        subset,
-        media,
-        ..
-    } = model.grid()
-    else {
+    let RichTextPickerGrid::Library { library, media, .. } = model.grid() else {
         return;
     };
     let request = ImportRequest {
         library: (*library).clone(),
         anywhere: true,
         sources,
-        folder: subset,
+        folder: String::new(),
         folder_chosen: false,
         on_imported: Rc::new(move |imported, window, cx| {
             let picks = imported.iter().filter_map(|imported| match imported {
@@ -619,11 +608,9 @@ impl MediaPicker {
         cx: &mut Context<Self>,
     ) -> Entity<MediaBrowser> {
         let place = match model.grid() {
-            RichTextPickerGrid::Library {
-                library, subset, ..
-            } => Place::Library {
+            RichTextPickerGrid::Library { library, .. } => Place::Library {
                 library: *library,
-                subset,
+                subset: String::new(),
             },
             RichTextPickerGrid::Source { .. } => Place::Folder(MediaFolder::Source),
             RichTextPickerGrid::Public => Place::Folder(MediaFolder::Public),

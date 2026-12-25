@@ -679,8 +679,6 @@ impl EditorPane {
         let Some(file) = &self.file else { return };
         let target = MediaTarget {
             document_path: file.path.clone(),
-            media: file.entry.as_ref().and_then(|entry| entry.media.clone()),
-            frontmatter: file.fields.read(cx).form().values().clone(),
         };
         let editor = editor.downgrade();
         let insert = move |picks: Vec<_>, window: &mut Window, cx: &mut App| {
