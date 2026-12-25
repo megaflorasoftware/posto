@@ -48,7 +48,9 @@ fn build(root: &str, output: &Path, base: &str) -> (Vec<String>, usize) {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let address = Regex::new(r#"(?:src="|url\(["']?)([^"')]+\.png)"#).unwrap();
+    let address =
+        r#"src="([^"]+\.png)"|url\("([^"]+\.png)"\)|url\('([^']+\.png)'\)|url\(([^"')]+\.png)\)"#;
+    let address = Regex::new(address).unwrap();
     let (mut missing, mut count) = (Vec::new(), 0);
     for path in files(output) {
         if !(path.ends_with(".html") || path.ends_with(".css")) {
@@ -57,7 +59,9 @@ fn build(root: &str, output: &Path, base: &str) -> (Vec<String>, usize) {
         let text = std::fs::read_to_string(&path).unwrap();
         for found in address.captures_iter(&text) {
             count += 1;
-            let decoded = posto_core::js::decode_uri_component(&found[1]).unwrap();
+            let found = found.iter().skip(1).flatten().next().unwrap().as_str();
+            let found = found.replace("&amp;", "&").replace("&#43;", "+");
+            let decoded = posto_core::js::decode_uri_component(&found).unwrap();
             let plain = decoded.replace("https://example.org", "");
             let file = match plain.strip_prefix('/') {
                 Some(_) => match plain.strip_prefix(base) {

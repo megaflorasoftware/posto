@@ -131,7 +131,7 @@ fn template_before(text: &str) -> Option<&str> {
 /// Whether template code stands for the address of the site's top.
 fn is_base(code: &str) -> bool {
     static BASE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:base_?url|base_?path|path_?prefix|site\.url|site_url)\b")
+        Regex::new(r"(?i)\b(?:base|base_?url|base_?path|path_?prefix|site\.url|site_url)\b")
             .expect("base pattern")
     });
     BASE.is_match(code)
