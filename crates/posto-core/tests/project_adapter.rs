@@ -210,7 +210,10 @@ fn many_changed_paths_are_matched_quickly() {
         .collect();
     let started = std::time::Instant::now();
     for adapter in [&ASTRO_ADAPTER as &dyn ProjectAdapter, &ELEVENTY_ADAPTER] {
-        assert_eq!(invalidation_scopes_for_paths(adapter, "/site", &paths, None), []);
+        assert_eq!(
+            invalidation_scopes_for_paths(adapter, "/site", &paths, None),
+            []
+        );
     }
     // It took minutes.
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());

@@ -268,9 +268,10 @@ fn any_match<S: AsRef<str>>(paths: &[S], matchers: &[PathMatcher]) -> bool {
     let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let exact: HashSet<_> = matchers.iter().filter_map(|m| given(&m.exact)).collect();
     let prefixes: Vec<_> = matchers.iter().filter_map(|m| given(&m.prefix)).collect();
-    let plain = paths.iter().map(AsRef::as_ref).any(|path| {
-        exact.contains(path) || prefixes.iter().any(|prefix| path.starts_with(prefix))
-    });
+    let plain = paths
+        .iter()
+        .map(AsRef::as_ref)
+        .any(|path| exact.contains(path) || prefixes.iter().any(|prefix| path.starts_with(prefix)));
     if plain {
         return true;
     }
