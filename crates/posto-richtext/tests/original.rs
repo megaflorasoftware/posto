@@ -443,6 +443,11 @@ fn lists_beside_each_other_stay_two() {
     let mut editor = Editor::open("x\n", &BodySyntax::MARKDOWN);
     editor.set_blocks(|blocks| *blocks = vec![Arc::new(quote.clone())]);
     assert_eq!(editor.save(), "> - a\n>\n> * b\n");
+
+    // One of the empty paragraphs between them is left, and it's written as
+    // blank lines.
+    let markdown = "- a\n\n&nbsp;\n\n&nbsp;\n\n- b\n";
+    assert_eq!(without(markdown, 1), "- a\n\n\n\n* b\n");
 }
 
 /// The definition is one for the whole document, so it doesn't go with the

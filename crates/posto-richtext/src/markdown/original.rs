@@ -567,15 +567,16 @@ impl Original {
             if kind.is_none() || kind != list(above.nodes.last()) {
                 continue;
             }
-            // Two that were in the file already, or something that isn't shown
-            // is between them.
+            // Something that isn't shown is between them, or they're two in the
+            // file already, with the same between them.
             let gap = above.after.filter(|_| above.after == chunk.before);
             let gap = gap.map(|gap| &self.gaps[gap]);
             let apart = |gap: &Gap| {
                 let same = chunk.empty == gap.empty;
-                !gap.hidden.is_empty() || same && !is_blank(&gap.source.text)
+                let exact = above.exact && chunk.exact;
+                !gap.hidden.is_empty() || same && (exact || !is_blank(&gap.source.text))
             };
-            if gap.is_some_and(|gap| above.exact && chunk.exact || apart(gap)) {
+            if gap.is_some_and(apart) {
                 continue;
             }
             let (Some(kind), Some(marker)) = (kind, last_marker(above.text())) else {

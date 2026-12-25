@@ -199,7 +199,7 @@ impl RichText {
     pub fn reset_with(&mut self, doc: Arc<Node>, syntax: BodySyntax, cx: &mut Context<Self>) {
         let config = EditorConfig {
             syntax,
-            history: self.state.config.history.clone(),
+            history: self.state.config.history,
             ..EditorConfig::default()
         };
         self.state = EditorState::new(doc.clone(), config);
