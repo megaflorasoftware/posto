@@ -2,7 +2,7 @@
 //! toggle, the schema notice and which editor fills the pane. Ported from
 //! `EditorPane.tsx`.
 
-use crate::editor_tabs::{editor_tabs_for_file, resolve_editor_tab, EditorTab};
+use crate::editor_tabs::{editor_tabs_for_file, frontmatter_error, resolve_editor_tab, EditorTab};
 use posto_core::{ContentEntry, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
@@ -41,6 +41,8 @@ pub struct EditorHeader {
     /// "Show visual editor" (developer mode, on Raw).
     pub show_visual_action: bool,
     pub content: PaneContent,
+    /// Why the file opens only in Raw, when its frontmatter is the reason.
+    pub raw_notice: Option<String>,
 }
 
 /// The collection's filename schema: its `.posto` entry, else a controlled
@@ -99,6 +101,10 @@ pub fn editor_header(
         (_, true, Some(_), Some(_)) => PaneContent::DataForm,
         _ => PaneContent::Form,
     };
+    let raw_notice = file_path
+        .filter(|_| tabs == [EditorTab::Raw])
+        .and_then(|path| frontmatter_error(path, file_content, entry))
+        .map(|error| format!("Form editing is unavailable: {}", error.summary()));
     EditorHeader {
         file_name,
         filename_template_action: developer_mode && entry.is_some() && data_entry.is_none(),
@@ -113,6 +119,7 @@ pub fn editor_header(
         tabs,
         active_tab,
         content,
+        raw_notice,
     }
 }
 
@@ -246,6 +253,21 @@ mod tests {
         let header = editor_header(None, "", None, None, EditorTab::Content, true);
         assert_eq!(header.content, PaneContent::Placeholder);
         assert!(!header.show_raw_action);
+    }
+
+    #[test]
+    fn a_file_that_opens_only_in_raw_says_why() {
+        let header = |content| {
+            let path = Some("/site/posts/a.md");
+            editor_header(path, content, None, None, EditorTab::Content, false)
+        };
+        let unreadable = header("---js\n{}\n---\n");
+        assert_eq!(unreadable.content, PaneContent::Raw);
+        assert_eq!(
+            unreadable.raw_notice.as_deref(),
+            Some("Form editing is unavailable: Posto can't read ---js frontmatter.")
+        );
+        assert_eq!(header("+++\na = 1\n+++\n").raw_notice, None);
     }
 
     #[test]
