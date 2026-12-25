@@ -24,9 +24,7 @@ use posto_core::project::data_document::{
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::layout::encode_path;
 use posto_core::schema::matching::match_entry;
-use posto_core::{
-    Collection, DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
-};
+use posto_core::{DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -510,8 +508,16 @@ pub struct LibraryChange<'a> {
     pub relocations: &'a [ImageLibraryRelocation],
 }
 
-/// Rewrites a document, given by its path and its text.
-pub type FindLinks<'a> = dyn Fn(&str, &str) -> Rewritten + 'a;
+/// What else in a site is about the files that move.
+pub trait Mentions {
+    /// Whether a text could have a value that [`Mentions::reference`] knows, so
+    /// that it's worth parsing.
+    fn concerns(&self, text: &str) -> bool;
+    /// A document, by its path, with what its text says changed.
+    fn rewrite(&self, path: &str, text: &str) -> Rewritten;
+    /// What a reference field has instead of a value.
+    fn reference(&self, field: &Field, value: &str) -> Option<String>;
+}
 
 /// A change to a site's media that hasn't been made yet.
 pub struct MediaChange<'a> {
@@ -525,8 +531,7 @@ pub struct MediaChange<'a> {
     /// The folders that move, with any document in them.
     pub folders: Vec<MediaRelocation>,
     pub library: Option<LibraryChange<'a>>,
-    /// Finds what else in a text is about the files that move.
-    pub links: Option<&'a FindLinks<'a>>,
+    pub mentions: Option<&'a dyn Mentions>,
 }
 
 /// A document after a change, if anything in it changes.
@@ -605,6 +610,7 @@ impl Planner<'_> {
     fn concerns(&self, text: &str) -> bool {
         let text = &composed(text);
         self.moves.named_in(text)
+            || self.change.mentions.is_some_and(|m| m.concerns(text))
             || self.relocations().iter().any(|moved| {
                 let name = &composed(moved.old_image_path.rsplit('/').next().unwrap_or_default());
                 let id = composed(&moved.old_entry_id);
@@ -627,7 +633,10 @@ impl Planner<'_> {
         let previous = String::from_utf8_lossy(&bytes);
         let writable = !text.separate && matches!(previous, std::borrow::Cow::Borrowed(_));
         let previous = previous.into_owned();
-        let links = self.change.links.map(|links| links(path, &previous));
+        let links = self
+            .change
+            .mentions
+            .map(|links| links.rewrite(path, &previous));
         let links = links.filter(|links| links.count > 0 || links.unsure);
         let current = links.as_ref().map_or(&previous, |links| &links.text);
         let concerned = self.concerns(current);
@@ -694,22 +703,40 @@ impl Planner<'_> {
     }
 
     fn update_data(&self, path: &str, previous: &str, format: DocumentFormat) -> Updated {
-        let entry = match_entry(self.change.config, self.change.root, path);
+        let inside = path.strip_prefix(self.change.root).unwrap_or(path);
+        let inside = inside.trim_start_matches('/');
         // Without fields, a collection says no more of it than its text does.
-        let entry = entry.filter(|entry| entry.data_file.is_some() && !entry.fields.is_empty());
+        let entries = self.change.config.content.iter().filter(|entry| {
+            let file = entry.data_file.as_ref();
+            file.is_some_and(|file| file.path == inside) && !entry.fields.is_empty()
+        });
+        let entries: Vec<_> = entries.collect();
+        // The file can be an entry as a whole.
+        let schemas = self.change.config.collection_schemas.iter().flatten();
+        let mut schemas = schemas.filter(|schema| {
+            let files = schema.files.as_ref();
+            files.is_some_and(|files| files.have(inside))
+        });
+        let schema = schemas.next();
         let mut parsed = parse_data_document(previous, format);
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
         }
         // As text, so that keys that are addresses follow too.
-        if entry.is_none() && format == DocumentFormat::Json {
+        if entries.is_empty() && schema.is_none() && format == DocumentFormat::Json {
             return self.update_text(path, previous, Syntax::Code);
         }
         let mut updates = Vec::new();
-        for locator in entry.map_or_else(Vec::new, |entry| collection_entries(entry, &parsed)) {
-            if let Some((entry, values)) = entry.zip(data_entry_values(&parsed, &locator)) {
-                updates.extend(self.field_updates(entry, &values, &locator.path, path));
+        for entry in entries {
+            for locator in collection_entries(entry, &parsed) {
+                if let Some(values) = data_entry_values(&parsed, &locator) {
+                    let own = self.field_updates(&entry.fields, &values, &locator.path, path);
+                    updates.extend(own);
+                }
             }
+        }
+        if let (Some(schema), Some(Value::Object(values))) = (schema, parsed.current_value()) {
+            updates.extend(self.field_updates(&schema.fields, &values, &[], path));
         }
         let mut unsure = false;
         if let Some(values) = parsed.current_value() {
@@ -751,7 +778,7 @@ impl Planner<'_> {
         let values = object_values(parsed.doc.to_value());
         let entry = match_entry(self.change.config, self.change.root, path);
         let mut updates = entry.map_or_else(Vec::new, |entry| {
-            self.field_updates(entry, &values, &[], path)
+            self.field_updates(&entry.fields, &values, &[], path)
         });
         let all = Value::Object(values);
         let unsure = self.add_text_updates(path, &all, &mut updates);
@@ -832,45 +859,43 @@ impl Planner<'_> {
     /// library.
     fn field_updates(
         &self,
-        entry: &Collection,
+        fields: &[Field],
         values: &Map<String, Value>,
         base_path: &[PathSegment],
         document_path: &str,
     ) -> Vec<FieldUpdate> {
         let library = self.change.library.as_ref();
         let mut updates = Vec::new();
-        visit_string_values(
-            &entry.fields,
-            values,
-            base_path,
-            &mut |field, path, value| {
-                let references_library = field.kind == "reference"
-                    && library.is_some_and(|change| {
-                        field.options.collection.as_ref() == Some(&change.library.collection)
-                    });
-                let next = if references_library {
-                    // Later relocations of one entry win.
-                    let mut relocations = self.relocations().iter().rev();
-                    relocations
-                        .find(|moved| composed(&moved.old_entry_id) == composed(value))
-                        .map(|moved| moved.new_entry_id.clone())
-                } else if is_image_value_field(field) && self.moves.named_in(value) {
-                    let media = resolve_media_for_value(self.change.config, field, value, values);
-                    match self.moved_value(document_path, value, media.as_ref(), values) {
-                        Found::Moved(next) => Some(next),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                if let Some(value) = next.filter(|next| next != value) {
-                    updates.push(FieldUpdate {
-                        path: path.to_vec(),
-                        value,
-                    });
+        visit_string_values(fields, values, base_path, &mut |field, path, value| {
+            let references_library = field.kind == "reference"
+                && library.is_some_and(|change| {
+                    field.options.collection.as_ref() == Some(&change.library.collection)
+                });
+            let next = if references_library {
+                // Later relocations of one entry win.
+                let mut relocations = self.relocations().iter().rev();
+                relocations
+                    .find(|moved| composed(&moved.old_entry_id) == composed(value))
+                    .map(|moved| moved.new_entry_id.clone())
+            } else if field.kind == "reference" {
+                let mentions = self.change.mentions;
+                mentions.and_then(|mentions| mentions.reference(field, value))
+            } else if is_image_value_field(field) && self.moves.named_in(value) {
+                let media = resolve_media_for_value(self.change.config, field, value, values);
+                match self.moved_value(document_path, value, media.as_ref(), values) {
+                    Found::Moved(next) => Some(next),
+                    _ => None,
                 }
-            },
-        );
+            } else {
+                None
+            };
+            if let Some(value) = next.filter(|next| next != value) {
+                updates.push(FieldUpdate {
+                    path: path.to_vec(),
+                    value,
+                });
+            }
+        });
         updates
     }
 

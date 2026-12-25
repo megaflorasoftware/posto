@@ -247,7 +247,10 @@ folder and add a line there, then its name in those two files and a docs page.
 - **Page names** (`page_names`): how the framework's own links name a page, such
   as `ref "posts/first"`. `posto_engine::page_links` has links follow a renamed
   page by these, by its file's path, and by its address. Only what names the page
-  exactly is changed. The rest is reported before the rename.
+  exactly is changed. The rest is reported before the rename. References follow
+  in the same step (`posto_engine::entry_references`), by their field's
+  collection and scheme. `EntryIdSource::calls` finds the entries that a site's
+  code asks for.
 - **New entries:** a collection's filename template says where they go, which
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.
@@ -260,7 +263,8 @@ finding routes parse each file once.
 
 Skipped folders have one definition too, `project::folders`. `node_modules` is
 skipped anywhere, and `build`, `dist` and the like only where a project has its
-own files. Deeper down they're content.
+own files, unless its framework has pages there (`has_pages_in`). Deeper down
+they're content.
 
 ## Astro
 

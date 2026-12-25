@@ -140,13 +140,18 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
       cb.current.onStatus(outcome.message, "error");
       return;
     }
-    if (outcome.state !== "rolledBack" && outcome.state !== "finalized") return;
-    cb.current.onStatus(
-      outcome.state === "rolledBack"
-        ? "Your last publish didn't finish, so Posto undid it. Your changes are ready to publish again."
-        : "Your last publish finished.",
-      outcome.state === "rolledBack" ? "error" : "success",
-    );
+    if (outcome.state === "restored") {
+      cb.current.onStatus(outcome.message, "success");
+    } else if (outcome.state === "rolledBack") {
+      cb.current.onStatus(
+        "Your last publish didn't finish, so Posto undid it. Your changes are ready to publish again.",
+        "error",
+      );
+    } else if (outcome.state === "finalized") {
+      cb.current.onStatus("Your last publish finished.", "success");
+    } else {
+      return;
+    }
     await cb.current.afterPull?.(dir);
     refreshMediaLibraries(dir);
     await refreshLocalChanges(dir);

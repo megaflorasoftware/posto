@@ -11,6 +11,7 @@ pub mod date_values;
 pub mod editor_pane;
 pub mod editor_tabs;
 pub mod entry_files;
+mod entry_references;
 pub mod field_templates;
 pub mod file_actions;
 pub mod file_groups;

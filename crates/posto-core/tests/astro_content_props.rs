@@ -78,6 +78,7 @@ fn context() -> AstroPropTypeContext {
             .map(|entry| CollectionSchema {
                 name: entry.name.clone(),
                 fields: entry.fields.clone(),
+                files: None,
             })
             .collect(),
         editable_collections: Some(entries),
@@ -215,6 +216,7 @@ fn keeps_custom_generated_entry_ids_as_manual_strings() {
         collections: vec![CollectionSchema {
             name: "customIds".into(),
             fields: vec![field("title", "string")],
+            files: None,
         }],
         editable_collections: Some(vec![custom]),
         media_libraries: None,
@@ -229,6 +231,7 @@ fn media_context(patterns: &[&str]) -> AstroPropTypeContext {
         collections: vec![CollectionSchema {
             name: "media".into(),
             fields: vec![field("image", "image")],
+            files: None,
         }],
         editable_collections: Some(Vec::new()),
         media_libraries: Some(vec![MediaLibrary {

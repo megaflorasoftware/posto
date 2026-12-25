@@ -525,6 +525,32 @@ mod ordered_map {
 pub struct CollectionSchema {
     pub name: String,
     pub fields: Vec<Field>,
+    /// Where its entries are, for one that isn't in [`SiteConfig::content`]
+    /// because they're all data, with a file for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<EntryFiles>,
+}
+
+/// The files in a folder that match any of some globs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryFiles {
+    /// Relative to the site.
+    pub path: String,
+    /// Relative to `path`, as is `exclude`.
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+impl EntryFiles {
+    /// Whether a file, relative to the site, is one of them.
+    pub fn have(&self, path: &str) -> bool {
+        let Some(inside) = crate::paths::below(&self.path, path) else {
+            return false;
+        };
+        let any = |globs: &[String]| globs.iter().any(|glob| crate::js::glob_match(glob, inside));
+        any(&self.include) && !any(&self.exclude)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

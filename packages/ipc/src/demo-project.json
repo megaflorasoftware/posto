@@ -466,6 +466,30 @@
         {
           "path": "dist",
           "except": []
+        },
+        {
+          "path": "_vendor",
+          "except": []
+        },
+        {
+          "path": "_site",
+          "except": []
+        },
+        {
+          "path": "build",
+          "except": []
+        },
+        {
+          "path": "out",
+          "except": []
+        },
+        {
+          "path": "target",
+          "except": []
+        },
+        {
+          "path": "cache",
+          "except": []
         }
       ]
     }

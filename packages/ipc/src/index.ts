@@ -239,7 +239,9 @@ export type MediaPublishRecovery =
   | { state: "clean" }
   | { state: "rolledBack" }
   | { state: "finalized" }
-  | { state: "blocked"; message: string };
+  | { state: "blocked"; message: string }
+  /** An interrupted update's changes are back in their files. */
+  | { state: "restored"; message: string };
 
 /** The changed files a publish will commit once its planned rewrites and
  * removals apply. Nothing on disk changes. */

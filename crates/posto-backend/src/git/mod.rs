@@ -3,22 +3,25 @@
 
 pub mod creds;
 mod left_out;
+mod unfinished_pull;
 
 use fs2::FileExt;
 use git2::build::CheckoutBuilder;
 use git2::{
     Branch, FetchOptions, IndexAddOption, MergeOptions, PushOptions, Repository, Signature,
-    StashApplyOptions, StashFlags, Status, StatusOptions,
+    StashFlags, Status, StatusOptions,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use crate::fs::path_for_yours;
 use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
 pub use left_out::LeftOut;
+pub(crate) use unfinished_pull::Unfinished;
+use unfinished_pull::{kept_text, STASH};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedFile {
@@ -455,19 +458,7 @@ impl Client {
             return Ok(Vec::new());
         }
         let local_commit = head.peel_to_commit().map_err(err_str)?;
-        let mut merge_opts = MergeOptions::new();
-        merge_opts.file_favor(git2::FileFavor::Theirs);
-        let mut merged = self
-            .repo
-            .merge_commits(&local_commit, &upstream_commit, Some(&merge_opts))
-            .map_err(err_str)?;
-        if merged.has_conflicts() {
-            // -X theirs settles content conflicts; what remains (e.g.
-            // modify/delete) is a real failure, same as CLI merge.
-            return Err("The server's changes could not be merged automatically".to_string());
-        }
-        let tree_oid = merged.write_tree_to(&self.repo).map_err(err_str)?;
-        let tree = self.repo.find_tree(tree_oid).map_err(err_str)?;
+        let tree = self.merged_tree(&local_commit, &upstream_commit)?;
         let in_the_way = self.check_out(&tree)?;
         if !in_the_way.is_empty() {
             return Ok(in_the_way);
@@ -493,6 +484,42 @@ impl Client {
             )
             .map_err(err_str)?;
         Ok(Vec::new())
+    }
+
+    /// The files of two commits together, where the server's changes win.
+    fn merged_tree(
+        &self,
+        local: &git2::Commit,
+        upstream: &git2::Commit,
+    ) -> Result<git2::Tree<'_>, String> {
+        let mut options = MergeOptions::new();
+        options.file_favor(git2::FileFavor::Theirs);
+        let mut merged = self
+            .repo
+            .merge_commits(local, upstream, Some(&options))
+            .map_err(err_str)?;
+        if merged.has_conflicts() {
+            // -X theirs settles content conflicts; what remains (e.g.
+            // modify/delete) is a real failure, same as CLI merge.
+            return Err("The server's changes could not be merged automatically".to_string());
+        }
+        let tree = merged.write_tree_to(&self.repo).map_err(err_str)?;
+        self.repo.find_tree(tree).map_err(err_str)
+    }
+
+    /// The files a pull would leave on top of `head`, from what was fetched.
+    /// `None` when there's nothing to pull.
+    fn incoming_tree(&self, head: &git2::Commit) -> Result<Option<git2::Tree<'_>>, String> {
+        let upstream = self.upstream()?.get().peel_to_commit().map_err(err_str)?;
+        let base = self.repo.merge_base(head.id(), upstream.id()).ok();
+        if base == Some(upstream.id()) {
+            return Ok(None);
+        }
+        // A merge that fails has written nothing.
+        Ok(match base == Some(head.id()) {
+            true => Some(upstream.tree().map_err(err_str)?),
+            false => self.merged_tree(head, &upstream).ok(),
+        })
     }
 
     /// Why a pull stops for these files.
@@ -550,8 +577,9 @@ impl Client {
         // reapplied afterwards. Where they collide with what the server
         // changed, the merged version stays and theirs goes beside it.
         let sig = self.signature()?;
-        self.repo
-            .stash_save(&sig, "posto-fetch", Some(StashFlags::INCLUDE_UNTRACKED))
+        let stash = self
+            .repo
+            .stash_save(&sig, STASH, Some(StashFlags::INCLUDE_UNTRACKED))
             .map_err(err_str)?;
         let merged = self.merge_upstream();
         let failure = match merged {
@@ -560,164 +588,18 @@ impl Client {
             Err(e) => Some(e),
         };
         if let Some(e) = failure {
-            // Put the stashed edits back; on failure the stash stays intact.
-            let mut opts = StashApplyOptions::new();
-            if self.repo.stash_apply(0, Some(&mut opts)).is_ok() {
-                let _ = self.repo.stash_drop(0);
-            }
+            // On failure they stay in the stash, for the next time the project
+            // is opened.
+            let _ = self.put_back(stash);
             return Err(e);
         }
-        let kept = self.pop_stash_server_wins()?;
-        Ok(match kept.as_slice() {
-            [] => UPDATED.to_string(),
-            [(path, yours)] if path == yours => {
-                format!(
-                    "{UPDATED} {path} was deleted there. You had changed it, so it's still here."
-                )
-            }
-            [(path, yours)] => {
-                format!("{UPDATED} {path} changed there too, so your version is now {yours}.")
-            }
-            _ => {
-                let yours: Vec<_> = kept.iter().map(|(_, yours)| yours.as_str()).collect();
-                format!(
-                    "{UPDATED} Some files changed there too. Your versions are: {}.",
-                    yours.join(", ")
-                )
-            }
-        })
-    }
-
-    /// The trees of the last stash: the files git knew, as they were in the
-    /// working directory, and the new ones.
-    fn stashed(&mut self) -> Result<(git2::Oid, Option<git2::Oid>), String> {
-        let mut stash = None;
-        self.repo
-            .stash_foreach(|_, _, oid| {
-                stash = Some(*oid);
-                false
-            })
-            .map_err(err_str)?;
-        let stash = stash.ok_or("The stash is gone")?;
-        let stash = self.repo.find_commit(stash).map_err(err_str)?;
-        let new_files = stash.parent(2).ok().map(|files| files.tree_id());
-        Ok((stash.tree_id(), new_files))
-    }
-
-    /// Stashed new files that the merged version has as well. Applying the
-    /// stash merges the two without counting it as a conflict.
-    fn new_on_both_sides(&self, new_files: Option<git2::Oid>) -> Result<Vec<String>, String> {
-        let new_files = new_files.and_then(|tree| self.repo.find_tree(tree).ok());
-        let mut found = Vec::new();
-        if let Some(new_files) = new_files {
-            new_files
-                .walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
-                    let name = String::from_utf8_lossy(entry.name_bytes());
-                    let path = format!("{folder}{name}");
-                    if entry.kind() == Some(git2::ObjectType::Blob)
-                        && self.head_contains(Path::new(&path))
-                    {
-                        found.push(path);
-                    }
-                    git2::TreeWalkResult::Ok
-                })
-                .map_err(err_str)?;
-        }
-        Ok(found)
-    }
-
-    /// `git stash pop`, where conflicts resolve to the merged (server)
-    /// version. The user's own goes beside it, or stays where it was if the
-    /// server deleted the file. Returns those files, and where they are now.
-    fn pop_stash_server_wins(&mut self) -> Result<Vec<(String, String)>, String> {
-        let (known_files, new_files) = self.stashed()?;
-        let mut opts = StashApplyOptions::new();
-        let mut checkout = CheckoutBuilder::new();
-        checkout.allow_conflicts(true);
-        opts.checkout_options(checkout);
-        self.repo.stash_apply(0, Some(&mut opts)).map_err(|error| {
+        let kept = self.put_back(stash).map_err(|error| {
             format!(
-                "The site was updated, but your unpublished changes couldn't be put back: \
-                     {}. They're kept in git's stash.",
-                error.message()
+                "The site was updated, but your unpublished changes couldn't be put back: {error}. \
+                 They're kept in git's stash. Reopen this project to try again."
             )
         })?;
-        let mut conflicted = self.new_on_both_sides(new_files)?;
-        {
-            let index = self.repo.index().map_err(err_str)?;
-            let conflict_iter = index.conflicts();
-            if let Ok(conflicts) = conflict_iter {
-                for conflict in conflicts.filter_map(|c| c.ok()) {
-                    if let Some(entry) = conflict
-                        .our
-                        .as_ref()
-                        .or(conflict.their.as_ref())
-                        .or(conflict.ancestor.as_ref())
-                    {
-                        conflicted.push(String::from_utf8_lossy(&entry.path).to_string());
-                    }
-                }
-            }
-        }
-        conflicted.sort();
-        conflicted.dedup();
-        let mut kept = Vec::new();
-        if !conflicted.is_empty() {
-            // Keep the merged version of each conflicted file (HEAD holds it
-            // — the merge commit already landed), then unstage everything.
-            let head_tree = self
-                .repo
-                .head()
-                .and_then(|h| h.peel_to_tree())
-                .map_err(err_str)?;
-            let mut checkout = CheckoutBuilder::new();
-            checkout.force().disable_pathspec_match(true);
-            for path in &conflicted {
-                checkout.path(path);
-            }
-            self.repo
-                .checkout_tree(head_tree.as_object(), Some(&mut checkout))
-                .map_err(err_str)?;
-            let head_obj = self.repo.revparse_single("HEAD").map_err(err_str)?;
-            self.repo
-                .reset(&head_obj, git2::ResetType::Mixed, None)
-                .map_err(err_str)?;
-            let trees = new_files.into_iter().chain([known_files]);
-            let trees: Vec<_> = trees
-                .filter_map(|id| self.repo.find_tree(id).ok())
-                .collect();
-            let workdir = self.workdir_path()?;
-            for path in conflicted {
-                let blob_in = |tree: &git2::Tree| Some(tree.get_path(Path::new(&path)).ok()?.id());
-                let (yours, merged) = (trees.iter().find_map(blob_in), blob_in(&head_tree));
-                // Deleted here, or the same.
-                let Some(yours) = yours.filter(|yours| Some(*yours) != merged) else {
-                    continue;
-                };
-                let place = workdir.join(&path);
-                let place = match merged {
-                    Some(_) => path_for_yours(&place),
-                    None => place,
-                };
-                let write = || {
-                    let blob = self.repo.find_blob(yours).map_err(err_str)?;
-                    if let Some(folder) = place.parent() {
-                        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-                    }
-                    std::fs::write(&place, blob.content()).map_err(|error| error.to_string())
-                };
-                write().map_err(|error| {
-                    format!(
-                        "The site was updated, but your version of {path} couldn't be put \
-                         beside it: {error}. It's kept in git's stash."
-                    )
-                })?;
-                let place = place.strip_prefix(&workdir).unwrap_or(&place).to_text();
-                kept.push((path, place));
-            }
-        }
-        self.repo.stash_drop(0).map_err(err_str)?;
-        Ok(kept)
+        Ok(format!("{UPDATED}{}", kept_text(&kept)))
     }
 
     /// Short name of the branch HEAD points at; `None` when detached or the
@@ -892,7 +774,48 @@ impl Client {
             "Another publish or sync is still running for this repository. Try again when it finishes."
                 .to_string()
         })?;
-        Ok(RepositoryLock { _file: file })
+        let lock = RepositoryLock { file };
+        if let Some(since) = lock.abandoned() {
+            self.remove_locks_from(since);
+        }
+        lock.mark();
+        Ok(lock)
+    }
+
+    /// Removes the lock files that git's own work left when Posto died during
+    /// it. Nothing could change the repository any more while they're there.
+    /// Only those from about then: another program may have made a later one.
+    fn remove_locks_from(&self, since: SystemTime) {
+        const LONGEST: Duration = Duration::from_secs(10 * 60);
+        fn find(folder: &Path, deep: bool, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if deep && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    find(&path, deep, found);
+                } else if path.extension().is_some_and(|kind| kind == "lock") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut locks = Vec::new();
+        find(self.repo.path(), false, &mut locks);
+        find(self.repo.commondir(), false, &mut locks);
+        for folder in ["refs", "logs"] {
+            find(&self.repo.commondir().join(folder), true, &mut locks);
+        }
+        for lock in locks {
+            let made = std::fs::metadata(&lock).and_then(|found| found.modified());
+            let is_from_then = |made: SystemTime| {
+                let after = made.duration_since(since);
+                after.map_or_else(
+                    |early| early.duration() < Duration::from_secs(2),
+                    |late| late < LONGEST,
+                )
+            };
+            if made.is_ok_and(is_from_then) {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
     }
 
     /// The canonical working directory of the repository.
@@ -1280,7 +1203,31 @@ impl Client {
 
 /// Exclusive hold on a repository's publish lock; dropping it releases the lock.
 pub struct RepositoryLock {
-    _file: std::fs::File,
+    /// Has something in it while the lock is held.
+    file: std::fs::File,
+}
+
+impl RepositoryLock {
+    /// When the lock was last taken, if whoever had it died with it.
+    fn abandoned(&self) -> Option<SystemTime> {
+        let found = self.file.metadata().ok()?;
+        (found.len() > 0).then(|| found.modified().ok())?
+    }
+
+    fn mark(&self) {
+        use std::io::Write as _;
+        let _ = self.file.set_len(0);
+        let _ = (&self.file).write_all(b"held\n");
+    }
+}
+
+impl Drop for RepositoryLock {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
+        // Closing the file isn't enough while a process that was just started
+        // still has it too.
+        let _ = FileExt::unlock(&self.file);
+    }
 }
 
 /// Whether a commit reached origin, as far as the remote can be asked.

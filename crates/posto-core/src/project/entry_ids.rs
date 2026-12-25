@@ -5,6 +5,11 @@ use std::sync::LazyLock;
 
 pub trait EntryIdSource: Send + Sync + std::fmt::Debug {
     fn derive(&self, rel_path: &str, slug: Option<&str>) -> String;
+    /// Finds the entries that a site's code asks for, by the groups
+    /// `collection` and `id`.
+    fn calls(&self) -> &[Regex] {
+        &[]
+    }
 }
 
 /// Path-based IDs used by Astro's default glob loader.
@@ -28,6 +33,17 @@ pub struct PathEntryIds;
 impl EntryIdSource for PathEntryIds {
     fn derive(&self, rel_path: &str, slug: Option<&str>) -> String {
         path_entry_id(rel_path, slug)
+    }
+
+    fn calls(&self) -> &[Regex] {
+        static CALLS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+            [
+                r#"\bget(?:Data)?Entry(?:BySlug|ById)?\(\s*["'`](?P<collection>[^"'`]+)["'`]\s*,\s*["'`](?P<id>[^"'`]+)["'`]"#,
+                r#"\{\s*collection\s*:\s*["'`](?P<collection>[^"'`]+)["'`]\s*,\s*id\s*:\s*["'`](?P<id>[^"'`]+)["'`]\s*,?\s*\}"#,
+            ]
+            .map(|calls| Regex::new(calls).expect("entry calls"))
+        });
+        &*CALLS
     }
 }
 

@@ -24,6 +24,7 @@ use content::load_eleventy_config;
 use layout::eleventy_layout;
 use routes::{eleventy_page_list, eleventy_routes};
 use shortcodes::ELEVENTY_SHORTCODES;
+use site::EleventySite;
 use std::sync::Arc;
 
 pub struct EleventyAdapter;
@@ -92,6 +93,10 @@ impl ProjectAdapter for EleventyAdapter {
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
         Ok(eleventy_server(root, io))
+    }
+
+    fn has_pages_in(&self, root: &str, name: &str, io: &dyn ProjectIo) -> bool {
+        EleventySite::read(root, io).is_page(&format!("{name}/page.md"))
     }
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {

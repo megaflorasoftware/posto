@@ -146,27 +146,42 @@ pub struct Deletion {
     pub file: FileEntry,
     /// The other files in the folder, by their path in it.
     pub others: Vec<String>,
+    /// The files, relative to the site, that link or refer to it.
+    pub linked_from: Vec<String>,
 }
 
 impl Deletion {
-    /// What to ask, for an entry with more than its own file.
+    /// What to ask, for an entry with more than its own file, or that others
+    /// refer to.
     pub fn question(&self) -> Option<(String, String)> {
-        let folder = self.file.folder.as_ref()?;
-        if self.others.is_empty() {
+        if self.others.is_empty() && self.linked_from.is_empty() {
             return None;
         }
-        let name = folder.rsplit('/').next().unwrap_or(folder);
-        let count = match self.others.len() {
-            1 => "another file".to_string(),
-            count => format!("{count} other files"),
+        let place = self.file.folder.as_ref().unwrap_or(&self.file.path);
+        let name = match &self.file.data_entry {
+            Some(entry) => &entry.id,
+            None => place.rsplit('/').next().unwrap_or(place),
         };
-        Some((
-            format!("Delete {name}?"),
-            format!(
-                "Its folder has {count}, which will be deleted too: {}. This can't be undone.",
-                names_for_question(&self.others)
-            ),
-        ))
+        let mut told = Vec::new();
+        if !self.others.is_empty() {
+            let count = match self.others.len() {
+                1 => "another file".to_string(),
+                count => format!("{count} other files"),
+            };
+            let names = names_for_question(&self.others);
+            told.push(format!(
+                "Its folder has {count}, which will be deleted too: {names}."
+            ));
+        }
+        if !self.linked_from.is_empty() {
+            let names = names_for_question(&self.linked_from);
+            told.push(format!(
+                "It's linked or referred to in {names}. The site may not build until you change \
+                 that."
+            ));
+        }
+        told.push("This can't be undone.".into());
+        Some((format!("Delete {name}?"), told.join(" ")))
     }
 }
 
@@ -183,6 +198,7 @@ pub fn deletion(root: &str, config: &SiteConfig, file: &FileEntry) -> Deletion {
             ..file.clone()
         },
         others: Vec::new(),
+        linked_from: Vec::new(),
     };
     let Some(folder) = name.folder().filter(|_| file.data_entry.is_none()) else {
         return found;

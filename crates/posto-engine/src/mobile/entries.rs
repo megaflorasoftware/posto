@@ -17,7 +17,7 @@ use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
     rename_target_for_content, EntryName, NewFile, NewFileSite,
 };
-use crate::page_links::{broken_links_text, plan_link_updates, LinkPlan, PageRename};
+use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -302,9 +302,18 @@ fn plan_links(
     groups: &[FileGroup],
     renames: &[(String, String)],
 ) -> LinkPlan {
-    let Ok(project) = detect_project(root, &NativeIo) else {
-        return LinkPlan::default();
-    };
+    let plan = |site: &LinkedSite| plan_link_updates(site, renames);
+    with_links(root, config, groups, plan).unwrap_or_default()
+}
+
+/// Looks at the links of a site. A phone can't ask the framework for its pages.
+fn with_links<T>(
+    root: &str,
+    config: &SiteConfig,
+    groups: &[FileGroup],
+    look: impl Fn(&LinkedSite) -> T,
+) -> Option<T> {
+    let project = detect_project(root, &NativeIo).ok()?;
     let adapter = project_adapter(project.kind);
     let routes = adapter.file_routes(&SiteFiles {
         root,
@@ -312,15 +321,14 @@ fn plan_links(
         groups,
         io: &NativeIo,
     });
-    plan_link_updates(&PageRename {
+    Some(look(&LinkedSite {
         root,
         config,
         adapter,
         groups,
         routes: &RouteIndex::new(routes, &[]),
         io: &NativeIo,
-        renames,
-    })
+    }))
 }
 
 /// Has a saved entry's name follow its fields, where a template says so.
@@ -397,7 +405,10 @@ pub struct DeletionQuestion {
 }
 
 pub fn entry_deletion(root: String, config: SiteConfig, file: FileEntry) -> EntryDeletion {
-    let found = deletion(&root, &config, &file);
+    let mut found = deletion(&root, &config, &file);
+    let groups = load_physical_groups(&root).unwrap_or_default();
+    let links = |site: &LinkedSite| linked_from(site, &found.file);
+    found.linked_from = with_links(&root, &config, &groups, links).unwrap_or_default();
     let question = found.question();
     EntryDeletion {
         folder: found.file.folder,

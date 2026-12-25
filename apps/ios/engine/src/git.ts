@@ -136,13 +136,18 @@ export class GitSync {
       this.host.status(outcome.message, "error");
       return;
     }
-    if (outcome.state !== "rolledBack" && outcome.state !== "finalized") return;
-    this.host.status(
-      outcome.state === "rolledBack"
-        ? "Your last publish didn't finish, so Posto undid it. Your changes are ready to publish again."
-        : "Your last publish finished.",
-      outcome.state === "rolledBack" ? "error" : "success",
-    );
+    if (outcome.state === "restored") {
+      this.host.status(outcome.message, "success");
+    } else if (outcome.state === "rolledBack") {
+      this.host.status(
+        "Your last publish didn't finish, so Posto undid it. Your changes are ready to publish again.",
+        "error",
+      );
+    } else if (outcome.state === "finalized") {
+      this.host.status("Your last publish finished.", "success");
+    } else {
+      return;
+    }
     await this.host.afterPull(dir);
     this.host.refreshMediaLibraries(dir);
     await this.refreshLocalChanges(dir);
