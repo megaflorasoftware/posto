@@ -34,7 +34,7 @@ You can add folders for image fields with `media.folders` in `.posto/index.json`
 
 ## Importing media
 
-Use **Import files** on a folder's tab to add static files. Use **Import images** in an image-library tab to choose images, their destination folder, and required metadata.
+Use **Import files** on a folder's tab to add static files. Use **Import images** in an image-library tab to choose images, their destination folder, and their metadata. Importing only waits for values the site needs to build, which the dialog names. A value that doesn't fit an optional field is left out, and the dialog says so before you import.
 
 On desktop, you can also drag image files from your computer:
 

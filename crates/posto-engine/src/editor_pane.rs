@@ -3,6 +3,7 @@
 //! `EditorPane.tsx`.
 
 use crate::editor_tabs::{editor_tabs_for_file, frontmatter_error, resolve_editor_tab, EditorTab};
+use crate::form::{named_error, Unsaved};
 use posto_core::{Collection, DataEntryRef, EntryType, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
@@ -190,6 +191,45 @@ pub fn filename_commit(draft: &str, current: &str) -> FilenameCommit {
     }
 }
 
+/// `Title is required; Price: Must be at least 1`.
+fn unsaved_list(unsaved: &[Unsaved]) -> Option<String> {
+    let named = |field: &Unsaved| named_error(&field.label, &field.error);
+    let fields: Vec<_> = unsaved.iter().map(named).collect();
+    (!fields.is_empty()).then(|| fields.join("; "))
+}
+
+/// What the open file's fields show that isn't in the file.
+pub fn unsaved_notice(unsaved: &[Unsaved]) -> Option<String> {
+    unsaved_list(unsaved).map(|fields| format!("Not saved: {fields}"))
+}
+
+/// The same once the file at `path` is no longer shown.
+pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let fields = unsaved_list(unsaved)?;
+    Some(format!(
+        "Not saved in {name}: {fields}. Open it again before you quit Posto to finish."
+    ))
+}
+
+/// What would be lost with a window: for each file, by its path, the values
+/// that couldn't be saved.
+pub fn lost_notice(files: &[(String, Vec<Unsaved>)]) -> Option<String> {
+    let lines: Vec<_> = files
+        .iter()
+        .filter_map(|(path, unsaved)| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            Some(format!("{name}: {}.", unsaved_list(unsaved)?))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "These values don't fit their fields, so they aren't in the files:\n{}",
+            lines.join("\n")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +242,30 @@ mod tests {
             field_schemas: schema.map(|schema| vec![("filename".to_string(), schema)]),
             ..Collection::default()
         }
+    }
+
+    #[test]
+    fn says_which_values_would_be_lost() {
+        let unsaved = |label: &str, error: &str| Unsaved {
+            key: label.into(),
+            label: label.into(),
+            error: error.into(),
+        };
+        let files = [
+            (
+                "/site/a.md".to_string(),
+                vec![
+                    unsaved("Title", "Title is required"),
+                    unsaved("Price", "Must be at least 1"),
+                ],
+            ),
+            ("/site/b.md".to_string(), Vec::new()),
+        ];
+        assert_eq!(
+            lost_notice(&files).as_deref(),
+            Some("These values don't fit their fields, so they aren't in the files:\na.md: Title is required; Price: Must be at least 1.")
+        );
+        assert_eq!(lost_notice(&files[1..]), None);
     }
 
     #[test]

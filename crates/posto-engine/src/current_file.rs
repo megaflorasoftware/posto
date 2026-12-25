@@ -50,8 +50,6 @@ pub enum SaveState {
     Saved,
     Saving,
     Error,
-    /// The form doesn't validate, so its edits aren't saved.
-    Invalid,
 }
 
 /// What to open: a path, or a sidebar entry (which may be one of several
@@ -185,8 +183,7 @@ impl Step {
 #[serde(rename_all = "lowercase")]
 pub enum CloseOutcome {
     Closed,
-    /// Some edits couldn't be saved (an invalid form or a failed write), so
-    /// the file stays open. The caller asks before discarding them with
+    /// Some edits couldn't be saved, as a write failed, so the file stays open. The caller asks before discarding them with
     /// [`CurrentFile::close_file`].
     Unsaved,
     /// Another file was opened, or the file was closed, while saving.
@@ -305,7 +302,6 @@ pub struct CurrentFile {
     /// the open file and any still being saved.
     bases: BTreeMap<String, String>,
     conflicts: BTreeMap<String, Conflict>,
-    invalid: bool,
     save_failed: bool,
     autosave: Option<AutosaveToken>,
     /// Bumped when another file opens or the file closes, never on renames,
@@ -349,8 +345,6 @@ impl CurrentFile {
     pub fn save_state(&self) -> SaveState {
         if self.file_path.is_none() {
             SaveState::Saved
-        } else if self.invalid {
-            SaveState::Invalid
         } else if self.autosave.is_some() || self.saving_current() {
             SaveState::Saving
         } else if self.save_failed {
@@ -415,26 +409,11 @@ impl CurrentFile {
     /// [`AUTOSAVE_DELAY`].
     pub fn on_edit(&mut self, content: String) -> AutosaveToken {
         self.content = content;
-        self.invalid = false;
         self.edits += 1;
         self.next_id += 1;
         let token = AutosaveToken(self.next_id);
         self.autosave = Some(token);
         token
-    }
-
-    /// Form edits only reach disk while the form validates. An invalid state
-    /// is kept in memory (so Raw shows it) but never saved, and it cancels a
-    /// pending autosave of the previous valid state.
-    pub fn on_form_edit(&mut self, content: String, valid: bool) -> Option<AutosaveToken> {
-        if valid {
-            return Some(self.on_edit(content));
-        }
-        self.content = content;
-        self.edits += 1;
-        self.autosave = None;
-        self.invalid = true;
-        None
     }
 
     /// The autosave timer ran out. Tokens from timers a later edit replaced
@@ -459,7 +438,7 @@ impl CurrentFile {
     }
 
     /// The writes that may not have reached disk, in order, for an app that is
-    /// quitting. An invalid form's edits are left out, as ever.
+    /// quitting.
     pub fn unwritten(&mut self) -> Vec<Unwritten> {
         self.flush_timer();
         let writes: Vec<_> = self
@@ -483,7 +462,7 @@ impl CurrentFile {
         // A save that failed earlier gets one more try.
         if let Some(path) = self.file_path.clone() {
             let written = writes.iter().any(|write| write.path == path);
-            if self.has_unsaved_changes() && !self.invalid && !written {
+            if self.has_unsaved_changes() && !written {
                 writes.push(Unwritten {
                     base: bases.remove(&path),
                     path,
@@ -526,7 +505,6 @@ impl CurrentFile {
         self.data_entry = None;
         self.content.clear();
         self.saved_content.clear();
-        self.invalid = false;
         self.save_failed = false;
         self.autosave = None;
         self.forget_bases();
@@ -561,7 +539,6 @@ impl CurrentFile {
                 self.bases.insert(path.to_string(), disk);
                 let content = match current {
                     // Edits may have gone on while the question was open.
-                    true if self.invalid => return,
                     true => {
                         self.autosave = None;
                         self.content.clone()
@@ -608,7 +585,6 @@ impl CurrentFile {
         self.conflicts.remove(&path);
         self.bases.insert(path.clone(), content.clone());
         self.saved_content = content.clone();
-        self.invalid = false;
         self.save_failed = false;
         self.edits += 1;
         if self.content != content {
@@ -901,7 +877,6 @@ impl CurrentFile {
         self.forget_bases();
         self.content = content.clone();
         self.saved_content = content.clone();
-        self.invalid = false;
         self.save_failed = false;
         self.edits += 1;
         self.events.push(FileEvent::Opened {
@@ -939,7 +914,7 @@ impl CurrentFile {
                     self.reload_from_disk();
                 }
             }
-            Err(_) if still_open && !self.invalid && self.content != self.saved_content => {
+            Err(_) if still_open && self.content != self.saved_content => {
                 // The delete dropped the pending edit; the file is still
                 // here, so save it after all.
                 if let Some(path) = self.file_path.clone() {

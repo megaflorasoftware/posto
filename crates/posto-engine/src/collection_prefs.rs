@@ -1,8 +1,8 @@
 //! A collection's `.posto` preferences applied to a list of its files.
 
+use crate::form_model::as_string;
 use posto_core::posto::config::{
-    compare_by_sort, compare_sort_values, expand_entry_name, sort_comparison_mode, sort_value,
-    LABEL_SORT,
+    compare_sort_values, expand_entry_name, sort_comparison_mode, sort_value, LABEL_SORT,
 };
 use posto_core::{Collection, FileEntry};
 
@@ -33,18 +33,21 @@ pub fn apply_collection_prefs(files: &[FileEntry], collection: &Collection) -> V
                 compare_sort_values(file_title(a), file_title(b), sort.direction, Some(mode))
             });
         } else {
-            let values: Vec<String> = files
-                .iter()
-                .map(|file| sort_value(file.frontmatter.as_ref(), sort))
-                .collect();
+            // A default the site's build applies isn't in the file, but it's
+            // what the entry has.
+            let default = build_default(collection, &sort.by);
+            let value = |file: &FileEntry| {
+                let own = sort_value(file.frontmatter.as_ref(), sort);
+                if own.is_empty() {
+                    default.clone()
+                } else {
+                    own
+                }
+            };
+            let values: Vec<String> = files.iter().map(value).collect();
             let mode = sort_comparison_mode(&values);
             files.sort_by(|a, b| {
-                compare_by_sort(
-                    a.frontmatter.as_ref(),
-                    b.frontmatter.as_ref(),
-                    sort,
-                    Some(mode),
-                )
+                compare_sort_values(&value(a), &value(b), sort.direction, Some(mode))
             });
         }
     }
@@ -60,6 +63,46 @@ pub fn apply_collection_prefs(files: &[FileEntry], collection: &Collection) -> V
     files
 }
 
+/// The default the build gives a top-level field, named as a sort names it.
+fn build_default(collection: &Collection, by: &str) -> String {
+    let name = by.strip_prefix("fields.").unwrap_or(by);
+    let field = collection.fields.iter().find(|field| field.name == name);
+    as_string(field.and_then(|field| field.options.build_default.as_ref()))
+}
+
 fn file_title(file: &FileEntry) -> &str {
     file.title.as_deref().unwrap_or(&file.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_entry_without_a_value_sorts_by_the_builds_default() {
+        let collection: Collection = serde_json::from_value(json!({
+            "name": "posts", "path": "posts", "sort": {"by": "fields.order", "direction": "asc"},
+            "fields": [{"name": "order", "type": "number", "options": {"buildDefault": 5}}]
+        }))
+        .expect("collection");
+        let file = |name: &str, order: Option<&str>| FileEntry {
+            name: name.into(),
+            frontmatter: Some(
+                order
+                    .map(|order| ("order".into(), order.into()))
+                    .into_iter()
+                    .collect(),
+            ),
+            ..FileEntry::default()
+        };
+        let files = [
+            file("last", Some("10")),
+            file("default", None),
+            file("first", Some("2")),
+        ];
+        let sorted = apply_collection_prefs(&files, &collection);
+        let names: Vec<_> = sorted.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["first", "default", "last"]);
+    }
 }

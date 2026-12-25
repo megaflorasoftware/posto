@@ -679,10 +679,10 @@ pub fn edit_item(
         .detach();
         let fields = match (&item, &place) {
             (MediaItem::Asset(asset), Place::Library { library, .. }) => {
-                let form = Form::props(
+                let form = Form::record(
                     &asset.metadata_path,
                     image_library_metadata_fields(library),
-                    asset.metadata.clone(),
+                    &asset.metadata,
                 );
                 Some(metadata_form(&context, form, window, cx))
             }
@@ -743,12 +743,14 @@ impl EditDialog {
         }
     }
 
+    /// Whether all of it can be saved. What was wrong with the entry before
+    /// doesn't count.
     fn valid(&self, cx: &App) -> bool {
         self.filename_error(cx).is_none()
             && self
                 .fields
                 .as_ref()
-                .is_none_or(|fields| fields.read(cx).form().is_valid())
+                .is_none_or(|fields| fields.read(cx).form().unsaved().is_empty())
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -780,7 +782,7 @@ impl EditDialog {
                 change_media(&self.context, work, window, cx)
             }
             (MediaItem::Asset(asset), Place::Library { library, .. }, Some(fields)) => {
-                let metadata = fields.read(cx).form().values().clone();
+                let metadata = fields.read(cx).form().draft_values();
                 let (asset, library) = (asset.clone(), library.clone());
                 let (config, entry_ids) = (self.context.config(cx), self.context.entry_ids(cx));
                 let work = move |left_behind| {

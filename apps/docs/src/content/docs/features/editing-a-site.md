@@ -58,13 +58,23 @@ A file you have open can also be changed by a pull, a branch switch, another win
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
 
+Posto only writes the fields you change. An optional field you leave alone, or a list item you haven't filled in yet, stays out of the file, and so does a default that the site applies when it builds. Clearing an optional field removes it from the file. Clearing a required text field leaves it empty, with a note in case that wasn't intended.
+
+### When a value can't be saved
+
+If a value doesn't fit the schema, such as a price below the minimum, Posto says **Not saved** and why under the field. The file keeps the value it had. Everything else you edit, including the body, is saved as usual, and a warning in the toolbar lists the fields that aren't.
+
+If you open another file meanwhile, Posto keeps what you typed until you come back to it. Closing the window or quitting would lose it, so Posto names the fields and asks first.
+
+A problem that was already in the file is shown under its field too, but doesn't stop you from editing the rest.
+
 For Astro sites, these controls come from [content collections](https://docs.astro.build/en/guides/content-collections/). Posto reads the existing definitions; no duplicate schema is required. Other sites can [describe their collections](/frameworks/describing-collections/) for Posto.
 
 ### Frontmatter formats
 
 Posto reads and writes YAML between `---` lines, TOML between `+++` lines, and JSON, either as a bare object at the top of the file or between `---json` and `---`. A file keeps the format it has. Editing one field leaves the others as they are, with their comments, order, and formatting, and dates stay dates.
 
-A new file gets the format most files in its collection use, or YAML when there are none to go by.
+A new file starts with a title of "Untitled", today for the dates it needs, and empty values for other required fields that can be empty. Fields that need a value from you, such as a number, are marked as required. It gets the format most files in its collection use, or YAML when there are none to go by.
 
 Other formats, such as Eleventy's `---js`, and frontmatter that is never closed can only be edited as raw source. Posto leaves them exactly as they are.
 
