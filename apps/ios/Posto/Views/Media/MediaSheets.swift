@@ -239,17 +239,17 @@ struct AssetEditorSheet: View {
                 }
             }
             .errorAlert($error)
-            .mediaQuestion($question) { await save(agreed: true) }
+            .mediaQuestion($question) { await save(agreed: $0) }
         }
         // On the stack, not its page, which also disappears under a pushed
         // page: the asset closes when the sheet does.
         .onDisappear { Task { try? await media.engine.run("media.closeAsset") } }
     }
 
-    private func save(agreed: Bool = false) async {
+    private func save(agreed: [String] = []) async {
         do {
             question = try await media.engine.call("media.saveAsset", [
-                "filename": asset?.filename == nil ? .null : .string(filename), "agreed": .bool(agreed),
+                "filename": asset?.filename == nil ? .null : .string(filename), "agreed": .array(agreed.map(JSONValue.string)),
             ], as: MediaQuestion?.self)
             guard question == nil else { return }
             await media.load(reload: true)
@@ -322,12 +322,12 @@ struct PublicFileSheet: View {
             }
             .onAppear { filename = item.name }
             .errorAlert($error)
-            .mediaQuestion($question) { await rename(agreed: true) }
+            .mediaQuestion($question) { await rename(agreed: $0) }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func rename(agreed: Bool = false) async {
+    private func rename(agreed: [String] = []) async {
         do {
             question = try await media.renamePublic(item, to: filename, agreed: agreed)
             if question == nil { dismiss() }
@@ -364,12 +364,12 @@ struct MoveSheet: View {
                 ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
             }
             .task { targets = await media.moveTargets() }
-            .mediaQuestion($question) { await move(agreed: true) }
+            .mediaQuestion($question) { await move(agreed: $0) }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func move(agreed: Bool = false) async {
+    private func move(agreed: [String] = []) async {
         question = await media.moveSelection(to: target, agreed: agreed)
         if question == nil { dismiss() }
     }

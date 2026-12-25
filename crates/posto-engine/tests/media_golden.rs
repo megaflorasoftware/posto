@@ -2,9 +2,6 @@
 //! recorded in tests/golden/media.json:
 //!
 //!   POSTO_RECORD=1 cargo test -p posto-engine --test media_golden
-//!
-//! Validation also exists in TypeScript, for the mobile apps. What that writes
-//! is in tests/golden/media_validation.json (scripts/golden/media.test.ts).
 
 mod media_common;
 
@@ -27,7 +24,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const GOLDEN: &str = include_str!("golden/media.json");
-const VALIDATION: &str = include_str!("golden/media_validation.json");
 
 fn parse<T: DeserializeOwned>(value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{error}: {value}"))
@@ -358,13 +354,4 @@ fn media_changes_write_what_was_recorded() {
         return;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-}
-
-#[test]
-fn validation_writes_what_the_typescript_does() {
-    for case in cases(VALIDATION) {
-        let result = run(&case).expect("validated");
-        assert_eq!(result, case.recorded["result"]);
-        assert_eq!(json!(case.site.files()), case.recorded["files"]);
-    }
 }

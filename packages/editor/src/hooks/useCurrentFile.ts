@@ -3,6 +3,7 @@ import { invoke } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
 import type { RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../autosave";
+import { isRemoved, pathAfter, type FileChanges } from "../fileChanges";
 import { OpenEntry } from "../openEntry";
 import { saveFile } from "../project";
 
@@ -56,6 +57,8 @@ export function useCurrentFile(callbacks: Callbacks) {
   // Bumped when another document opens or the file closes, never on renames,
   // so a close that waited on a save can tell it still applies.
   const openGeneration = useRef(0);
+  // Files that were deleted with edits still to be saved.
+  const removedPaths = useRef(new Set<string>());
 
   useEffect(() => {
     return () => clearTimeout(saveTimer.current);
@@ -72,6 +75,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     let target = path;
     const task = previous
       .then(() => {
+        if (removedPaths.current.has(target)) throw new Error("The file was deleted.");
         if (filePathRef.current !== null) target = filePathRef.current;
         return entry
           ? saveEntry(entry, target, content).then(() => content)
@@ -132,38 +136,68 @@ export function useCurrentFile(callbacks: Callbacks) {
     openText.current.saved = content;
   }
 
-  /** Renames the open file, queued behind any in-flight save so the content
-   * lands at `from` before the move. Null when it's no longer the open one by
-   * then. */
+  /** Runs work after the saves that are waiting, and before later ones. */
+  function inSaveQueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = (activeSave.current ?? Promise.resolve()).then(work);
+    const settled = () => {
+      if (activeSave.current === task) activeSave.current = null;
+    };
+    const task = result.then(settled, settled);
+    activeSave.current = task;
+    return result;
+  }
+
+  /** The open file is at `path` now, and can have other text: links to itself,
+   * or addresses of media. Values that can't be saved stay in the form, whose
+   * next save adds that text. */
+  async function followFile(path: string) {
+    if (path !== filePathRef.current) {
+      setFilePath(path);
+      filePathRef.current = path;
+      setActiveKey(path);
+      activeKeyRef.current = path;
+      followEntry();
+    }
+    if (!incompleteRef.current) await reloadFromDisk();
+  }
+
+  /** Renames the open file, once its content is at `from`. Null when it's no
+   * longer the open one by then. */
   function renameOpenFile(
     from: string,
     rename: () => Promise<RenamedEntry>,
   ): Promise<RenamedEntry | null> {
-    const previous = activeSave.current ?? Promise.resolve();
-    let renamed: RenamedEntry | null = null;
-    const task = previous
-      .then(async () => {
-        if (filePathRef.current !== from) return;
-        renamed = await rename();
-        const { path } = renamed;
+    return inSaveQueue(async () => {
+      if (filePathRef.current !== from) return null;
+      try {
+        const renamed = await rename();
         // The user may have closed the file meanwhile.
-        if (path === from || filePathRef.current !== from) return;
-        setFilePath(path);
-        filePathRef.current = path;
-        setActiveKey(path);
-        activeKeyRef.current = path;
-        cb.current.onRenamed?.(renamed);
-        // Its links to itself have changed with it.
-        if (!incompleteRef.current) await reloadFromDisk();
-      })
-      .catch((error: unknown) => {
-        renamed = { path: from, collection: null, folder: null, problem: String(error) };
-      })
-      .finally(() => {
-        if (activeSave.current === task) activeSave.current = null;
-      });
-    activeSave.current = task;
-    return task.then(() => renamed);
+        if (renamed.path !== from && filePathRef.current === from) {
+          cb.current.onRenamed?.(renamed);
+          await followFile(renamed.path);
+        }
+        return renamed;
+      } catch (error) {
+        return { path: from, collection: null, folder: null, problem: String(error) };
+      }
+    });
+  }
+
+  /** Runs work that can move, rewrite or delete files, between saves: edits are
+   * saved before it, and later ones wait. The open file follows, and shows what
+   * it was left with. */
+  function changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    void flushPendingSave();
+    return inSaveQueue(async () => {
+      const changes = await work();
+      const path = filePathRef.current;
+      if (path && isRemoved(path, changes)) {
+        clearPendingSave();
+        removedPaths.current.add(path);
+        closeFile();
+      } else if (path) await followFile(pathAfter(path, changes));
+      return changes;
+    });
   }
 
   async function flushPendingSave() {
@@ -241,6 +275,7 @@ export function useCurrentFile(callbacks: Callbacks) {
       setActiveKey(key);
       activeKeyRef.current = key;
       openEntry.current = entry;
+      removedPaths.current.delete(path);
       followEntry();
       setSaveState("saved");
       cb.current.onOpened?.(path, content, file);
@@ -334,6 +369,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     onEdit,
     onFormEdit,
     renameOpenFile,
+    changeFiles,
     flushPendingSave,
     clearPendingSave,
     hasPendingSave,

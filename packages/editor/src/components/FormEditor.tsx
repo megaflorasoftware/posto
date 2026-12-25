@@ -1,3 +1,4 @@
+import type { RunChange } from "../fileChanges";
 import type { ReactNode } from "react";
 import { Alert } from "@mantine/core";
 
@@ -27,7 +28,7 @@ export function FormEditor(props: {
   project: LoadedProject;
   componentSchemaVersion?: number;
   fieldsHeader?: ReactNode;
-  onBeforeMediaChange?: () => Promise<void>;
+  onMediaChange?: RunChange;
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   /** `valid` is false while the form shows values that aren't in `content`. */
   onChange: (content: string, valid: boolean) => void;
@@ -81,7 +82,7 @@ export function FormEditor(props: {
       groups={props.groups}
       project={props.project}
       componentSchemaVersion={props.componentSchemaVersion}
-      onBeforeMediaChange={props.onBeforeMediaChange}
+      onMediaChange={props.onMediaChange}
       onMediaChanged={props.onMediaChanged}
       onChange={onBodyEdit}
     />

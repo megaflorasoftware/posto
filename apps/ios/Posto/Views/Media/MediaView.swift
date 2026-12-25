@@ -49,6 +49,7 @@ struct MediaBrowser: View {
     @State private var newFolderName = ""
     @State private var creatingFolder = false
     @State private var confirmingDelete = false
+    @State private var deleteQuestion: MediaQuestion?
     @State private var moving = false
     @State private var validation: ValidationResult?
     @State private var photoSelection: [PhotosPickerItem] = []
@@ -158,9 +159,12 @@ struct MediaBrowser: View {
                 Button("Create") { Task { await media.createFolder(named: newFolderName) } }
             }
             .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { Task { await media.deleteSelection() } }
+                Button("Delete", role: .destructive) { Task { deleteQuestion = await media.deleteSelection(agreed: []) } }
             } message: {
                 Text("This deletes the selected items and everything inside selected folders from the project. This cannot be undone in Posto.")
+            }
+            .mediaQuestion($deleteQuestion, answer: "Delete Anyway", role: .destructive) {
+                deleteQuestion = await media.deleteSelection(agreed: $0)
             }
             .sheet(isPresented: $moving) {
                 Group {

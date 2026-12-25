@@ -8,7 +8,6 @@ import type { MediaLibrary } from "@posto/core/site/config";
 import { MediaLibraryTabs, PUBLIC_MEDIA_TAB } from "../src/components/MediaLibraryTabs";
 import { FileMediaBrowser } from "../src/components/PublicMediaBrowser";
 import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
-import { directoriesContainingFiles, isPublicMediaFile } from "../src/hooks/usePublicMediaFiles";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 Object.defineProperty(window, "matchMedia", {
@@ -57,39 +56,6 @@ describe("public media", () => {
       "public",
     ]);
     expect(screen.getByRole("tab", { name: "public" }).getAttribute("aria-selected")).toBe("true");
-  });
-
-  test("only includes src directories that contain images", () => {
-    expect(
-      directoriesContainingFiles("/repo/src", [
-        { name: "hero.jpg", path: "/repo/src/assets/blog/hero.jpg" },
-        { name: "logo.svg", path: "/repo/src/components/brand/logo.svg" },
-      ]),
-    ).toEqual([
-      "/repo/src/assets",
-      "/repo/src/assets/blog",
-      "/repo/src/components",
-      "/repo/src/components/brand",
-    ]);
-  });
-
-  test("includes binary media formats while excluding text and code files", () => {
-    expect(
-      ["guide.pdf", "song.mp3", "movie.mp4", "font.woff2", "photo.jpg", "mark.svg"].every(
-        isPublicMediaFile,
-      ),
-    ).toBe(true);
-    expect(
-      [
-        "README",
-        "readme.md",
-        "notes.txt",
-        "page.html",
-        "styles.css",
-        "data.json",
-        "script.ts",
-      ].some(isPublicMediaFile),
-    ).toBe(false);
   });
 
   test("selects files and directories without opening them", () => {

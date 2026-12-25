@@ -94,6 +94,24 @@ mod settings {
 
 mod project {
     pub use posto_engine::mobile::*;
+
+    use crate::channel::Channel;
+    use posto_core::SiteConfig;
+    use posto_engine::media::image_library_validation::ImageLibraryValidation;
+
+    pub fn validate_library_images(
+        root: String,
+        config: SiteConfig,
+        library: String,
+        entries: Vec<String>,
+        folders: Vec<String>,
+        on_progress: Channel<ValidationProgress>,
+    ) -> Result<ImageLibraryValidation, String> {
+        let report = |progress| on_progress.send(progress);
+        posto_engine::mobile::validate_library_images(
+            root, config, library, entries, folders, report,
+        )
+    }
 }
 
 /// A command `posto_invoke` accepts, as declared in src-tauri.
@@ -185,14 +203,9 @@ commands! {
     sync fs::read_text_file(path);
     sync fs::read_text_file_optional(path);
     sync fs::write_text_file(path, content);
-    sync fs::delete_media_file(media_root, file_path);
-    sync fs::delete_media_directory(media_root, directory_path);
     sync fs::create_image_library_directory(library_root, directory_path);
     sync fs::create_file_media_directory(repository_root, media_root, directory);
-    sync fs::delete_image_library_asset(library_root, image_path, metadata_path);
-    sync fs::delete_image_library_directory(library_root, directory_path);
     sync fs::import_image_library_asset(backend, plan);
-    sync fs::import_file_media_item(backend, request);
     sync fs::write_temp_image(backend, bytes, extension);
     sync fs::read_image_bytes(path);
     sync fs::probe_image_is_heif(path);
@@ -201,12 +214,9 @@ commands! {
     sync media::media_credential_delete(source);
     async media::media_list_objects(source, prefix);
     sync media::media_placeholder(path);
-    async media::media_derive_remote(request);
     sync media::media_image_details(path);
-    async media::media_remote_image_details(url, needs_date);
     async media::media_publish(request, on_progress);
     sync media::media_publish_recover(root);
-    sync media::media_record_delete(root, intent);
     sync settings::get_last_root(backend);
     sync settings::get_last_selection(backend);
     sync settings::get_work_dir(backend, root);
@@ -250,19 +260,16 @@ commands! {
     sync project::update_collection_preferences(source, preferences);
     sync project::update_field_template(source, path, schema);
     sync project::update_collection_order(source, order);
-    sync project::rename_media(root, config, media_root, path, filename, agreed);
-    sync project::move_media(root, config, media_root, files, folders, destination, agreed);
+    sync project::list_media(root, config, folder);
+    sync project::import_media(backend, root, config, folder, directory, sources);
+    sync project::rename_media(root, config, folder, path, filename, agreed);
+    sync project::move_media(root, config, folder, files, folders, destination, agreed);
+    sync project::delete_media(root, config, folder, files, folders, agreed);
     sync project::save_library_image(root, project, config, library, asset, metadata, filename, agreed);
-    sync project::move_library_images(
-        root,
-        project,
-        config,
-        library,
-        entries,
-        folders,
-        destination,
-        agreed
-    );
+    sync project::move_library_images(root, project, config, library, entries, folders, destination, agreed);
+    sync project::delete_library_images(root, config, library, entries, folders, agreed);
+    sync project::library_validation_needs(root, config, library, entries, folders);
+    sync project::validate_library_images(root, config, library, entries, folders, on_progress);
     sync project::plan_media_publish(root, config);
     sync project::count_pending_media(root, config);
     sync repos::clone_repo(app, backend, url);

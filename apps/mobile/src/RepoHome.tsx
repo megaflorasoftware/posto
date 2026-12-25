@@ -23,6 +23,7 @@ import {
   refreshImageLibraryAssets,
   resolveEditorTab,
   SchemaDiagnostics,
+  type RunChange,
   useBranches,
   useCurrentFile,
   useGitSync,
@@ -215,6 +216,14 @@ export default function RepoHome({
     void git.refreshLocalChanges(root);
     await refreshAffected(paths, true);
   }
+
+  /** Runs a change to media between the open file's saves. */
+  const changeMedia: RunChange = async (work) => {
+    const changes = await currentFile.changeFiles(work);
+    const paths = [...changes.moved.flat(), ...changes.removed];
+    if (paths.length > 0) void refreshMoved(...paths);
+    return changes;
+  };
 
   const currentFile = useCurrentFile({
     onAfterSave(path, content) {
@@ -673,11 +682,10 @@ export default function RepoHome({
               void git.refreshLocalChanges(root);
               await site.refreshFiles(root);
             }}
-            onBeforeMediaChange={currentFile.flushPendingSave}
+            onMediaChange={changeMedia}
             onMediaChanged={(options) => {
               if (!options?.silent) setStatus("Media updated. Publish when you are ready.");
               void git.refreshLocalChanges(root);
-              void currentFile.reloadFromDisk();
             }}
             developerMode={developerMode}
             filenamePlacement="fields"
@@ -707,12 +715,11 @@ export default function RepoHome({
             project={site.project}
             groups={site.groups}
             onImport={importIntoLibrary}
-            onBeforeChange={currentFile.flushPendingSave}
+            onChange={changeMedia}
             onChanged={(library, options) => {
               if (!options?.silent) setStatus("Media updated. Publish when you are ready.");
               void git.refreshLocalChanges(root);
               if (library) void refreshImageLibraryAssets(root, library);
-              void currentFile.reloadFromDisk();
             }}
           />
         </main>

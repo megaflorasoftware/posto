@@ -443,14 +443,23 @@ final class MediaModel {
         }
     }
 
-    func deleteSelection() async {
-        let ok = await perform("media.deleteItems", [
-            "tab": .string(tab),
-            "ids": .array(selectedItems.map(JSONValue.string)),
-            "folders": .array(selectedFolders.map(JSONValue.string)),
-        ])
-        if ok { selecting = false; clearSelection() }
+    /// Deletes the selection, or returns what to ask first.
+    func deleteSelection(agreed: [String]) async -> MediaQuestion? {
+        do {
+            let question = try await engine.call("media.deleteItems", [
+                "tab": .string(tab),
+                "ids": .array(selectedItems.map(JSONValue.string)),
+                "folders": .array(selectedFolders.map(JSONValue.string)),
+                "agreed": .array(agreed.map(JSONValue.string)),
+            ], as: MediaQuestion?.self)
+            if let question { return question }
+            selecting = false
+            clearSelection()
+        } catch {
+            self.error = error.localizedDescription
+        }
         await load(reload: true)
+        return nil
     }
 
     func moveTargets() async -> [String] {
@@ -458,14 +467,14 @@ final class MediaModel {
     }
 
     /// Moves the selection, or returns what to ask first.
-    func moveSelection(to destination: String, agreed: Bool) async -> MediaQuestion? {
+    func moveSelection(to destination: String, agreed: [String]) async -> MediaQuestion? {
         do {
             let question = try await engine.call("media.moveItems", [
                 "tab": .string(tab),
                 "ids": .array(selectedItems.map(JSONValue.string)),
                 "folders": .array(selectedFolders.map(JSONValue.string)),
                 "destination": .string(destination),
-                "agreed": .bool(agreed),
+                "agreed": .array(agreed.map(JSONValue.string)),
             ], as: MediaQuestion?.self)
             if let question { return question }
             selecting = false
@@ -501,9 +510,9 @@ final class MediaModel {
     }
 
     /// Renames a static file, or returns what to ask first.
-    func renamePublic(_ item: MediaItem, to filename: String, agreed: Bool) async throws -> MediaQuestion? {
+    func renamePublic(_ item: MediaItem, to filename: String, agreed: [String]) async throws -> MediaQuestion? {
         let question = try await engine.call("media.renamePublic", [
-            "tab": .string(tab), "path": .string(item.id), "filename": .string(filename), "agreed": .bool(agreed),
+            "tab": .string(tab), "path": .string(item.id), "filename": .string(filename), "agreed": .array(agreed.map(JSONValue.string)),
         ], as: MediaQuestion?.self)
         if question == nil { await load(reload: true) }
         return question

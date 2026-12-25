@@ -42,10 +42,13 @@ async function openPage() {
   return { disk, document, rename };
 }
 
-it("keeps the links that followed a rename when it's edited next", async () => {
+it("keeps the links that followed a rename when it's edited meanwhile", async () => {
   const { disk, document, rename } = await openPage();
-  await document.renameOpenFile(rename);
-  document.setBody("Hello.\n\n[top](/one/#top)\n");
+  await document.renameOpenFile(async () => {
+    const renamed = await rename();
+    document.setBody("Hello.\n\n[top](/one/#top)\n");
+    return renamed;
+  });
   await document.flushPendingSave();
   const both = BEFORE.replace("Intro.", "Hello.").replace("/one/", "/two/");
   expect(disk.text).toBe(both);
@@ -56,11 +59,10 @@ it("keeps the links that followed a rename when it's edited next", async () => {
   expect(disk.text).toBe(both.replace("title: One", 'title: "Two"'));
 });
 
-it("shows them once it's read again, but never over an edit", async () => {
+it("shows them after the rename, but reads nothing over an edit", async () => {
   const { disk, document, rename } = await openPage();
   await document.renameOpenFile(rename);
-  expect(await document.reloadFromDisk()).toBe(true);
-  expect(document.content).toBe(disk.text);
+  expect(document.content).toBe(BEFORE.replace("/one/", "/two/"));
   document.setBody("Mine\n");
   document.clearPendingSave();
   expect(await document.reloadFromDisk()).toBe(false);

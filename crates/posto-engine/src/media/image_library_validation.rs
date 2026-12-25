@@ -1,8 +1,4 @@
-//! Bringing image library entries up to date with their images
-//! (`packages/editor/src/imageLibraryValidation.ts`).
-//!
-//! The TypeScript checks four entries at once; this checks them in turn, which
-//! writes the same files and reports in the same order.
+//! Bringing image library entries up to date with their images.
 
 use crate::media::image_library_metadata::value_at_path;
 use crate::media::media_io::{DerivedSizes, MediaCredential, MediaIo, RemoteDeriveRequest};

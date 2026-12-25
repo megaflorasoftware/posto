@@ -1,8 +1,7 @@
 //! The file system commands, over `posto_backend::fs`.
 
 use posto_backend::fs::{
-    self, FileEntry, FileGroup, FileMediaImportRequest, ImageLibraryImportPlan,
-    ImageLibraryImportResult,
+    self, FileEntry, FileGroup, ImageLibraryImportPlan, ImageLibraryImportResult,
 };
 use posto_backend::Backend;
 use tauri::State;
@@ -86,46 +85,11 @@ pub fn create_file_media_directory(
 }
 
 #[tauri::command]
-pub fn delete_image_library_asset(
-    library_root: String,
-    image_path: String,
-    metadata_path: String,
-) -> Result<(), String> {
-    fs::delete_image_library_asset(library_root, image_path, metadata_path)
-}
-
-#[tauri::command]
-pub fn delete_media_file(media_root: String, file_path: String) -> Result<(), String> {
-    fs::delete_media_file(media_root, file_path)
-}
-
-#[tauri::command]
-pub fn delete_media_directory(media_root: String, directory_path: String) -> Result<(), String> {
-    fs::delete_media_directory(media_root, directory_path)
-}
-
-#[tauri::command]
-pub fn delete_image_library_directory(
-    library_root: String,
-    directory_path: String,
-) -> Result<(), String> {
-    fs::delete_image_library_directory(library_root, directory_path)
-}
-
-#[tauri::command]
 pub fn import_image_library_asset(
     backend: State<'_, Backend>,
     plan: ImageLibraryImportPlan,
 ) -> Result<ImageLibraryImportResult, String> {
     fs::import_image_library_asset(&backend, plan)
-}
-
-#[tauri::command]
-pub fn import_file_media_item(
-    backend: State<'_, Backend>,
-    request: FileMediaImportRequest,
-) -> Result<String, String> {
-    fs::import_file_media_item(&backend, request)
 }
 
 #[tauri::command]

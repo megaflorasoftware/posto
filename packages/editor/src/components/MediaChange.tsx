@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Alert, Text } from "@mantine/core";
-import type { MediaQuestion } from "../mediaChanges";
+import type { MediaChanged, MediaQuestion } from "../mediaChanges";
 
-/** A change to media that a dialog makes. It's asked about first when files
- * mention the media in a way that can't be updated; `run` again goes on. */
+/** A change to media that a dialog makes. If there's something to ask first,
+ * `run` again goes on. */
 export function useMediaChange(input: {
-  change: (agreed: boolean) => Promise<MediaQuestion | null>;
+  /** `agreed` is what the question was about, once it was answered. */
+  change: (agreed: string[]) => Promise<MediaChanged>;
   onDone: () => void;
   onFailed?: () => void;
 }) {
@@ -17,9 +18,10 @@ export function useMediaChange(input: {
     setPending(true);
     setError(null);
     try {
-      const asked = await input.change(question !== null);
-      setQuestion(asked);
-      if (!asked) input.onDone();
+      const changed = await input.change(question?.files ?? []);
+      setQuestion(changed.question);
+      if (changed.error) throw new Error(changed.error);
+      if (!changed.question) input.onDone();
     } catch (caught) {
       setQuestion(null);
       input.onFailed?.();

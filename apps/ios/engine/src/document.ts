@@ -57,6 +57,11 @@ import {
   saveFile,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
+import {
+  isRemoved,
+  pathAfter,
+  type FileChanges,
+} from "../../../../packages/editor/src/fileChanges";
 import { OpenEntry } from "../../../../packages/editor/src/openEntry";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
@@ -173,6 +178,8 @@ export class DocumentSession {
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private activeSave: Promise<void> | null = null;
   closed = false;
+  /** Its file was deleted, which a save would bring back. */
+  removed = false;
 
   private constructor(
     private readonly host: DocumentHost,
@@ -491,6 +498,7 @@ export class DocumentSession {
     let target = path;
     const task = previous
       .then(() => {
+        if (this.removed) throw new Error("The file was deleted.");
         if (!this.closed) target = this.path;
         const { openEntry } = this;
         return openEntry
@@ -542,27 +550,57 @@ export class DocumentSession {
     if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
   }
 
-  /** Renames the open file, queued behind any in-flight save. */
-  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
-    const previous = this.activeSave ?? Promise.resolve();
-    const { collection, folder } = this;
-    let renamed: RenamedEntry = { path: this.path, collection, folder, problem: null };
-    const task = previous
-      .then(async () => {
-        renamed = await rename(this.path);
-        if (renamed.path === this.path) return;
-        this.path = this.key = renamed.path;
-        this.collection = renamed.collection;
-        this.folder = renamed.folder;
-      })
-      .catch((error: unknown) => {
-        renamed = { ...renamed, problem: errorMessage(error) };
-      })
-      .finally(() => {
-        if (this.activeSave === task) this.activeSave = null;
-      });
+  /** Runs work after the saves that are waiting, and before later ones. */
+  private inSaveQueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = (this.activeSave ?? Promise.resolve()).then(work);
+    const settled = () => {
+      if (this.activeSave === task) this.activeSave = null;
+    };
+    const task = result.then(settled, settled);
     this.activeSave = task;
-    return task.then(() => renamed);
+    return result;
+  }
+
+  /** The file is at `path` now, and can have other text: links to itself, or
+   * addresses of media. Values that can't be saved stay in the form, whose next
+   * save adds that text. */
+  private async followFile(path: string): Promise<void> {
+    if (path !== this.path) this.path = this.key = path;
+    this.followEntry();
+    if (!this.incomplete) await this.reloadFromDisk();
+  }
+
+  /** Renames the open file. */
+  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
+    return this.inSaveQueue(async () => {
+      const { path: from, collection, folder } = this;
+      try {
+        const renamed = await rename(from);
+        if (renamed.path !== from) {
+          this.collection = renamed.collection;
+          this.folder = renamed.folder;
+          await this.followFile(renamed.path);
+        }
+        return renamed;
+      } catch (error) {
+        return { path: this.path, collection, folder, problem: errorMessage(error) };
+      }
+    });
+  }
+
+  /** Runs work that can move, rewrite or delete files, between saves: edits are
+   * saved before it, and later ones wait. The document follows its file, and has
+   * what that was left with. */
+  changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    void this.flushPendingSave();
+    return this.inSaveQueue(async () => {
+      const changes = await work();
+      if (isRemoved(this.path, changes)) {
+        this.clearPendingSave();
+        this.closed = this.removed = true;
+      } else await this.followFile(pathAfter(this.path, changes));
+      return changes;
+    });
   }
 
   async flushPendingSave(): Promise<void> {

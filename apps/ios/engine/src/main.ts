@@ -494,14 +494,13 @@ const methods: Record<string, Method> = {
     );
     return null;
   },
-  "media.deleteItems": async (args) => {
-    await requireMedia().deleteItems(
+  "media.deleteItems": (args) =>
+    requireMedia().deleteItems(
       args.tab as string,
       args.ids as string[],
       args.folders as string[],
-    );
-    return null;
-  },
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.moveTargets": (args) => requireMedia().moveTargets(args.tab as string),
   "media.moveItems": (args) =>
     requireMedia().moveItems(
@@ -509,7 +508,7 @@ const methods: Record<string, Method> = {
       args.ids as string[],
       args.folders as string[],
       args.destination as string,
-      args.agreed === true,
+      (args.agreed as string[] | undefined) ?? [],
     ),
   "media.validate": (args) =>
     requireMedia().validate(args.tab as string, args.ids as string[], args.folders as string[]),
@@ -520,7 +519,10 @@ const methods: Record<string, Method> = {
   "media.openAsset": (args) => requireMedia().openAsset(args.tab as string, args.id as string),
   "media.assetView": () => requireMedia().assetView(),
   "media.saveAsset": (args) =>
-    requireMedia().saveAsset((args.filename as string | null) ?? null, args.agreed === true),
+    requireMedia().saveAsset(
+      (args.filename as string | null) ?? null,
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.deleteAsset": async () => {
     await requireMedia().deleteEditedAsset();
     return null;
@@ -534,7 +536,7 @@ const methods: Record<string, Method> = {
       args.tab as string,
       args.path as string,
       args.filename as string,
-      args.agreed === true,
+      (args.agreed as string[] | undefined) ?? [],
     ),
   "media.importPublic": (args) =>
     requireMedia().importPublic(

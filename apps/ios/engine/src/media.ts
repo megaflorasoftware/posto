@@ -6,9 +6,9 @@
  * the React hooks and dialogs used to.
  */
 import type { FileEntry } from "@posto/ipc";
-import { layoutOf, sourceFolder, staticRoot, type SiteLayout } from "@posto/core/media/layout";
+import { layoutOf, siteFolder, sourceFolder, type SiteLayout } from "@posto/core/media/layout";
 import type { CdnSource } from "@posto/core/media/sources";
-import { cdnObjectForUrl, isRemoteMediaUrl } from "@posto/core/media/sources";
+import { isRemoteMediaUrl } from "@posto/core/media/sources";
 import {
   mediaOutputPath,
   type MediaLibrary,
@@ -28,33 +28,29 @@ import {
 } from "@posto/core/project/mediaLibrary";
 import { imageLibraryItemsIn } from "../../../../packages/editor/src/imageLibraryItems";
 import { imageLibraryMetadataFields } from "../../../../packages/editor/src/imageLibraryMetadata";
-import {
-  hasImageDetailFields,
-  validateImageLibraryAssets,
-  validationSources,
-} from "../../../../packages/editor/src/imageLibraryValidation";
 import { markdownMediaKind } from "../../../../packages/editor/src/markdownMedia";
 import {
+  deleteLibraryImages,
+  deleteMedia,
+  importMedia,
+  libraryValidationNeeds,
+  listMedia,
   moveLibraryImages,
   moveMedia,
   renameMedia,
   saveLibraryImage,
+  type MediaChanged,
   type MediaQuestion,
 } from "../../../../packages/editor/src/mediaChanges";
-import {
-  directoriesContainingFiles,
-  isPublicMediaFile,
-} from "../../../../packages/editor/src/hooks/usePublicMediaFiles";
 import { dateControls, type DateControl } from "./dates";
 import { defaultLibraryMedia } from "./document";
 import { fieldViews, type FieldView } from "./fieldViews";
 import { errorMessage, invoke, notify } from "./host";
 import {
-  importFileMediaItem,
   importImageLibraryAsset,
   mediaPlaceholder,
   readImageDetails,
-  recordMediaDelete,
+  validateLibraryImages,
 } from "./ipc";
 import { MetadataForm } from "./metadataForm";
 import type { RepoSession } from "./repo";
@@ -309,10 +305,16 @@ export class MediaSession {
     return null;
   }
 
+  /** The folder a tab shows, relative to the site. */
+  private folder(tab: string): string {
+    for (const prefix of [FOLDER_TAB, STATIC_TAB]) {
+      if (tab.startsWith(prefix)) return tab.slice(prefix.length);
+    }
+    return tab === SOURCE_TAB ? (this.source ?? "") : this.layout.staticFolders[0].path;
+  }
+
   private fileRoot(tab: string): string {
-    if (tab.startsWith(FOLDER_TAB)) return `${this.root}/${tab.slice(FOLDER_TAB.length)}`;
-    if (tab.startsWith(STATIC_TAB)) return `${this.root}/${tab.slice(STATIC_TAB.length)}`;
-    return tab === SOURCE_TAB ? `${this.root}/${this.source}` : staticRoot(this.root, this.layout);
+    return siteFolder(this.root, this.folder(tab));
   }
 
   // --- Loading -----------------------------------------------------------
@@ -367,36 +369,15 @@ export class MediaSession {
   }
 
   private async loadFiles(tab: string): Promise<FileState> {
-    const directoryRoot = this.fileRoot(tab);
-    const source = isImageFolderTab(tab);
+    let state: FileState;
     try {
-      const listed = await invoke<FileEntry[] | null>("list_dir_files_optional", {
-        dir: directoryRoot,
-        extensions: [],
-      });
-      if (listed === null) {
-        const empty = { files: [], directories: [], error: null, loaded: true };
-        this.files.set(tab, empty);
-        return empty;
-      }
-      const accepted = listed.filter((file) =>
-        source ? markdownMediaKind(file.path) === "image" : isPublicMediaFile(file.path),
-      );
-      const state: FileState = {
-        files: accepted,
-        directories: source
-          ? directoriesContainingFiles(directoryRoot, accepted)
-          : await invoke<string[]>("list_directories", { dir: directoryRoot }),
-        error: null,
-        loaded: true,
-      };
-      this.files.set(tab, state);
-      return state;
+      const { files, directories } = await listMedia(this.root, this.config, this.folder(tab));
+      state = { files, directories, error: null, loaded: true };
     } catch (error) {
-      const state = { files: [], directories: [], error: errorMessage(error), loaded: true };
-      this.files.set(tab, state);
-      return state;
+      state = { files: [], directories: [], error: errorMessage(error), loaded: true };
     }
+    this.files.set(tab, state);
+    return state;
   }
 
   invalidate(): void {
@@ -565,14 +546,20 @@ export class MediaSession {
     if (!silent) this.repo.setStatus("Media updated. Publish when you are ready.");
     void this.repo.git.refreshLocalChanges();
     if (library) this.libraries.delete(library.collection);
-    void this.repo.document?.reloadFromDisk().then((reloaded) => {
-      if (reloaded) this.repo.documentChanged();
-    });
     notify("media-changed", {});
   }
 
-  private cdn() {
-    return { root: this.root, sources: this.config.cdnSources ?? [] };
+  /** Makes a change, or returns what to ask first. */
+  private async change(
+    work: () => Promise<MediaChanged>,
+    done: () => void,
+  ): Promise<MediaQuestion | null> {
+    const { question, error } = await this.repo.changeMedia(work);
+    if (question) return question;
+    done();
+    // A part of it can be done.
+    if (error) throw new Error(error);
+    return null;
   }
 
   // --- Folders -----------------------------------------------------------
@@ -608,60 +595,30 @@ export class MediaSession {
 
   // --- Delete ------------------------------------------------------------
 
-  private async deleteAsset(libraryRoot: string, asset: ImageLibraryAsset): Promise<void> {
-    if (asset.imageUrl) {
-      const cdn = this.cdn();
-      const object = cdnObjectForUrl(cdn.sources, asset.imageUrl);
-      if (object) {
-        await recordMediaDelete(cdn.root, {
-          sourceName: object.source.name,
-          key: object.key,
-          url: asset.imageUrl,
-          metadataPath: asset.metadataPath,
-        });
-      }
-      await invoke("delete_media_file", { mediaRoot: libraryRoot, filePath: asset.metadataPath });
-      return;
-    }
-    if (!asset.imagePath) throw new Error(`${asset.entryId} has no image to delete.`);
-    await invoke("delete_image_library_asset", {
-      libraryRoot,
-      imagePath: asset.imagePath,
-      metadataPath: asset.metadataPath,
-    });
-  }
-
-  async deleteItems(tab: string, ids: string[], folders: string[]): Promise<void> {
+  /** Deletes items and folders, or returns what to ask first. */
+  deleteItems(
+    tab: string,
+    ids: string[],
+    folders: string[],
+    agreed: string[],
+  ): Promise<MediaQuestion | null> {
+    const { root, config } = this;
     if (isStaticTab(tab)) {
-      const mediaRoot = this.fileRoot(tab);
-      for (const path of ids) await invoke("delete_media_file", { mediaRoot, filePath: path });
-      for (const path of folders) {
-        await invoke("delete_media_directory", { mediaRoot, directoryPath: path });
-      }
-      this.files.delete(tab);
-      this.changed(null, true);
-      return;
+      const change = { folder: this.folder(tab), files: ids, folders, agreed };
+      return this.change(
+        () => deleteMedia(root, config, change),
+        () => {
+          this.files.delete(tab);
+          this.changed(null, true);
+        },
+      );
     }
     const library = this.library(tab);
-    const libraryRoot = this.libraryRoot(library);
-    const state = this.libraries.get(tab);
-    for (const id of ids) await this.deleteAsset(libraryRoot, this.asset(tab, id));
-    for (const directory of folders) {
-      for (const asset of state?.assets ?? []) {
-        if (!asset.imageUrl || !asset.metadataPath.startsWith(`${directory}/`)) continue;
-        const object = cdnObjectForUrl(this.cdn().sources, asset.imageUrl);
-        if (object) {
-          await recordMediaDelete(this.root, {
-            sourceName: object.source.name,
-            key: object.key,
-            url: asset.imageUrl,
-            metadataPath: asset.metadataPath,
-          });
-        }
-      }
-      await invoke("delete_image_library_directory", { libraryRoot, directoryPath: directory });
-    }
-    this.changed(library, true);
+    const change = { library: library.collection, entries: ids, folders, agreed };
+    return this.change(
+      () => deleteLibraryImages(root, config, change),
+      () => this.changed(library, true),
+    );
   }
 
   // --- Move --------------------------------------------------------------
@@ -680,40 +637,34 @@ export class MediaSession {
   }
 
   /** Moves items, or returns what to ask first. */
-  async moveItems(
+  moveItems(
     tab: string,
     ids: string[],
     folders: string[],
     destination: string,
-    agreed: boolean,
+    agreed: string[],
   ): Promise<MediaQuestion | null> {
-    await this.repo.document?.flushPendingSave();
+    const { root, config } = this;
+    const at = (top: string) => (destination ? `${top}/${destination}` : top);
     if (isStaticTab(tab)) {
-      const mediaRoot = this.fileRoot(tab);
-      const question = await moveMedia(this.root, this.config, {
-        mediaRoot,
-        files: ids,
-        folders,
-        destination: destination ? `${mediaRoot}/${destination}` : mediaRoot,
-        agreed,
-      });
-      if (question) return question;
-      this.files.delete(tab);
-      this.changed(null);
-      return null;
+      const folder = this.folder(tab);
+      const to = at(this.fileRoot(tab));
+      const change = { folder, files: ids, folders, destination: to, agreed };
+      return this.change(
+        () => moveMedia(root, config, change),
+        () => {
+          this.files.delete(tab);
+          this.changed(null);
+        },
+      );
     }
     const library = this.library(tab);
-    const libraryRoot = this.libraryRoot(library);
-    const question = await moveLibraryImages(this.root, this.repo.project, {
-      library: library.collection,
-      entries: ids,
-      folders,
-      destination: destination ? `${libraryRoot}/${destination}` : libraryRoot,
-      agreed,
-    });
-    if (question) return question;
-    this.changed(library);
-    return null;
+    const chosen = { library: library.collection, entries: ids, folders };
+    const change = { ...chosen, destination: at(this.libraryRoot(library)), agreed };
+    return this.change(
+      () => moveLibraryImages(root, this.repo.project, change),
+      () => this.changed(library),
+    );
   }
 
   // --- Validate ----------------------------------------------------------
@@ -742,25 +693,13 @@ export class MediaSession {
     unchanged: number;
     failed: Array<{ entryId: string; message: string }>;
   } | null> {
-    const library = this.library(tab);
-    if (!hasImageDetailFields(library)) {
-      return {
-        skipped:
-          "No fields in this library take a value from the image. Add an annotation like value=schema.<image>.width or initial=schema.<image>.capture-date to a field's description.",
-        updated: 0,
-        unchanged: 0,
-        failed: [],
-      };
+    const { root, config } = this;
+    const chosen = { library: this.library(tab).collection, entries: ids, folders };
+    const needs = await libraryValidationNeeds(root, config, chosen);
+    if (needs.notApplicable) {
+      return { skipped: needs.notApplicable, updated: 0, unchanged: 0, failed: [] };
     }
-    const state = this.libraries.get(tab) ?? (await this.loadLibrary(library));
-    const assets = state.assets.filter(
-      (asset) =>
-        asset.health.includes("valid") &&
-        (ids.includes(asset.metadataPath) ||
-          folders.some((folder) => asset.metadataPath.startsWith(`${folder}/`))),
-    );
-    const sources = this.config.cdnSources ?? [];
-    for (const source of validationSources(library, assets, sources)) {
+    for (const source of needs.sources) {
       if (await invoke<boolean>("media_credential_exists", { source })) continue;
       let refusal: string | null = null;
       for (;;) {
@@ -778,14 +717,14 @@ export class MediaSession {
         }
       }
     }
-    await this.repo.document?.flushPendingSave();
-    const result = await validateImageLibraryAssets({
-      library,
-      assets,
-      sources,
-      onProgress: (done, total) => notify("media-progress", { done, total }),
-    });
-    if (result.updated.length > 0) this.changed(library);
+    const result = await this.repo.changeMedia(async () => ({
+      ...(await validateLibraryImages({ root, config, ...chosen }, (progress) =>
+        notify("media-progress", progress),
+      )),
+      moved: [],
+      removed: [],
+    }));
+    if (result.updated.length > 0) this.changed(this.library(tab));
     return {
       skipped: null,
       updated: result.updated.length,
@@ -827,31 +766,32 @@ export class MediaSession {
   }
 
   /** Saves the edited entry, or returns what to ask first. */
-  async saveAsset(filename: string | null, agreed: boolean): Promise<MediaQuestion | null> {
+  async saveAsset(filename: string | null, agreed: string[]): Promise<MediaQuestion | null> {
     const editor = this.assetEditor;
     if (!editor) throw new Error("No image is being edited");
     const { asset, form, library } = editor;
     if (!form.valid) throw new Error("Fix the highlighted fields first.");
-    await this.repo.document?.flushPendingSave();
-    const question = await saveLibraryImage(this.root, this.repo.project, {
+    const change = {
       library: library.collection,
       asset,
       metadata: form.values(),
       filename: asset.imagePath ? filename : null,
       agreed,
-    });
-    if (question) return question;
-    this.assetEditor = null;
-    this.changed(library);
-    return null;
+    };
+    return this.change(
+      () => saveLibraryImage(this.root, this.repo.project, change),
+      () => {
+        this.assetEditor = null;
+        this.changed(library);
+      },
+    );
   }
 
   async deleteEditedAsset(): Promise<void> {
     const editor = this.assetEditor;
     if (!editor) throw new Error("No image is being edited");
-    await this.deleteAsset(this.libraryRoot(editor.library), editor.asset);
+    await this.deleteItems(editor.library.collection, [editor.asset.metadataPath], [], []);
     this.assetEditor = null;
-    this.changed(editor.library, true);
   }
 
   // --- Public files ------------------------------------------------------
@@ -861,40 +801,32 @@ export class MediaSession {
     tab: string,
     path: string,
     filename: string,
-    agreed: boolean,
+    agreed: string[],
   ): Promise<MediaQuestion | null> {
     if (filename === basename(path)) return null;
-    await this.repo.document?.flushPendingSave();
-    const mediaRoot = this.fileRoot(tab);
-    const change = { mediaRoot, path, filename, agreed };
-    const question = await renameMedia(this.root, this.config, change);
-    if (question) return question;
-    this.files.delete(tab);
-    this.changed(null);
-    return null;
+    const change = { folder: this.folder(tab), path, filename, agreed };
+    return this.change(
+      () => renameMedia(this.root, this.config, change),
+      () => {
+        this.files.delete(tab);
+        this.changed(null);
+      },
+    );
   }
 
   /** Copies picked files (already on this device) into the static files. */
   async importPublic(tab: string, directory: string, sources: string[]): Promise<string[]> {
-    if (sources.length > 0 && sources.every((path) => !isPublicMediaFile(path))) {
-      throw new Error("Choose media files, not text, to import.");
+    const input = { folder: this.folder(tab), directory, sources };
+    try {
+      const imported = await importMedia(this.root, this.config, input);
+      this.repo.setStatus("Media imported. Publish when you are ready.");
+      return imported;
+    } finally {
+      // Some can be there when others failed.
+      this.files.delete(tab);
+      void this.repo.git.refreshLocalChanges();
+      notify("media-changed", {});
     }
-    const imported: string[] = [];
-    for (const sourceFilePath of sources) {
-      imported.push(
-        await importFileMediaItem({
-          repositoryRoot: this.root,
-          sourceFilePath,
-          directory,
-          mediaRoot: this.fileRoot(tab),
-        }),
-      );
-    }
-    this.files.delete(tab);
-    this.repo.setStatus("Media imported. Publish when you are ready.");
-    void this.repo.git.refreshLocalChanges();
-    notify("media-changed", {});
-    return imported;
   }
 
   // --- Library import ----------------------------------------------------

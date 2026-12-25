@@ -5,7 +5,6 @@ import {
   fileAtAddress,
   sourceFolder,
   staticAddress,
-  staticRoot,
   type SiteLayout,
 } from "../src/media/layout";
 
@@ -40,7 +39,6 @@ describe("a site's layout", () => {
     expect(staticAddress(jekyll, "assets/a.png")).toBe("/assets/a.png");
     expect(staticAddress(jekyll, "_site/a.png")).toBeNull();
     expect(fileAtAddress(jekyll, "/assets/a.png")).toBe("assets/a.png");
-    expect(staticRoot("/site", jekyll)).toBe("/site");
   });
 
   test("a page refers to its own images by path, and to others by address", () => {

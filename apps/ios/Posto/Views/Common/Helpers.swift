@@ -92,15 +92,18 @@ extension View {
         modifier(ErrorAlert(message: message))
     }
 
-    /// Asks before a change to media that some files can't follow.
-    func mediaQuestion(_ question: Binding<MediaQuestion?>, goOn: @escaping () async -> Void) -> some View {
+    /// Asks before a change to media, which goes on for the files it was about.
+    func mediaQuestion(
+        _ question: Binding<MediaQuestion?>, answer: String = "Continue Anyway", role: ButtonRole? = nil,
+        goOn: @escaping ([String]) async -> Void
+    ) -> some View {
         alert(
             question.wrappedValue?.title ?? "",
             isPresented: Binding(get: { question.wrappedValue != nil }, set: { if !$0 { question.wrappedValue = nil } }),
             presenting: question.wrappedValue
-        ) { _ in
+        ) { question in
             Button("Cancel", role: .cancel) {}
-            Button("Continue Anyway") { Task { await goOn() } }
+            Button(answer, role: role) { Task { await goOn(question.files) } }
         } message: { question in
             Text(question.message)
         }

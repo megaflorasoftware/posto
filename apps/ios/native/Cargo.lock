@@ -2394,6 +2394,7 @@ version = "0.11.0"
 dependencies = [
  "git2",
  "posto-backend",
+ "posto-core",
  "posto-engine",
  "serde",
  "serde_json",

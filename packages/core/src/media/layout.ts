@@ -43,11 +43,6 @@ export function siteFolder(root: string, path: string): string {
   return path === "" ? root : `${root}/${path}`;
 }
 
-/** The folder new static files go in, as an absolute path. */
-export function staticRoot(root: string, layout: SiteLayout): string {
-  return siteFolder(root, layout.staticFolders[0].path);
-}
-
 /** The folder whose images documents refer to by path, such as Astro's `src`. */
 export function sourceFolder(layout: SiteLayout): string | null {
   return layout.sourceFolders?.find((folder) => folder.url === undefined)?.path ?? null;

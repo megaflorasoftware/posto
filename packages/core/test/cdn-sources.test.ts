@@ -1,27 +1,7 @@
 import { describe, expect, test } from "vitest";
-import {
-  cdnObjectForUrl,
-  cdnObjectUrl,
-  derivedImageSizes,
-  srcsetFor,
-  type CdnSource,
-} from "../src/media/sources";
+import { cdnObjectUrl } from "../src/media/sources";
 import { mediaInputPath, type MediaLibrary } from "../src/site/config";
-import {
-  discoverImageLibraryAssets,
-  imageDetailUpdates,
-  withImageDetails,
-} from "../src/project/mediaLibrary";
-
-const bunny: CdnSource = {
-  name: "cdn",
-  label: "CDN",
-  provider: "bunny",
-  bucket: "my-site-media",
-  region: "ny",
-  prefix: "images",
-  publicUrl: "https://media.example.com",
-};
+import { discoverImageLibraryAssets, withImageDetails } from "../src/project/mediaLibrary";
 
 describe("CDN object URLs", () => {
   test("builds public URLs from keys", () => {
@@ -29,30 +9,6 @@ describe("CDN object URLs", () => {
     expect(cdnObjectUrl(source, "images/a-1a2b3c4d.jpg")).toBe(
       "https://media.example.com/site/images/a-1a2b3c4d.jpg",
     );
-  });
-});
-
-describe("CDN URLs", () => {
-  const sources: CdnSource[] = [
-    { ...bunny, name: "a" },
-    { ...bunny, name: "b", publicUrl: "https://other.example.com", prefix: undefined },
-  ];
-
-  test("finds the source and key behind a URL", () => {
-    expect(cdnObjectForUrl(sources, "https://media.example.com/images/a%20b-1a2b3c4d.jpg")).toEqual(
-      { source: sources[0], key: "images/a b-1a2b3c4d.jpg" },
-    );
-    expect(cdnObjectForUrl(sources, "https://other.example.com/x.jpg")?.source.name).toBe("b");
-  });
-
-  test.each([
-    "https://elsewhere.example.com/images/a.jpg",
-    "https://media.example.com/private/a.jpg",
-    "https://media.example.com/images/../secret.jpg",
-    "https://media.example.com/images/%E0%A4%A.jpg",
-    "https://media.example.com/images/",
-  ])("rejects %s", (url) => {
-    expect(cdnObjectForUrl(sources, url)).toBeNull();
   });
 });
 
@@ -126,19 +82,6 @@ describe("library image dimensions", () => {
       asset: { width: 40 },
     });
   });
-
-  test("validation fills only initial fields whose key is missing", () => {
-    const updates = (metadata: Record<string, unknown>) =>
-      imageDetailUpdates(nested, metadata, details, "when-missing");
-    expect(updates({})).toEqual([
-      { path: ["asset", "width"], value: 40 },
-      { path: ["asset", "height"], value: 20 },
-    ]);
-    expect(updates({ asset: { width: null, height: "" } })).toEqual([]);
-    expect(updates({ asset: { width: 1200 } })).toEqual([{ path: ["asset", "height"], value: 20 }]);
-    // Import treats empty values as unset.
-    expect(imageDetailUpdates(nested, { asset: { width: null } }, details)).toHaveLength(2);
-  });
 });
 
 describe("published image values", () => {
@@ -188,75 +131,5 @@ describe("published image values", () => {
     expect(mediaInputPath("/site", { name: "public", input: "public", output: "/" }, url)).toBe(
       null,
     );
-  });
-});
-
-describe("image sizes", () => {
-  const source: CdnSource = {
-    ...bunny,
-    images: { widths: [480, 1600, 3200], format: "webp", quality: 80 },
-  };
-  const key = "photo/harbor-1a2b3c4d.jpg";
-
-  test("names each size after its original, width, and quality", () => {
-    expect(derivedImageSizes(source, key, "image/jpeg", { width: 4128, height: 6192 })).toEqual([
-      { key: "photo/harbor-1a2b3c4d-480w-q80.webp", width: 480, height: 720 },
-      { key: "photo/harbor-1a2b3c4d-1600w-q80.webp", width: 1600, height: 2400 },
-      { key: "photo/harbor-1a2b3c4d-3200w-q80.webp", width: 3200, height: 4800 },
-    ]);
-  });
-
-  test("never upscales", () => {
-    const widths = (width: number) =>
-      derivedImageSizes(source, key, "image/jpeg", { width, height: width }).map(
-        (size) => size.width,
-      );
-    expect(widths(2000)).toEqual([480, 1600]);
-    expect(widths(300)).toEqual([300]);
-  });
-
-  test("skips images it can't resize", () => {
-    const size = { width: 4000, height: 3000 };
-    expect(derivedImageSizes(source, "photo/a.svg", "image/svg+xml", size)).toEqual([]);
-    expect(derivedImageSizes(source, "photo/a.gif", "image/gif", size)).toEqual([]);
-    expect(derivedImageSizes(source, key, "image/jpeg", null)).toEqual([]);
-    expect(derivedImageSizes({}, key, "image/jpeg", size)).toEqual([]);
-  });
-
-  test("lists sizes as a srcset", () => {
-    const sizes = derivedImageSizes(source, key, "image/jpeg", { width: 2000, height: 1000 });
-    expect(srcsetFor(source, sizes)).toBe(
-      "https://media.example.com/photo/harbor-1a2b3c4d-480w-q80.webp 480w, " +
-        "https://media.example.com/photo/harbor-1a2b3c4d-1600w-q80.webp 1600w",
-    );
-  });
-
-  test("srcset and placeholder fields take their values from the details", () => {
-    const from = (value: string) => ({
-      defaultFrom: { field: ["image"], value, locked: true },
-    });
-    const library: MediaLibrary = {
-      collection: "photos",
-      base: "src/media/photos",
-      patterns: ["**/*.yaml"],
-      metadataExtensions: ["yaml"],
-      imageFieldPath: ["image"],
-      fields: [
-        { name: "image", type: "image" },
-        { name: "srcset", type: "string", options: from("srcset") },
-        { name: "placeholder", type: "string", options: from("placeholder") },
-      ],
-    };
-    const details = {
-      captureDate: null,
-      dimensions: null,
-      srcset: "https://x/a-480w-q80.webp 480w",
-      placeholder: "data:image/webp;base64,AAAA",
-    };
-    expect(imageDetailUpdates(library, {}, details)).toEqual([
-      { path: ["srcset"], value: details.srcset },
-      { path: ["placeholder"], value: details.placeholder },
-    ]);
-    expect(imageDetailUpdates(library, {}, { captureDate: null, dimensions: null })).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import {
 import { Link, RichTextEditor } from "@mantine/tiptap";
 import { Alert, Button, Group, Loader, TextInput } from "@mantine/core";
 import { useEditor } from "@tiptap/react";
+import type { RunChange } from "../fileChanges";
 import type { Editor } from "@tiptap/core";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
@@ -391,7 +392,7 @@ function LibraryImageEditDialog(props: {
   request: EditableImageRequest;
   project: LoadedProject;
   groups: FileGroup[];
-  onBeforeChange: () => Promise<void>;
+  onChange: RunChange;
   onChanged: (options?: { silent?: boolean }) => void;
   onClose: () => void;
 }) {
@@ -427,7 +428,7 @@ function LibraryImageEditDialog(props: {
       project={props.project}
       groups={props.groups}
       asset={asset}
-      onBeforeChange={props.onBeforeChange}
+      onChange={props.onChange}
       onClose={props.onClose}
       onChanged={(options) => {
         void state.refresh();
@@ -500,7 +501,7 @@ export function BodyEditor(props: {
   toolbarLeading?: ReactNode;
   toolbarTrailing?: ReactNode;
   /** Flushes the open document before a library edit rewrites references. */
-  onBeforeMediaChange?: () => Promise<void>;
+  onMediaChange?: RunChange;
   /** Refreshes shell state after a library-backed image changes. */
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   onChange: (markdown: string) => void;
@@ -1191,7 +1192,7 @@ export function BodyEditor(props: {
                 request={editingImage}
                 project={props.project}
                 groups={props.groups}
-                onBeforeChange={props.onBeforeMediaChange ?? (async () => undefined)}
+                onChange={props.onMediaChange ?? ((work) => work())}
                 onChanged={(options) => {
                   props.onMediaChanged?.(options);
                   setEditingImage(null);
