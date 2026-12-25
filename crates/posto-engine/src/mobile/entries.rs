@@ -14,9 +14,12 @@ use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
     rename_target_for_content, EntryName, NewFile, NewFileSite,
 };
+use crate::page_links::{broken_links_text, plan_link_updates, LinkPlan, PageRename};
 use posto_backend::{fs, NativeIo};
+use posto_core::project::detect::detect_project;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::registry::project_adapter;
+use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::{match_entry, new_entry_folder, takes_entries};
 use posto_core::{Collection, DataEntryRef, Field, FileEntry, FileGroup, SiteConfig};
@@ -162,8 +165,8 @@ pub struct RenamedEntry {
     pub problem: Option<String>,
 }
 
-/// Moves the entry at `from` to `to`, with the folder that is all of it and its
-/// translations. `Err` is why it has to keep its name.
+/// Moves the entry at `from` to `to`, with the folder that is all of it, its
+/// translations, and the links to them. `Err` is why it has to keep its name.
 fn rename(
     root: &str,
     config: &SiteConfig,
@@ -181,14 +184,46 @@ fn rename(
         Ok(None) => return at(from, None),
         Err(problem) => return at(from, Some(problem)),
     };
+    let translations = translation_renames(root, config, &from, &to, groups);
+    let renames = [&[(from.clone(), to.clone())], &translations[..]].concat();
+    let links = plan_links(root, config, groups, &renames);
     if entry_files::rename_entry(&from, &to).is_err() {
         let name = EntryName::of(root, &to, match_entry(config, root, &to)).name;
         let problem = rename_failed_message(name);
         return at(from, Some(problem));
     }
-    let translations = translation_renames(root, config, &from, &to, groups);
     let (translated, _) = rename_entries(&translations);
-    at(to, translated.err())
+    let mut broken = links.left_behind().to_vec();
+    let followed = links.apply(root).map(|outdated| broken.extend(outdated));
+    let broken = (!broken.is_empty()).then(|| broken_links_text(&broken));
+    at(to, translated.err().or(followed.err()).or(broken))
+}
+
+fn plan_links(
+    root: &str,
+    config: &SiteConfig,
+    groups: &[FileGroup],
+    renames: &[(String, String)],
+) -> LinkPlan {
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return LinkPlan::default();
+    };
+    let adapter = project_adapter(project.kind);
+    let routes = adapter.file_routes(&SiteFiles {
+        root,
+        config,
+        groups,
+        io: &NativeIo,
+    });
+    plan_link_updates(&PageRename {
+        root,
+        config,
+        adapter,
+        groups,
+        routes: &RouteIndex::new(routes, &[]),
+        io: &NativeIo,
+        renames,
+    })
 }
 
 /// Has a saved entry's name follow its fields, where a template says so.

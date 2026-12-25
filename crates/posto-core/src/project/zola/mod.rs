@@ -129,7 +129,7 @@ impl ProjectAdapter for ZolaAdapter {
         let mut more = like_siblings(entry, &["template"], io)?;
         let section = content::section_of(entry.path);
         match content::sorted_by(entry.root, section, io) {
-            Some("date") if keeping_date(entry.path, "") == "" => {
+            Some("date") if keeping_date(entry.path, "").is_empty() => {
                 let today = entry.now.format("%Y-%m-%d").to_string();
                 more.insert("date".into(), today.into());
             }

@@ -334,6 +334,29 @@ fn a_changed_file_says_what_to_read_again() {
     assert_eq!(affected("static/a.jpg"), []);
 }
 
+#[test]
+fn links_to_a_renamed_page_follow_it() {
+    let site = Site::new(&[
+        ("hugo.toml", "baseURL = 'https://example.com/'\n"),
+        ("content/posts/one.md", "+++\ntitle = 'One'\n+++\n"),
+        ("content/about.md", "+++\n+++\n{{< ref \"posts/one\" >}}\n"),
+        (
+            "content/links.md",
+            "+++\n+++\n{{< ref \"../posts/one\" >}}\n",
+        ),
+    ]);
+    let config = loaded(&site);
+    let path = site.at("content/posts/one.md");
+    let name = "two.md".to_string();
+    let renamed =
+        mobile::rename_entry(site.root.clone(), ProjectType::Hugo, config, path, name).unwrap();
+    assert_eq!(renamed.path, site.at("content/posts/two.md"));
+    let problem = renamed.problem.expect("a link that stays");
+    assert!(problem.contains("content/links.md") && !problem.contains("about.md"));
+    let about = std::fs::read_to_string(site.at("content/about.md")).unwrap();
+    assert!(about.contains("ref \"posts/two\""), "{about}");
+}
+
 /// Collections that follow from folders change with them.
 #[test]
 fn a_new_folder_can_be_a_collection() {

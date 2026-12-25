@@ -103,13 +103,13 @@ The mobile app edits only YAML between `---` lines. It shows the fields of the o
 
 ## Renaming a page
 
-A page's file name is mostly part of its address, so links to it have to change when you rename it. On desktop, Posto changes them in all of the site's files, templates and data included:
+A page's file name is mostly part of its address, so links to it have to change when you rename it. Posto changes them in all of the site's files, templates and data included:
 
 - Links by the path of the file, such as `[text](./first.md)`.
 - Links by the framework's own name for a page: `ref` and `relref` in Hugo, `post_url` and `link` in Jekyll, and `@/` paths in Zola.
 - Links by the page's address, such as `/blog/first/`, when Posto knows both the old and the new one.
 
-If a link seems to be to the page but Posto can't be sure, it leaves the link alone. It lists the files with such links before it renames the page, so that you can cancel. When a filename template renames the page as you type its title, it tells you afterwards instead.
+If a link seems to be to the page but Posto can't be sure, it leaves the link alone. It lists the files with such links before it renames the page, so that you can cancel. When a filename template renames the page as you type its title, and on phones, it tells you afterwards instead.
 
 An address on another site isn't changed, nor are links that others have to yours.
 

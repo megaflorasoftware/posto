@@ -509,6 +509,9 @@ pub struct LibraryChange<'a> {
     pub relocations: &'a [ImageLibraryRelocation],
 }
 
+/// Rewrites a document, given by its path and its text.
+pub type FindLinks<'a> = dyn Fn(&str, &str) -> Rewritten + 'a;
+
 /// A change to a site's media that hasn't been made yet.
 pub struct MediaChange<'a> {
     pub root: &'a str,
@@ -522,7 +525,7 @@ pub struct MediaChange<'a> {
     pub folders: Vec<MediaRelocation>,
     pub library: Option<LibraryChange<'a>>,
     /// Finds what else in a text is about the files that move.
-    pub links: Option<&'a dyn Fn(&str, &str) -> Rewritten>,
+    pub links: Option<&'a FindLinks<'a>>,
 }
 
 /// A document after a change, if anything in it changes.
