@@ -17,7 +17,6 @@ use posto_engine::media::media_browser::{
     MarkdownMediaPick, MediaDragItem, MediaDragSelection, RichTextImagePicker,
 };
 use posto_richtext::markdown::media::{media_kind, MediaKind};
-use serde_json::Map;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -347,8 +346,6 @@ impl MediaBrowser {
                     &self.context.root(cx),
                     "",
                     &self.context.config(cx),
-                    None,
-                    &Map::new(),
                     false,
                 );
                 let assets = match subset.is_empty() {
@@ -534,14 +531,7 @@ impl MediaBrowser {
 
 /// What a document stores for an item, and where it is on disk.
 fn media_pick(root: &str, place: &Place, item: &MediaItem) -> Option<MarkdownMediaPick> {
-    let picker = RichTextImagePicker::new(
-        root,
-        "",
-        &posto_core::SiteConfig::default(),
-        None,
-        &Map::new(),
-        false,
-    );
+    let picker = RichTextImagePicker::new(root, "", &posto_core::SiteConfig::default(), false);
     match (item, place) {
         (MediaItem::Asset(asset), Place::Library { library, .. }) => {
             picker.pick_asset(&default_library_media(library), asset)

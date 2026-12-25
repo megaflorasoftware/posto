@@ -9,6 +9,7 @@ use posto_core::frontmatter::{
 use posto_core::project::detect::detect_project;
 use posto_core::project::folders::is_skipped_folder;
 use posto_core::project::registry::project_adapter;
+use posto_core::schema::matching::CONTENT_EXTENSIONS;
 pub use posto_core::{FileEntry, FileGroup};
 use serde::{Deserialize, Serialize};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -20,12 +21,6 @@ use std::time::UNIX_EPOCH;
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
-// Content formats only — code files (.ts, .js, .css, config files, …) are
-// deliberately excluded from the file chooser.
-const TEXT_EXTENSIONS: &[&str] = &[
-    "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "hbs", "mustache", "ejs",
-    "pug", "rst", "csv",
-];
 #[cfg(feature = "mobile")]
 const MAX_THUMBNAIL_CACHE_BYTES: u64 = 48 * 1024 * 1024;
 #[cfg(not(feature = "mobile"))]
@@ -54,13 +49,14 @@ fn frontmatter_scalars(path: &Path) -> Option<std::collections::BTreeMap<String,
     Some(pairs.into_iter().collect())
 }
 
-/// The frontmatter format most content files under `dir` start with; `None`
-/// when none has frontmatter. Blocks.
-pub fn frontmatter_format(dir: &str) -> Option<FrontmatterFormat> {
+/// The frontmatter format most of the content files under
+/// `dir` that `accept` takes start with; `None` when none has frontmatter. Blocks.
+pub fn frontmatter_format(dir: &str, accept: impl Fn(&str) -> bool) -> Option<FrontmatterFormat> {
     let mut files = Vec::new();
     collect_dir_files(Path::new(dir), &[], &[], &mut files);
     let mut counts = std::collections::BTreeMap::new();
-    for file in files.iter().filter(|file| can_have_frontmatter(&file.path)) {
+    let accepted = |path: &str| can_have_frontmatter(path) && accept(path);
+    for file in files.iter().filter(|file| accepted(&file.path)) {
         let opening = read_opening(Path::new(&file.path));
         if let Some(format) = opening.as_deref().and_then(FrontmatterFormat::of_opening) {
             *counts.entry(format).or_insert(0usize) += 1;
@@ -116,7 +112,8 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if TEXT_EXTENSIONS.contains(&ext.as_str()) {
+            // Code (.ts, .css, config files, …) isn't content.
+            if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
                 let frontmatter = frontmatter_scalars(&path);
                 files.push(FileEntry {
                     title: frontmatter_title(frontmatter.as_ref()),
@@ -498,6 +495,10 @@ fn reject_hidden(path: &str) -> Result<(), String> {
 pub fn create_text_file(path: String, content: String) -> Result<(), String> {
     use std::io::Write;
     reject_hidden(&path)?;
+    // A collection's first entry may need its folder.
+    if let Some(dir) = Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create {path}: {e}"))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

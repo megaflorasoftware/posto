@@ -8,7 +8,7 @@
 use crate::document::{json, EditableDoc};
 pub use crate::document::{DocumentFormat, SetOptions};
 use crate::js::scalar_string;
-use crate::types::PathSegment;
+use crate::types::{Collection, EntryType, PathSegment};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -111,6 +111,26 @@ pub fn data_document_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocato
         }
         _ => Vec::new(),
     }
+}
+
+/// A collection's entries in its document, or all of the document when the
+/// collection is that one file, such as a site's settings.
+pub fn collection_entries(
+    collection: &Collection,
+    parsed: &ParsedDataDocument,
+) -> Vec<DataEntryLocator> {
+    if collection.kind != EntryType::File {
+        return data_document_entries(parsed);
+    }
+    let name = collection.path.rsplit('/').next().unwrap_or_default();
+    let entry = DataEntryLocator {
+        id: name.to_string(),
+        path: Vec::new(),
+    };
+    let is_entry = parsed
+        .current_value()
+        .is_some_and(|value| is_record(&value));
+    is_entry.then_some(entry).into_iter().collect()
 }
 
 pub fn data_entry_values(

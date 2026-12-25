@@ -1,74 +1,488 @@
-//! Which collection a file or folder belongs to.
+//! Which collection a file belongs to. Everything that asks goes through
+//! [`claim`], so forms, the sidebar, references, media and publishing agree.
 
-use super::frontmatter_fields;
-use crate::types::{Collection, EntryType, SiteConfig};
+use super::filename::collection_extension;
+use crate::js::glob_match;
+use crate::types::{Collection, EntryLayout, EntryType, FileEntry, FileGroup, SiteConfig};
 
-fn with_slash(root: &str) -> String {
-    if root.ends_with('/') {
-        root.to_string()
-    } else {
-        format!("{root}/")
+/// File types that can hold an entry, which are also the ones the sidebar
+/// lists. Images and code beside them never belong to a collection.
+pub const CONTENT_EXTENSIONS: [&str; 14] = [
+    "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "hbs", "mustache", "ejs",
+    "pug", "rst", "csv",
+];
+
+/// `path` below `folder`, both without a trailing slash. Everything is below
+/// the empty folder, which is the site itself.
+fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+    let folder = folder.trim_end_matches('/');
+    if folder.is_empty() {
+        return Some(path);
+    }
+    path.strip_prefix(folder)?.strip_prefix('/')
+}
+
+fn joined(folder: &str, name: &str) -> String {
+    match (folder.trim_end_matches('/'), name) {
+        ("", name) => name.to_string(),
+        (folder, "") => folder.to_string(),
+        (folder, name) => format!("{folder}/{name}"),
     }
 }
 
-/// Matches an absolute file path to a content entry. `file` entries match
-/// exactly; `collection` entries match files under their folder (direct
-/// children only when `subfolders: false`). First match wins. Entries with no
-/// frontmatter fields never match — there is nothing to show in a form.
+fn extension(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next()?;
+    name.rsplit_once('.').map(|(_, extension)| extension)
+}
+
+pub(crate) fn is_content_extension(extension: &str) -> bool {
+    CONTENT_EXTENSIONS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
+/// Whether a bundle collection has an entry at `inner`: a folder's index file,
+/// with a language or without (`hello/index.fr.md`), or a page without a
+/// folder of its own. Other files in a folder belong to its entry.
+fn is_bundle_entry(inner: &str) -> bool {
+    match inner.rsplit_once('/') {
+        Some((_, name)) => name.starts_with("index."),
+        None => !inner.starts_with("index."),
+    }
+}
+
+const GLOB_CHARACTERS: [char; 5] = ['*', '?', '[', '{', '('];
+
+fn is_literal(segment: &str) -> bool {
+    !segment.contains(GLOB_CHARACTERS) && !segment.contains('\\') && !segment.starts_with('!')
+}
+
+/// Whether a glob says where or what its files are, as `blog/**/*.md` and
+/// `**/index.md` do. `**/*.md` only says which type they have.
+fn is_explicit(glob: &str) -> bool {
+    let glob = glob.strip_prefix("./").unwrap_or(glob);
+    let (folders, name) = glob.rsplit_once('/').unwrap_or(("**", glob));
+    folders.split('/').any(|folder| folder != "**") || !name.starts_with(GLOB_CHARACTERS)
+}
+
+/// How specific a collection's claim to a file is. The greatest wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Claim {
+    /// The collection is this one file.
+    file: bool,
+    explicit: bool,
+    base: usize,
+    globbed: bool,
+}
+
+/// The collection's claim to `path`, relative to the site. `None` when the file
+/// doesn't belong to it.
+fn claim(collection: &Collection, path: &str) -> Option<Claim> {
+    if collection.unresolved == Some(true) {
+        return None;
+    }
+    if let Some(file) = single_file(collection) {
+        return (path == file).then_some(Claim {
+            file: true,
+            explicit: true,
+            base: file.len(),
+            globbed: false,
+        });
+    }
+    let inner = below(&collection.path, path)?;
+    let extension = extension(inner).filter(|extension| is_content_extension(extension))?;
+    let matches = |glob: &&String| matches_glob(glob, inner);
+    let fits = collection
+        .extension
+        .as_ref()
+        .is_none_or(|expected| expected.eq_ignore_ascii_case(extension))
+        && (collection.subfolders != Some(false) || !inner.contains('/'))
+        && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(inner));
+    if !fits {
+        return None;
+    }
+    let explicit = match &collection.include {
+        Some(include) => include
+            .iter()
+            .filter(matches)
+            .map(|glob| is_explicit(glob))
+            .max()?,
+        None => false,
+    };
+    if collection
+        .exclude
+        .iter()
+        .flatten()
+        .any(|glob| matches(&glob))
+    {
+        return None;
+    }
+    Some(Claim {
+        file: false,
+        explicit,
+        base: collection.path.trim_end_matches('/').len(),
+        globbed: collection.include.is_some(),
+    })
+}
+
+/// The one file that holds all of a collection.
+fn single_file(collection: &Collection) -> Option<&str> {
+    match &collection.data_file {
+        Some(data_file) => Some(&data_file.path),
+        None => (collection.kind == EntryType::File).then_some(&collection.path),
+    }
+}
+
+/// `path` relative to the site at `root`; empty for the site itself.
+fn relative<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    let rest = path.strip_prefix(root.trim_end_matches('/'))?;
+    match rest {
+        "" => Some(""),
+        rest => rest.strip_prefix('/'),
+    }
+}
+
+/// The greatest claim, or the first of equal ones.
+fn strongest<'a>(
+    claims: impl Iterator<Item = (&'a Collection, Option<Claim>)>,
+) -> Option<&'a Collection> {
+    let mut best: Option<(&Collection, Claim)> = None;
+    for (collection, claim) in claims {
+        let Some(claim) = claim else { continue };
+        if best.is_none_or(|(_, current)| claim > current) {
+            best = Some((collection, claim));
+        }
+    }
+    best.map(|(collection, _)| collection)
+}
+
+/// The collection the file at an absolute path belongs to. When several could
+/// hold it, the more specific one does: a single file, then globs that name a
+/// place, then the longer base folder, then any globs over none.
 pub fn match_entry<'a>(
     config: &'a SiteConfig,
     root: &str,
     file_path: &str,
 ) -> Option<&'a Collection> {
-    let rel = file_path.strip_prefix(&with_slash(root))?;
-    for entry in &config.content {
-        if frontmatter_fields(entry).is_empty() {
-            continue;
-        }
-        if let Some(data_file) = &entry.data_file {
-            if rel == data_file.path {
-                return Some(entry);
-            }
-            continue;
-        }
-        match entry.kind {
-            EntryType::File => {
-                if rel == entry.path {
-                    return Some(entry);
-                }
-            }
-            EntryType::Collection => {
-                let Some(remainder) = rel.strip_prefix(&format!("{}/", entry.path)) else {
-                    continue;
-                };
-                if entry.subfolders == Some(false) && remainder.contains('/') {
-                    continue;
-                }
-                return Some(entry);
-            }
-        }
-    }
-    None
+    let path = relative(root, file_path)?;
+    strongest(
+        config
+            .content
+            .iter()
+            .map(|collection| (collection, claim(collection, path))),
+    )
 }
 
-/// Collection entry whose folder contains `dir_path` (an absolute directory),
-/// honoring `subfolders: false`. Used by "new file" to pick the schema for a
-/// sidebar directory. Unlike [`match_entry`], entries without frontmatter
-/// fields still match — the filename pattern is useful regardless.
+/// Whether a file is one of the collection's, even if [`match_entry`] gives it
+/// to a more specific one.
+pub fn belongs(collection: &Collection, root: &str, file_path: &str) -> bool {
+    relative(root, file_path).is_some_and(|path| claim(collection, path).is_some())
+}
+
+/// The collection's files among the site's, once each. A reference can name
+/// any of them.
+pub fn collection_files<'a>(
+    collection: &'a Collection,
+    root: &'a str,
+    groups: &'a [FileGroup],
+) -> impl Iterator<Item = &'a FileEntry> {
+    let in_document = collection.data_file.is_some();
+    groups
+        .iter()
+        .filter(move |group| match in_document {
+            true => group.data_collection.as_ref() == Some(&collection.name),
+            false => group.data_collection.is_none(),
+        })
+        .flat_map(|group| &group.files)
+        .filter(move |file| in_document || belongs(collection, root, &file.path))
+}
+
+/// A file's path relative to the collection's base folder, which is what entry
+/// IDs are made from.
+pub fn path_in_collection<'a>(
+    collection: &Collection,
+    root: &str,
+    file_path: &'a str,
+) -> Option<&'a str> {
+    below(&collection.path, relative(root, file_path)?)
+}
+
+/// The type a new entry in `folder` (relative to the site) gets, if the
+/// collection takes new entries there.
+pub fn new_entry_extension(collection: &Collection, folder: &str) -> Option<String> {
+    single_file(collection).is_none().then_some(())?;
+    collection_extension(collection)
+        .into_iter()
+        .chain(CONTENT_EXTENSIONS.map(str::to_string))
+        .find(|extension| claim(collection, &new_entry(folder, extension)).is_some())
+}
+
+fn new_entry(folder: &str, extension: &str) -> String {
+    joined(folder, &format!("untitled.{extension}"))
+}
+
+/// The collection a new file in `dir_path`, an absolute folder, would join.
 pub fn match_collection_for_dir<'a>(
     config: &'a SiteConfig,
     root: &str,
     dir_path: &str,
 ) -> Option<&'a Collection> {
-    let rel = if dir_path == root {
-        ""
-    } else {
-        dir_path.strip_prefix(&with_slash(root))?
-    };
-    config.content.iter().find(|entry| {
-        entry.kind == EntryType::Collection
-            && (rel == entry.path
-                || (rel.starts_with(&format!("{}/", entry.path))
-                    && entry.subfolders != Some(false)))
-    })
+    let folder = relative(root, dir_path)?;
+    strongest(config.content.iter().map(|collection| {
+        let extension = new_entry_extension(collection, folder);
+        let claim = extension.and_then(|ext| claim(collection, &new_entry(folder, &ext)));
+        (collection, claim)
+    }))
+}
+
+/// Tells most files apart by the folders a glob starts with, as running it on
+/// every file of a large site takes long.
+fn matches_glob(glob: &str, inner: &str) -> bool {
+    let mut segments = inner.split('/');
+    literal_folders(glob)
+        .iter()
+        .all(|folder| segments.next() == Some(folder))
+        && glob_match(glob, inner)
+}
+
+/// The folders a glob's files are all in: `blog/2024` for `blog/2024/**/*.md`.
+fn literal_folders(glob: &str) -> Vec<&str> {
+    let glob = glob.strip_prefix("./").unwrap_or(glob);
+    let folders = glob.rsplit_once('/').map_or("", |(folders, _)| folders);
+    folders
+        .split('/')
+        .take_while(|segment| !segment.is_empty() && is_literal(segment))
+        .collect()
+}
+
+/// The innermost folder that all of the collection's entries are in, relative
+/// to the site: `src/content/blog` for `blog/**/*.md` in `src/content`. `None`
+/// when it has no folder.
+pub fn collection_folder(collection: &Collection) -> Option<String> {
+    if collection.unresolved == Some(true) || single_file(collection).is_some() {
+        return None;
+    }
+    let mut globs = collection
+        .include
+        .iter()
+        .flatten()
+        .map(|glob| literal_folders(glob));
+    let mut common = globs.next().unwrap_or_default();
+    for folders in globs {
+        let shared = common.iter().zip(&folders).take_while(|(a, b)| a == b);
+        common.truncate(shared.count());
+    }
+    Some(joined(&collection.path, &common.join("/")))
+}
+
+/// Where a new entry goes when nothing else says, relative to the site: the
+/// first folder that takes one.
+pub fn new_entry_folder(collection: &Collection) -> Option<String> {
+    let folder = collection_folder(collection)?;
+    let include = collection.include.iter().flatten();
+    let folders = include.map(|glob| joined(&collection.path, &literal_folders(glob).join("/")));
+    let mut candidates = std::iter::once(folder.clone()).chain(folders);
+    let found =
+        candidates.find(|candidate| new_entry_extension(collection, candidate.as_str()).is_some());
+    Some(found.unwrap_or(folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{DataFile, DataFormat};
+
+    fn folder(name: &str, path: &str) -> Collection {
+        Collection {
+            name: name.into(),
+            path: path.into(),
+            ..Collection::default()
+        }
+    }
+
+    fn globs(patterns: &[&str]) -> Option<Vec<String>> {
+        Some(patterns.iter().map(|glob| glob.to_string()).collect())
+    }
+
+    fn including(name: &str, path: &str, include: &[&str]) -> Collection {
+        Collection {
+            include: globs(include),
+            ..folder(name, path)
+        }
+    }
+
+    fn config(content: Vec<Collection>) -> SiteConfig {
+        SiteConfig {
+            content,
+            ..SiteConfig::default()
+        }
+    }
+
+    fn owner<'a>(config: &'a SiteConfig, path: &str) -> Option<&'a str> {
+        match_entry(config, "/site", &format!("/site/{path}")).map(|entry| entry.name.as_str())
+    }
+
+    fn folder_owner<'a>(config: &'a SiteConfig, path: &str) -> Option<&'a str> {
+        let dir = format!("/site/{path}");
+        match_collection_for_dir(config, "/site", dir.trim_end_matches('/'))
+            .map(|entry| entry.name.as_str())
+    }
+
+    #[test]
+    fn collections_that_share_a_base_are_told_apart_by_their_globs() {
+        let config = config(vec![
+            including("blog", "src/content", &["blog/**/*.md"]),
+            including("docs", "src/content", &["docs/**/*.md"]),
+        ]);
+        assert_eq!(owner(&config, "src/content/docs/a.md"), Some("docs"));
+        assert_eq!(owner(&config, "src/content/blog/2024/a.md"), Some("blog"));
+        assert_eq!(owner(&config, "src/content/a.md"), None);
+        assert_eq!(folder_owner(&config, "src/content/docs"), Some("docs"));
+        assert_eq!(folder_owner(&config, "src/content"), None);
+        let folders: Vec<_> = config.content.iter().map(collection_folder).collect();
+        assert_eq!(folders[1].as_deref(), Some("src/content/docs"));
+    }
+
+    #[test]
+    fn a_whole_folder_holds_content_files_only() {
+        let config = config(vec![
+            folder("posts", "posts"),
+            Collection {
+                subfolders: Some(false),
+                ..folder("flat", "flat")
+            },
+            Collection {
+                extension: Some("mdx".into()),
+                ..folder("pages", "pages")
+            },
+        ]);
+        assert_eq!(owner(&config, "posts/a.md"), Some("posts"));
+        assert_eq!(owner(&config, "posts/2024/A.MDX"), Some("posts"));
+        assert_eq!(owner(&config, "posts/cover.jpg"), None);
+        assert_eq!(owner(&config, "posts-old/a.md"), None);
+        assert_eq!(owner(&config, "flat/a.md"), Some("flat"));
+        assert_eq!(owner(&config, "flat/nested/a.md"), None);
+        assert_eq!(folder_owner(&config, "flat/nested"), None);
+        assert_eq!(owner(&config, "pages/a.mdx"), Some("pages"));
+        assert_eq!(owner(&config, "pages/a.md"), None);
+        assert_eq!(match_entry(&config, "/site", "/other/posts/a.md"), None);
+        assert_eq!(match_entry(&config, "/site", "/site-2/posts/a.md"), None);
+    }
+
+    #[test]
+    fn excluded_files_belong_to_no_one() {
+        let config = config(vec![Collection {
+            exclude: globs(&["**/_index.md", "drafts/**"]),
+            ..including("posts", "content/posts", &["**/*.md"])
+        }]);
+        assert_eq!(owner(&config, "content/posts/a.md"), Some("posts"));
+        assert_eq!(owner(&config, "content/posts/_index.md"), None);
+        assert_eq!(owner(&config, "content/posts/drafts/a.md"), None);
+        assert_eq!(folder_owner(&config, "content/posts/drafts"), None);
+    }
+
+    #[test]
+    fn an_unresolved_collection_holds_nothing() {
+        let config = config(vec![Collection {
+            unresolved: Some(true),
+            ..folder("lost", "")
+        }]);
+        assert_eq!(owner(&config, "a.md"), None);
+        assert_eq!(folder_owner(&config, ""), None);
+        assert_eq!(collection_folder(&config.content[0]), None);
+        assert_eq!(new_entry_folder(&config.content[0]), None);
+    }
+
+    #[test]
+    fn a_collection_can_be_the_site_itself() {
+        let config = config(vec![including("notes", "", &["*.md"])]);
+        assert_eq!(owner(&config, "a.md"), Some("notes"));
+        assert_eq!(owner(&config, "posts/a.md"), None);
+        assert_eq!(folder_owner(&config, ""), Some("notes"));
+        assert_eq!(
+            path_in_collection(&config.content[0], "/site", "/site/a.md"),
+            Some("a.md")
+        );
+    }
+
+    #[test]
+    fn the_more_specific_collection_wins_in_any_order() {
+        let file = Collection {
+            kind: EntryType::File,
+            ..folder("home", "content/posts/index.md")
+        };
+        let data = Collection {
+            data_file: Some(DataFile {
+                format: DataFormat::Json,
+                path: "content/posts/authors.json".into(),
+            }),
+            ..folder("authors", "content/posts/authors.json")
+        };
+        let mut content = vec![
+            folder("everything", "content"),
+            // Only says which type its files have, so it's no closer.
+            including("markdown", "content", &["**/*.md"]),
+            including("sections", "content", &["**/_index.md"]),
+            folder("posts", "content/posts"),
+            file,
+            data,
+        ];
+        for _ in 0..2 {
+            let config = config(content.clone());
+            assert_eq!(owner(&config, "content/a.html"), Some("everything"));
+            assert_eq!(owner(&config, "content/a.md"), Some("markdown"));
+            assert_eq!(owner(&config, "content/posts/a.md"), Some("posts"));
+            assert_eq!(owner(&config, "content/posts/_index.md"), Some("sections"));
+            assert_eq!(owner(&config, "content/posts/index.md"), Some("home"));
+            assert_eq!(
+                owner(&config, "content/posts/authors.json"),
+                Some("authors")
+            );
+            content.reverse();
+        }
+        // A reference can still name an entry another collection's form edits.
+        let markdown = &content[1];
+        assert!(belongs(markdown, "/site", "/site/content/posts/a.md"));
+    }
+
+    #[test]
+    fn a_bundle_is_its_index_file() {
+        let config = config(vec![Collection {
+            layout: Some(EntryLayout::Bundle),
+            ..folder("posts", "content/posts")
+        }]);
+        assert_eq!(
+            owner(&config, "content/posts/hello/index.md"),
+            Some("posts")
+        );
+        assert_eq!(
+            owner(&config, "content/posts/2024/hello/index.fr.md"),
+            Some("posts")
+        );
+        assert_eq!(owner(&config, "content/posts/single.md"), Some("posts"));
+        assert_eq!(owner(&config, "content/posts/hello/notes.md"), None);
+        assert_eq!(owner(&config, "content/posts/index.md"), None);
+    }
+
+    #[test]
+    fn new_entries_go_where_the_collection_takes_them() {
+        let extension = |collection: &Collection, folder: &str| {
+            new_entry_extension(collection, folder).unwrap_or_default()
+        };
+        let mdx = including("a", "docs", &["**/*.mdx"]);
+        assert_eq!(extension(&mdx, "docs/guides"), "mdx");
+        assert_eq!(new_entry_folder(&mdx).as_deref(), Some("docs"));
+
+        let two = including("b", "content", &["blog/en/*.md", "blog/fr/*.md"]);
+        assert_eq!(collection_folder(&two).as_deref(), Some("content/blog"));
+        assert_eq!(new_entry_folder(&two).as_deref(), Some("content/blog/en"));
+
+        // A template names the type, unless such a file wouldn't belong.
+        let named = |filename: &str| Collection {
+            filename: Some(filename.into()),
+            ..including("c", "docs", &["**/*.{md,mdx}"])
+        };
+        assert_eq!(extension(&named("{slug}.mdx"), "docs"), "mdx");
+        assert_eq!(extension(&named("{slug}.txt"), "docs"), "md");
+    }
 }

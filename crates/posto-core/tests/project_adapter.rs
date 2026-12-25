@@ -99,7 +99,7 @@ fn eleventy_supplies_a_conservative_markdown_route() {
 #[test]
 fn eleventy_proves_the_seam_without_framework_only_capabilities() {
     let capabilities = ELEVENTY_ADAPTER.capabilities();
-    assert!(!capabilities.data_documents);
+    assert!(!capabilities.derives_collections);
     assert!(capabilities.component_blocks.is_none() && capabilities.entry_ids.is_none());
     assert_eq!(
         ELEVENTY_ADAPTER

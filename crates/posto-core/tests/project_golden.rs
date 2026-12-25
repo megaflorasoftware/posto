@@ -73,6 +73,7 @@ fn posto_config(io: &SiteIo) -> PostoConfig {
         project,
         dev_command: _,
         media_sources,
+        ..
     } = index.as_deref().map(parse_posto_index).unwrap_or_default();
     let mut config = PostoConfig {
         project,
@@ -226,6 +227,7 @@ fn settings(value: &Value) -> PostoCollectionSettings {
                 .map(|(name, schema)| (name.clone(), (!schema.is_null()).then(|| template(schema))))
                 .collect()
         }),
+        ..PostoCollectionSettings::default()
     }
 }
 

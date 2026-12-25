@@ -63,6 +63,6 @@ These schemas still edit and validate, but render as plain text rather than a sp
 Two further limits:
 
 - **Non-Markdown `glob()` collections** (pure data files, Markdoc, etc.) are not shown as editable collections, because the form pipeline reads Markdown frontmatter. They are still read for resolving `reference()` targets.
-- **Zod carries no editor metadata.** Fields are labeled with their names, and dropdowns show the stored values.
+- **Zod carries no editor metadata.** Fields are labeled with their names, and dropdowns show the stored values, unless [`.posto`](/frameworks/describing-collections/#collections-that-the-framework-defines) gives them labels.
 
 :::note[Custom entry IDs] If a `glob()` loader uses a custom `generateId`, Posto cannot predict entry IDs. `reference()` fields to that collection become plain strings, and the collection cannot be managed as an image library. :::

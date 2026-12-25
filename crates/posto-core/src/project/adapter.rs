@@ -150,7 +150,9 @@ pub trait ComponentSchemaSource: Send + Sync {
 
 #[derive(Clone, Copy)]
 pub struct Capabilities {
-    pub data_documents: bool,
+    /// Whether the framework's own collections become the site's schemas, once
+    /// it has generated or declared them.
+    pub derives_collections: bool,
     pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
     pub entry_ids: Option<&'static dyn EntryIdSource>,
 }
@@ -159,7 +161,7 @@ impl std::fmt::Debug for Capabilities {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Capabilities")
-            .field("data_documents", &self.data_documents)
+            .field("derives_collections", &self.derives_collections)
             .field("component_blocks", &self.component_blocks.is_some())
             .field("entry_ids", &self.entry_ids.is_some())
             .finish()

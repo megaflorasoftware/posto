@@ -1,13 +1,14 @@
 //! The site's schemas: what the framework's own collections and `.posto/` say
 //! together.
 
+use posto_core::posto::check::{check_posto_collection, check_posto_index};
 use posto_core::posto::config::{
-    merge_posto_config, parse_posto_collection, parse_posto_index, PostoConfig,
+    check_posto_names, merge_posto_config, parse_posto_collection, parse_posto_index, PostoConfig,
     POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH,
 };
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
-use posto_core::{MediaEntry, ProjectIo, SiteConfig};
+use posto_core::{ProjectIo, SiteConfig};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -44,8 +45,7 @@ impl Schemas {
             errors.push(error);
             previous.and_then(|schemas| schemas.posto.clone())
         });
-        let config =
-            resolve_effective_config(derived.as_ref(), posto.as_ref(), &adapter.default_media());
+        let config = resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter);
         Schemas {
             root: root.to_string(),
             project: adapter.kind(),
@@ -93,13 +93,16 @@ fn load_derived_config(
 
 /// Preferences in `.posto/`: `index.json` for the site and
 /// `collections/<name>.json` for each collection. Malformed files count as
-/// missing; unreadable ones are errors.
+/// missing, with a diagnostic; unreadable ones are errors.
 fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfig>, String> {
     let mut config = PostoConfig::default();
     if let Some(source) = io.read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))? {
         let index = parse_posto_index(&source);
         config.collection_order = index.collection_order;
         config.media_sources = index.media_sources;
+        config.media_folders = index.media_folders;
+        config.frontmatter = index.frontmatter;
+        config.diagnostics = check_posto_index(&source);
     }
     let directory = format!("{root}/{POSTO_COLLECTIONS_DIR}");
     for file in io
@@ -112,33 +115,45 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
         let Some(source) = io.read_text_file_optional(&file.path)? else {
             continue;
         };
+        config
+            .diagnostics
+            .extend(check_posto_collection(name, &source));
         if let Some(settings) = parse_posto_collection(&source) {
             config.collections.insert(name.to_string(), settings);
         }
     }
-    let empty = config.collection_order.is_none()
-        && config.media_sources.is_none()
-        && config.collections.is_empty();
-    Ok((!empty).then_some(config))
+    Ok((config != PostoConfig::default()).then_some(config))
 }
 
 fn resolve_effective_config(
     derived: Option<&SiteConfig>,
     posto: Option<&PostoConfig>,
-    default_media: &[MediaEntry],
+    adapter: &dyn ProjectAdapter,
 ) -> SiteConfig {
-    let mut config = derived.cloned().unwrap_or_default();
+    let derived_config = derived.cloned().unwrap_or_default();
+    let mut config = merge_posto_config(&derived_config, posto);
     if config.media.is_empty() {
-        config.media = default_media.to_vec();
+        config.media = adapter.default_media();
     }
-    merge_posto_config(&config, posto)
+    if let Some(posto) = posto {
+        let mut found = posto.diagnostics.clone();
+        // Until the framework has generated its schemas, any name may be one
+        // of its collections.
+        if derived.is_some() || !adapter.capabilities().derives_collections {
+            found.extend(check_posto_names(&config, posto));
+        }
+        if !found.is_empty() {
+            config.diagnostics.get_or_insert_default().extend(found);
+        }
+    }
+    config
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use posto_core::project::registry::project_adapter;
-    use posto_core::{Collection, Diagnostic, DirFile, PathKind};
+    use posto_core::{Collection, Diagnostic, DirFile, MediaEntry, PathKind};
     use std::collections::BTreeMap;
 
     /// Files in memory. One whose content is `None` can't be read.
@@ -231,6 +246,17 @@ mod tests {
         let posto = schemas.posto.expect("the valid file counts");
         assert_eq!(posto.collections.keys().collect::<Vec<_>>(), ["good"]);
         assert_eq!(schemas.error, None);
+        let notices: Vec<_> = schemas.config.diagnostics.iter().flatten().collect();
+        assert_eq!(notices.len(), 3);
+        assert!(notices[0]
+            .message
+            .contains("index.json: the file isn't valid JSON"));
+        assert!(notices[1]
+            .message
+            .contains("bad.json: the file isn't valid JSON"));
+        assert!(notices[2]
+            .message
+            .contains("good.json: the file has no effect"));
     }
 
     #[test]
@@ -245,6 +271,26 @@ mod tests {
                 .map(|sources| sources[0].name.as_str()),
             Some("cdn")
         );
+    }
+
+    #[test]
+    fn settings_wait_for_a_framework_that_has_not_said_its_collections() {
+        let settings = (
+            "/site/.posto/collections/posts.json",
+            Some(r#"{"displayName":"Writing"}"#),
+        );
+        let schemas = load_at("/site", ProjectType::Astro, &[settings], None);
+        assert_eq!(schemas.config.diagnostics, None);
+        let schemas = load_at("/site", ProjectType::Astro, &[settings, POSTS], None);
+        assert_eq!(schemas.config.content[0].label.as_deref(), Some("Writing"));
+    }
+
+    #[test]
+    fn media_folders_replace_the_conventional_one() {
+        let index = r#"{"media":{"folders":[{"name":"photos","input":"static/photos","output":"/photos"}]}}"#;
+        let schemas = load(&[("/site/.posto/index.json", Some(index))], None);
+        let photos = media("photos", "static/photos", "/photos", None);
+        assert_eq!(schemas.config.media, [photos]);
     }
 
     #[test]
@@ -309,18 +355,18 @@ mod tests {
             collection_order: Some(vec!["authors".to_string(), "posts".to_string()]),
             ..PostoConfig::default()
         };
-        let default = [media("src", "src", "src", Some(true))];
-        let config = resolve_effective_config(Some(&derived), Some(&posto), &default);
+        let adapter = project_adapter(ProjectType::Generic);
+        let config = resolve_effective_config(Some(&derived), Some(&posto), adapter);
         assert_eq!(config.media, derived.media);
         let order: Vec<_> = config.content.iter().map(|entry| entry.order).collect();
         assert_eq!(order, [Some(1.), Some(0.)]);
         assert_eq!(config.diagnostics, derived.diagnostics);
 
-        let config = resolve_effective_config(None, None, &default);
+        let config = resolve_effective_config(None, None, adapter);
         assert_eq!(
             config,
             SiteConfig {
-                media: default.to_vec(),
+                media: adapter.default_media(),
                 ..SiteConfig::default()
             }
         );

@@ -11,7 +11,7 @@ export default defineConfig({
         Sidebar: "./src/components/Sidebar.astro",
       },
       logo: {
-        src: "../desktop/public/icon.png",
+        src: "../../src-tauri/icons/icon.png",
         alt: "Posto app logo",
       },
       social: [
@@ -95,6 +95,10 @@ export default defineConfig({
                   slug: "frameworks/astro/components-and-mdx",
                 },
               ],
+            },
+            {
+              label: "Describing collections",
+              slug: "frameworks/describing-collections",
             },
             { label: "CDN media", slug: "frameworks/cdn-media" },
             {
