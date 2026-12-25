@@ -77,6 +77,9 @@ fn check(block: Value, syntax: BodySyntax) -> Result<(), TestCaseError> {
     // Posto takes these for lists, and other tools don't.
     let lettered = regex::Regex::new(r"(?m)^[a-zA-Z]+[.)]\s").unwrap();
     prop_assume!(!lettered.is_match(&markdown));
+    // With formatting between them, these braces make a template.
+    let template = regex::Regex::new(r"\{[{%#]").unwrap();
+    prop_assume!(doc.content[0].content.len() == 1 || !template.is_match(&markdown));
     let read = parse(&markdown, syntax);
     let show = |doc: &Node| {
         let block = &doc.content[0];

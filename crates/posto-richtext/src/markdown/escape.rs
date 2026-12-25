@@ -243,7 +243,7 @@ impl<'a> Text<'a> {
                     r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-_*])[-_* \t]*$|\d{1,9}([.)])(?:\s|$)|(>)|(`{3}|~{3})|(\[)[^\]^][^\]]*\]:)"
                 ),
                 false => js_re!(
-                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-=_*])[-=_* \t]*$|([|:])[-|: \t]*-[-|: \t]*$|1([.)])\s|(>)|(`{3}|~{3}))"
+                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-=_*])[-=_* \t]*$|(-)[-|: \t]*[|:][-|: \t]*$|([|:])[-|: \t]*-[-|: \t]*$|1([.)])\s|(>)|(`{3}|~{3}))"
                 ),
             };
             let found = pattern.captures(&line).and_then(|caps| {
@@ -318,8 +318,11 @@ impl<'a> Text<'a> {
             let named = !self.style.labels.is_empty() && self.style.has_label(&label);
             // In a link's text marked reads the escape of a bracket first.
             let slash = |at: usize| at > 0 && self.char(at - 1) == Some('\\');
-            let slashed = self.has(start, MarkKind::Link) && (slash(start) || slash(end));
-            if across || named || slashed || self.char(end + 1) == Some('(') {
+            // Nor can it have brackets in brackets.
+            let nested = || (start + 1..end).any(|at| self.char(at) == Some('['));
+            let unreadable =
+                self.has(start, MarkKind::Link) && (slash(start) || slash(end) || nested());
+            if across || named || unreadable || self.char(end + 1) == Some('(') {
                 self.backslash(start);
                 self.backslash(end);
             }

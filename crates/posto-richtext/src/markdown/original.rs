@@ -72,6 +72,8 @@ pub struct Original {
 #[derive(Clone, Debug)]
 struct Edited {
     pieces: Range<usize>,
+    /// Whether the gap above it is still as it was.
+    in_place: bool,
     nodes: Vec<Arc<Node>>,
     text: String,
     /// Whether the text has all that was in the pieces' source.
@@ -485,7 +487,11 @@ impl Original {
                 let chunk = Chunk {
                     text: match run[0].piece.filter(|_| moved(&run[0])) {
                         Some(piece) => Text::File(self.pieces[piece].source.in_file()),
-                        None => Text::Written(self.edited(&nodes[range], &pieces)),
+                        None => {
+                            let was = self.gaps.get(pieces.start).map(|gap| gap.empty);
+                            let in_place = was == Some(run[0].empty);
+                            Text::Written(self.edited(&nodes[range], &pieces, in_place))
+                        }
                     },
                     before: (!pieces.is_empty()).then_some(pieces.start),
                     after: (!pieces.is_empty()).then_some(pieces.end),
@@ -570,7 +576,7 @@ impl Original {
 
     /// The Markdown for blocks in the place of some pieces, which is those
     /// pieces' own with the edits made in it if that comes to the same.
-    fn edited(&self, nodes: &[Arc<Node>], pieces: &Range<usize>) -> Edited {
+    fn edited(&self, nodes: &[Arc<Node>], pieces: &Range<usize>, in_place: bool) -> Edited {
         let known = self
             .written
             .borrow()
@@ -581,18 +587,25 @@ impl Original {
                     .iter()
                     .zip(nodes)
                     .all(|(a, b)| Arc::ptr_eq(a, b));
-                known.pieces == *pieces && known.nodes.len() == nodes.len() && same
+                known.pieces == *pieces
+                    && known.in_place == in_place
+                    && known.nodes.len() == nodes.len()
+                    && same
             })
             .cloned();
         known.unwrap_or_else(|| {
             // Indented code needs what it was below, as in `needs_its_place`.
-            let merged = self
-                .merged(nodes, pieces)
-                .filter(|text| !text.starts_with([' ', '\t']) || self.fits(text, nodes, pieces));
+            let merged = self.merged(nodes, pieces).filter(|text| {
+                !text.starts_with([' ', '\t']) || in_place && self.fits(text, nodes, pieces)
+            });
             let is_merged = merged.is_some();
             let text = merged.unwrap_or_else(|| self.render(nodes));
+            // Space at the end of a text isn't part of it. What the file has
+            // there is in the gap.
+            let text = text.trim_end_matches([' ', '\n']).to_string();
             Edited {
                 pieces: pieces.clone(),
+                in_place,
                 nodes: nodes.to_vec(),
                 merged: is_merged,
                 fits: self.fits(&text, nodes, pieces),
@@ -661,9 +674,14 @@ impl Original {
     fn reads_as(&self, text: &str, nodes: &[Arc<Node>]) -> bool {
         // Tabs are as wide as what's before them leaves.
         let tabs = text.contains('\t');
+        let blocks = |text: &str| -> Vec<String> {
+            let blocks = text.trim().split("\n\n");
+            blocks
+                .map(|block| block.trim_end_matches(' ').to_string())
+                .collect()
+        };
         let same = |a: &str, b: &str| {
-            let (a, b) = (a.trim(), b.trim());
-            a == b || tabs && a.split_whitespace().eq(b.split_whitespace())
+            blocks(a) == blocks(b) || tabs && a.split_whitespace().eq(b.split_whitespace())
         };
         let read = |text: &str| {
             let blocks = Parser.parse_document(&self.lexer().lex(text));

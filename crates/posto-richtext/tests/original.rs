@@ -94,6 +94,7 @@ fn the_rest_of_an_edited_block() {
         "Some \\[text\\] at https://a.b/c_d, <https://e.f>, _EDIT_ &amp; more\\\nof *it*.",
     );
     keeps_around("> [!NOTE]\n> a EDIT\n> \\(x\\)\n\nb");
+    keeps_around("a \\[b\\] EDIT \n\nc \n");
     keeps_around("Setext EDIT\n---\nb");
     keeps_around("1) a\n1) EDIT\n   * b\n1) c");
 }
