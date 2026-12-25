@@ -110,6 +110,32 @@ fn sessions_kill_their_process_tree_when_dropped() {
 }
 
 #[test]
+fn a_site_that_is_served_already_says_so() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("node_modules/.bin")).unwrap();
+    std::fs::write(site.join("astro.config.mjs"), "").unwrap();
+    let refusal = "printf 'Another astro dev server is already running.\\n\\n  \
+                   URL:  http://localhost:4321\\n' >&2; false";
+    let package = serde_json::json!({ "scripts": { "dev": refusal } });
+    std::fs::write(site.join("package.json"), package.to_string()).unwrap();
+
+    let session = DevServerSession::new(&backend);
+    session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    let mut ended = None;
+    assert!(wait_for(|| {
+        ended = session.ping_dev_server().err();
+        ended.is_some()
+    }));
+    let ended = ended.unwrap();
+    assert!(ended.contains("at http://localhost:4321."), "{ended}");
+}
+
+#[test]
 fn quitting_kills_every_session_server() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();

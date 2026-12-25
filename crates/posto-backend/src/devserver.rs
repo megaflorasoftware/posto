@@ -10,14 +10,15 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::env::{needs_install, package_folders, setup_path};
 pub use crate::proxy::PreviewRoutes;
 use crate::proxy::{connect_localhost, dechunk, header, lock, PreviewProxy};
 use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
-use posto_core::project::dev_server::{dev_server, DevServer as Serving};
+use posto_core::project::dev_server::{dev_server, DevServer as Serving, SingleServer};
 use posto_core::project::registry::project_adapter;
 
 /// The single pid file the previous app wrote, one server at a time.
@@ -33,6 +34,9 @@ struct DevServer {
     child: Child,
     port: u16,
     pid_file: Option<PathBuf>,
+    single: Option<&'static SingleServer>,
+    /// Read its output, and end with it.
+    readers: Vec<JoinHandle<()>>,
 }
 
 type ServerSlot = Arc<Mutex<Option<DevServer>>>;
@@ -114,11 +118,12 @@ impl DevServerSession {
             .map_err(|e| format!("Failed to start dev server: {e}"))?;
 
         lock(&self.logs).clear();
+        let mut readers = Vec::new();
         if let Some(stdout) = child.stdout.take() {
-            spool_server_output(stdout, self.logs.clone());
+            readers.push(spool_server_output(stdout, self.logs.clone()));
         }
         if let Some(stderr) = child.stderr.take() {
-            spool_server_output(stderr, self.logs.clone());
+            readers.push(spool_server_output(stderr, self.logs.clone()));
         }
         let pid_file = write_pid_file(&self.backend, child.id());
 
@@ -129,6 +134,8 @@ impl DevServerSession {
             child,
             port,
             pid_file,
+            single: serving.single,
+            readers,
         };
         let proxy_port = match self.proxy.ensure() {
             Ok(port) => port,
@@ -176,10 +183,14 @@ impl DevServerSession {
             .unwrap_or(false);
         if !up {
             if let Ok(Some(status)) = server.child.try_wait() {
-                if let Some(server) = guard.take() {
+                let mut refused = None;
+                if let Some(mut server) = guard.take() {
+                    let (single, readers) = (server.single, std::mem::take(&mut server.readers));
                     kill_server(server);
+                    wait_for_output(&readers);
+                    refused = single.and_then(|single| single.refused(&lock(&self.logs)));
                 }
-                return Err(format!("Dev server exited early ({status})"));
+                return Err(refused.unwrap_or(format!("Dev server exited early ({status})")));
             }
         }
         Ok(up)
@@ -456,7 +467,10 @@ fn strip_ansi(line: &str) -> String {
 }
 
 /// Streams one of the dev server's output pipes into the rolling log buffer.
-fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mutex<Vec<String>>>) {
+fn spool_server_output(
+    reader: impl std::io::Read + Send + 'static,
+    logs: Arc<Mutex<Vec<String>>>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         use std::io::{BufRead, BufReader};
         for line in BufReader::new(reader).lines() {
@@ -467,7 +481,18 @@ fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mu
             }
             logs.push(strip_ansi(&line));
         }
-    });
+    })
+}
+
+/// Waits for the last of an ended server's output, though not for long: a
+/// process that outlived it may still hold the pipes.
+fn wait_for_output(readers: &[JoinHandle<()>]) {
+    let started = Instant::now();
+    while readers.iter().any(|reader| !reader.is_finished())
+        && started.elapsed() < Duration::from_millis(500)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Fetches a page's HTML straight from the dev server, and says at which path

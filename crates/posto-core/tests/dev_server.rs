@@ -37,7 +37,10 @@ const HUGO: &str = "hugo server --port 4000 --renderToMemory --buildDrafts --bui
 #[test]
 fn each_framework_has_its_own_command() {
     let astro = needs(&[("astro.config.mjs", ""), ("package.json", "{}")]);
-    assert_eq!(astro, ("npx astro dev --port 4000".into(), true, None));
+    assert_eq!(
+        astro,
+        ("npx astro dev --ignore-lock --port 4000".into(), true, None)
+    );
     let eleventy = needs(&[("eleventy.config.js", "")]);
     let command = "npx @11ty/eleventy --serve --port 4000";
     assert_eq!(eleventy, (command.into(), true, None));
@@ -78,6 +81,47 @@ fn a_sites_own_script_wins_over_its_framework() {
     let postcss = r#"{"scripts":{"build":"hugo"},"devDependencies":{"postcss":"8"}}"#;
     assert_eq!(script(postcss), (HUGO.into(), true, Some("hugo")));
     assert_eq!(script("{}"), (HUGO.into(), false, Some("hugo")));
+}
+
+#[test]
+fn astro_runs_beside_a_server_the_user_started() {
+    let command = |script: &str| {
+        let package = serde_json::json!({ "scripts": { "dev": script } }).to_string();
+        needs(&[("astro.config.mjs", ""), ("package.json", &package)]).0
+    };
+    for (script, expected) in [
+        ("astro dev", "astro dev --ignore-lock --port 4000"),
+        (
+            "node sync.js && bunx --bun astro dev --host",
+            "node sync.js && bunx --bun astro dev --host --ignore-lock --port 4000",
+        ),
+        // It would stop the other server.
+        (
+            "./node_modules/.bin/astro dev --force --open",
+            "./node_modules/.bin/astro dev --open --ignore-lock --port 4000",
+        ),
+        // Another program would get the argument.
+        ("astro dev & vite", "astro dev & vite --port 4000"),
+        ("vite", "vite --port 4000"),
+    ] {
+        assert_eq!(command(script), expected);
+    }
+}
+
+#[test]
+fn a_refused_server_says_where_the_other_one_is() {
+    let single = serve(&[("astro.config.mjs", "")]).unwrap().single.unwrap();
+    let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+    // As Astro 7.0.0 prints it.
+    let refusal =
+        "Another astro dev server is already running.\n\n  URL:  http://localhost:4321\n  \
+                   PID:  93168\n\nRun `astro dev stop` to stop it.";
+    let told = single.refused(&lines(refusal)).unwrap();
+    assert!(
+        told.starts_with("Astro is already serving this site at http://localhost:4321. Stop it"),
+        "{told}"
+    );
+    assert_eq!(single.refused(&lines("SyntaxError: URL: x")), None);
 }
 
 #[test]

@@ -38,6 +38,10 @@ Set a command if a site needs something else. `{port}` stands for the port to se
 
 A changed command is used from the next **Restart Preview**.
 
+### Running the site in a terminal too
+
+The preview runs its own server beside one you started yourself, and never stops yours. Astro 7 refuses a second server for a site unless it's given `--ignore-lock`, which Posto adds to its own Astro command and to a `dev` script that ends with `astro dev`. Add it yourself to a command in `.posto/index.json`. Astro 7.0 doesn't have that option: there the preview says where the other server is running, so you can stop it and select **Retry**.
+
 ## Mobile
 
 The mobile app does not run a development server. It edits repository files directly and relies on committed schema files for typed forms. For Astro sites, see the [recommended `.gitignore`](/frameworks/astro/getting-started/#recommended-gitignore).

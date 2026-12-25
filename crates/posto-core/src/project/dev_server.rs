@@ -22,6 +22,59 @@ pub struct Tool {
     pub missing: &'static str,
 }
 
+/// A framework that refuses to serve a site twice, while the user may well be
+/// running it in a terminal.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SingleServer {
+    pub label: &'static str,
+    /// The program and what makes it serve.
+    pub command: (&'static str, &'static str),
+    /// Makes it run beside another.
+    pub beside: &'static str,
+    /// Makes it stop the other, which isn't Posto's to stop.
+    pub instead: &'static str,
+    /// What it prints when it refuses, with the other's address after `URL:`.
+    pub refusal: &'static str,
+    /// The versions that can run beside another.
+    pub since: &'static str,
+}
+
+impl SingleServer {
+    /// A site's script, so that it runs beside another server if the script
+    /// ends by starting this one.
+    fn beside_another(&self, script: &str) -> String {
+        let last = script.rfind([';', '&', '|']).map_or(0, |end| end + 1);
+        let (before, command) = script.split_at(last);
+        let words: Vec<_> = command.split_whitespace().collect();
+        let (program, serve) = self.command;
+        let serves = words.windows(2).any(|words| {
+            let name = words[0].rsplit('/').next();
+            name == Some(program) && words[1] == serve
+        });
+        if !serves {
+            return script.to_string();
+        }
+        let command = match words.contains(&self.instead) {
+            true => command.replace(&format!(" {}", self.instead), ""),
+            false => command.to_string(),
+        };
+        format!("{before}{command} {}", self.beside)
+    }
+
+    /// What to tell the user if that's why the server ended.
+    pub fn refused(&self, output: &[String]) -> Option<String> {
+        let mut lines = output.iter();
+        lines.find(|line| line.contains(self.refusal))?;
+        let address = lines.find_map(|line| line.trim().strip_prefix("URL:"));
+        let at = address.map_or(String::new(), |url| format!(" at {}", url.trim()));
+        let Self { label, since, .. } = self;
+        Some(format!(
+            "{label} is already serving this site{at}. Stop it where it was started, such as in \
+             a terminal, then retry. With {label} {since} or later, both can run."
+        ))
+    }
+}
+
 /// What a framework says about serving its sites.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrameworkServer {
@@ -29,6 +82,7 @@ pub struct FrameworkServer {
     pub command: Option<String>,
     /// What the framework's command line needs, unless that's Node.
     pub tool: Option<&'static Tool>,
+    pub single: Option<&'static SingleServer>,
     /// The path the site's pages are under: `/docs`, or nothing.
     pub base_path: String,
 }
@@ -40,6 +94,7 @@ pub struct DevServer {
     /// It needs Node, and the site's packages if it has any.
     pub needs_node: bool,
     pub tool: Option<&'static Tool>,
+    pub single: Option<&'static SingleServer>,
     pub base_path: String,
 }
 
@@ -77,7 +132,14 @@ pub fn dev_server(
     let is_script = configured.is_none() && script.is_some();
     let command = configured
         // Most dev servers take --port.
-        .or_else(|| script.map(|script| format!("{script} --port {PORT}")))
+        .or_else(|| {
+            let script = script?;
+            let script = match framework.single {
+                Some(single) => single.beside_another(script),
+                None => script.to_string(),
+            };
+            Some(format!("{script} --port {PORT}"))
+        })
         .or(framework.command)
         .ok_or(
             "Posto doesn't know how to preview this site. Add a \"dev\" script to package.json, \
@@ -104,6 +166,7 @@ pub fn dev_server(
         command,
         needs_node,
         tool,
+        single: framework.single,
         base_path: framework.base_path,
     })
 }

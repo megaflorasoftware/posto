@@ -4,11 +4,21 @@
 use crate::jsext::js_pattern;
 use crate::project::data_document::{data_document_format, parse_data_document};
 use crate::project::detect::{marker_paths, ProjectEvidence};
-use crate::project::dev_server::{FrameworkServer, Tool};
+use crate::project::dev_server::{FrameworkServer, SingleServer, Tool};
 use crate::types::ProjectIo;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
+
+static ASTRO: SingleServer = SingleServer {
+    label: "Astro",
+    command: ("astro", "dev"),
+    // Versions without it take no notice of it.
+    beside: "--ignore-lock",
+    instead: "--force",
+    refusal: "Another astro dev server is already running",
+    since: "7.1",
+};
 
 static HUGO: Tool = Tool {
     program: "hugo",
@@ -131,8 +141,9 @@ fn astro_setting(root: &str, name: &str, io: &dyn ProjectIo) -> Option<String> {
 
 pub(crate) fn astro_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
     FrameworkServer {
-        command: Some("npx astro dev --port {port}".into()),
+        command: Some("npx astro dev --ignore-lock --port {port}".into()),
         tool: None,
+        single: Some(&ASTRO),
         base_path: base_path(astro_setting(root, "base", io)),
     }
 }
@@ -147,6 +158,7 @@ pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer
     FrameworkServer {
         command: Some("npx @11ty/eleventy --serve --port {port}".into()),
         tool: None,
+        single: None,
         base_path: base_path(prefix),
     }
 }
@@ -188,6 +200,7 @@ pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
             "hugo server --port {port} --renderToMemory --buildDrafts --buildFuture".into(),
         ),
         tool: Some(&HUGO),
+        single: None,
         base_path: base_path(hugo_setting(root, "baseURL", io)),
     }
 }
@@ -219,6 +232,7 @@ pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkS
              --drafts --future"
         )),
         tool: Some(tool),
+        single: None,
         base_path: base_path(jekyll_setting(root, "baseurl", io)),
     })
 }
