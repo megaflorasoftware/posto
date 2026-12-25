@@ -254,8 +254,7 @@ folder and add a line there, then its name in those two files and a docs page.
   redirect leads away from stays (`posto_engine::redirects`). References follow
   in the same step (`posto_engine::entry_references`), by their field's
   collection and scheme, unless an entry that stays has the same value.
-  `EntryIdSource::calls` finds the entries that a site's
-  code asks for.
+  `EntryIdSource::calls` finds the entries that a site's code asks for.
 - **New entries:** a collection's filename template says where they go, which
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.

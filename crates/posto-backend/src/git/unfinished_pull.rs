@@ -84,6 +84,18 @@ pub(super) fn in_the_way(workdir: &Path, path: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether one of these files is to be where `path` has a folder, or in a folder
+/// where `path` is a file.
+fn is_blocked_by(files: &BTreeMap<String, (Oid, FileMode)>, path: &str) -> bool {
+    let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    let inside = format!("{path}/");
+    let mut after = files.range(inside.clone()..);
+    folders.any(|folder| files.contains_key(folder))
+        || after
+            .next()
+            .is_some_and(|(file, _)| file.starts_with(&inside))
+}
+
 /// Where the user's version of a file can go beside what's there, relative to
 /// `workdir`: `about (yours)/index.md` when a file is called `about` now.
 fn places_for_yours<'a>(workdir: &Path, path: &'a str) -> impl Iterator<Item = String> + 'a {
@@ -538,13 +550,7 @@ impl Client {
             let fits = is_there
                 || self.is_from(here, &[theirs, yours, entry(&base, path), wanted])
                     && in_the_way(&workdir, path).is_none()
-                    && !in_place.keys().any(|other| {
-                        let is_in = |file: &str, folder: &str| {
-                            let inside = file.strip_prefix(folder);
-                            inside.is_some_and(|inside| inside.starts_with('/'))
-                        };
-                        is_in(path, other) || is_in(other, path)
-                    });
+                    && !is_blocked_by(&in_place, path);
             if fits && !is_there {
                 restored.changed = true;
                 match wanted {
