@@ -731,6 +731,22 @@ describe("repository home", () => {
     await expect(call("repo.deleteFile", { key: doomed.key })).rejects.toThrow(/no longer exists/);
   });
 
+  it("closes a file that goes with the folder of a deleted entry", async () => {
+    // The demo lists no files of nested folders, so one beside it stands for
+    // the entry.
+    const folder = "/mock/site/src/blog/trip";
+    const entry = "/mock/site/src/blog/trip.md";
+    const open = `${folder}/index.fr.md`;
+    await writeFile(entry, "---\ntitle: Trip\n---\n");
+    await writeFile(open, "---\ntitle: Voyage\n---\n");
+    await call("repo.refresh");
+    await call("doc.open", { key: open });
+    const after = await call<HomeView>("repo.deleteFile", { key: entry, folder });
+    expect(after.documentKey).toBeNull();
+    expect(allFiles(after.tree).map((file) => file.key)).not.toContain(entry);
+    await call("backend.invoke", { command: "delete_entry", args: { file: { path: open } } });
+  });
+
   it("deletes the open file, closing it without its pending save", async () => {
     await writeFile("/mock/site/src/blog/open-doomed.md", "---\ntitle: Open doomed\n---\n\nBye.\n");
     const view = await call<HomeView>("repo.refresh");

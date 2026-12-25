@@ -596,7 +596,9 @@ export class RepoSession {
 
   private async deleteFileNow(key: string, folder: string | null): Promise<void> {
     const document = this.document;
-    const isOpen = document?.key === key;
+    const isNamed = document?.key === key;
+    // Another file of the folder goes as well.
+    const isOpen = isNamed || (folder !== null && document?.path.startsWith(`${folder}/`));
     const file = this.fileOf(key);
     const sharesOpenDocument = !isOpen && Boolean(file.dataEntry) && document?.path === file.path;
     if (document && isOpen) {
@@ -609,7 +611,7 @@ export class RepoSession {
       await document.flushPendingSave();
     }
     // It can have been renamed just now, after its template.
-    const path = document && isOpen ? document.path : file.path;
+    const path = document && isNamed ? document.path : file.path;
     await deleteEntry({ ...file, path }, folder);
     if (document && isOpen) {
       document.closed = true;

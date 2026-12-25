@@ -623,7 +623,10 @@ fn entries_of_data_files_are_made_and_deleted_in_place() {
     let read = || std::fs::read_to_string(site.at("_data/people.yml")).expect("people");
     let added = read();
     let added = added.strip_prefix(people).expect("the others stay");
-    assert!(added.contains("Untitled") && !added.contains("id:"), "{added}");
+    assert!(
+        added.contains("Untitled") && !added.contains("id:"),
+        "{added}"
+    );
     let after = groups();
     let mut files = after.iter().flat_map(|group| &group.files);
     let made = files.find(|entry| {
