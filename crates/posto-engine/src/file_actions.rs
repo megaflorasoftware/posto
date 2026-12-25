@@ -365,7 +365,6 @@ mod tests {
         for (name, expected) in [
             ("trip/index.md", None),
             ("trip/index.fr.md", None),
-            ("_index.md", None),
             ("first.fr.md", Some("taken.fr.md")),
         ] {
             let path = format!("/site/posts/{name}");
@@ -374,6 +373,13 @@ mod tests {
             assert_eq!(automatic, expected_path);
             let regenerated = refresh_filename_template("/site", &path, content, entry, template);
             assert_eq!(regenerated, Ok(expected.map(str::to_string)));
+        }
+        let mut config = config.clone();
+        for (section_pages, expected) in [(true, None), (false, Some("/site/posts/taken.md"))] {
+            config.layout.section_pages = section_pages;
+            let path = "/site/posts/_index.md";
+            let automatic = rename_target_for_content("/site", path, content, &config);
+            assert_eq!(automatic.as_deref(), expected);
         }
     }
 

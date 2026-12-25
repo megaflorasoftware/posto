@@ -271,10 +271,16 @@ impl JsConfig {
         config
     }
 
-    /// The setting at a path of names.
+    /// The setting at a path of names, and of numbers for what's in lists:
+    /// `presets`, `0`, `1`.
     pub(crate) fn get(&self, path: &[&str]) -> &JsValue {
-        path.iter()
-            .fold(&self.settings, |value, name| value.get(name))
+        path.iter().fold(&self.settings, |value, name| match value {
+            JsValue::Array(items) => {
+                let item = name.parse().ok().and_then(|at: usize| items.get(at));
+                item.unwrap_or(&JsValue::Undefined)
+            }
+            value => value.get(name),
+        })
     }
 
     pub(crate) fn text(&self, path: &[&str]) -> Option<String> {
@@ -418,6 +424,18 @@ mod tests {
         assert_eq!(config.text(&["base"]), None);
         assert_eq!(config.text(&["vite", "base"]).as_deref(), Some("/vite"));
         assert!(config.imports("@astrojs/starlight") && !config.imports("starlight"));
+    }
+
+    #[test]
+    fn settings_can_be_in_lists() {
+        let config = astro(
+            "export default { presets: [['classic', { docs: { path: 'manual' } }]], url: 'x' };",
+        );
+        let docs = config.text(&["presets", "0", "1", "docs", "path"]);
+        assert_eq!(docs.as_deref(), Some("manual"));
+        for path in [&["presets", "1"][..], &["presets", "docs"], &["url", "0"]] {
+            assert_eq!(config.get(path), &JsValue::Undefined);
+        }
     }
 
     #[test]

@@ -341,7 +341,8 @@ pub fn rename_target_for_content(
     config: &SiteConfig,
 ) -> Option<String> {
     let entry = match_entry(config, root, path)?;
-    if entry.kind != EntryType::Collection {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if entry.kind != EntryType::Collection || config.layout.is_section_page(name) {
         return None;
     }
     let pattern = entry
@@ -709,10 +710,11 @@ mod tests {
     #[test]
     fn templates_rename_the_folder_of_an_entry() {
         for template in ["{fields.title|slug}.md", "{fields.title|slug}/index.md"] {
-            let config = config(json!({
+            let mut config = config(json!({
                 "name": "posts", "type": "collection", "path": "posts", "layout": "mixed",
                 "filename": template, "fields": [{"name": "title", "type": "string"}]
             }));
+            config.layout.section_pages = true;
             let content = "---\ntitle: Hello World\n---\n";
             for (from, to) in [
                 ("untitled/index.md", Some("hello-world/index.md")),

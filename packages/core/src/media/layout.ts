@@ -27,6 +27,8 @@ export interface SiteLayout {
   /** A page that is a folder's `index` has the images in it, and refers to them
    * by their path from there. */
   pageFiles?: boolean;
+  /** A folder's `_index` is the page of the section that the folder is. */
+  sectionPages?: boolean;
 }
 
 /** What a site has when its config doesn't say. */
@@ -97,7 +99,7 @@ export function staticAddress(layout: SiteLayout, path: string): string | null {
 function isPageFile(layout: SiteLayout, document: string, path: string): boolean {
   const slash = document.lastIndexOf("/");
   const stem = document.slice(slash + 1).split(".")[0];
-  const isIndex = stem === "index" || (stem === "_index" && layout.pageFiles === true);
+  const isIndex = stem === "index" || (stem === "_index" && layout.sectionPages === true);
   const hasFiles =
     layout.pageFiles === true || layout.staticFolders.some((folder) => serves(folder, document));
   return slash > 0 && isIndex && hasFiles && below(document.slice(0, slash), path) !== null;

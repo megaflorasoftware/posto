@@ -68,6 +68,10 @@ pub struct SiteLayout {
     /// refers to them by their path from there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub page_files: bool,
+    /// Whether a folder's `_index` is the page of the section that the folder
+    /// is. Elsewhere it's a name like any other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub section_pages: bool,
 }
 
 impl Default for SiteLayout {
@@ -159,6 +163,7 @@ impl SiteLayout {
             source_folders: Vec::new(),
             base: String::new(),
             page_files: false,
+            section_pages: false,
         }
     }
 
@@ -195,16 +200,25 @@ impl SiteLayout {
         Some(format!("{}{}", self.base, encode_path(&address)))
     }
 
+    /// Whether a file with this name is the page of its section.
+    pub fn is_section_page(&self, name: &str) -> bool {
+        self.section_pages && name.starts_with("_index.")
+    }
+
+    /// Whether a file with this name is the page of its folder, in any
+    /// language.
+    pub fn is_folder_page(&self, name: &str) -> bool {
+        name.starts_with("index.") || self.is_section_page(name)
+    }
+
     /// The folder of the page at `document`, relative to the site, when the
     /// files in it are the page's own: `content/posts/trip/index.md` has what's
     /// in `content/posts/trip`.
     pub fn page_folder(&self, root: &str, document: &str) -> Option<String> {
         let path = relative_to_site(root, document)?;
         let (folder, name) = path.rsplit_once('/')?;
-        let (stem, _) = name.split_once('.')?;
-        let is_index = stem == "index" || (stem == "_index" && self.page_files);
         let has_files = self.page_files || self.static_folder(path).is_some();
-        (is_index && has_files).then(|| folder.to_string())
+        (self.is_folder_page(name) && has_files).then(|| folder.to_string())
     }
 
     /// What the text of a document has for a file of the site: its address if

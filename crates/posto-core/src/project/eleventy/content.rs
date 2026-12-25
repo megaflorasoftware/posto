@@ -222,8 +222,7 @@ impl Derive<'_> {
                 None => field,
             })
         };
-        let mut fields = entries.fields(offered, also, &inherited, &known);
-        complete_navigation(&mut fields, &known);
+        let fields = entries.fields(offered, also, &inherited, &known);
         Collection {
             name: name.to_string(),
             label: Some(capitalized(name)),
@@ -232,28 +231,6 @@ impl Derive<'_> {
             filename_fallback: Some(entries.filename(false)),
             inherited: (!inherited.is_empty()).then_some(inherited),
             ..Collection::default()
-        }
-    }
-}
-
-/// The parts of a page's navigation that no page has yet.
-fn complete_navigation(fields: &mut [Field], known: &dyn Fn(&str) -> Option<Field>) {
-    let name = "eleventyNavigation";
-    let Some(navigation) = fields.iter_mut().find(|field| field.name == name) else {
-        return;
-    };
-    let children = known(name)
-        .and_then(|field| field.fields)
-        .unwrap_or_default();
-    if navigation.kind != "object" {
-        return;
-    }
-    let found = navigation.fields.get_or_insert_default();
-    for child in children {
-        match found.iter_mut().find(|field| field.name == child.name) {
-            Some(field) if field.kind == child.kind => *field = child,
-            Some(_) => {}
-            None => found.push(child),
         }
     }
 }

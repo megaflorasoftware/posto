@@ -50,6 +50,14 @@ describe("a site's layout", () => {
     expect(addressInDocument(bundles, page, "static/a.png")).toBe("/docs/a.png");
     expect(addressInDocument(bundles, page, "assets/a.png")).toBe("/a.png");
     expect(addressInDocument(bundles, page, "content/posts/other/a.png")).toBeNull();
+    const section = "content/posts/_index.md";
+    expect(addressInDocument(bundles, section, "static/a.png")).toBe("/docs/a.png");
+    const sections: SiteLayout = {
+      ...bundles,
+      staticFolders: [{ path: "content", url: "" }],
+      sectionPages: true,
+    };
+    expect(addressInDocument(sections, section, "content/posts/a.png")).toBeNull();
   });
 
   test("only a source folder without an address is referred to by path", () => {

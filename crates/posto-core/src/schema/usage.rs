@@ -151,8 +151,9 @@ impl KeyUsage {
         most.map(|(name, _)| name.clone()).unwrap_or_default()
     }
 
-    /// `known` is what the framework says of the key.
-    fn field(&self, known: Option<Field>) -> Field {
+    /// `known` is what the framework says of the key, and `inside` of those in
+    /// its objects.
+    fn field(&self, known: Option<Field>, inside: &dyn Fn(&str) -> Option<Field>) -> Field {
         let is_list = self.lists > self.single.0.iter().sum::<usize>();
         let shapes = if is_list { &self.items } else { &self.single };
         let kind = shapes.kind();
@@ -172,7 +173,20 @@ impl KeyUsage {
             field.options.time = Some(true);
         }
         if field.kind == "object" {
-            field.fields = Some(self.children.fields(&|_| None));
+            let known = field.fields.take().unwrap_or_default();
+            let of_known = |name: &str| known.iter().find(|field| field.name == name).cloned();
+            let mut children = self
+                .children
+                .fields(&|name| inside(name).or_else(|| of_known(name)));
+            // Those that no entry has yet.
+            for more in known {
+                if !children.iter().any(|child| child.name == more.name) {
+                    children.push(more);
+                }
+            }
+            field.fields = Some(children);
+        } else {
+            field.fields = None;
         }
         field.options.inferred = Some(true);
         field
@@ -237,14 +251,19 @@ impl FieldUsage {
         index.map(|index| &self.keys[*index])
     }
 
-    /// The text that entries have under a key, or in a list there, the most
-    /// used first. Made for [`FieldOptions::suggestions`].
+    /// The text that entries have under a key or a path of keys, or in a list
+    /// there, the most used first. Made for [`FieldOptions::suggestions`].
     ///
     /// [`FieldOptions::suggestions`]: crate::types::FieldOptions::suggestions
     pub fn used_values(&self, name: &str) -> Vec<String> {
-        self.key(name)
-            .map(|key| most_used(&key.texts))
-            .unwrap_or_default()
+        if let Some(key) = self.key(name) {
+            return most_used(&key.texts);
+        }
+        let inside = name.split_once('.').and_then(|(parent, rest)| {
+            let parent = self.key(parent)?;
+            Some(parent.children.used_values(rest))
+        });
+        inside.unwrap_or_default()
     }
 
     /// A field for each key that's in a template, known to the framework, or
@@ -252,7 +271,8 @@ impl FieldUsage {
     /// the most common.
     ///
     /// `known` is what the framework says a key is for. Its label and
-    /// description count, and its type unless most entries have another.
+    /// description count, and its type unless most entries have another. It's
+    /// also asked about keys in objects, by their path: `seo.title`.
     pub fn fields(&self, known: &dyn Fn(&str) -> Option<Field>) -> Vec<Field> {
         let common = self.keys.iter();
         let mut common: Vec<_> = common
@@ -264,7 +284,10 @@ impl FieldUsage {
         common.sort_by_key(|(key, _)| (!key.in_template, usize::MAX - key.count));
         common
             .into_iter()
-            .map(|(key, known)| key.field(known))
+            .map(|(key, field)| {
+                let name = key.name();
+                key.field(field, &|child| known(&format!("{name}.{child}")))
+            })
             .filter(|field| field.name != "body")
             .collect()
     }
@@ -377,7 +400,7 @@ fn field_of(name: &str, value: &Value) -> Field {
         ..KeyUsage::default()
     };
     usage.add(value, true);
-    let field = usage.field(None);
+    let field = usage.field(None, &|_| None);
     if fits(&field, value) {
         return field;
     }
@@ -606,6 +629,41 @@ mod tests {
         ]);
         assert_eq!(all.used_values("tags"), ["a", "b"]);
         assert_eq!(all.used_values("missing"), [""; 0]);
+    }
+
+    #[test]
+    fn a_framework_knows_fields_in_others() {
+        let all = usage(&[
+            json!({ "taxonomies": { "tags": ["b", "a"], "odd": 1 } }),
+            json!({ "taxonomies": { "tags": ["a"] } }),
+        ]);
+        let text = |name: &str| Field {
+            name: name.into(),
+            kind: "string".into(),
+            ..Field::default()
+        };
+        let known = |name: &str| match name {
+            "taxonomies" => Some(Field {
+                kind: "object".into(),
+                fields: Some(vec![text("tags"), text("authors")]),
+                ..Field::default()
+            }),
+            "taxonomies.tags" => {
+                let mut tags = text("tags");
+                tags.list = Some(ListOption::Enabled(true));
+                tags.options.suggestions = Some(all.used_values(name));
+                Some(tags)
+            }
+            _ => None,
+        };
+        let fields = all.fields(&known);
+        assert_eq!(
+            summary(&fields),
+            ["taxonomies:object(tags:string[] odd:number authors:string)"]
+        );
+        let tags = &fields[0].fields.as_ref().unwrap()[0];
+        let suggested = tags.options.suggestions.as_deref();
+        assert_eq!(suggested, Some(&["a".to_string(), "b".to_string()][..]));
     }
 
     #[test]

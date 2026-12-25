@@ -52,6 +52,7 @@ pub(crate) fn hugo_layout(
             .collect(),
         base,
         page_files: true,
+        section_pages: true,
         ..SiteLayout::of(folders)
     }
     .outside(output)
