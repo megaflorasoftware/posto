@@ -112,6 +112,20 @@ fn exported_components(module: &Module) -> Vec<Option<String>> {
         .collect()
 }
 
+/// A name for what a file in the components folder `dir` exports by default.
+/// `Tabs/index.astro` is `Tabs`, as it's the folder that was named.
+fn default_export_name(dir: &str, path: &str) -> String {
+    let inside = path.strip_prefix(dir).unwrap_or(path);
+    let mut parts = inside.trim_start_matches('/').rsplit('/');
+    let file = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(folder) if file.starts_with("index.") => {
+            component_name_from_file(&format!("{folder}.astro"))
+        }
+        _ => component_name_from_file(file),
+    }
+}
+
 impl ComponentSchemaSource for AstroComponentBlocks {
     fn component_dirs(&self, root: &str) -> Vec<String> {
         vec![
@@ -134,7 +148,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                 components.extend(exports.into_iter().map(|export| {
                     let name = export.clone();
                     ComponentRef {
-                        name: name.unwrap_or_else(|| component_name_from_file(&file.name)),
+                        name: name.unwrap_or_else(|| default_export_name(&dir, &file.path)),
                         path: file.path.clone(),
                         export,
                     }
@@ -240,13 +254,31 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         }))
     }
 
-    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String {
+    fn import_for(
+        &self,
+        component: &ComponentRef,
+        document_path: &str,
+        local: &str,
+        io: &dyn ProjectIo,
+    ) -> String {
         let binding = match component.export.as_deref() {
             None => local.to_string(),
             Some(name) if name == local => format!("{{ {name} }}"),
             Some(name) => format!("{{ {name} as {local} }}"),
         };
-        let path = relative_import_path(document_path, &component.path);
+        let mut path = relative_import_path(document_path, &component.path);
+        // A script's folder stands for its index, but Vite only looks for
+        // scripts there: any other index has to be written out.
+        let folder = ["/index.tsx", "/index.jsx"]
+            .iter()
+            .find_map(|index| path.strip_suffix(index));
+        if let Some(folder) = folder {
+            let arena = Arena::default();
+            let found = Modules::new(&arena, io).resolve(document_path, folder);
+            if found.as_ref() == Some(&component.path) {
+                path.truncate(folder.len());
+            }
+        }
         // A quote in a folder's name would end the string.
         match path.contains('\'') {
             true => format!("import {binding} from {};", Value::String(path)),

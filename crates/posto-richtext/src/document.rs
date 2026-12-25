@@ -104,7 +104,7 @@ impl ManagedImports {
             .find(|name| !taken.contains(name))
             .unwrap_or_else(|| component.name.clone());
         self.list.push(ManagedImport {
-            statement: source.import_for(component, document_path, &name),
+            statement: source.import_for(component, document_path, &name, io),
             names: vec![name.clone()],
             pinned: false,
         });

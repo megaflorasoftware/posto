@@ -220,7 +220,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout"),
+        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout", &io),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(

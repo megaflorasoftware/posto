@@ -7,7 +7,7 @@ In `.mdx` files, Posto can insert site components and render recognized props as
 
 ## How it works
 
-- **Discovery.** Posto looks in `src/components` and then `components` for `.astro`, `.tsx`, `.jsx`, `.vue`, and `.svelte` files.
+- **Discovery.** Posto looks in `src/components` and then `components` for `.astro`, `.tsx`, `.jsx`, `.vue`, and `.svelte` files. An `index` file is named after its folder: `Tabs/index.astro` is `Tabs`.
 - **Insertion.** Choosing a component from the palette inserts its tag into the body and adds the matching `import` statement: a default import, or a named one for a `.tsx` or `.jsx` file without a default export. A component whose name is already taken in the document gets a number, as in `Card2`. An import is removed once nothing in the document uses any of its names.
 - **Props.** Posto reads declared props and renders recognized types with the same controls used for collection fields.
 - **Reordering.** Drag a component card to move it in the body. Components in slots can be reordered within the slot, and compatible blocks can be moved into nested slots.
