@@ -461,6 +461,7 @@ mod tests {
             data_file: Some(DataFile {
                 format: DataFormat::Json,
                 path: "content/posts/authors.json".into(),
+                positional: None,
             }),
             ..folder("authors", "content/posts/authors.json")
         };

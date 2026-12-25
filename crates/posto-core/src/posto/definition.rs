@@ -59,7 +59,7 @@ pub(super) fn site_path(text: &str) -> Option<String> {
     (!segments.contains(&"..")).then(|| segments.join("/"))
 }
 
-pub(super) fn data_format(path: &str) -> Option<DataFormat> {
+pub(crate) fn data_format(path: &str) -> Option<DataFormat> {
     let (_, extension) = path.rsplit_once('.')?;
     match extension.to_ascii_lowercase().as_str() {
         "json" => Some(DataFormat::Json),
@@ -121,7 +121,11 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
     let path = |key: &str| site_path(doc.get(key)?.as_str()?);
     let data_file = |path: String| {
         let format = data_format(&path)?;
-        Some(Place::DataFile(DataFile { format, path }))
+        Some(Place::DataFile(DataFile {
+            format,
+            path,
+            positional: None,
+        }))
     };
     let globs = |key: &str| {
         let globs: Vec<String> = doc
@@ -273,6 +277,7 @@ impl Definition {
                     collection.data_file = data_format(path).map(|format| DataFile {
                         format,
                         path: path.clone(),
+                        positional: None,
                     });
                 }
             }

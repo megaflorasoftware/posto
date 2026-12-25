@@ -18,7 +18,7 @@ use crate::data_entries::document_format;
 use posto_core::frontmatter::{can_have_frontmatter, scalar_frontmatter};
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
-    collection_entries, data_entry_values, parse_data_document,
+    collection_entries, data_entry_values, is_positional, parse_data_document,
 };
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use serde_json::Value;
@@ -130,10 +130,16 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
                 })
                 .map(|(key, value)| (key.clone(), scalar_string(value)))
                 .collect();
-            let title = ["title", "name"]
-                .iter()
-                .find_map(|key| values.get(*key).and_then(Value::as_str))
-                .map_or_else(|| locator.id.clone(), str::to_string);
+            let text = |key: &&str| values.get(*key).and_then(Value::as_str);
+            let title = ["title", "name"].iter().find_map(text);
+            // Its place in the list says nothing about it.
+            let title = title.or_else(|| {
+                let first = || values.values().find_map(Value::as_str);
+                is_positional(collection)
+                    .then(|| text(&"label").or_else(first))
+                    .flatten()
+            });
+            let title = title.map_or_else(|| locator.id.clone(), str::to_string);
             Some(FileEntry {
                 name: locator.id.clone(),
                 path: path.clone(),

@@ -344,6 +344,7 @@ fn collection_entry(
                 data_file: Some(DataFile {
                     format,
                     path: path.clone(),
+                    positional: None,
                 }),
                 ..entry
             });
