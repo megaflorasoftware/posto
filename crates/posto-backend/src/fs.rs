@@ -672,11 +672,6 @@ pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
     std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
 }
 
-/// Moves a folder with all that's in it, failing when the target exists.
-pub fn rename_folder(from: &str, to: &str) -> Result<(), String> {
-    rename_file(from.to_string(), to.to_string())
-}
-
 /// Moves a file or folder, failing when the target already exists — the auto-rename
 /// flow (filenames derived from frontmatter) must never clobber another
 /// entry.

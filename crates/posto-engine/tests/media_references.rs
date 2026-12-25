@@ -38,7 +38,7 @@ fn rename(site: &Site, from: &str, name: &str, left: LeftBehind) -> Result<Media
 fn asks(site: &Site, from: &str, name: &str) -> Vec<String> {
     match rename(site, from, name, LeftBehind::Ask).expect("renamed") {
         MediaOutcome::Asks(files) => files,
-        MediaOutcome::Done(_) => Vec::new(),
+        MediaOutcome::Done { .. } => Vec::new(),
     }
 }
 
@@ -302,4 +302,32 @@ fn groups_of_folders_that_are_links_follow_too() {
     )
     .unwrap();
     assert_eq!(vault.read("note.md"), "![](/y.png)\n");
+}
+
+/// macOS can keep `é` as an `e` and an accent, which is another text.
+#[test]
+fn accents_are_the_same_however_they_are_written() {
+    const COMPOSED: &str = "caf\u{e9}";
+    const DECOMPOSED: &str = "cafe\u{301}";
+    for (on_disk, in_page) in [(DECOMPOSED, COMPOSED), (COMPOSED, DECOMPOSED)] {
+        let site = Site::new();
+        site.write("hugo.toml", "");
+        site.write(&format!("static/{on_disk}/{on_disk}.png"), "x");
+        let escaped = posto_core::project::layout::encode_path(in_page);
+        site.write(
+            "content/a.md",
+            &format!(
+                "---\nimage: /{in_page}/{in_page}.png\n---\n![](/{in_page}/{in_page}.png)\n![](/{escaped}/{escaped}.png)\n"
+            ),
+        );
+        let from = format!("static/{on_disk}/{on_disk}.png");
+        let asked = asks(&site, &from, "bar.png");
+        assert_eq!(asked, [""; 0]);
+        assert_eq!(
+            site.read("content/a.md"),
+            format!(
+                "---\nimage: \"/{COMPOSED}/bar.png\"\n---\n![](/{COMPOSED}/bar.png)\n![](/caf%C3%A9/bar.png)\n"
+            )
+        );
+    }
 }

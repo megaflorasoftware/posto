@@ -108,7 +108,7 @@ fn try_site(root: &str) {
                 LeftBehind::Ask,
             );
             match renamed.unwrap() {
-                MediaOutcome::Done(plan) => changes += plan.replacements,
+                MediaOutcome::Done { plan, .. } => changes += plan.replacements,
                 MediaOutcome::Asks(files) => panic!("{}: {files:#?}", file.path),
             }
         }
@@ -127,7 +127,7 @@ fn try_site(root: &str) {
             destination_directory: format!("{media_root}/new place"),
         });
         match moved.unwrap().execute(LeftBehind::Ask).unwrap() {
-            MediaOutcome::Done(plan) => changes += plan.replacements,
+            MediaOutcome::Done { plan, .. } => changes += plan.replacements,
             MediaOutcome::Asks(files) => panic!("moving: {files:#?}"),
         }
     }

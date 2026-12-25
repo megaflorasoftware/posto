@@ -52,7 +52,9 @@ If a file has formatting that the visual editor might change around an edit, it 
 
 ## Files that change elsewhere
 
-A file you have open can also be changed by a pull, a branch switch, another window, or another editor. On desktop, Posto shows the new version. If you were editing at the time, it keeps both sets of changes, or asks which version to keep when they touch the same lines.
+On desktop, if a pull, a branch switch, or another app changes the open file, Posto keeps those changes along with yours. Only when both changed the same lines does it ask. **Keep my version** uses your version of those lines, and keeps everything else that changed on disk. **Use version on disk** drops all your unsaved edits to the file.
+
+Posto doesn't save over a file it can't read, such as one that another app saved in an encoding other than UTF-8, or one that is read-only. It says so, and your edits stay in the editor until you've fixed the file. If a file is a symbolic link, Posto saves to the file that it points to.
 
 ## Typed frontmatter
 
@@ -77,6 +79,10 @@ Posto reads and writes YAML between `---` lines, TOML between `+++` lines, and J
 A new file starts with a title of "Untitled", today for the dates it needs, and empty values for other required fields that can be empty. Fields that need a value from you, such as a number, are marked as required. It gets the format most files in its collection use, or YAML when there are none to go by.
 
 Other formats, such as Eleventy's `---js`, and frontmatter that is never closed can only be edited as raw source. Posto leaves them exactly as they are.
+
+## Deleting an entry
+
+Deleting an entry that is a folder deletes everything in it. Posto counts the other files first, including hidden ones and folders such as `build`, and asks.
 
 ## Typed components
 

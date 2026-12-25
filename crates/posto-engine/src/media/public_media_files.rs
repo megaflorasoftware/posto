@@ -177,7 +177,17 @@ impl MediaFolder {
                     |path| is_public_media_file(path) && served(path),
                     false,
                 )?;
-                listed.directories.retain(|path| served(path));
+                // A folder of pages isn't one of media. An empty one may
+                // become that.
+                let with_media =
+                    directories_containing_files(&listed.directory_root, &listed.files);
+                let is_empty = |path: &str| {
+                    let mut files = posto_backend::fs::everything_in(path).into_iter();
+                    files.all(|file| file.ends_with(".gitkeep") || file.ends_with(".keep"))
+                };
+                listed
+                    .directories
+                    .retain(|path| served(path) && (with_media.contains(path) || is_empty(path)));
                 Ok(listed)
             }
             // Folders without an image anywhere below them are left out.
