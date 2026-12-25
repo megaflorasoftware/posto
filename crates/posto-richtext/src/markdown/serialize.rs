@@ -76,6 +76,17 @@ pub(super) fn render(node: &Node, rendering: Rendering) -> String {
     sources.unmask(style.entities.unmask(result))
 }
 
+/// The source that `node` is in a template that's kept as it is: its text without
+/// any escapes.
+pub(crate) fn verbatim(node: &Node, syntax: BodySyntax) -> String {
+    let renderer = Renderer {
+        syntax,
+        first: None,
+        marker: '-',
+    };
+    renderer.node(node, None, 0, 0)
+}
+
 /// The Markdown for a link whose text is its address, when that can do without
 /// saying it twice. `next` is what's after it.
 fn address(node: &Node, next: Option<&Node>, syntax: BodySyntax, style: &Style) -> Option<String> {

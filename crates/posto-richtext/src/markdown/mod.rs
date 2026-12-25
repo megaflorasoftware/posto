@@ -27,7 +27,7 @@ mod merge;
 mod normalize;
 mod original;
 mod parse;
-mod serialize;
+pub(crate) mod serialize;
 mod sources;
 mod table;
 pub(crate) mod templates;

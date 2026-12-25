@@ -403,8 +403,8 @@ fn lists_beside_each_other_stay_two() {
     assert_eq!(without("- a\n- b\n\ntext\n\n- c\n", 1), "- a\n- b\n\n* c\n");
     assert_eq!(without("* a\n\ntext\n\n*  c\n", 1), "* a\n\n-  c\n");
     assert_eq!(
-        without("- a\n\ntext\n\n- b\n\ntext\n\n* c\n", 1),
-        "- a\n\n+ b\n\ntext\n\n* c\n"
+        without("- a\n\ntext\n\n- b\n\n* c\n", 1),
+        "- a\n\n+ b\n\n* c\n"
     );
     assert_eq!(
         without("1. a\n\ntext\n\n1. c\n2. d\n", 1),

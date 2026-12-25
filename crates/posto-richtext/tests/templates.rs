@@ -185,6 +185,45 @@ mod editing {
         assert_eq!(state.doc.content[0].content[0].kind, NodeKind::Text);
     }
 
+    /// Its content is text while it's typed, and then part of it.
+    #[test]
+    fn typing_verbatim_content() {
+        let text = "a {% raw %}{{ b_c }} [x](y) *z*{% endraw %} d";
+        let state = type_text(&open(""), text);
+        assert_eq!(saved(&state), text);
+        assert_eq!(state.doc.content[0].child_count(), 3);
+
+        let mut state = open("");
+        for (index, line) in [
+            "{% highlight js %}",
+            "a_b(\"[c](d)\"); // *e*",
+            "<b>",
+            "{% endhighlight %}",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                let end = state.doc.content_size() - 1;
+                let mut tr = state.tr();
+                tr.split(end, 1, &[]).unwrap();
+                state = state.apply(tr);
+                state.selection = Selection::at_end(&state.doc);
+            }
+            state = type_text(&state, line);
+        }
+        assert_eq!(
+            saved(&state),
+            "{% highlight js %}\na_b(\"[c](d)\"); // *e*\n<b>\n{% endhighlight %}"
+        );
+        assert_eq!(state.doc.content[0].kind, NodeKind::RawBlock);
+        // Without the first tag, the last one is only a tag.
+        assert_eq!(
+            saved(&type_text(&open(""), "a {% endraw %}")),
+            "a {% endraw %}"
+        );
+    }
+
     #[test]
     fn pasting_text() {
         let shortcode = "{{< figure\n  src=\"a_b_c.jpg\"\n>}}";
