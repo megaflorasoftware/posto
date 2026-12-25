@@ -1,4 +1,4 @@
-import type { MediaLibrary, Field, MediaLibraryMetadataExtension } from "@posto/core/site/config";
+import type { MediaLibrary, Field } from "@posto/core/site/config";
 import type { ValuePath } from "@posto/core/site/frontmatter";
 
 export function imageLibraryMetadataFields(library: MediaLibrary): Field[] {
@@ -53,10 +53,4 @@ export function editValueAtPath(
     target = target[key] as Record<string | number, unknown>;
   });
   return next;
-}
-
-export function metadataExtension(path: string): MediaLibraryMetadataExtension {
-  const extension = path.split(".").pop()?.toLowerCase();
-  if (extension === "json" || extension === "yaml" || extension === "yml") return extension;
-  throw new Error(`Unsupported image metadata format: ${extension ?? "unknown"}`);
 }

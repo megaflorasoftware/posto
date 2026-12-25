@@ -1,19 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "@mantine/core";
 import { Image as ImageIcon, Pencil } from "lucide-react";
-import { serializeImageLibraryMetadata } from "@posto/core/project/mediaLibrary";
 import type { MediaLibrary, Field } from "@posto/core/site/config";
 import type { ValuePath } from "@posto/core/site/frontmatter";
 import { validateForm } from "@posto/core/site/validate";
-import { invoke } from "@posto/ipc";
+import { EMPTY_PROJECT } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS, registerPendingSave } from "../autosave";
 import { useImageLibraryAssets } from "../hooks/useImageLibraryAssets";
-import {
-  editValueAtPath,
-  imageLibraryMetadataFields,
-  metadataExtension,
-  valueAtPath,
-} from "../imageLibraryMetadata";
+import { editValueAtPath, imageLibraryMetadataFields, valueAtPath } from "../imageLibraryMetadata";
+import { saveLibraryImage } from "../mediaChanges";
 import { ImageLibraryImportDialog } from "./ImageLibraryImportDialog";
 import { ImageLibraryPickerDialog } from "./ImageLibraryPickerDialog";
 import { CachedImage } from "./CachedImage";
@@ -35,6 +30,8 @@ export function ImageLibraryReferenceField(props: {
   const metadataDirtyRef = useRef(false);
   const metadataRevisionRef = useRef(0);
   const metadataSaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Each entry's values as last read or saved: what an edit was made from.
+  const savedMetadataRef = useRef(new Map<string, Record<string, unknown>>());
   const activeMetadataSave = useRef<Promise<void> | null>(null);
   const libraryState = useImageLibraryAssets(props.ctx.root, props.library);
   const value = props.ctx.value(props.path);
@@ -50,6 +47,7 @@ export function ImageLibraryReferenceField(props: {
     const next = structuredClone(selectedAsset?.metadata ?? {});
     metadataAssetPathRef.current = assetPath;
     metadataRef.current = next;
+    if (selectedAsset) savedMetadataRef.current.set(selectedAsset.metadataPath, next);
     metadataDirtyRef.current = false;
     metadataRevisionRef.current += 1;
     clearTimeout(metadataSaveTimer.current);
@@ -58,6 +56,9 @@ export function ImageLibraryReferenceField(props: {
     setMetadataError(null);
   }, [selectedAsset?.metadata, selectedAsset?.metadataPath]);
 
+  const { root } = props.ctx;
+  const project = props.ctx.project ?? EMPTY_PROJECT;
+  const { collection } = props.library;
   const writeMetadata = useCallback(
     (
       asset: NonNullable<typeof selectedAsset>,
@@ -67,15 +68,20 @@ export function ImageLibraryReferenceField(props: {
       const previous = activeMetadataSave.current ?? Promise.resolve();
       const task = previous
         .then(() =>
-          invoke("write_text_file", {
-            path: asset.metadataPath,
-            content: serializeImageLibraryMetadata(
-              nextMetadata,
-              metadataExtension(asset.metadataPath),
-            ),
+          saveLibraryImage(root, project, {
+            library: collection,
+            asset: {
+              ...asset,
+              metadata: savedMetadataRef.current.get(asset.metadataPath) ?? asset.metadata,
+            },
+            metadata: nextMetadata,
+            filename: null,
+            agreed: [],
           }),
         )
-        .then(() => {
+        .then(({ error }) => {
+          if (error) throw new Error(error);
+          savedMetadataRef.current.set(asset.metadataPath, nextMetadata);
           if (metadataRevisionRef.current === revision) {
             metadataDirtyRef.current = false;
           }
@@ -92,7 +98,7 @@ export function ImageLibraryReferenceField(props: {
       activeMetadataSave.current = task;
       return task;
     },
-    [],
+    [root, project, collection],
   );
 
   const flushMetadata = (): Promise<void> => {
