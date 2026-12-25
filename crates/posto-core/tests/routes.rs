@@ -190,6 +190,56 @@ fn astro_parameters_can_come_from_fields() {
 }
 
 #[test]
+fn astro_parameters_can_name_an_entry_together() {
+    let source = |params: &str| {
+        format!(
+            "export const getStaticPaths = (async () => {{\n  \
+             const all = await getCollection('weeks');\n  \
+             return all.filter((post) => post.data.public)\n    \
+             .map((post) => ({{ params: {{ {params} }} }}));\n}}) satisfies GetStaticPaths;"
+        )
+    };
+    let dates = source("year: post.data.year.toString(), week: post.data.week.toString()");
+    let weeks: Files = &[
+        (
+            "src/content/weeks/2026-3.md",
+            "---\nyear: 2026\nweek: 3\n---\n",
+        ),
+        (
+            "src/content/weeks/2026-4.md",
+            "---\nyear: 2026\nweek: 4\n---\n",
+        ),
+    ];
+    assert_eq!(
+        entry_routes("[year]/[week].astro", &dates, weeks),
+        [
+            "src/content/weeks/2026-3.md -> /2026/3?",
+            "src/content/weeks/2026-4.md -> /2026/4?"
+        ]
+    );
+    // Two entries on one page: it's a list of those.
+    let shared: Files = &[
+        weeks[0],
+        ("src/content/weeks/more.md", weeks[0].1),
+        weeks[1],
+    ];
+    assert_eq!(
+        entry_routes("[year]/[week].astro", &dates, shared),
+        Vec::<String>::new()
+    );
+    // One value alone is more likely to be a year's page than the only entry's.
+    let years = source("year: post.data.year");
+    let one_each: Files = &[
+        weeks[0],
+        ("src/content/weeks/b.md", "---\nyear: 2027\nweek: 1\n---\n"),
+    ];
+    assert_eq!(
+        entry_routes("[year].astro", &years, one_each),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn astro_parameters_can_share_an_id() {
     let source = "export async function getStaticPaths() {\n  \
                   const pages = await getCollection('blog');\n  return pages.map((page) => {\n    \
