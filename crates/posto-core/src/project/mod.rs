@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod astro;
 pub mod data_document;
+pub mod data_files;
 pub mod detect;
 pub mod dev_server;
 pub mod entry_ids;

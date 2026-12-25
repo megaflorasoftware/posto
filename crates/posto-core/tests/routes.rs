@@ -303,6 +303,7 @@ fn astro_entries_in_a_data_file_have_pages_of_their_own() {
             data_file: Some(DataFile {
                 format: DataFormat::Json,
                 path: "src/data/people.json".into(),
+                positional: None,
             }),
             ..Collection::default()
         }],

@@ -5,8 +5,8 @@
 use crate::date_values::js_trim;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
-    append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
-    DataEntryLocator, DocumentFormat,
+    append_data_entry, append_positional_entry, is_positional, parse_data_document,
+    remove_data_entry, serialize_data_document, DataEntryLocator, DocumentFormat,
 };
 use posto_core::schema::missing_value;
 use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
@@ -68,7 +68,11 @@ pub fn add_data_entry(
     if let Some(error) = parsed.error.clone() {
         return Err(error);
     }
-    let requested = requested_id(draft);
+    let positional = is_positional(collection);
+    let requested = match positional {
+        true => String::new(),
+        false => requested_id(draft),
+    };
     if !requested.is_empty() && group.files.iter().any(|file| file.name == requested) {
         return Err(format!("An entry named {requested} already exists"));
     }
@@ -79,6 +83,7 @@ pub fn add_data_entry(
     };
     let mut value = match draft {
         Some(draft) => draft.clone(),
+        None if positional => Map::new(),
         None => Map::from_iter([("id".to_string(), Value::String(id.clone()))]),
     };
     if draft.is_none() {
@@ -98,6 +103,11 @@ pub fn add_data_entry(
                 value.insert(primary.name.clone(), Value::String("Untitled".into()));
             }
         }
+    }
+    if positional {
+        let added = append_positional_entry(&mut parsed, &value)
+            .ok_or("Unsupported data document shape")?;
+        return Ok((added.id, serialize_data_document(&parsed)));
     }
     if requested.is_empty() {
         value.insert("id".to_string(), Value::String(id.clone()));
@@ -158,4 +168,116 @@ pub fn delete_data_document_entry(file: &FileEntry) -> Result<(), String> {
     let source = fs::read_text_file(file.path.clone())?;
     let content = remove_data_entry_from(&source, file)?;
     fs::write_text_file(file.path.clone(), content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_groups::data_group;
+    use posto_core::project::data_files::data_collections;
+    use posto_core::DataEntryRef;
+
+    fn collections(files: &[(&str, &str)]) -> Vec<Collection> {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (path, content) in files {
+            let path = dir.path().join("_data").join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(path, content).expect("file");
+        }
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        data_collections(&root, "_data", &posto_backend::NativeIo).expect("readable")
+    }
+
+    fn shown(collection: &Collection, source: &str) -> Vec<(String, String)> {
+        let group = data_group("/site", collection, source).expect("group");
+        let entries = group.files.into_iter();
+        entries
+            .map(|file| (file.name, file.title.unwrap_or_default()))
+            .collect()
+    }
+
+    fn pair(id: &str, title: &str) -> (String, String) {
+        (id.into(), title.into())
+    }
+
+    #[test]
+    fn data_files_are_collections_by_their_shape() {
+        let authors = "ada:\n  name: Ada\n  url: /ada\nbob:\n  name: Bob\n";
+        let settings = "hero:\n  title: Hi\nfooter:\n  year: 2024\n";
+        let nav = "- label: Home\n  url: /\n- label: About\n  url: /about\n";
+        let found = collections(&[
+            ("authors.yml", authors),
+            ("links.json", r#"[{"id": "a"}, {"id": "b"}]"#),
+            ("menu.toml", "[[items]]\nslug = 'a'\n"),
+            ("nav.yml", nav),
+            ("site/settings.yml", settings),
+            ("words.json", r#"["a", "b"]"#),
+            ("broken.json", "{"),
+        ]);
+        let summary: Vec<_> = found
+            .iter()
+            .map(|entry| {
+                let file = entry.data_file.as_ref().expect("data file");
+                let place = file.positional == Some(true);
+                (entry.name.as_str(), entry.kind, place, file.path.as_str())
+            })
+            .collect();
+        use posto_core::EntryType::{Collection, File};
+        assert_eq!(
+            summary,
+            [
+                ("authors", Collection, false, "_data/authors.yml"),
+                ("links", Collection, false, "_data/links.json"),
+                ("menu", Collection, false, "_data/menu.toml"),
+                ("nav", Collection, true, "_data/nav.yml"),
+                ("site-settings", File, false, "_data/site/settings.yml"),
+            ]
+        );
+        assert_eq!(
+            shown(&found[0], authors),
+            [pair("ada", "Ada"), pair("bob", "Bob")]
+        );
+        assert_eq!(
+            shown(&found[3], nav),
+            [pair("1", "Home"), pair("2", "About")]
+        );
+    }
+
+    #[test]
+    fn a_folder_of_many_data_files_has_no_collection_for_each() {
+        let names: Vec<String> = (0..20).map(|n| format!("locales/{n}.yml")).collect();
+        let files: Vec<_> = names.iter().map(|name| (name.as_str(), "a: b\n")).collect();
+        assert_eq!(collections(&files), []);
+    }
+
+    #[test]
+    fn entries_are_added_and_removed_the_way_the_file_has_them() {
+        let nav = "# Main menu\n- label: Home\n  url: /\n";
+        let found = collections(&[("nav.yml", nav)]);
+        let empty = data_group("/site", &found[0], nav).expect("group");
+        let draft: Map<String, Value> = [("label".to_string(), "About".into())]
+            .into_iter()
+            .collect();
+        let (id, added) = add_data_entry(nav, &empty, &found[0], Some(&draft)).expect("added");
+        assert_eq!(id, "2");
+        assert_eq!(
+            added,
+            "# Main menu\n- label: Home\n  url: /\n- label: \"About\"\n"
+        );
+        let file = data_group("/site", &found[0], &added).expect("group").files[1].clone();
+        assert!(matches!(&file.data_entry, Some(DataEntryRef { id, .. }) if id == "2"));
+        assert_eq!(remove_data_entry_from(&added, &file).expect("removed"), nav);
+
+        // A map's key is the ID, so the entry doesn't repeat it.
+        let authors = "ada:\n  name: Ada\nbob:\n  name: Bob\n";
+        let found = collections(&[("authors.yml", authors)]);
+        let group = data_group("/site", &found[0], authors).expect("group");
+        let draft: Map<String, Value> = [("id", "cy"), ("name", "Cy")]
+            .map(|(key, value)| (key.to_string(), value.into()))
+            .into_iter()
+            .collect();
+        let (id, added) = add_data_entry(authors, &group, &found[0], Some(&draft)).expect("added");
+        assert_eq!(id, "cy");
+        assert_eq!(added, format!("{authors}cy:\n  name: \"Cy\"\n"));
+    }
 }

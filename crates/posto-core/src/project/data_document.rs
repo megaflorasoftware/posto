@@ -113,12 +113,34 @@ pub fn data_document_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocato
     }
 }
 
+/// Every record of a document that is a list, by its place counted from 1.
+pub(crate) fn positional_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocator> {
+    let Some(Value::Array(items)) = parsed.current_value() else {
+        return Vec::new();
+    };
+    let records = items.iter().enumerate().filter(|(_, item)| is_record(item));
+    records
+        .map(|(index, _)| DataEntryLocator {
+            id: (index + 1).to_string(),
+            path: vec![PathSegment::Index(index)],
+        })
+        .collect()
+}
+
+pub fn is_positional(collection: &Collection) -> bool {
+    let data_file = collection.data_file.as_ref();
+    data_file.is_some_and(|file| file.positional == Some(true))
+}
+
 /// A collection's entries in its document, or all of the document when the
 /// collection is that one file, such as a site's settings.
 pub fn collection_entries(
     collection: &Collection,
     parsed: &ParsedDataDocument,
 ) -> Vec<DataEntryLocator> {
+    if is_positional(collection) {
+        return positional_entries(parsed);
+    }
     if collection.kind != EntryType::File {
         return data_document_entries(parsed);
     }
@@ -204,6 +226,19 @@ fn new_entry_id(value: &Map<String, Value>) -> String {
     }
 }
 
+/// Adds an entry to a [positional](crate::types::DataFile::positional) list.
+pub fn append_positional_entry(
+    parsed: &mut ParsedDataDocument,
+    value: &Map<String, Value>,
+) -> Option<DataEntryLocator> {
+    let index = parsed.current_value()?.as_array()?.len();
+    append_data_list_item(parsed, &[], &Value::Object(value.clone()));
+    Some(DataEntryLocator {
+        id: (index + 1).to_string(),
+        path: vec![PathSegment::Index(index)],
+    })
+}
+
 /// Adds an entry where the document keeps them and returns where it went.
 /// Unlike the TypeScript, which reads a copy of a YAML document's nested list
 /// and so points at the item before the new one, the locator always names
@@ -246,10 +281,16 @@ pub fn append_data_entry(
             path: vec![PathSegment::Key(key), PathSegment::Index(index)],
         });
     }
+    // Its key says it already. Entries only have it twice if the others do.
+    let records: Vec<_> = map.values().filter_map(Value::as_object).collect();
+    let mut entry = value.clone();
+    if !records.is_empty() && !records.iter().any(|record| record.contains_key("id")) {
+        entry.shift_remove("id");
+    }
     set_data_value(
         parsed,
         &[PathSegment::Key(id.clone())],
-        &entry,
+        &Value::Object(entry),
         SetOptions::default(),
     );
     Some(DataEntryLocator {
