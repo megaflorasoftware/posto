@@ -56,30 +56,67 @@ export function asString(value: unknown): string {
   return "";
 }
 
-/** What a required field holds while it's empty, if anything empty is valid. */
-function emptyValue(field: Field): unknown {
-  if (field.options?.emptyAsNull === true) return null;
-  if (field.list) return typeof field.list === "object" && field.list.min ? undefined : [];
-  const empty: Record<string, unknown> = { string: "", text: "", boolean: false };
-  if (field.type === "object") return newItemValue(field);
-  const value = empty[field.type];
-  return value === undefined || valueError({ ...field, required: false }, value)
-    ? undefined
-    : value;
+/** Whether the key has to be there, if only as `null`. */
+export function isExpected(field: Field): boolean {
+  return field.required === true || field.options?.emptyAsNull === true;
 }
 
-/** A new list item. An object has its fields' defaults and an empty value where
- * one is required; the rest isn't written until it's filled in. */
-export function newItemValue(field: Field): unknown {
-  if (field.type !== "object") return field.default ?? "";
-  const item: Record<string, unknown> = {};
-  for (const child of field.fields ?? []) {
-    if (child.type === UNSUPPORTED || !fieldApplies(child, item)) continue;
-    const expected = child.required || child.options?.emptyAsNull === true;
-    const value = child.default ?? (expected ? emptyValue(child) : undefined);
-    if (value !== undefined) item[child.name] = value;
+/** What a required field holds while it's empty. Undefined when nothing empty is
+ * valid, as for a number. The same as Rust's: see field-rules.test.ts. */
+export function emptyValue(field: Field): unknown {
+  if (field.options?.emptyAsNull === true) return null;
+  if (field.list) {
+    const least = typeof field.list === "object" ? (field.list.min ?? 0) : 0;
+    return least > 0 ? undefined : [];
   }
-  return item;
+  let value: unknown;
+  if (field.type === "string" || field.type === "text") value = "";
+  else if (field.type === "boolean") value = false;
+  else if (field.type === "object") return newObject(field);
+  else if (field.type === "select" && Array.isArray(field.options?.values)) {
+    // The one choice there is.
+    const [only, ...others] = field.options.values as unknown[];
+    if (others.length === 0 && only !== null && typeof only !== "object") value = only;
+  }
+  return value === undefined || valueError(field, value) !== null ? undefined : value;
+}
+
+/** An object with its fields' defaults and an empty value where one is required.
+ * The rest isn't written until it's filled in. */
+function newObject(field: Field): Record<string, unknown> {
+  const object: Record<string, unknown> = {};
+  for (const child of field.fields ?? []) {
+    if (!fieldApplies(child, object)) continue;
+    const value = child.default ?? (isExpected(child) ? emptyValue(child) : undefined);
+    if (value !== undefined) object[child.name] = value;
+  }
+  return object;
+}
+
+/** What a new list item starts with. Undefined when it has to come from the
+ * user, as text or a number does. */
+export function newItemValue(field: Field): unknown {
+  if (field.type === "object") return newObject(field);
+  if (field.type === "boolean") return false;
+  // A list's default is the whole list, not an item.
+  return Array.isArray(field.default) ? undefined : (field.default ?? undefined);
+}
+
+/** What has to be at `path`, which isn't there, before something in it can be:
+ * the default the build uses, or an object with what it requires. */
+export function containerValue(
+  fields: Field[],
+  values: Record<string, unknown>,
+  path: ValuePath,
+): unknown {
+  const field = typeof path[path.length - 1] === "number" ? null : fieldFor(fields, values, path);
+  const given = field?.options?.buildDefault;
+  if (given !== undefined && given !== null) return given;
+  if (field?.type !== "object" || field.list) return undefined;
+  // The user is filling in one field, not adding an object.
+  const needed = new Set((field.fields ?? []).filter(isExpected).map(({ name }) => name));
+  const entries = Object.entries(newObject(field)).filter(([name]) => needed.has(name));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** What the site gives a field when the file doesn't. */

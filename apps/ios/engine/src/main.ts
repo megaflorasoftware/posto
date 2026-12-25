@@ -154,7 +154,7 @@ function formEdit(
 function newListItem(args: Args, fields: Field[], values: Record<string, unknown>): unknown {
   if (args.value !== undefined) return args.value;
   const field = fieldFor(fields, values, path(args));
-  return field ? newItemValue(field) : "";
+  return (field && newItemValue(field)) ?? "";
 }
 
 const methods: Record<string, Method> = {

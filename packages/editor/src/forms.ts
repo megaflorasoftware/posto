@@ -43,7 +43,15 @@ import {
   type ParsedDataDocument,
 } from "@posto/core/project/dataDocument";
 import type { FormFields } from "@posto/core/project/project";
-import { asString, fieldFor, plainValues } from "./formModel";
+import {
+  asString,
+  containerValue,
+  emptyValue,
+  fieldFor,
+  isExpected,
+  newItemValue,
+  plainValues,
+} from "./formModel";
 
 /** Result of an edit: the file's new text, which can always be saved, and
  * whether it has everything the form shows. */
@@ -166,6 +174,12 @@ abstract class DocumentForm implements FormStore {
     if (this.shown) return this.shown;
     let values = this.fileValues();
     for (const { path, value, item } of this.held) {
+      for (let end = 1; end < path.length; end += 1) {
+        const inside = path.slice(0, end);
+        if ((valueAt(values, inside) ?? null) !== null) continue;
+        const container = containerValue(this.fields, values, inside);
+        if (container !== undefined) values = withValue(values, inside, container) as typeof values;
+      }
       values = withValue(values, path, value ?? (item ? "" : undefined)) as typeof values;
     }
     const errors = this.hasSchema ? validateForm(this.fields, values) : new Map<string, string>();
@@ -203,16 +217,38 @@ abstract class DocumentForm implements FormStore {
     this.held = [...this.held, held].sort((a, b) => Number(a.item) - Number(b.item));
   }
 
-  /** What has to be in the file before something in it can be: the whole
-   * default that the build uses while the key is missing. */
+  /** Makes the lists and objects `inside` that aren't in the file yet. */
   private openContainers(inside: ValuePath) {
+    if (!this.hasSchema) return;
     for (let end = 1; end <= inside.length; end += 1) {
       const path = inside.slice(0, end);
-      if (valueAt(this.fileValues(), path) !== undefined) continue;
-      const field = fieldFor(this.fields, this.values(), path);
-      const value = field?.options?.buildDefault;
-      if (value && typeof value === "object") this.write(path, value, false);
+      if ((valueAt(this.fileValues(), path) ?? null) !== null) continue;
+      const value = containerValue(this.fields, this.values(), path);
+      if (value !== undefined) this.write(path, value, false);
     }
+  }
+
+  /** The optional object that has nothing left in it once the value at `path` is
+   * cleared. With required fields it would stay behind, half filled in. */
+  private blankWithout(path: ValuePath): ValuePath | null {
+    let found: ValuePath | null = null;
+    for (let end = path.length - 1; end > 0; end -= 1) {
+      const [parent, leaf] = [path.slice(0, end), path[end]];
+      const field = fieldFor(this.fields, this.values(), parent);
+      const object = valueAt(this.fileValues(), parent);
+      const inList = typeof leaf === "number" || typeof parent[end - 1] === "number";
+      if (!field || inList || isExpected(field) || field.options?.buildDefault != null) break;
+      if (!object || typeof object !== "object" || Array.isArray(object)) break;
+      const start = newItemValue(field) as Record<string, unknown>;
+      const same = ([key, value]: [string, unknown]) =>
+        key === leaf || JSON.stringify(value) === JSON.stringify(start[key]);
+      const holds = this.held.some(
+        (held) => startsWith(held.path, parent) && held.path[end] !== leaf,
+      );
+      if (holds || !Object.entries(object).every(same)) break;
+      found = parent;
+    }
+    return found;
   }
 
   private applyControlledTemplates() {
@@ -256,15 +292,28 @@ abstract class DocumentForm implements FormStore {
       const text = !field || !["date", "number", "boolean"].includes(field.type);
       return { value: text ? "" : null };
     }
-    if (value === undefined) {
-      const nullable = field?.options?.emptyAsNull === true;
-      if (nullable && this.hasNull) return { value: null };
-      if (inFile && field && (field.required || nullable)) {
+    if (value === undefined && field) {
+      const blank = this.blankWithout(path);
+      if (blank) {
+        this.release(path);
+        this.erase(blank);
+        return null;
+      }
+      const parent = path.slice(0, -1);
+      // What isn't there needs nothing, whatever it requires.
+      const expected =
+        isExpected(field) &&
+        (parent.length === 0 || valueAt(this.fileValues(), parent) !== undefined);
+      let empty = expected ? emptyValue(field) : undefined;
+      if (empty === null && !this.hasNull) {
+        empty = field.type === "string" || field.type === "text" ? "" : undefined;
+      }
+      if (empty !== undefined) return { value: empty };
+      if (expected && inFile) {
         const error = `${fieldLabel(field)} is required`;
         this.hold({ path, value: undefined, error, item: false });
         return null;
       }
-      return { value: undefined };
     }
     const scalar = value === null || typeof value !== "object";
     const error = field && this.hasSchema && scalar ? valueError(field, value) : null;

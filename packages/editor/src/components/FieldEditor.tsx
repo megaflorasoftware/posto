@@ -681,7 +681,7 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
       ids: [...current.ids, `${rowIdPrefix}:${current.nextId}`],
       nextId: current.nextId + 1,
     }));
-    props.ctx.listAppend(props.path, newItemValue(props.field));
+    props.ctx.listAppend(props.path, newItemValue(props.field) ?? "");
     if (isObjectList) setItemExpanded(newIndex, true);
   }
 

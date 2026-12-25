@@ -34,12 +34,32 @@ describe("values a file can't have", () => {
     expect(fixed.content).toContain('slug: "fixed"');
   });
 
-  test("a required value that's cleared keeps the file's", () => {
+  test("a required value that can't be empty keeps the file's when it's cleared", () => {
+    const count: Field = { name: "count", label: "Count", type: "number", required: true };
+    const post = form("---\ncount: 1\n---\n", [count]);
+    const cleared = post.edit(["count"], undefined);
+    expect(cleared).toEqual({ content: "---\ncount: 1\n---\n", valid: false });
+    expect(post.values().count).toBeUndefined();
+    expect(post.errors().get("count")).toBe("Count is required");
+  });
+
+  test("a required text that's cleared is empty", () => {
     const post = form("---\ntitle: Hi\n---\n", [title]);
-    const cleared = post.edit(["title"], undefined);
-    expect(cleared.content).toBe("---\ntitle: Hi\n---\n");
-    expect(post.values().title).toBeUndefined();
-    expect(post.errors().get("title")).toBe("Title is required");
+    expect(post.edit(["title"], undefined)).toEqual({
+      content: '---\ntitle: ""\n---\n',
+      valid: true,
+    });
+    expect(post.errors().size).toBe(0);
+  });
+
+  test("an optional object comes with what it requires, and goes when it's blank", () => {
+    const weight: Field = { name: "weight", type: "number" };
+    const seo: Field = { name: "seo", type: "object", fields: [title, weight] };
+    const post = form("---\na: 1\n---\n", [seo]);
+    expect(post.edit(["seo", "weight"], 2).content).toBe(
+      '---\na: 1\nseo:\n  title: ""\n  weight: 2\n---\n',
+    );
+    expect(post.edit(["seo", "weight"], undefined).content).toBe("---\na: 1\n---\n");
   });
 
   test("a new list item isn't in the file until it has a value", () => {
