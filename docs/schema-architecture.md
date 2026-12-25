@@ -153,7 +153,9 @@ reference targets and image fields. In order of preference, they come from:
 
 1. **Running the site's content config** (desktop only) with stand-ins for
    `astro:content` and `astro/loaders`, using the site's own Node modules.
-2. **Scanning the config's source**, which must recognize when it can't tell.
+2. **Reading the config's source** (`posto_core::astro::config_source`), which
+   follows names, imports and the site's own functions with
+   `posto_core::js::eval`, and recognizes when it can't tell.
 
 The result of either is the same intermediate type
 (`posto_core::astro::content_config::ContentConfig`), so the rest of the

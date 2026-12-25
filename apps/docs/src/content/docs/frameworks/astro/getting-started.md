@@ -22,7 +22,7 @@ Use this checklist to enable the parts of Posto your site needs. The collection 
 Posto does not execute `content.config.ts` or its Zod schemas. It combines two static sources:
 
 1. **Generated collection schemas.** Astro writes a JSON Schema for each collection to `.astro/collections/<name>.schema.json` when it runs `astro sync`, `astro dev`, or `astro build`. Posto uses these files for field shapes and validation.
-2. **A static scan of `content.config.ts`.** Generated schemas do not preserve which fields use `image()` or `reference()`, or how each collection is loaded. Posto scans the source to recover that information.
+2. **The source of `content.config.ts`** and the files it imports. Generated schemas do not preserve which fields use `image()` or `reference()`, or how each collection is loaded. Posto reads the source to recover that information.
 
 The desktop app runs the development server, which keeps generated schemas current. The mobile app reads the schema files committed to the repository.
 

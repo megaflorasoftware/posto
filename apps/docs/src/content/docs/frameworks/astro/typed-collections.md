@@ -14,7 +14,9 @@ A collection's [loader](https://docs.astro.build/en/guides/content-collections/#
 - **Starlight's `docsLoader()`** — the `src/content/docs` folder.
 - **Any other loader** leaves the collection without a location, and Posto says so in the sidebar.
 
-Posto reads `base`, `pattern`, and the `file()` path from the config's text, so write them as plain strings. It does not guess: with a variable, a template containing `${}`, or a `file()` parser, the collection's files aren't matched to its schema. Schema files left over from a renamed or removed collection are ignored.
+Posto works out `base`, `pattern`, and the `file()` path without running the config. It follows constants, template strings, spreads, and your own helper functions, also into files the config imports, with or without a `tsconfig.json` alias. The config can have any name Astro takes, in the `srcDir` your `astro.config` sets.
+
+It does not guess. When a value depends on running code, such as an environment variable, a condition, or a `file()` parser, the collection's files aren't matched to its schema. Schema files left over from a renamed or removed collection are ignored.
 
 Entry IDs follow Astro's default `generateId` (the frontmatter `slug`, otherwise the base-relative path slugified), so the filenames Posto manages match the site's URLs.
 
@@ -46,7 +48,7 @@ Posto doesn't write a default into the file, because Astro applies it when it bu
 
 ### `image()` and `reference()`
 
-Astro compiles [`image()`](https://docs.astro.build/en/guides/images/#images-in-content-collections) and [`reference()`](https://docs.astro.build/en/guides/content-collections/#defining-collection-references) fields to plain strings in the generated schema, so Posto recovers them by scanning `content.config.ts`. It handles the common shapes: a bare `image()`, `z.array(image())`, `image()` nested inside a `z.object(...)`, and the same for `reference("...")`. Schemas declared in the same file, as a constant or a function, work too.
+Astro compiles [`image()`](https://docs.astro.build/en/guides/images/#images-in-content-collections) and [`reference()`](https://docs.astro.build/en/guides/content-collections/#defining-collection-references) fields to plain strings in the generated schema, so Posto recovers them from the source of `content.config.ts`. It finds them at any depth, in schemas you build with `.extend()`, `.merge()`, `.pick()`, `.omit()`, or a spread `.shape`, and in schemas and helpers from other files.
 
 ```ts
 // src/content.config.ts
@@ -61,7 +63,7 @@ const blog = defineCollection({
 });
 ```
 
-If a schema is built dynamically or in a way the scanner cannot follow, these fields fall back to plain string inputs. Validation is unaffected; only the specialized control is lost.
+If a schema comes from a package or depends on running code, these fields fall back to plain string inputs. Validation is unaffected; only the specialized control is lost.
 
 ## Not supported
 
@@ -75,7 +77,7 @@ Posto has no control for these values. It shows them read-only, keeps them as th
 
 Two further limits:
 
-- **Non-Markdown `glob()` collections** (pure data files, Markdoc, etc.) are not shown as editable collections, because the form pipeline reads Markdown frontmatter. They are still read for resolving `reference()` targets.
+- **Non-Markdown `glob()` collections** (pure data files, Markdoc, etc.) are not shown as editable collections, because the form pipeline reads Markdown frontmatter. A `reference()` to one is a text input for the entry's ID, unless the collection is an [image library](/frameworks/astro/media-libraries/).
 - **Zod carries no editor metadata.** Fields are labeled with their names, and dropdowns show the stored values, unless [`.posto`](/frameworks/describing-collections/#collections-that-the-framework-defines) gives them labels.
 
 :::note[Custom entry IDs] If a `glob()` loader uses a custom `generateId`, Posto cannot predict entry IDs. `reference()` fields to that collection become plain strings, and the collection cannot be managed as an image library. :::
