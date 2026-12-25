@@ -433,7 +433,7 @@ impl ProjectAdapter for AstroAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_documents: true,
+            derives_collections: true,
             component_blocks: Some(&ASTRO_COMPONENT_BLOCKS),
             entry_ids: Some(&PATH_ENTRY_IDS),
         }

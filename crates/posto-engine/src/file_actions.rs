@@ -19,7 +19,7 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
-use crate::new_file::{build_new_file, rename_target_for_content};
+use crate::new_file::{build_new_file, new_file_folder, rename_target_for_content};
 use posto_core::pagescms::frontmatter::parse_file;
 use posto_core::schema::filename::renamed_filename;
 use posto_core::schema::matching::match_entry;
@@ -59,7 +59,20 @@ pub fn create_new_file(
             id,
         }));
     }
-    let created = build_new_file(root, group, config);
+    let path = new_file_folder(root, &group.path, config);
+    // The sidebar shows a folder's files by collection, so ask the disk which
+    // names are taken.
+    let files = posto_backend::fs::list_dir_files_optional(path.clone(), Vec::new())?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|file| file.path.rsplit_once('/').map(|(dir, _)| dir) == Some(&path))
+        .collect();
+    let folder = FileGroup {
+        path,
+        files,
+        ..FileGroup::default()
+    };
+    let created = build_new_file(root, &folder, config);
     posto_backend::fs::create_text_file(created.path.clone(), created.content)?;
     let lower = created.path.to_ascii_lowercase();
     let content_tab = (lower.ends_with(".md") || lower.ends_with(".mdx"))

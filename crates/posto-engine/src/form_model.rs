@@ -5,6 +5,7 @@ use posto_core::js::scalar_string;
 use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::matching::path_in_collection;
 use posto_core::schema::plain_date_field;
 use posto_core::yaml::{js_value, YamlDoc};
 use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
@@ -240,16 +241,14 @@ pub fn reference_options(
     // Astro `reference()` frontmatter holds the entry id, not a path; ids
     // follow Astro's default `generateId` rules.
     let framework = match (field.options.id_scheme, entry_ids, collection) {
-        (Some(IdScheme::Framework), Some(ids), Some(collection)) => {
-            Some((ids, format!("{root}/{}/", collection.path)))
-        }
+        (Some(IdScheme::Framework), Some(ids), Some(collection)) => Some((ids, collection)),
         _ => None,
     };
     let mut seen = HashSet::new();
     let mut options = Vec::new();
     for file in files {
         let value = match &framework {
-            Some((ids, base)) => match &file.data_entry {
+            Some((ids, collection)) => match &file.data_entry {
                 Some(entry) => entry.id.clone(),
                 None => {
                     let slug = file
@@ -257,7 +256,8 @@ pub fn reference_options(
                         .as_ref()
                         .and_then(|frontmatter| frontmatter.get("slug"))
                         .map(String::as_str);
-                    ids.derive(&js_slice_from(&file.path, utf16_len(base)), slug)
+                    let path = path_in_collection(collection, root, &file.path);
+                    ids.derive(path.unwrap_or(&file.path), slug)
                 }
             },
             // Without a template, the path from the site root.

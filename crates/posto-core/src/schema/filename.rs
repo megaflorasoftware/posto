@@ -95,12 +95,18 @@ pub fn entry_filename_pattern(entry: &Collection) -> &str {
         .unwrap_or(DEFAULT_FILENAME_PATTERN)
 }
 
+const UNTITLED_FIELD: &str = "title";
+
 /// Frontmatter field a filename token reads. `{primary}` and its historical
 /// `{slug}` alias resolve to the entry's primary field. `None` when either
 /// alias can't resolve because the entry has no primary field.
 fn filename_field_name(entry: &Collection, token: &str, explicit_field: bool) -> Option<String> {
     if !explicit_field && (token == "primary" || token == "slug") {
-        return primary_field(entry).map(|field| field.name.clone());
+        return match primary_field(entry) {
+            Some(field) => Some(field.name.clone()),
+            // Without a schema, new files start with a title.
+            None => entry.fields.is_empty().then(|| UNTITLED_FIELD.to_string()),
+        };
     }
     Some(token.to_string())
 }
@@ -270,6 +276,8 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
             };
             values.insert(primary.name.clone(), value);
         }
+    } else if entry.fields.is_empty() {
+        values.insert(UNTITLED_FIELD.into(), Value::String("Untitled".into()));
     }
     // JavaScript lists index-like keys first, and the form iterates in order.
     let mut values = Value::Object(values);

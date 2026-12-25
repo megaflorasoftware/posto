@@ -3,7 +3,7 @@
 //! `EditorPane.tsx`.
 
 use crate::editor_tabs::{editor_tabs_for_file, resolve_editor_tab, EditorTab};
-use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
+use posto_core::{Collection, DataEntryRef, EntryType, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +85,10 @@ pub fn editor_header(
         .and_then(|schema| schema.template.clone())
         .filter(|template| !template.is_empty());
     let behavior = schema.as_ref().map(|schema| schema.edit_behavior);
+    // `.posto` names a collection that is one file, so renaming it loses it.
+    let single_file = entry.is_some_and(|entry| entry.kind == EntryType::File);
     let read_only = data_entry.is_some()
+        || single_file
         || (template.is_some() && behavior == Some(TemplateEditBehavior::Controlled));
     let regenerate = template
         .clone()
@@ -101,7 +104,10 @@ pub fn editor_header(
     };
     EditorHeader {
         file_name,
-        filename_template_action: developer_mode && entry.is_some() && data_entry.is_none(),
+        filename_template_action: developer_mode
+            && entry.is_some()
+            && data_entry.is_none()
+            && !single_file,
         filename_schema: schema,
         filename_read_only: read_only,
         regenerate_filename: regenerate,

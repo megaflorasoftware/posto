@@ -12,7 +12,6 @@ use posto_engine::form::{Form, FormContext};
 use posto_engine::form_model::field_at;
 use posto_engine::reference_entry::create_reference_entry;
 use serde_json::Value;
-use std::collections::HashMap;
 
 struct ReferenceDraft {
     site: Entity<SiteSession>,
@@ -97,7 +96,6 @@ impl ReferenceDraft {
                 groups: &data.groups,
                 entry_ids: data.adapter().capabilities().entry_ids,
                 developer_mode: false,
-                reference_files: &HashMap::new(),
             };
             create_reference_entry(&collection, &field, &values, &context)
         };

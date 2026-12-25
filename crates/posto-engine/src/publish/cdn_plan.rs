@@ -6,8 +6,8 @@
 //! images through [`MediaIo`].
 
 use crate::media::image_library_references::{
-    data_format, default_library_media, entry_for_path, group_paths, is_image_value_field,
-    object_values, rewrite_markdown_media_destinations, value_at, visit_string_values,
+    data_format, default_library_media, group_paths, is_image_value_field, object_values,
+    rewrite_markdown_media_destinations, value_at, visit_string_values,
 };
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
@@ -24,13 +24,14 @@ use posto_core::pagescms::frontmatter::{
     parse_file, serialize_file, set_value, ParsedFile, SetOptions,
 };
 use posto_core::project::data_document::{
-    data_document_entries, data_document_format, data_entry_values, parse_data_document,
+    collection_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, ParsedDataDocument,
 };
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, uses_placeholder,
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::schema::matching::match_entry;
 use posto_core::{
     CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
     PathSegment, SiteConfig,
@@ -393,7 +394,7 @@ fn read_documents(
 ) -> Result<Vec<ContentDocument>, String> {
     let mut documents = Vec::new();
     for path in group_paths(groups) {
-        let Some(entry) = entry_for_path(context.config, context.root, &path) else {
+        let Some(entry) = match_entry(context.config, context.root, &path) else {
             continue;
         };
         if entry.data_file.is_none() && !is_markdown_path(&path) {
@@ -419,7 +420,7 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
         if let Some(error) = &parsed.error {
             return Err(format!("{path}: {error}"));
         }
-        let records = data_document_entries(&parsed)
+        let records = collection_entries(entry, &parsed)
             .into_iter()
             .filter_map(|locator| {
                 data_entry_values(&parsed, &locator).map(|values| DocumentRecord {
@@ -490,8 +491,8 @@ fn local_candidates(
     // Malformed escapes remain literal filenames.
     let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
     let media: Vec<MediaEntry> = [
-        resolve_media_for_value(config, field, value, Some(&document.entry), values),
-        resolve_media(config, field, Some(&document.entry), Some(values)),
+        resolve_media_for_value(config, field, value, values),
+        resolve_media(config, field, Some(values)),
     ]
     .into_iter()
     .flatten()
@@ -519,7 +520,6 @@ fn local_candidates(
 fn bound_source(
     context: &PlanContext,
     field: &Field,
-    entry: &Collection,
     values: &Map<String, Value>,
 ) -> Option<CdnSource> {
     if field.kind != "image" {
@@ -527,9 +527,7 @@ fn bound_source(
     }
     let name = match &field.options.media_source {
         Some(name) => Some(name.to_string()),
-        None => {
-            resolve_media(context.config, field, Some(entry), Some(values)).map(|media| media.name)
-        }
+        None => resolve_media(context.config, field, Some(values)).map(|media| media.name),
     }?;
     context.sources.get(&name).cloned()
 }
@@ -550,9 +548,7 @@ fn collect_field_images(
                 &document.entry.fields,
                 record,
                 &mut |field, _path, value| {
-                    let Some(source) =
-                        bound_source(context, field, &document.entry, &record.values)
-                    else {
+                    let Some(source) = bound_source(context, field, &record.values) else {
                         return;
                     };
                     let candidates =
@@ -596,12 +592,11 @@ fn body_replacements(
     values: &Map<String, Value>,
     uploads: &OrderedMap<CdnUpload>,
 ) -> OrderedMap<String> {
-    let media: Vec<MediaEntry> = document
-        .entry
+    let media: Vec<MediaEntry> = context
+        .config
         .media
         .iter()
         .cloned()
-        .chain(context.config.media.iter().cloned())
         .chain(library_media(context))
         .filter_map(|candidate| expand_media_entry(&candidate, values))
         .collect();

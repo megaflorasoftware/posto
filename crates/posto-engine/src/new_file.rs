@@ -8,10 +8,14 @@ use posto_core::schema::filename::{
     collection_extension, entry_filename_pattern, generate_filename, new_entry_values,
     renamed_filename,
 };
-use posto_core::schema::matching::{match_collection_for_dir, match_entry};
-use posto_core::schema::plain_date_field;
+use posto_core::schema::matching::{
+    collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
+};
+use posto_core::schema::{frontmatter_fields, plain_date_field};
 use posto_core::yaml::YamlDoc;
-use posto_core::{EntryType, FileGroup, PathSegment, SiteConfig, TemplateEditBehavior};
+use posto_core::{
+    Collection, EntryType, Field, FileGroup, PathSegment, SiteConfig, TemplateEditBehavior,
+};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -63,20 +67,33 @@ pub fn build_new_file(root: &str, group: &FileGroup, config: &SiteConfig) -> New
         return untitled(group);
     };
     let values = new_entry_values(entry_filename_pattern(entry), entry);
-    build_new_file_from_values(root, group, config, &values)
+    new_entry_file(entry, group, &values)
 }
 
-/// Like [`build_new_file`], from values the user already entered (the
-/// reference field's "Create" dialog).
-pub fn build_new_file_from_values(
-    root: &str,
+/// The folder a new file asked for in a sidebar folder goes to. A collection's
+/// own row stands for all its folders, which may be the only ones it takes
+/// entries in.
+pub fn new_file_folder(root: &str, dir: &str, config: &SiteConfig) -> String {
+    if match_collection_for_dir(config, root, dir).is_some() {
+        return dir.to_string();
+    }
+    let at = |folder: String| format!("{root}/{folder}").trim_end_matches('/').to_string();
+    config
+        .content
+        .iter()
+        .filter(|entry| collection_folder(entry).map(at).as_deref() == Some(dir))
+        .filter_map(|entry| new_entry_folder(entry).map(at))
+        .find(|folder| match_collection_for_dir(config, root, folder).is_some())
+        .unwrap_or_else(|| dir.to_string())
+}
+
+/// Like [`build_new_file`], for a known collection and values the user already
+/// entered (the reference field's "Create" dialog).
+pub fn new_entry_file(
+    entry: &Collection,
     group: &FileGroup,
-    config: &SiteConfig,
     values: &Map<String, Value>,
 ) -> NewFile {
-    let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-        return untitled(group);
-    };
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
     let pattern = entry_filename_pattern(entry);
@@ -101,22 +118,22 @@ pub fn build_new_file_from_values(
     // date-typed schemas (Astro's `z.date()`) read a real date.
     let mut doc = YamlDoc::empty_map();
     let mut has_values = false;
-    for field in &entry.fields {
-        if field.name == "body" {
-            continue;
-        }
-        let Some(value) = values.get(&field.name) else {
+    let schema: Vec<(&String, Option<&Field>)> = match frontmatter_fields(entry) {
+        // Without a schema, whatever there is.
+        fields if fields.is_empty() => values.keys().map(|name| (name, None)).collect(),
+        fields => fields
+            .into_iter()
+            .map(|field| (&field.name, Some(field)))
+            .collect(),
+    };
+    for (name, field) in schema {
+        let Some(value) = values.get(name) else {
             continue;
         };
         let options = SetOptions {
-            date_field: plain_date_field(Some(field)),
+            date_field: plain_date_field(field),
         };
-        set_value(
-            &mut doc,
-            &[PathSegment::Key(field.name.clone())],
-            value,
-            options,
-        );
+        set_value(&mut doc, &[PathSegment::Key(name.clone())], value, options);
         has_values = true;
     }
     let content = if is_markdown(&name) && has_values {
@@ -238,8 +255,7 @@ mod tests {
             "fields": [{"name": "slug", "type": "string"}]
         }));
         let values = Map::new();
-        let created =
-            build_new_file_from_values("/site", &group("/site/posts", &[]), &config, &values);
+        let created = new_entry_file(&config.content[0], &group("/site/posts", &[]), &values);
         assert_eq!(created.path, "/site/posts/untitled.mdx");
         assert_eq!(created.content, "");
     }
@@ -292,5 +308,34 @@ mod tests {
             rename_target_for_content("/site", "/site/posts/untitled.md", content, &manual),
             None
         );
+    }
+
+    #[test]
+    fn a_collection_without_a_schema_still_names_its_files() {
+        let config = config(json!({
+            "name": "notes", "type": "collection", "path": "notes", "filename": "{fields.title|slug}.md",
+            "fields": []
+        }));
+        let created = build_new_file("/site", &group("/site/notes", &[]), &config);
+        assert_eq!(created.path, "/site/notes/untitled.md");
+        assert_eq!(created.content, UNTITLED);
+        let content = "---\ntitle: Hello\n---\n";
+        assert_eq!(
+            rename_target_for_content("/site", "/site/notes/untitled.md", content, &config)
+                .as_deref(),
+            Some("/site/notes/hello.md")
+        );
+    }
+
+    #[test]
+    fn a_collections_row_puts_new_files_where_its_globs_look() {
+        let config = config(json!({
+            "name": "blog", "type": "collection", "path": "content",
+            "include": ["blog/en/*.md", "blog/fr/*.md"], "fields": []
+        }));
+        let folder = |dir: &str| new_file_folder("/site", dir, &config);
+        assert_eq!(folder("/site/content/blog"), "/site/content/blog/en");
+        assert_eq!(folder("/site/content/blog/fr"), "/site/content/blog/fr");
+        assert_eq!(folder("/site/content"), "/site/content");
     }
 }

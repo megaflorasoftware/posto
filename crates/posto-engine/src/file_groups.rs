@@ -6,7 +6,7 @@
 //! let mut groups = FileGroups::default();
 //! // On a background thread:
 //! let physical = load_physical_groups(root);
-//! let data = load_data_groups(root, Some(&config), adapter.capabilities().data_documents);
+//! let data = load_data_groups(root, Some(&config));
 //! // Back on the UI thread:
 //! if let Err(error) = groups.set_physical(physical) { notify_error(error) }
 //! groups.set_data(data);
@@ -19,7 +19,7 @@ use crate::editor_tabs::is_markdown;
 use posto_core::js::scalar_string;
 use posto_core::pagescms::frontmatter_scalars::scalar_frontmatter;
 use posto_core::project::data_document::{
-    data_document_entries, data_entry_values, parse_data_document,
+    collection_entries, data_entry_values, parse_data_document,
 };
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use serde_json::Value;
@@ -88,10 +88,7 @@ pub fn load_physical_groups(root: &str) -> Result<Vec<FileGroup>, String> {
 /// One group per data-document collection, each entry a sidebar file.
 /// Blocks. Missing or unreadable documents are left out, never hiding the
 /// folders.
-pub fn load_data_groups(root: &str, config: Option<&SiteConfig>, enabled: bool) -> Vec<FileGroup> {
-    if !enabled {
-        return Vec::new();
-    }
+pub fn load_data_groups(root: &str, config: Option<&SiteConfig>) -> Vec<FileGroup> {
     config
         .into_iter()
         .flat_map(|config| config.content.iter())
@@ -123,7 +120,7 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
     if parsed.error.is_some() {
         return None;
     }
-    let files = data_document_entries(&parsed)
+    let files = collection_entries(collection, &parsed)
         .into_iter()
         .filter_map(|locator| {
             let values = data_entry_values(&parsed, &locator)?;

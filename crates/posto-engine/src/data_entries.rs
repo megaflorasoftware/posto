@@ -130,6 +130,12 @@ pub fn remove_data_entry_from(source: &str, file: &FileEntry) -> Result<String, 
         .data_entry
         .as_ref()
         .ok_or("File is not a data-document entry")?;
+    if entry.path.is_empty() {
+        return Err(format!(
+            "{} is a single file, so it has no entry to delete.",
+            entry.id
+        ));
+    }
     let mut parsed = parse_data_document(source, document_format(entry.format));
     if let Some(error) = parsed.error.clone() {
         return Err(error);

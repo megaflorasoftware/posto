@@ -8,11 +8,10 @@ use super::image_library_items::{folder_items_in, image_library_items_in, Folder
 use super::media_io::{MediaCredential, MediaIo, MediaListing};
 use super::paths::normalize_directory;
 use posto_core::js::locale_compare;
-use posto_core::media::paths::{expand_media_entry, media_output_path};
+use posto_core::media::paths::media_output_path;
 use posto_core::media::sources::{cdn_object_url, is_remote_media_url};
 use posto_core::project::media_library::{
-    image_library_contains_asset, resolve_image_library_location, ImageLibraryAsset,
-    ImageLibraryHealth,
+    image_library_contains_asset, ImageLibraryAsset, ImageLibraryHealth,
 };
 use posto_core::{CdnProvider, CdnSource, FileEntry, MediaEntry, MediaLibrary, SiteConfig};
 use posto_richtext::markdown::media::{media_kind, public_media_output_path, MediaKind, MediaPick};
@@ -671,11 +670,9 @@ pub fn default_library_media(library: &MediaLibrary) -> MediaEntry {
 /// What the rich text picker shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RichTextPickerGrid {
-    /// A library, limited to `subset` when the field's media folder is
-    /// inside it, inserting paths as `media` writes them.
+    /// A library, inserting paths as `media` writes them.
     Library {
         library: Box<MediaLibrary>,
-        subset: String,
         media: MediaEntry,
         /// Where the picker and Open Media Library point.
         directory: String,
@@ -694,47 +691,24 @@ pub struct RichTextImagePicker {
     pub libraries: Vec<MediaLibrary>,
     /// The relative `src` media entry, when the site has one.
     pub source_media: Option<MediaEntry>,
-    /// The field's media folder with its `{field}` templates filled.
-    expanded_media: Option<MediaEntry>,
     /// The tab chosen.
     pub selected: String,
 }
 
 impl RichTextImagePicker {
-    pub fn new(
-        root: &str,
-        document_path: &str,
-        config: &SiteConfig,
-        configured_media: Option<&MediaEntry>,
-        template_values: &Map<String, Value>,
-        importing: bool,
-    ) -> Self {
+    pub fn new(root: &str, document_path: &str, config: &SiteConfig, importing: bool) -> Self {
         let libraries = config.media_libraries.clone().unwrap_or_default();
         let source_media = config
             .media
             .iter()
             .find(|media| media.relative == Some(true) && media.input == "src")
             .cloned();
-        let expanded_media =
-            configured_media.and_then(|media| expand_media_entry(media, template_values));
-        let configured = expanded_media
-            .as_ref()
-            .and_then(|media| resolve_image_library_location(&libraries, &media.input))
-            .map(|location| location.library.collection.clone());
         let first = libraries.first().map(|library| library.collection.clone());
-        let selected = configured.unwrap_or_else(|| {
-            if importing {
-                first.unwrap_or_else(|| PUBLIC_MEDIA_TAB.to_string())
-            } else if configured_media.is_some() {
-                PUBLIC_MEDIA_TAB.to_string()
+        let selected = first.unwrap_or_else(|| {
+            if !importing && source_media.is_some() {
+                SOURCE_MEDIA_TAB.to_string()
             } else {
-                first.unwrap_or_else(|| {
-                    if source_media.is_some() {
-                        SOURCE_MEDIA_TAB.to_string()
-                    } else {
-                        PUBLIC_MEDIA_TAB.to_string()
-                    }
-                })
+                PUBLIC_MEDIA_TAB.to_string()
             }
         });
         Self {
@@ -742,7 +716,6 @@ impl RichTextImagePicker {
             document_path: document_path.to_string(),
             libraries,
             source_media,
-            expanded_media,
             selected,
         }
     }
@@ -776,23 +749,10 @@ impl RichTextImagePicker {
             .iter()
             .find(|library| library.collection == self.selected)
         {
-            let configured = self.expanded_media.as_ref().and_then(|media| {
-                let location = resolve_image_library_location(&self.libraries, &media.input)?;
-                (location.library.collection == library.collection)
-                    .then(|| (location.subset, media.clone()))
-            });
-            let (subset, media) =
-                configured.unwrap_or_else(|| (String::new(), default_library_media(library)));
-            let directory = if subset.is_empty() {
-                format!("{}/{}", self.root, library.base)
-            } else {
-                format!("{}/{}/{subset}", self.root, library.base)
-            };
             return RichTextPickerGrid::Library {
                 library: Box::new(library.clone()),
-                subset,
-                media,
-                directory,
+                media: default_library_media(library),
+                directory: format!("{}/{}", self.root, library.base),
             };
         }
         match &self.source_media {

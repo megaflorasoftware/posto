@@ -368,9 +368,6 @@ pub struct Collection {
     /// Order matters (controlled templates run in it), so this is a list.
     #[serde(skip_serializing_if = "Option::is_none", with = "ordered_map")]
     pub field_schemas: Option<Vec<(String, FieldTemplateSchema)>>,
-    /// Collection-scoped media source, preferred over the global list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media: Option<MediaEntry>,
     /// The glob loader has a custom `generateId`, so ids can't be derived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_entry_ids: Option<bool>,

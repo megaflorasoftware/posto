@@ -105,7 +105,7 @@ impl ProjectAdapter for GenericAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_documents: false,
+            derives_collections: false,
             component_blocks: None,
             entry_ids: None,
         }
