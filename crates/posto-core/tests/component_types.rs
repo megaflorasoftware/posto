@@ -353,3 +353,23 @@ fn a_folders_index_is_named_after_the_folder() {
         ]
     );
 }
+
+#[test]
+fn components_are_in_the_sites_own_source_folder() {
+    let config = "export default { srcDir: new URL('./app', import.meta.url) };";
+    let io = MemoryIo::new([
+        ("/site/astro.config.mjs", config),
+        ("/site/app/components/Card.astro", "<b/>"),
+        ("/site/src/components/Old.astro", "<b/>"),
+        ("/site/components/Shared.astro", "<b/>"),
+    ]);
+    let blocks = ASTRO_ADAPTER.capabilities().component_blocks.unwrap();
+    let listed = blocks.list_components("/site", &io).unwrap();
+    let names: Vec<_> = listed.iter().map(|component| &*component.name).collect();
+    assert_eq!(names, ["Card", "Shared"]);
+
+    let sources = ASTRO_ADAPTER.schema_sources("/site", &io).unwrap();
+    let definitions = sources.definitions;
+    assert!(definitions.contains(&"app/content.config.ts".to_string()));
+    assert!(definitions.iter().all(|path| path.starts_with("app/")));
+}

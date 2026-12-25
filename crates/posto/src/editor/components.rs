@@ -138,10 +138,7 @@ impl BodyEditor {
             let root = root.clone();
             async move { source.list_components(&root, &NativeIo).unwrap_or_default() }
         });
-        let nothing = format!(
-            "No components found in {}",
-            source.component_dirs(&root).join(", ")
-        );
+        let nothing = "No components found in the site's components folder".to_string();
         let html = || SpotlightItem {
             id: "html".to_string(),
             label: "HTML".to_string(),

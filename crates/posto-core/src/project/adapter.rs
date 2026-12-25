@@ -6,6 +6,7 @@ use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -16,33 +17,6 @@ pub type ProjectDiagnostic = Diagnostic;
 pub struct DerivedConfig {
     pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileRoute {
-    pub route: String,
-    pub certain: bool,
-}
-
-/// Astro and other static-site generators commonly serve both `/post` and
-/// `/post/`. Treat those spellings as the same page when syncing preview
-/// navigation back to a source file.
-pub fn routes_equal(left: &str, right: &str) -> bool {
-    let normalized = |route: &str| {
-        if route == "/" {
-            route.to_string()
-        } else {
-            route.trim_end_matches('/').to_string()
-        }
-    };
-    normalized(left) == normalized(right)
-}
-
-/// A file that may name the site's public URL, and how to read it.
-#[derive(Clone, Debug)]
-pub struct SiteUrlSource {
-    pub path: String,
-    pub extract: fn(&str) -> Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +60,8 @@ pub enum InvalidationScope {
     MediaLibraries,
     DataDocuments,
     SiteUrl,
+    /// Which page each file makes.
+    Routes,
     ProjectType,
     WorkspaceLayout,
 }
@@ -127,7 +103,6 @@ pub struct ComponentFields {
 }
 
 pub trait ComponentSchemaSource: Send + Sync {
-    fn component_dirs(&self, root: &str) -> Vec<String>;
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
     /// `None` when the framework doesn't own a schema for this component.
     fn component_fields(
@@ -175,10 +150,10 @@ impl std::fmt::Debug for Capabilities {
 }
 
 /// Where a framework keeps a site's collection schemas, relative to the site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaSources {
     /// The files that can define them.
-    pub definitions: &'static [&'static str],
+    pub definitions: Vec<String>,
     /// The folder it generates them in, for a device that can't run it.
     pub generated: &'static str,
 }
@@ -193,10 +168,19 @@ pub trait ProjectAdapter: Send + Sync {
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
     /// `None` when the framework has no schemas.
-    fn schema_sources(&self) -> Option<SchemaSources>;
+    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
-    fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
-    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
+    /// The pages that the site's files make, as far as the framework's
+    /// conventions and the site's settings tell. For a file with several, the
+    /// likeliest comes first.
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute>;
+    /// How the framework lists its pages itself, if it can.
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList>;
+    /// The site's public address in the framework's config, as written there.
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String>;
+    /// Folders whose files are served at the top of the site as they are,
+    /// relative to the site.
+    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when

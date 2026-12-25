@@ -173,27 +173,27 @@ fn pages_can_be_under_a_path() {
         ),
         (
             "astro.config.ts",
-            "defineConfig({\n  base: \"docs\",\n})",
+            "export default defineConfig({\n  base: \"docs\",\n})",
             "/docs",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({\n  // base: '/docs',\n})",
+            "export default defineConfig({\n  // base: '/docs',\n})",
             "",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({ base: process.env.BASE })",
+            "export default defineConfig({ base: process.env.BASE })",
             "",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({ database: '/docs' })",
+            "export default defineConfig({ database: '/docs' })",
             "",
         ),
         (
             "eleventy.config.js",
-            "return { pathPrefix: \"/repo/\" }",
+            "module.exports = () => { return { pathPrefix: \"/repo/\" } }",
             "/repo",
         ),
         (
@@ -218,10 +218,14 @@ fn builds_write_where_the_config_says() {
         let (kind, io) = site(&[(path, source)]);
         project_adapter(kind).output_paths("/site", &io)[0].clone()
     };
-    let folders = "return { dir: { input: 'src', output: 'public' } }";
+    let folders = "export default () => { return { dir: { input: 'src', output: 'public' } } }";
     for (path, source, expected) in [
         ("astro.config.mjs", "", "dist"),
-        ("astro.config.mjs", "{ outDir: './www/' }", "www"),
+        (
+            "astro.config.mjs",
+            "export default { outDir: './www/' }",
+            "www",
+        ),
         ("eleventy.config.js", "", "_site"),
         ("eleventy.config.js", folders, "public"),
         ("eleventy.config.js", "c.setOutputDirectory('www')", "www"),
