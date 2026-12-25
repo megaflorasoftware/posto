@@ -12,6 +12,7 @@ mod js_config;
 pub mod media_library;
 pub mod package_json;
 pub mod registry;
+pub mod routes;
 mod serving;
 pub mod support;
 pub mod workspace;

@@ -3,21 +3,23 @@
 
 use crate::media::paths::default_media;
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SiteUrlSource,
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
+    ProjectAdapter,
 };
-use crate::project::detect::{ProjectType, PROJECT_MARKERS};
+use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
+use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
+use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
+use crate::project::routes::jekyll::jekyll_routes;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
-    eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
+    eleventy_output, eleventy_server, eleventy_static_folders, hugo_address, hugo_output,
+    hugo_server, hugo_static_folder, jekyll_output, jekyll_server, jekyll_setting,
 };
 use crate::types::{MediaEntry, ProjectIo, SiteConfig};
-use regex::Regex;
-use std::sync::LazyLock;
 
 /// Generic behavior under one project type, which decides how the site is
-/// served and what its builds write. Eleventy adds a conservative markdown
-/// route.
+/// served, what its builds write and where its pages are.
 pub struct GenericAdapter {
     kind: ProjectType,
 }
@@ -43,28 +45,12 @@ pub(crate) fn project_type_rules(root: &str) -> impl Iterator<Item = Invalidatio
     })
 }
 
-fn eleventy_route(root: &str, path: &str) -> Option<FileRoute> {
-    static MARKDOWN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\.(?:md|markdown)$").unwrap());
-    static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
-    if !MARKDOWN.is_match(path) {
-        return None;
-    }
-    let rel = path.strip_prefix(&format!("{root}/"))?;
-    let mut rel = MARKDOWN.replace(rel, "").into_owned();
-    if rel == "index" || rel.ends_with("/index") {
-        rel.truncate(rel.len() - "index".len());
-    }
-    let route = SLASHES.replace_all(&format!("/{rel}"), "/").into_owned();
-    let route = if route == "/" {
-        route
-    } else {
-        format!("{}/", route.strip_suffix('/').unwrap_or(&route))
-    };
-    Some(FileRoute {
-        route,
-        certain: false,
-    })
+/// A site without a framework is its HTML files.
+fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
+    let pages = site.entries().filter(|(_, path)| path.ends_with(".html"));
+    pages
+        .map(|(file, path)| FileRoute::new(file.key(), &format!("/{path}"), false))
+        .collect()
 }
 
 impl ProjectAdapter for GenericAdapter {
@@ -89,22 +75,76 @@ impl ProjectAdapter for GenericAdapter {
         rules.push(InvalidationRule {
             paths: vec![
                 PathMatcher::exact(format!("{root}/package.json")),
-                PathMatcher::exact(format!("{root}/public/CNAME")),
+                PathMatcher::glob(format!("{root}/**CNAME")),
             ],
             refresh: InvalidationScope::SiteUrl,
+        });
+        let (evidence, own, templates): (_, &[&str], &[&str]) = match self.kind {
+            ProjectType::Eleventy => (
+                ProjectEvidence::EleventyConfig,
+                &[],
+                &["**.njk", "**.liquid", "**.html", "**.json", "**.11tydata.*"],
+            ),
+            ProjectType::Hugo => (
+                ProjectEvidence::HugoConfig,
+                &["config.*", "config/**"],
+                &["**.html"],
+            ),
+            ProjectType::Jekyll => (ProjectEvidence::JekyllConfig, &[], &["**.html"]),
+            _ => return rules,
+        };
+        let globs = |paths: &[&str]| -> Vec<_> {
+            let paths = paths.iter();
+            paths
+                .map(|path| PathMatcher::glob(format!("{root}/{path}")))
+                .collect()
+        };
+        let settings = [globs(&marker_paths(evidence)), globs(own)].concat();
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::SiteUrl,
+        });
+        // Documents count too, but only when their fields change. Listing the
+        // files finds that out.
+        rules.push(InvalidationRule {
+            paths: [settings, globs(templates)].concat(),
+            refresh: InvalidationScope::Routes,
         });
         rules
     }
 
-    fn route_for_file(&self, root: &str, path: &str, _content: &str) -> Option<FileRoute> {
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         match self.kind {
-            ProjectType::Eleventy => eleventy_route(root, path),
+            ProjectType::Eleventy => eleventy_routes(site),
+            ProjectType::Hugo => hugo_routes(site),
+            ProjectType::Jekyll => jekyll_routes(site),
+            _ => html_routes(site),
+        }
+    }
+
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
+        match self.kind {
+            ProjectType::Eleventy => Some(eleventy_page_list(root, io)),
+            ProjectType::Hugo => Some(hugo_page_list(root, io)),
             _ => None,
         }
     }
 
-    fn site_url_sources(&self, _root: &str) -> Vec<SiteUrlSource> {
-        Vec::new()
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        match self.kind {
+            ProjectType::Hugo => hugo_address(root, io),
+            ProjectType::Jekyll => jekyll_setting(root, "url", io),
+            _ => None,
+        }
+    }
+
+    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        match self.kind {
+            ProjectType::Eleventy => eleventy_static_folders(root, io),
+            ProjectType::Hugo => vec![hugo_static_folder(root, io)],
+            ProjectType::Jekyll => vec![String::new()],
+            _ => vec!["public".into()],
+        }
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {

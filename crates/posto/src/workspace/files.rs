@@ -10,7 +10,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
-use posto_core::project::adapter::routes_equal;
+use posto_core::project::routes::FileRoute;
 use posto_core::{FileEntry, FileGroup};
 use posto_engine::current_file::{CloseOutcome, FileEvent};
 use posto_engine::file_actions::{
@@ -86,11 +86,10 @@ impl Workspace {
     }
 
     /// Takes the preview to the open file's page.
-    fn show_open_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.session.read(cx).file();
-        if let Some(path) = file.file_path().map(str::to_string) {
-            let content = file.content().to_string();
-            self.show_page_for(&path, &content, window, cx);
+    fn show_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.session.read(cx).file().active_key();
+        if let Some(key) = key.map(str::to_string) {
+            self.show_page_for(key, window, cx);
         }
     }
 
@@ -110,11 +109,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FileEvent::Opened { path, content, .. } => {
+            FileEvent::Opened { .. } => {
                 self.leave_library(cx);
                 self.visit_file(cx);
                 if self.show_opened_page {
-                    self.show_page_for(path, content, window, cx);
+                    self.show_open_page(window, cx);
+                } else if let Some(key) = session.read(cx).file().active_key() {
+                    self.followed = Some((key.to_string(), self.pages_of(key, cx)));
                 }
             }
             FileEvent::OpenFailed { path, error } => {
@@ -142,11 +143,10 @@ impl Workspace {
             } => match result {
                 Ok(()) => {
                     self.history.file_renamed(from, to);
-                    let content = session.read(cx).file().content().to_string();
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
                     }
-                    self.show_page_for(to, &content, window, cx);
+                    self.show_page_for(to.clone(), window, cx);
                 }
                 Err(_) => {
                     let name = to.rsplit('/').next().unwrap_or(to);
@@ -195,22 +195,30 @@ impl Workspace {
         });
     }
 
-    fn show_page_for(
-        &self,
-        path: &str,
-        content: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(site) = &self.site else { return };
-        let site = site.read(cx);
-        if let Some(route) = site
-            .data
-            .adapter()
-            .route_for_file(&site.root(), path, content)
-        {
-            self.preview
-                .update(cx, |preview, cx| preview.show_file(route, window, cx));
+    fn pages_of(&self, file: &str, cx: &App) -> Vec<FileRoute> {
+        let site = self.site.as_ref();
+        site.map(|site| site.read(cx).data.routes.routes_of(file))
+            .unwrap_or_default()
+    }
+
+    /// Takes the preview to the page of the file with this key, now or once
+    /// it's known where that is.
+    fn show_page_for(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = self.pages_of(&file, cx);
+        self.followed = Some((file, pages.clone()));
+        self.preview
+            .update(cx, |preview, cx| preview.show_file(pages, window, cx));
+    }
+
+    /// Follows the open file's page after a change to the site, such as to
+    /// the file's own `slug`.
+    pub(super) fn show_moved_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((file, pages)) = &self.followed else {
+            return;
+        };
+        let is_open = self.session.read(cx).file().active_key() == Some(file);
+        if is_open && self.pages_of(file, cx) != *pages {
+            self.show_page_for(file.clone(), window, cx);
         }
     }
 
@@ -231,18 +239,10 @@ impl Workspace {
 
     /// The file whose page is at `route`.
     pub(super) fn file_for_route(&self, route: &str, cx: &App) -> Option<FileEntry> {
-        let site = self.site.as_ref()?.read(cx);
-        let (root, adapter) = (site.root(), site.data.adapter());
-        site.data
-            .groups
-            .iter()
-            .flat_map(|group| &group.files)
-            .find(|file| {
-                adapter
-                    .route_for_file(&root, &file.path, "")
-                    .is_some_and(|page| routes_equal(&page.route, route))
-            })
-            .cloned()
+        let data = &self.site.as_ref()?.read(cx).data;
+        let file = data.routes.file_at(route)?;
+        let mut files = data.groups.iter().flat_map(|group| &group.files);
+        files.find(|listed| listed.key() == file).cloned()
     }
 
     pub(super) fn on_editor_event(
@@ -289,6 +289,7 @@ impl Workspace {
         match event {
             LibraryEvent::OpenPage(route) => {
                 let route = route.clone();
+                self.followed = None;
                 self.preview
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }

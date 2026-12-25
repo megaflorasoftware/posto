@@ -4,7 +4,6 @@
 use crate::astro::collections::{
     astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
-use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
 use crate::js::modules::Modules;
@@ -15,20 +14,20 @@ use crate::mdx::{
     PropDefaults,
 };
 use crate::project::adapter::{
-    Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
-    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
+    Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
+    InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter,
 };
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
-use crate::project::serving::{astro_output, astro_server, js_string_field};
+use crate::project::routes::astro::astro_routes;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::serving::{astro_config, astro_output, astro_server, astro_static_folder};
 use crate::types::{
     CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
 };
-use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
 
@@ -323,18 +322,6 @@ pub fn load_astro_derived_config(
     }))
 }
 
-const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
-
-fn site_field(source: &str) -> Option<String> {
-    js_string_field(source, "site")
-}
-
-fn frontmatter_slug(content: &str) -> Option<String> {
-    scalar_frontmatter(content)?
-        .into_iter()
-        .find_map(|(name, value)| (name == "slug").then_some(value))
-}
-
 pub struct AstroAdapter;
 
 pub static ASTRO_ADAPTER: AstroAdapter = AstroAdapter;
@@ -387,18 +374,23 @@ impl ProjectAdapter for AstroAdapter {
             },
         ];
         rules.extend(project_type_rules(root));
+        // Settings can be constants from another file, and pages can have
+        // functions there that read the collections.
+        let scripts = ["mjs", "ts", "js", "mts", "cjs"]
+            .map(|extension| PathMatcher::glob(format!("{root}/**.{extension}")));
         let mut site_paths = vec![
             PathMatcher::exact(format!("{root}/package.json")),
-            PathMatcher::exact(format!("{root}/public/CNAME")),
+            PathMatcher::glob(format!("{root}/**CNAME")),
         ];
-        site_paths.extend(
-            CONFIG_EXTENSIONS
-                .iter()
-                .map(|extension| PathMatcher::exact(format!("{root}/astro.config.{extension}"))),
-        );
+        site_paths.extend(scripts.clone());
         rules.push(InvalidationRule {
             paths: site_paths,
             refresh: InvalidationScope::SiteUrl,
+        });
+        let pages = PathMatcher::glob(format!("{root}/**/pages/**"));
+        rules.push(InvalidationRule {
+            paths: scripts.into_iter().chain([pages]).collect(),
+            refresh: InvalidationScope::Routes,
         });
         if let Some(config) = config {
             for library in config.media_libraries.iter().flatten() {
@@ -421,61 +413,20 @@ impl ProjectAdapter for AstroAdapter {
         rules
     }
 
-    fn route_for_file(&self, _root: &str, path: &str, content: &str) -> Option<FileRoute> {
-        const MARKER: &str = "/src/pages/";
-        static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[^/.]+$").unwrap());
-        static COLLECTION: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"/src/(?:content/)?([^/]+)/([^/]+)\.(?:md|mdx|markdown)$").unwrap()
-        });
-        if let Some(index) = path.find(MARKER) {
-            let mut rel = EXTENSION
-                .replace(&path[index + MARKER.len()..], "")
-                .into_owned();
-            if rel.contains('[') {
-                return None;
-            }
-            if rel == "index" || rel.ends_with("/index") {
-                rel.truncate(rel.len() - "index".len());
-            }
-            let route = format!("/{rel}");
-            let route = match route.strip_suffix('/') {
-                Some(trimmed) if route.len() > 1 => trimmed.to_string(),
-                _ => route,
-            };
-            return Some(FileRoute {
-                route,
-                certain: true,
-            });
-        }
-        let captures = COLLECTION.captures(path)?;
-        let (name, file) = (&captures[1], &captures[2]);
-        if [
-            "pages",
-            "components",
-            "layouts",
-            "assets",
-            "styles",
-            "content",
-        ]
-        .contains(&name)
-        {
-            return None;
-        }
-        let slug = frontmatter_slug(content);
-        Some(FileRoute {
-            route: format!("/{name}/{}", slug.as_deref().unwrap_or(file)),
-            certain: false,
-        })
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
+        astro_routes(site)
     }
 
-    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource> {
-        CONFIG_EXTENSIONS
-            .iter()
-            .map(|extension| SiteUrlSource {
-                path: format!("{root}/astro.config.{extension}"),
-                extract: site_field,
-            })
-            .collect()
+    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
+        None
+    }
+
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        astro_config(root, io).text(&["site"])
+    }
+
+    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        vec![astro_static_folder(root, io)]
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {

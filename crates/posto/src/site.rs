@@ -1,8 +1,10 @@
 //! The open site: its project type, schemas and files, kept in step with disk.
 
+use crate::backend::run;
 use crate::file_session::FileSession;
 use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
+use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
@@ -12,6 +14,7 @@ use posto_core::project::adapter::{
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
+use posto_core::project::routes::{FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
@@ -22,6 +25,11 @@ use posto_engine::schemas::Schemas;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long after a change to ask the framework for its pages. Typing in a
+/// field saves it again and again.
+const PAGES_DELAY: Duration = Duration::from_millis(1000);
 
 /// The site a window is editing. `root` is inside `repo_root` when the
 /// repository holds several projects.
@@ -79,10 +87,18 @@ pub struct SiteData {
     pub project: ProjectInfo,
     pub schemas: Arc<Schemas>,
     pub groups: Arc<Vec<FileGroup>>,
+    /// Which page each file makes.
+    pub routes: Arc<RouteIndex>,
+    /// What it's made of: what the framework's conventions say, and what the
+    /// framework itself said, if it can.
+    conventional_pages: Arc<Vec<FileRoute>>,
+    listed_pages: Arc<Vec<FileRoute>>,
     /// Go up when the components' sources, or the site's address, may have
     /// changed.
     pub components_revision: usize,
     pub site_url_revision: usize,
+    /// Goes up when the framework may say something else.
+    pages_revision: usize,
 }
 
 impl SiteData {
@@ -95,10 +111,15 @@ impl SiteData {
             project,
             schemas: Arc::new(schemas),
             groups: Arc::default(),
+            routes: Arc::default(),
+            conventional_pages: Arc::default(),
+            listed_pages: Arc::default(),
             components_revision: 0,
             site_url_revision: 0,
+            pages_revision: 0,
         };
         data.list_files(&root)?;
+        data.index_routes(&root);
         Ok(data)
     }
 
@@ -113,6 +134,18 @@ impl SiteData {
         ));
         self.groups = Arc::new(groups);
         Ok(())
+    }
+
+    /// Works out where the files' pages are. Blocks.
+    fn index_routes(&mut self, root: &str) {
+        let pages = self.adapter().file_routes(&SiteFiles {
+            root,
+            config: &self.schemas.config,
+            groups: &self.groups,
+            io: &NativeIo,
+        });
+        self.routes = Arc::new(RouteIndex::new(pages.clone(), &self.listed_pages));
+        self.conventional_pages = Arc::new(pages);
     }
 
     /// What to tell the user about the project and its schemas.
@@ -166,6 +199,14 @@ impl SiteData {
             next.site_url_revision += 1;
         }
         next.list_files(&root)?;
+        // Files' fields are listed with them.
+        if scopes.contains(&InvalidationScope::Routes)
+            || !Arc::ptr_eq(&next.schemas, &self.schemas)
+            || next.groups != self.groups
+        {
+            next.pages_revision += 1;
+            next.index_routes(&root);
+        }
         Ok(Refreshed::Data(next))
     }
 }
@@ -180,6 +221,8 @@ enum Refreshed {
 pub enum SiteEvent {
     /// `data` was read again.
     Refreshed,
+    /// `data.routes` is what the framework says now.
+    PagesListed,
     /// These files changed, inside the app or outside it.
     FilesChanged(Vec<String>),
     /// Projects may have been added to or removed from the repository.
@@ -201,6 +244,12 @@ pub struct SiteSession {
     /// Changed paths the running refresh doesn't cover.
     pending: Option<BTreeSet<String>>,
     refreshing: Option<Task<()>>,
+    /// Asks the framework for its pages.
+    listing: Option<Task<()>>,
+    /// The dev server has run, so it can be asked.
+    lists_pages: bool,
+    /// The [`SiteData::pages_revision`] it was last asked for.
+    listed_revision: Option<usize>,
     waiting: Vec<async_channel::Sender<()>>,
     /// The pending refresh follows a pull or a checkout, whose failure is
     /// told as the workspace's.
@@ -241,6 +290,9 @@ impl SiteSession {
             watch,
             pending: None,
             refreshing: None,
+            listing: None,
+            lists_pages: false,
+            listed_revision: None,
             waiting: Vec::new(),
             pending_after_pull: false,
             running_after_pull: false,
@@ -299,6 +351,55 @@ impl SiteSession {
         self.refresh_now(cx)
     }
 
+    /// Asks the site's framework for its pages, now and after changes. For
+    /// once the dev server runs: then the framework is installed, and isn't
+    /// kept from starting it.
+    pub fn list_pages(&mut self, cx: &mut Context<Self>) {
+        self.lists_pages = true;
+        self.listed_revision = None;
+        self.list_changed_pages(cx);
+    }
+
+    fn list_changed_pages(&mut self, cx: &mut Context<Self>) {
+        // One that's running looks again when it's done.
+        if self.listing.is_some() || !self.lists_pages {
+            return;
+        }
+        self.listing = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(PAGES_DELAY).await;
+            let next = this.update(cx, |this, cx| {
+                let revision = this.data.pages_revision;
+                if this.listed_revision == Some(revision) {
+                    this.listing = None;
+                    return None;
+                }
+                this.listed_revision = Some(revision);
+                let (root, conventional) = (this.root(), this.data.conventional_pages.clone());
+                Some(run(cx, move |backend| {
+                    let pages = list_pages(&backend, &root)?;
+                    let routes = RouteIndex::new(conventional.to_vec(), &pages);
+                    Some((revision, pages, routes))
+                }))
+            });
+            let Ok(Some(list)) = next else { return };
+            // Without an answer, such as while the site has an error, what it
+            // said before still counts.
+            let Some((revision, pages, routes)) = list.await else {
+                continue;
+            };
+            let listed = this.update(cx, |this, cx| {
+                this.data.listed_pages = Arc::new(pages);
+                if this.data.pages_revision == revision {
+                    this.data.routes = Arc::new(routes);
+                    cx.emit(SiteEvent::PagesListed);
+                }
+            });
+            if listed.is_err() {
+                return;
+            }
+        }));
+    }
+
     fn next_refresh(&mut self, cx: &mut Context<Self>) -> Option<Task<Result<Refreshed, String>>> {
         self.running_after_pull = std::mem::take(&mut self.pending_after_pull);
         let Some(changed) = self.pending.take() else {
@@ -315,9 +416,14 @@ impl SiteSession {
     }
 
     fn finish_refresh(&mut self, refreshed: Result<Refreshed, String>, cx: &mut Context<Self>) {
-        cx.emit(match refreshed {
+        let event = match refreshed {
             Ok(Refreshed::Data(data)) => {
+                // A list that came in meanwhile isn't in there.
+                if !Arc::ptr_eq(&data.listed_pages, &self.data.listed_pages) {
+                    self.listed_revision = None;
+                }
                 self.data = data;
+                self.list_changed_pages(cx);
                 SiteEvent::Refreshed
             }
             Ok(Refreshed::Missing) => {
@@ -329,7 +435,8 @@ impl SiteSession {
                 SiteEvent::Error(format!("Could not refresh workspace: {error}"))
             }
             Err(error) => SiteEvent::Error(error),
-        });
+        };
+        cx.emit(event);
         cx.notify();
     }
 }

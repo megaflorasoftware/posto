@@ -317,7 +317,7 @@ impl SiteGit {
             let root = root.clone();
             move |_| {
                 let io = &posto_backend::NativeIo;
-                let configured = configured_site_url(&root, adapter, io).ok().flatten();
+                let configured = configured_site_url(&root, adapter, io);
                 let url = resolve_site_url(&root, adapter, io).ok().flatten();
                 (url, configured.as_deref().and_then(site_host))
             }

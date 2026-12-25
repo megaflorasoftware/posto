@@ -3,64 +3,16 @@
 mod project_support;
 
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, invalidation_scopes_for_rules, routes_equal, ComponentRef,
-    FileRoute, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter,
+    invalidation_scopes_for_paths, invalidation_scopes_for_rules, ComponentRef, InvalidationRule,
+    InvalidationScope, PathMatcher, ProjectAdapter,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
-use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER};
+use posto_core::project::generic::{
+    ELEVENTY_ADAPTER, GENERIC_ADAPTER, HUGO_ADAPTER, JEKYLL_ADAPTER,
+};
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
-
-fn route(route: &str, certain: bool) -> Option<FileRoute> {
-    Some(FileRoute {
-        route: route.into(),
-        certain,
-    })
-}
-
-#[test]
-fn astro_routes_are_adapter_owned() {
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file("/site", "/site/src/pages/about.mdx", ""),
-        route("/about", true)
-    );
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file("/site", "/site/src/content/posts/hello.md", ""),
-        route("/posts/hello", false)
-    );
-    assert_eq!(
-        GENERIC_ADAPTER.route_for_file("/site", "/site/src/pages/about.mdx", ""),
-        None
-    );
-}
-
-#[test]
-fn astro_content_routes_use_the_frontmatter_slug() {
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file(
-            "/site",
-            "/site/src/content/posts/hello.md",
-            "---\nslug: welcome\n---"
-        ),
-        route("/posts/welcome", false)
-    );
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file(
-            "/site",
-            "/site/src/content/posts/hello.md",
-            "+++\nslug = 'welcome'\n+++\n"
-        ),
-        route("/posts/welcome", false)
-    );
-}
-
-#[test]
-fn preview_routes_ignore_a_trailing_slash() {
-    assert!(routes_equal("/blog/first-post", "/blog/first-post/"));
-    assert!(routes_equal("/", "/"));
-    assert!(!routes_equal("/blog/first-post", "/blog/second-post/"));
-}
 
 #[test]
 fn astro_owns_its_entry_id_behavior() {
@@ -68,32 +20,6 @@ fn astro_owns_its_entry_id_behavior() {
     assert_eq!(ids.derive("Hello World/index.md", None), "hello-world");
     assert_eq!(ids.derive("post.md", Some("custom-id")), "custom-id");
     assert!(GENERIC_ADAPTER.capabilities().entry_ids.is_none());
-}
-
-#[test]
-fn eleventy_supplies_a_conservative_markdown_route() {
-    assert_eq!(
-        ELEVENTY_ADAPTER.route_for_file("/site", "/site/posts/hello.md", ""),
-        route("/posts/hello/", false)
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .route_for_file("/site", "/site/index.md", "")
-            .unwrap()
-            .route,
-        "/"
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .route_for_file("/site", "/site/posts/index.markdown", "")
-            .unwrap()
-            .route,
-        "/posts/"
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER.route_for_file("/site", "/other/post.md", ""),
-        None
-    );
 }
 
 #[test]
@@ -117,11 +43,37 @@ fn invalidations_return_only_affected_refresh_scopes() {
     };
     assert_eq!(
         scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
-        [DerivedConfig, ComponentSchemas]
+        [DerivedConfig, ComponentSchemas, SiteUrl, Routes]
     );
-    for path in ["src/types.ts", "src/lib/ui/types.ts", "tsconfig.json"] {
+    // Any script can have a constant that the config uses, or a function that
+    // a page's paths come from.
+    for path in ["src/types.ts", "src/lib/ui/types.ts"] {
         let path = format!("/site/{path}");
-        assert_eq!(scopes(&ASTRO_ADAPTER, &path), [ComponentSchemas], "{path}");
+        let expected = [ComponentSchemas, SiteUrl, Routes];
+        assert_eq!(scopes(&ASTRO_ADAPTER, &path), expected, "{path}");
+    }
+    assert_eq!(
+        scopes(&ASTRO_ADAPTER, "/site/tsconfig.json"),
+        [ComponentSchemas]
+    );
+    assert!(scopes(&ASTRO_ADAPTER, "/site/src/pages/a/[id].astro").contains(&Routes));
+    for (adapter, settings, template) in [
+        (
+            &ELEVENTY_ADAPTER,
+            "eleventy.config.js",
+            "src/posts/posts.json",
+        ),
+        (
+            &HUGO_ADAPTER,
+            "config/_default/hugo.toml",
+            "layouts/single.html",
+        ),
+        (&JEKYLL_ADAPTER, "_config.yml", "about.html"),
+    ] {
+        let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
+        assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
+        assert_eq!(of(template), [Routes], "{template}");
+        assert_eq!(of("content/a.md"), [], "{settings}");
     }
     assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(

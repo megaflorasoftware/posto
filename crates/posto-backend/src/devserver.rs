@@ -19,6 +19,7 @@ use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
 use posto_core::project::dev_server::{dev_server, DevServer as Serving};
 use posto_core::project::registry::project_adapter;
+use posto_core::project::routes::without_base;
 
 /// The single pid file the previous app wrote, one server at a time.
 const LEGACY_PID_FILE: &str = "dev-server.pid";
@@ -103,8 +104,10 @@ impl DevServerSession {
                     .to_string(),
             );
         }
-        let mut cmd = dev_command(&serving, root_path, port, &setup_path(&self.backend))?;
-        cmd.current_dir(root_path)
+        let script = serving.command(port, free_port()?);
+        let mut cmd = site_command(&script, root_path, &setup_path(&self.backend));
+        // For a script that takes its port from there rather than from --port.
+        cmd.env("PORT", port.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -199,7 +202,7 @@ impl DevServerSession {
         let base = lock(&self.base_path).clone();
         let (path, html) = fetch_page_from(port, &format!("{base}{route}"))?;
         Ok(Page {
-            route: without_base(&path, &base),
+            route: without_base(&path, &base).to_string(),
             html,
         })
     }
@@ -218,7 +221,8 @@ impl DevServerSession {
     pub fn routes(&self) -> PreviewRoutes {
         let routes = self.proxy.routes.get();
         let base = lock(&self.base_path).clone();
-        let relative = |path: Option<String>| path.map(|path| without_base(&path, &base));
+        let relative =
+            |path: Option<String>| path.map(|path| without_base(&path, &base).to_string());
         PreviewRoutes {
             shown: relative(routes.shown),
             coming: relative(routes.coming),
@@ -241,6 +245,7 @@ impl Drop for DevServerSession {
 /// Stops every session's dev server. For app quit, where windows may not
 /// get to drop their sessions.
 pub fn kill_all_servers() {
+    crate::pages::kill_listings();
     let slots: Vec<ServerSlot> = lock(sessions()).iter().filter_map(Weak::upgrade).collect();
     for slot in slots {
         let server = lock(&slot).take();
@@ -313,7 +318,7 @@ fn kill_server(mut server: DevServer) {
 
 /// Starts the server in its own process group, so the whole tree can be
 /// signalled at once.
-fn own_process_group(cmd: &mut Command) {
+pub(crate) fn own_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -330,7 +335,7 @@ fn own_process_group(cmd: &mut Command) {
 
 /// Terminates `pid` and everything it started: the process group it leads
 /// on Unix, the process tree on Windows.
-fn kill_process_tree(pid: u32) {
+pub(crate) fn kill_process_tree(pid: u32) {
     // Not with the `kill` program: the one in Ubuntu 22.04 (procps 3.3.17)
     // misreads a negative pid, and signals the app's own group instead.
     #[cfg(unix)]
@@ -379,35 +384,19 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| format!("Failed to find a free port: {e}"))
 }
 
-/// A path on the server as a route of the site. One outside of the site's
-/// base path stays as it is.
-fn without_base(path: &str, base: &str) -> String {
-    match path.strip_prefix(base) {
-        Some("") => "/".to_string(),
-        Some(route) if route.starts_with('/') => route.to_string(),
-        _ => path.to_string(),
-    }
-}
-
-/// Runs the site's command directly, with its packages' programs on PATH,
-/// instead of going through `npm/pnpm/yarn run`: package-manager wrappers
+/// Runs one of the site's commands directly, with its packages' programs on
+/// PATH, instead of going through `npm/pnpm/yarn run`: package-manager wrappers
 /// fail in odd ways without a TTY (pnpm deps checks, build-script approval
-/// prompts) and disagree about arg passthrough ("--"). PORT is for a script
-/// that takes its port from there rather than from --port.
-fn dev_command(
-    serving: &Serving,
-    root: &Path,
-    port: u16,
-    base_path: &str,
-) -> Result<Command, String> {
-    let mut cmd = shell_command(&serving.command(port, free_port()?));
+/// prompts) and disagree about arg passthrough ("--").
+pub(crate) fn site_command(script: &str, root: &Path, base_path: &str) -> Command {
+    let mut cmd = shell_command(script);
     let programs = package_folders(root)
         .into_iter()
         .map(|folder| folder.join(".bin").display().to_string());
     let path: Vec<String> = programs.chain([base_path.to_string()]).collect();
     cmd.env("PATH", path.join(path_separator()));
-    cmd.env("PORT", port.to_string());
-    Ok(cmd)
+    cmd.current_dir(root);
+    cmd
 }
 
 /// `script` run by the platform shell, which resolves `npx` and friends the

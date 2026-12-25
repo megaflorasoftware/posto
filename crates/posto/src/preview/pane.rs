@@ -11,7 +11,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
-use posto_core::project::adapter::{routes_equal, FileRoute};
+use posto_core::project::routes::{readable_route, routes_equal, FileRoute};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub enum PreviewEvent {
     RouteOpened(String),
     /// [`PreviewPane::leaving_for`] changed.
     Leaving,
+    /// The site's dev server runs, perhaps again.
+    ServerStarted,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub struct PreviewPane {
     host: Option<SharedString>,
     /// The route the open file implies.
     route: SharedString,
+    /// Where the open file's page may be, for once there's a server to ask.
+    wanted: Vec<FileRoute>,
     /// The route the page is really on, once the dev server has served one.
     served_route: Option<SharedString>,
     /// The route it's loading.
@@ -81,6 +85,7 @@ impl PreviewPane {
             tab: PreviewTab::Site,
             host: None,
             route: "/".into(),
+            wanted: Vec::new(),
             served_route: None,
             coming: None,
             giving_up: None,
@@ -125,6 +130,7 @@ impl PreviewPane {
     /// up, at the route it had.
     fn leave_page(&mut self, cx: &mut Context<Self>) {
         self.route = "/".into();
+        self.wanted.clear();
         self.served_route = None;
         self.route_check = None;
         self.following = None;
@@ -201,6 +207,9 @@ impl PreviewPane {
             if port.is_some() {
                 self.navigate(self.route.clone(), window, cx);
                 self.follow_page(cx);
+                let wanted = std::mem::take(&mut self.wanted);
+                self.show_file(wanted, window, cx);
+                cx.emit(PreviewEvent::ServerStarted);
             }
             self.update_page_shown(cx);
         }
@@ -266,30 +275,41 @@ impl PreviewPane {
         }));
     }
 
-    /// Shows the page an opened file implies, but only when it's sure to
-    /// exist. A guess (a collection entry's route) has to be served by the
-    /// running server first; a wrong one leaves the preview where it is.
-    pub fn show_file(&mut self, target: FileRoute, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the page of an opened file: the first of these that the running
+    /// server has. When it has none of them, the preview stays where it is, and
+    /// also when it shows one of them already.
+    pub fn show_file(
+        &mut self,
+        pages: Vec<FileRoute>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.route_check = None;
-        if routes_equal(&target.route, &self.route) {
+        self.wanted.clear();
+        let shown = |page: &FileRoute| routes_equal(&page.route, &self.route);
+        if pages.is_empty() || pages.iter().any(shown) {
             return;
         }
-        let route = SharedString::from(target.route.clone());
         if self.port.is_none() {
-            if target.certain {
-                self.route = route;
-                cx.notify();
+            match pages.first() {
+                Some(page) if page.certain => self.route = page.route.clone().into(),
+                _ => self.wanted = pages,
             }
+            cx.notify();
             return;
         }
         let session = self.server.read(cx).session().clone();
-        let fetch = cx
-            .background_executor()
-            .spawn(async move { session.fetch_page(target.route) });
+        let served = cx.background_executor().spawn(async move {
+            pages.into_iter().find_map(|page| {
+                let served = session.fetch_page(page.route.clone()).ok()?.route;
+                // A page that isn't there may lead to one that is.
+                (page.certain || routes_equal(&served, &page.route)).then_some(served)
+            })
+        });
         self.route_check = Some(cx.spawn_in(window, async move |this, cx| {
-            if let Ok(page) = fetch.await {
+            if let Some(route) = served.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.navigate(page.route.into(), window, cx)
+                    this.navigate(route.into(), window, cx)
                 })
                 .ok();
             }
@@ -427,7 +447,7 @@ impl PreviewPane {
             views: self.render_views(cx).into_any_element(),
             home: home.into_any_element(),
             host,
-            route,
+            route: readable_route(&route).into(),
             refresh: refresh.into_any_element(),
             devices: device_buttons(&self.page_width, cx).into_any_element(),
         };
