@@ -86,8 +86,56 @@ impl Workspace {
         let unwritten = file.file_path().filter(|_| file.could_not_save());
         Losses {
             values: self.editor.read(cx).unsaved(cx),
-            unwritten: unwritten.map(str::to_string).into_iter().collect(),
+            unwritten: unwritten
+                .map(str::to_string)
+                .into_iter()
+                .chain(self.unwritten_entries(cx))
+                .collect(),
         }
+    }
+
+    fn unwritten_entries(&self, cx: &App) -> Vec<String> {
+        let site = self.site.as_ref();
+        site.map(|site| site.read(cx).media.read(cx).unwritten())
+            .unwrap_or_default()
+    }
+
+    /// Goes on to another site, or to none. Edits are saved first, and if some
+    /// can't be, the user is asked before they're lost.
+    pub(super) fn leave_site(
+        &mut self,
+        go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = &self.site else {
+            return go(self, window, cx);
+        };
+        let media = site.read(cx).media.clone();
+        media.update(cx, |media, cx| media.save_entries(cx));
+        let saved = self.session.update(cx, |session, cx| session.flush(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            saved.await;
+            this.update_in(cx, |this, window, cx| {
+                let losses = Losses {
+                    values: this.editor.read(cx).unsaved_in_site(cx),
+                    unwritten: this.losses(cx).unwritten,
+                };
+                let Some(notice) = losses.notice() else {
+                    return go(this, window, cx);
+                };
+                let workspace = cx.weak_entity();
+                let go = std::cell::Cell::new(Some(go));
+                let leave = move |window: &mut Window, cx: &mut App| {
+                    if let Some(go) = go.take() {
+                        workspace.update(cx, |this, cx| go(this, window, cx)).ok();
+                    }
+                };
+                this.ask_to_lose(notice, "Discard and leave", leave, window, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Asks for this window too when the app quits, or its close button is

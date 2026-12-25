@@ -430,18 +430,22 @@ fn begin(client: &Client, changes: &VerifiedChanges) -> Result<Journal, String> 
     if let Some(bytes) = &index.bytes {
         journal::write_backup(&directory, "index", bytes)?;
     }
-    let targets = changes
-        .writes
-        .iter()
-        .map(|(path, _)| path)
-        .chain(&changes.removals);
+    let writes = changes.writes.iter();
+    let writes = writes.map(|(path, content)| (path, Some(content)));
+    let removals = changes.removals.iter().map(|path| (path, None));
     let mut files = Vec::new();
-    for (position, path) in targets.enumerate() {
+    for (position, (path, content)) in writes.chain(removals).enumerate() {
         let backup = format!("file-{position}");
         journal::back_up(&directory, path, &backup)?;
+        let written = content.map(|content| {
+            let name = format!("{backup}-written");
+            journal::write_backup(&directory, &name, content.as_bytes()).map(|()| name)
+        });
         files.push(BackedUpFile {
             path: roots.relative_file(path),
             backup,
+            written: written.transpose()?,
+            removed: content.is_none(),
         });
     }
     let journal = Journal {

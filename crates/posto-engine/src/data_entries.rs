@@ -4,6 +4,7 @@
 
 use crate::date_values::js_trim;
 use crate::form_model::writable;
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     append_data_entry, append_positional_entry, is_positional, parse_data_document,
@@ -143,8 +144,16 @@ pub fn create_data_document_entry(
     }
     let source = fs::read_text_file(group.path.clone())?;
     let (id, content) = add_data_entry(&source, group, collection, draft)?;
-    fs::write_text_file(group.path.clone(), content)?;
+    replace_document(&group.path, &source, &content)?;
     Ok(id)
+}
+
+/// Writes a document that was just read, unless it's another by now.
+fn replace_document(path: &str, source: &str, content: &str) -> Result<(), String> {
+    match save_text_file(path, source, content)? {
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+    }
 }
 
 /// The data document without `file`'s entry.
@@ -179,7 +188,7 @@ pub fn delete_data_document_entry(file: &FileEntry) -> Result<(), String> {
     }
     let source = fs::read_text_file(file.path.clone())?;
     let content = remove_data_entry_from(&source, file)?;
-    fs::write_text_file(file.path.clone(), content)
+    replace_document(&file.path, &source, &content)
 }
 
 #[cfg(test)]

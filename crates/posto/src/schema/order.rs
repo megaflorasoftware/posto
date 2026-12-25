@@ -15,9 +15,6 @@ use posto_engine::collection_settings::CollectionOrder;
 pub struct CollectionOrderDialog {
     root: String,
     order: CollectionOrder,
-    /// Saving waits until `.posto/index.json` has been read, so the keys
-    /// this dialog doesn't own survive.
-    loaded: bool,
     saving: bool,
     error: Option<SharedString>,
     on_saved: OnSaved,
@@ -33,9 +30,8 @@ impl CollectionOrderDialog {
         cx: &mut App,
     ) {
         let dialog = cx.new(|_| Self {
-            root: root.clone(),
-            order: CollectionOrder::from_source(None, &collections),
-            loaded: false,
+            root,
+            order: CollectionOrder::new(&collections),
             saving: false,
             error: None,
             on_saved,
@@ -49,24 +45,10 @@ impl CollectionOrderDialog {
                     .child(dialog.clone())
             }
         });
-        let loaded = run(cx, move |_| CollectionOrder::load(&root, &collections));
-        window
-            .spawn(cx, async move |cx| {
-                let order = loaded.await;
-                dialog.update(cx, |dialog, cx| {
-                    // Moves made while it was read carry over.
-                    let mut order = order;
-                    order.order = std::mem::take(&mut dialog.order.order);
-                    dialog.order = order;
-                    dialog.loaded = true;
-                    cx.notify();
-                });
-            })
-            .detach();
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || !self.loaded {
+        if self.saving {
             return;
         }
         let order = self.order.clone();
@@ -144,7 +126,7 @@ impl Render for CollectionOrderDialog {
                     .small()
                     .w_full()
                     .label("Save")
-                    .disabled(self.saving || !self.loaded)
+                    .disabled(self.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }

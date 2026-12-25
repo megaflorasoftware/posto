@@ -6,7 +6,8 @@
 //! anything. The app does that before calling the save and delete functions
 //! here, which block on disk and git.
 
-use super::image_library_metadata::{edit_value_at_path, metadata_extension};
+use super::entry_save::{edited_entry, Both};
+use super::image_library_metadata::edit_value_at_path;
 use super::image_library_references::{
     apply_image_library_reference_updates, plan_reference_updates, ImageLibraryReferenceUpdatePlan,
     ImageLibraryRelocation, LeftBehind, LibraryChange, MediaChange, MediaOutcome, MediaRelocation,
@@ -17,9 +18,10 @@ use super::public_media_files::is_public_media_file;
 use crate::current_file::FileChanges;
 use crate::file_paths::names_for_question;
 use posto_backend::media::deletes::DeleteIntent;
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::media::sources::cdn_object_for_url;
 use posto_core::project::entry_ids::EntryIdSource;
-use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
+use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{CdnSource, FileGroup, MediaLibrary, PathSegment, SiteConfig};
 use serde_json::{Map, Value};
 
@@ -473,13 +475,36 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
     let library_root = format!("{root}/{}", library.base);
     let original = original_library_filename(asset);
     let image_reference = asset.image_path.as_ref().or(asset.image_url.as_ref());
-    let extension = metadata_extension(&asset.metadata_path)?;
+
+    // What's in the file now, with the edits: others may have changed it since.
+    let disk = posto_backend::fs::read_text_file(asset.metadata_path.clone())?;
+    let edited = |values: &Map<String, Value>| {
+        let text = edited_entry(
+            &asset.metadata_path,
+            &disk,
+            &asset.metadata,
+            values,
+            Both::Ask,
+        )?;
+        let name = asset.metadata_path.rsplit('/').next().unwrap_or_default();
+        text.ok_or_else(|| {
+            format!("{name} was changed elsewhere in the same place, so nothing was saved. Open it again to see how.")
+        })
+    };
+    let write =
+        |before: &str, after: &str| match save_text_file(&asset.metadata_path, before, after)? {
+            SaveOutcome::Conflict(_) => Err(format!(
+                "{} changed while it was saved.",
+                asset.metadata_path
+            )),
+            _ => Ok(()),
+        };
 
     let Some(image_path) = asset.image_path.as_ref().filter(|_| filename != original) else {
-        let serialized = serialize_image_library_metadata(metadata, extension);
+        let serialized = edited(metadata)?;
         let next_alt = metadata_alt(metadata);
         let (Some(image_reference), Some(next_alt)) = (image_reference, next_alt) else {
-            posto_backend::fs::write_text_file(asset.metadata_path.clone(), serialized)?;
+            write(&disk, &serialized)?;
             return Ok(MediaOutcome::Done {
                 plan: ImageLibraryReferenceUpdatePlan::default(),
                 moved: Vec::new(),
@@ -492,12 +517,9 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
             new_image_path: image_reference.clone(),
             new_alt: Some(next_alt),
         });
-        posto_backend::fs::write_text_file(asset.metadata_path.clone(), serialized)?;
+        write(&disk, &serialized)?;
         if let Err(error) = apply_image_library_reference_updates(&plan) {
-            let _ = posto_backend::fs::write_text_file(
-                asset.metadata_path.clone(),
-                asset.metadata_source.clone(),
-            );
+            let _ = write(&serialized, &disk);
             return Err(error);
         }
         return Ok(MediaOutcome::Done {
@@ -529,7 +551,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         &image_field,
         Some(Value::String(format!("./{filename}"))),
     );
-    let serialized = serialize_image_library_metadata(&next_metadata, extension);
+    let serialized = edited(&next_metadata)?;
     let relative_metadata = target_metadata_path
         .get(library_root.len() + 1..)
         .unwrap_or_default();
@@ -558,7 +580,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
             target_metadata_path,
             image_path.clone(),
             asset.metadata_path.clone(),
-            asset.metadata_source.clone(),
+            disk,
         );
         return Err(error);
     }

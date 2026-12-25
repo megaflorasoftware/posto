@@ -37,6 +37,7 @@ pub const PUBLISHING_STATUS: &str = "Publishing…";
 pub enum Severity {
     Progress,
     Success,
+    Warning,
     Error,
 }
 
@@ -176,13 +177,36 @@ pub fn local_changes(root: &str, config: Option<&SiteConfig>) -> LocalChanges {
     }
 }
 
-/// Pulls upstream. Save open edits to disk first so the pull carries them,
-/// show [`FETCHING_STATUS`], and reload open content afterwards whatever the
-/// result.
+/// Pulls upstream: [`download_changes`], then [`apply_changes`].
 pub fn fetch_changes(root: &str) -> StatusMessage {
-    match posto_backend::git::pull_upstream(root.to_string()) {
+    match download_changes(root) {
+        Ok(()) => apply_changes(root),
+        Err(failed) => failed,
+    }
+}
+
+fn fetch_failed(error: String) -> StatusMessage {
+    StatusMessage::new(format!("Fetch failed: {error}"), Severity::Error)
+}
+
+/// Gets what's new upstream, without changing any files. Show
+/// [`FETCHING_STATUS`] meanwhile.
+pub fn download_changes(root: &str) -> Result<(), StatusMessage> {
+    let fetched = posto_backend::git::fetch_upstream(root.to_string());
+    fetched.map(|_| ()).map_err(fetch_failed)
+}
+
+/// Brings the site's files up to date with that. Save open edits to disk first
+/// so they're carried along, keep others from being saved until it's done, and
+/// reload open content afterwards whatever the result.
+pub fn apply_changes(root: &str) -> StatusMessage {
+    match posto_backend::git::pull_fetched(root.to_string()) {
+        // Where to find one's own version is worth a second look.
+        Ok(message) if message != posto_backend::git::UPDATED => {
+            StatusMessage::new(message, Severity::Warning)
+        }
         Ok(message) => StatusMessage::new(message, Severity::Success),
-        Err(error) => StatusMessage::new(format!("Fetch failed: {error}"), Severity::Error),
+        Err(error) => fetch_failed(error),
     }
 }
 
