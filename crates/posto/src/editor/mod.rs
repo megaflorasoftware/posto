@@ -26,8 +26,8 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::pagescms::config::match_entry;
-use posto_core::{ContentEntry, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
+use posto_core::schema::matching::match_entry;
+use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
 use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
@@ -95,7 +95,7 @@ pub struct EditorPane {
 
 struct OpenFile {
     path: String,
-    entry: Option<ContentEntry>,
+    entry: Option<Collection>,
     data_entry: Option<DataEntryRef>,
     /// Holds the document that the fields and the body both edit.
     fields: Entity<FieldForm>,
@@ -257,7 +257,7 @@ impl EditorPane {
     }
 
     /// The collection the open file belongs to.
-    pub fn entry(&self) -> Option<&ContentEntry> {
+    pub fn entry(&self) -> Option<&Collection> {
         self.file.as_ref()?.entry.as_ref()
     }
 
@@ -281,7 +281,7 @@ impl EditorPane {
         path: &str,
         data_entry: Option<&DataEntryRef>,
         cx: &App,
-    ) -> Option<ContentEntry> {
+    ) -> Option<Collection> {
         let site = self.site.as_ref()?.read(cx);
         let config = &site.data.schemas.config;
         match data_entry {

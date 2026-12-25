@@ -16,7 +16,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::pagescms::config::media_output_path;
+use posto_core::media::paths::media_output_path;
 use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
     reference_listings, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,

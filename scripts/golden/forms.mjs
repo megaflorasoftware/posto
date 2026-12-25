@@ -5,7 +5,7 @@
 //   node scripts/golden/forms.mjs
 //
 // Writes crates/posto-engine/tests/golden/forms.json. Each case gives a
-// `.pages.yml`, the collection it edits, a file's content and a list of
+// site config, the collection it edits, a file's content and a list of
 // operations; after each operation it records the file's new content and
 // whether the form is valid. The glue reproduces FormEditor.tsx,
 // DataFormEditor.tsx and the FieldEditor handlers the operations stand for
@@ -45,12 +45,10 @@ const newFile = await editor("newFile.ts");
 
 const ROOT = "/site";
 
-function collection(source, name, extra) {
-  const pages = config.parsePagesConfig(source);
-  const entry = pages.content.find((candidate) => candidate.name === name);
+function collection(site, name, extra) {
+  const entry = site.content.find((candidate) => candidate.name === name);
   if (!entry) throw new Error(`no collection ${name}`);
-  Object.assign(entry, extra ?? {});
-  return { pages, entry };
+  return { ...entry, ...extra };
 }
 
 function valueAt(values, path) {
@@ -259,48 +257,67 @@ function apply(form, op) {
   }
 }
 
-const POSTS = `content:
-  - name: posts
-    label: Posts
-    type: collection
-    path: src/content/posts
-    filename: "{fields.title}.md"
-    fields:
-      - { name: title, type: string, required: true }
-      - { name: date, type: date }
-      - { name: draft, type: boolean, default: false }
-      - { name: rating, type: number, default: 3 }
-      - { name: tags, type: string, list: true }
-      - name: seo
-        type: object
-        fields:
-          - { name: description, type: string, default: "" }
-          - { name: noindex, type: boolean, default: true }
-      - name: links
-        type: object
-        list: true
-        fields:
-          - { name: label, type: string, required: true }
-          - { name: href, type: string, default: "https://" }
-      - { name: kind, type: select, options: { values: [note, essay] } }
-      - { name: body, type: rich-text }
-`;
+const POSTS = {
+  media: [],
+  content: [
+    {
+      name: "posts",
+      label: "Posts",
+      type: "collection",
+      path: "src/content/posts",
+      filename: "{fields.title}.md",
+      fields: [
+        { name: "title", type: "string", required: true },
+        { name: "date", type: "date" },
+        { name: "draft", type: "boolean", default: false },
+        { name: "rating", type: "number", default: 3 },
+        { name: "tags", type: "string", list: true },
+        {
+          name: "seo",
+          type: "object",
+          fields: [
+            { name: "description", type: "string", default: "" },
+            { name: "noindex", type: "boolean", default: true },
+          ],
+        },
+        {
+          name: "links",
+          type: "object",
+          list: true,
+          fields: [
+            { name: "label", type: "string", required: true },
+            { name: "href", type: "string", default: "https://" },
+          ],
+        },
+        { name: "kind", type: "select", options: { values: ["note", "essay"] } },
+        { name: "body", type: "text" },
+      ],
+    },
+  ],
+};
 
-const PEOPLE = (format, path) => `content:
-  - name: people
-    type: collection
-    path: src/data
-    fields:
-      - { name: id, type: string, required: true }
-      - { name: name, type: string, required: true }
-      - { name: born, type: date }
-      - { name: active, type: boolean, default: true }
-      - { name: roles, type: string, list: true }
-      - name: address
-        type: object
-        fields:
-          - { name: city, type: string, default: "Paris" }
-`;
+const PEOPLE = {
+  media: [],
+  content: [
+    {
+      name: "people",
+      type: "collection",
+      path: "src/data",
+      fields: [
+        { name: "id", type: "string", required: true },
+        { name: "name", type: "string", required: true },
+        { name: "born", type: "date" },
+        { name: "active", type: "boolean", default: true },
+        { name: "roles", type: "string", list: true },
+        {
+          name: "address",
+          type: "object",
+          fields: [{ name: "city", type: "string", default: "Paris" }],
+        },
+      ],
+    },
+  ],
+};
 
 const frontmatterCases = [
   {
@@ -430,7 +447,7 @@ const dataCases = Object.entries(dataSources).map(([format, content]) => ({
   // smol-toml re-spaces inline arrays; the port merges edits into the TOML
   // as read so its comments survive.
   ...(format === "toml" ? { exact: false } : {}),
-  config: PEOPLE(format),
+  config: PEOPLE,
   collection: "people",
   dataFile: { format, path: `src/data/people.${format}` },
   fieldSchemas: { name: { template: "{fields.id}", editBehavior: "manual" } },
@@ -452,12 +469,12 @@ const dataCases = Object.entries(dataSources).map(([format, content]) => ({
 }));
 
 function run(testCase) {
-  const { pages, entry } = testCase.collection
+  const entry = testCase.collection
     ? collection(testCase.config, testCase.collection, {
         ...(testCase.fieldSchemas ? { fieldSchemas: testCase.fieldSchemas } : {}),
         ...(testCase.dataFile ? { dataFile: testCase.dataFile } : {}),
       })
-    : { pages: null, entry: null };
+    : null;
   let form;
   if (testCase.entryId) {
     const parsed = data.parseDataDocument(testCase.content, entry.dataFile.format);
@@ -467,7 +484,6 @@ function run(testCase) {
   } else {
     form = frontmatterForm(testCase.content, entry);
   }
-  void pages;
   testCase.results = testCase.ops.map((op) => apply(form, op));
   return testCase;
 }
@@ -483,18 +499,17 @@ const newFileCases = [
   { group: "/site/src/content/posts", files: ["untitled.md"], values: {} },
   { group: "/site/elsewhere", files: ["untitled.md", "untitled-2.md"], values: { title: "x" } },
 ].map((testCase) => {
-  const pages = config.parsePagesConfig(POSTS);
   const group = {
     label: "",
     path: testCase.group,
     files: testCase.files.map((name) => ({ name, path: `${testCase.group}/${name}` })),
   };
-  const result = newFile.buildNewFileFromValues(ROOT, group, { config: pages }, testCase.values);
+  const result = newFile.buildNewFileFromValues(ROOT, group, { config: POSTS }, testCase.values);
   const rename = newFile.renameTargetForContent(
     ROOT,
     "/site/src/content/posts/old.md",
     `---\ntitle: ${JSON.stringify(testCase.values.title ?? "")}\n---\n`,
-    { config: pages },
+    { config: POSTS },
   );
   return { ...testCase, config: POSTS, result, rename };
 });

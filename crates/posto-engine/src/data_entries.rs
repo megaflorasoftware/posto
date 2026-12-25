@@ -8,7 +8,7 @@ use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
     DataDocumentFormat, DataEntryLocator,
 };
-use posto_core::{ContentEntry, DataFormat, FileEntry, FileGroup};
+use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 
 /// The data-document parser's name for a collection's format.
@@ -56,7 +56,7 @@ fn requested_id(draft: Option<&Map<String, Value>>) -> String {
 pub fn add_data_entry(
     source: &str,
     group: &FileGroup,
-    collection: &ContentEntry,
+    collection: &Collection,
     draft: Option<&Map<String, Value>>,
 ) -> Result<(String, String), String> {
     let data_file = collection
@@ -111,7 +111,7 @@ pub fn add_data_entry(
 /// id. Blocks.
 pub fn create_data_document_entry(
     group: &FileGroup,
-    collection: &ContentEntry,
+    collection: &Collection,
     draft: Option<&Map<String, Value>>,
 ) -> Result<String, String> {
     use posto_backend::fs;

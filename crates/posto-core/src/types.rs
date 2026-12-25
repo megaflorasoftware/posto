@@ -2,8 +2,9 @@
 //! They serialize to the same JSON, so golden fixtures generated from the
 //! TypeScript compare directly and the iOS app can adopt this crate later.
 
+use crate::posto::annotations::FieldDefaultSource;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 
 /// One step into a frontmatter or data document.
@@ -87,10 +88,111 @@ pub struct Field {
     pub list: Option<ListOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<Pattern>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "FieldOptions::is_empty")]
+    pub options: FieldOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<Field>>,
+}
+
+/// How a reference field's value names its entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdScheme {
+    /// The ID the framework gives the entry, instead of its path.
+    Framework,
+}
+
+/// Type-specific settings of a field.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "Map<String, Value>")]
+pub struct FieldOptions {
+    /// The collection a reference field picks from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_scheme: Option<IdScheme>,
+    /// Template for the value a reference field stores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Template for how a reference field shows an entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// A select's choices: scalars, or objects with `value` (or `name`) and
+    /// `label`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<Value>>,
+    /// The date is backed by a string schema, so it's written quoted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<bool>,
+    /// The date field also edits a time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<bool>,
+    // Numbers keep their spelling, so `1` isn't written back as `1.0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<Number>,
+    #[serde(rename = "minlength", skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<Number>,
+    #[serde(rename = "maxlength", skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<Number>,
+    /// The media folder an image field uses, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+    /// The value comes from the image in another field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_from: Option<FieldDefaultSource>,
+    /// The CDN source that stores the field's images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_source: Option<String>,
+    /// The declared type of a component prop only editable as an expression.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdx_raw_type: Option<String>,
+    /// The declared type of a component prop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mdx_declared_type: Option<String>,
+    /// Keys Posto doesn't know, and known ones with a value of the wrong
+    /// shape, kept as they are.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+impl FieldOptions {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<Map<String, Value>> for FieldOptions {
+    fn from(mut other: Map<String, Value>) -> Self {
+        fn take<T: serde::de::DeserializeOwned>(
+            map: &mut Map<String, Value>,
+            key: &str,
+        ) -> Option<T> {
+            let value = T::deserialize(map.get(key)?).ok()?;
+            map.shift_remove(key);
+            Some(value)
+        }
+        Self {
+            collection: take(&mut other, "collection"),
+            id_scheme: take(&mut other, "idScheme"),
+            value: take(&mut other, "value"),
+            label: take(&mut other, "label"),
+            values: take(&mut other, "values"),
+            quoted: take(&mut other, "quoted"),
+            time: take(&mut other, "time"),
+            min: take(&mut other, "min"),
+            max: take(&mut other, "max"),
+            min_length: take(&mut other, "minlength"),
+            max_length: take(&mut other, "maxlength"),
+            media: take(&mut other, "media"),
+            default_from: take(&mut other, "defaultFrom"),
+            media_source: take(&mut other, "mediaSource"),
+            mdx_raw_type: take(&mut other, "mdxRawType"),
+            mdx_declared_type: take(&mut other, "mdxDeclaredType"),
+            other,
+        }
+    }
 }
 
 /// Keeps an explicit `null` apart from a missing key.
@@ -211,7 +313,7 @@ pub struct DataFile {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ContentEntry {
+pub struct Collection {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -229,9 +331,6 @@ pub struct ContentEntry {
     /// Explicit extension for the collection's entries (no leading dot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
-    /// Field named by `view.primary`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub view_primary: Option<String>,
     pub fields: Vec<Field>,
     // `.posto` overlay settings, filled by `posto::config::merge_posto_config`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -347,9 +446,9 @@ pub struct CdnSource {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct PagesConfig {
+pub struct SiteConfig {
     pub media: Vec<MediaEntry>,
-    pub content: Vec<ContentEntry>,
+    pub content: Vec<Collection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_schemas: Option<Vec<CollectionSchema>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,4 +528,48 @@ pub trait ProjectIo: Send + Sync {
         dir: &str,
         extensions: &[&str],
     ) -> Result<Option<Vec<DirFile>>, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn field_options_keep_the_json_they_were_read_from() {
+        let source = json!({
+            "collection": "authors",
+            "idScheme": "framework",
+            "values": ["a", { "value": "b" }],
+            "min": 1,
+            "max": 2.5,
+            "defaultFrom": { "field": ["image"], "value": "width", "locked": true },
+            // Unknown, or not the shape the key should have.
+            "step": 5,
+            "maxlength": "ten",
+            "quoted": null,
+        });
+        let options: FieldOptions = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(options.id_scheme, Some(IdScheme::Framework));
+        assert_eq!(options.max_length, None);
+        assert_eq!(
+            options.other.keys().collect::<Vec<_>>(),
+            ["step", "maxlength", "quoted"]
+        );
+        assert_eq!(
+            serde_json::to_string(&options).unwrap(),
+            serde_json::to_string(&source).unwrap()
+        );
+    }
+
+    #[test]
+    fn empty_field_options_are_not_written() {
+        let field: Field =
+            serde_json::from_value(json!({ "name": "a", "type": "string", "options": {} }))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&field).unwrap(),
+            json!({ "name": "a", "type": "string" })
+        );
+    }
 }

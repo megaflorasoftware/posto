@@ -2,12 +2,11 @@
 //! TypeScript form editors) through `Form` and `new_file`, and checks every
 //! write byte for byte.
 
-use posto_core::pagescms::config::parse_pages_config;
 use posto_core::pagescms::frontmatter::parse_file;
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document,
 };
-use posto_core::{ContentEntry, DataEntryRef, FileEntry, FileGroup, PathSegment};
+use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use posto_engine::data_entries::document_format;
 use posto_engine::form::{Form, FormChange};
 use posto_engine::new_file::{build_new_file_from_values, rename_target_for_content};
@@ -19,10 +18,13 @@ fn path(value: &Value) -> Vec<PathSegment> {
     serde_json::from_value(value.clone()).expect("path")
 }
 
-fn entry(case: &Value) -> Option<ContentEntry> {
+fn config(case: &Value) -> SiteConfig {
+    serde_json::from_value(case["config"].clone()).expect("config")
+}
+
+fn entry(case: &Value) -> Option<Collection> {
     let name = case["collection"].as_str()?;
-    let config =
-        parse_pages_config(case["config"].as_str().expect("config")).expect("pages config");
+    let config = config(case);
     let entry = config
         .content
         .iter()
@@ -150,8 +152,7 @@ fn form_edits_write_what_the_typescript_writes() {
 fn new_files_match_the_typescript() {
     let golden: Value = serde_json::from_str(GOLDEN).expect("golden");
     for case in golden["newFiles"].as_array().expect("new files") {
-        let config =
-            parse_pages_config(case["config"].as_str().expect("config")).expect("pages config");
+        let config = config(case);
         let dir = case["group"].as_str().expect("group");
         let group = FileGroup {
             path: dir.to_string(),

@@ -7,8 +7,8 @@
 // can't run.) Writes crates/posto-core/tests/golden/project.json: the Astro adapter's
 // derived config for the synthetic site in
 // crates/posto-core/tests/fixtures/astro-site (before and after `.posto`
-// settings), the `.posto` writers' output, `.pages.yml` parses and image
-// library metadata serialization.
+// settings), the `.posto` writers' output and image library metadata
+// serialization.
 //
 // To compare a real site instead, which writes nothing to the repo:
 //
@@ -40,7 +40,6 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const core = (path) => import(join(repo, "packages/core/src", path));
 const { loadAstroDerivedConfig } = await core("project/astro.ts");
 const posto = await core("posto/config.ts");
-const { parsePagesConfig } = await core("pagescms/config.ts");
 const { serializeImageLibraryMetadata } = await core("project/mediaLibrary.ts");
 
 /** A ProjectIO over `dir`, seen at the virtual root `/site` so recorded
@@ -204,24 +203,6 @@ const readers = sources
     collection: plain(posto.parsePostoCollection(source)),
   }));
 
-const pagesSources = [
-  `media: public/images\ncontent:\n  - name: posts\n    label: Posts\n    type: collection\n    path: /src/content/posts/\n    filename: "{year}-{primary}.md"\n    extension: .MDX\n    view: { primary: headline }\n    subfolders: false\n    fields:\n      - { name: headline, type: string, required: true }\n      - { name: date, type: date }\n      - { name: tags, type: string, list: { min: 1, max: 3 } }\n      - { name: hero, component: image }\n      - { name: loop, component: loop }\n      - { name: missing, component: nothing }\n      - { name: odd, type: wysiwyg, label: false, hidden: true, default: null }\n      - { name: pattern, type: string, pattern: { regex: "^a", message: "Starts with a" } }\n      - { name: meta, type: object, fields: [{ name: a, type: string }, "skip", { name: b, type: number, options: { min: 1 } }] }\n  - type: group\n    items:\n      - { name: about, type: file, path: src/about.md, filename: { template: "{slug}.md" } }\n      - { name: nopath, type: collection }\n  - { name: other, type: unknown, path: x }\ncomponents:\n  image: { type: image, label: Image, options: { media: uploads } }\n  loop: { component: loop, type: string }\n`,
-  `media:\n  - input: public/uploads/\n    output: /uploads\n    name: uploads\n    label: Uploads\n  - input: src/assets\n  - { name: broken }\n  - just a string\ncontent: []\n`,
-  `media: { input: /public/, output: "" }\n`,
-  `media: { input: assets }\n`,
-  `- a\n- b\n`,
-  `just text`,
-  `content:\n  - name: blog\n    type: collection\n    path: blog\n    fields:\n      - name: title\n        type: string\n        default: 7\n        pattern: "^T"\n        description: The title\n`,
-];
-
-const pages = pagesSources.map((source) => {
-  try {
-    return { source, config: plain(parsePagesConfig(source)) };
-  } catch (error) {
-    return { source, error: String(error.message) };
-  }
-});
-
 const metadataCases = [
   {},
   { image: "./a.jpg", alt: "A photo", tags: [], width: 1200 },
@@ -241,7 +222,6 @@ write(join(repo, "crates/posto-core/tests/golden/project.json"), {
   site: await site(join(repo, "crates/posto-core/tests/fixtures/astro-site")),
   writers,
   readers,
-  pages,
   metadata,
 });
 console.log("wrote crates/posto-core/tests/golden/project.json");

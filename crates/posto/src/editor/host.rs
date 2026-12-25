@@ -9,9 +9,7 @@ use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::js::decode_uri_component;
 use posto_core::mdx::MdxProp;
-use posto_core::pagescms::config::{
-    expand_media_entry, media_input_path, resolve_relative_media_path,
-};
+use posto_core::media::paths::{expand_media_entry, media_input_path, resolve_relative_media_path};
 use posto_core::project::adapter::ComponentFields;
 use posto_core::MediaEntry;
 use posto_richtext::model::{Node, NodeKind};

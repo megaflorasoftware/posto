@@ -3,7 +3,7 @@
 //! `EditorPane.tsx`.
 
 use crate::editor_tabs::{editor_tabs_for_file, resolve_editor_tab, EditorTab};
-use posto_core::{ContentEntry, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
+use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub enum PaneContent {
 pub struct EditorHeader {
     /// A data entry's id, else the file's name.
     pub file_name: String,
-    /// The collection's filename template, from `.posto` or `.pages.yml`.
+    /// The collection's filename template.
     pub filename_schema: Option<FieldTemplateSchema>,
     /// Data entries, and files a controlled template names, can't be
     /// renamed by hand.
@@ -44,8 +44,8 @@ pub struct EditorHeader {
 }
 
 /// The collection's filename schema: its `.posto` entry, else a controlled
-/// one from `.pages.yml`'s `filename`.
-pub fn filename_schema(entry: Option<&ContentEntry>) -> Option<FieldTemplateSchema> {
+/// one from its `filename`.
+pub fn filename_schema(entry: Option<&Collection>) -> Option<FieldTemplateSchema> {
     let entry = entry?;
     let configured = entry
         .field_schemas
@@ -70,7 +70,7 @@ pub fn filename_schema(entry: Option<&ContentEntry>) -> Option<FieldTemplateSche
 pub fn editor_header(
     file_path: Option<&str>,
     file_content: &str,
-    entry: Option<&ContentEntry>,
+    entry: Option<&Collection>,
     data_entry: Option<&DataEntryRef>,
     requested_tab: EditorTab,
     developer_mode: bool,
@@ -157,12 +157,12 @@ mod tests {
     use super::*;
     use posto_core::DataFormat;
 
-    fn entry(filename: Option<&str>, schema: Option<FieldTemplateSchema>) -> ContentEntry {
-        ContentEntry {
+    fn entry(filename: Option<&str>, schema: Option<FieldTemplateSchema>) -> Collection {
+        Collection {
             name: "posts".into(),
             filename: filename.map(str::to_string),
             field_schemas: schema.map(|schema| vec![("filename".to_string(), schema)]),
-            ..ContentEntry::default()
+            ..Collection::default()
         }
     }
 

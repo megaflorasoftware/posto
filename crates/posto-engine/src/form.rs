@@ -30,16 +30,12 @@ use crate::form_model::{
     SelectValue,
 };
 use posto_core::js::decode_uri_component;
+use posto_core::media::paths::{media_input_path, resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
-use posto_core::pagescms::config::{
-    expand_field_template, frontmatter_fields, infer_fields, match_collection_for_dir,
-    media_input_path, plain_date_field, resolve_media, resolve_media_for_value,
-};
 use posto_core::pagescms::frontmatter::{
     append_list_item, delete_value, get_value, move_list_item, parse_file, remove_list_item,
     serialize_file, set_value, ParsedFile, SetOptions,
 };
-use posto_core::pagescms::validate::{validate_form, Errors};
 use posto_core::posto::annotations::is_locked_field;
 use posto_core::posto::config::expand_entry_name;
 use posto_core::project::data_document::{
@@ -48,13 +44,18 @@ use posto_core::project::data_document::{
     set_data_value, DataEntryLocator, ParsedDataDocument,
 };
 use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::infer::infer_fields;
+use posto_core::schema::matching::match_collection_for_dir;
+use posto_core::schema::validate::{validate_form, Errors};
+use posto_core::schema::{frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, ContentEntry, DataEntryRef, Field, FileEntry, FileGroup, Label, ListOption,
-    MediaEntry, MediaLibrary, PagesConfig, PathSegment, TemplateEditBehavior,
+    CdnSource, Collection, DataEntryRef, Field, FileEntry, FileGroup, IdScheme, Label, ListOption,
+    MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
 };
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
@@ -91,7 +92,7 @@ impl FormNotice {
 /// What the rows need from the rest of the app.
 #[derive(Clone, Copy)]
 pub struct FormContext<'a> {
-    pub config: &'a PagesConfig,
+    pub config: &'a SiteConfig,
     pub root: &'a str,
     pub groups: &'a [FileGroup],
     pub entry_ids: Option<&'a dyn EntryIdSource>,
@@ -319,7 +320,7 @@ impl ListRows {
 pub struct Form {
     /// The document's path; relative media resolves against it.
     path: String,
-    entry: Option<ContentEntry>,
+    entry: Option<Collection>,
     document: Document,
     last_emitted: Option<String>,
     processed: String,
@@ -380,14 +381,6 @@ fn label_text(field: &Field) -> Option<String> {
     }
 }
 
-fn option<'a>(field: &'a Field, key: &str) -> Option<&'a Value> {
-    field.options.as_ref().and_then(|options| options.get(key))
-}
-
-fn option_str<'a>(field: &'a Field, key: &str) -> Option<&'a str> {
-    option(field, key).and_then(Value::as_str)
-}
-
 fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
     match &field.list {
         Some(ListOption::Limits { min, max }) => (*min, *max),
@@ -397,13 +390,7 @@ fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
 
 /// How a date field is edited, and what the picker shows.
 pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
-    let time = option(field, "time").is_some_and(|time| match time {
-        Value::Bool(flag) => *flag,
-        Value::Null => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    });
+    let time = field.options.time == Some(true);
     if !time && !has_time_of_day(raw) {
         let control = date_control_value(raw);
         if raw.is_empty() || !control.is_empty() {
@@ -437,13 +424,13 @@ fn image_pickable(field: &Field) -> bool {
 
 /// The CDN source an image field's picks belong to, from its schema
 /// annotation or a media source of the same name.
-fn field_cdn_source(config: &PagesConfig, field: &Field, media: &MediaEntry) -> Option<CdnSource> {
-    let name = option_str(field, "mediaSource").unwrap_or(&media.name);
+fn field_cdn_source(config: &SiteConfig, field: &Field, media: &MediaEntry) -> Option<CdnSource> {
+    let name = field.options.media_source.as_ref().unwrap_or(&media.name);
     config
         .cdn_sources
         .iter()
         .flatten()
-        .find(|source| source.name == name)
+        .find(|source| source.name == *name)
         .cloned()
 }
 
@@ -500,34 +487,34 @@ fn reference_label(context: &FormContext, value: &str) -> String {
     value.to_string()
 }
 
-fn reference_collection<'a>(config: &'a PagesConfig, field: &Field) -> Option<&'a ContentEntry> {
-    let name = option_str(field, "collection")?;
+fn reference_collection<'a>(config: &'a SiteConfig, field: &Field) -> Option<&'a Collection> {
+    let name = field.options.collection.as_ref()?;
     config
         .content
         .iter()
-        .find(|entry| entry.kind == posto_core::EntryType::Collection && entry.name == name)
+        .find(|entry| entry.kind == posto_core::EntryType::Collection && entry.name == *name)
 }
 
 fn image_library<'a>(
-    config: &'a PagesConfig,
+    config: &'a SiteConfig,
     field: &Field,
     context: &FormContext,
 ) -> Option<&'a MediaLibrary> {
-    if option_str(field, "idScheme") != Some("framework") || context.entry_ids.is_none() {
+    if field.options.id_scheme != Some(IdScheme::Framework) || context.entry_ids.is_none() {
         return None;
     }
-    let collection = option_str(field, "collection")?;
+    let collection = field.options.collection.as_ref()?;
     config
         .media_libraries
         .iter()
         .flatten()
-        .find(|library| library.collection == collection)
+        .find(|library| library.collection == *collection)
 }
 
 /// The collection folders reference fields in `fields` offer files from.
 pub fn reference_listings(
     fields: &[Field],
-    config: &PagesConfig,
+    config: &SiteConfig,
     root: &str,
 ) -> Vec<ReferenceListing> {
     let mut listings = Vec::new();
@@ -537,7 +524,7 @@ pub fn reference_listings(
 
 fn collect_listings(
     fields: &[Field],
-    config: &PagesConfig,
+    config: &SiteConfig,
     root: &str,
     out: &mut Vec<ReferenceListing>,
 ) {
@@ -547,7 +534,7 @@ fn collect_listings(
                 let listing = ReferenceListing {
                     collection: collection.name.clone(),
                     dir: format!("{root}/{}", collection.path),
-                    extensions: posto_core::pagescms::config::collection_extension(collection)
+                    extensions: posto_core::schema::filename::collection_extension(collection)
                         .into_iter()
                         .collect(),
                 };
@@ -575,7 +562,7 @@ fn number_value(number: f64) -> Value {
 impl Form {
     /// A Markdown (or other) file's frontmatter. Without an `entry`, fields
     /// are inferred from the frontmatter's shape and nothing is validated.
-    pub fn frontmatter(path: &str, content: &str, entry: Option<ContentEntry>) -> Self {
+    pub fn frontmatter(path: &str, content: &str, entry: Option<Collection>) -> Self {
         let parsed = parse_file(content);
         let body_prefix = body_prefix(&parsed.body);
         let body = parsed.body[body_prefix.len()..].to_string();
@@ -607,7 +594,7 @@ impl Form {
     }
 
     /// One entry of a data document.
-    pub fn data(path: &str, content: &str, entry: ContentEntry, data_entry: DataEntryRef) -> Self {
+    pub fn data(path: &str, content: &str, entry: Collection, data_entry: DataEntryRef) -> Self {
         let parsed = parse_data_document(content, document_format(data_entry.format));
         let locator = data_document_entries(&parsed)
             .into_iter()
@@ -641,15 +628,15 @@ impl Form {
     /// A new entry for `collection`, started from its defaults, as the
     /// "Create" button beside a reference field makes it. Save it with
     /// [`crate::reference_entry::create_reference_entry`].
-    pub fn reference_draft(collection: ContentEntry, root: &str) -> Self {
-        let pattern = posto_core::pagescms::config::entry_filename_pattern(&collection).to_string();
-        let values = posto_core::pagescms::config::new_entry_values(&pattern, &collection);
+    pub fn reference_draft(collection: Collection, root: &str) -> Self {
+        let pattern = posto_core::schema::filename::entry_filename_pattern(&collection).to_string();
+        let values = posto_core::schema::filename::new_entry_values(&pattern, &collection);
         let path = match &collection.data_file {
             Some(data_file) => format!("{root}/{}", data_file.path),
             None => format!(
                 "{root}/{}/untitled.{}",
                 collection.path,
-                posto_core::pagescms::config::collection_extension(&collection)
+                posto_core::schema::filename::collection_extension(&collection)
                     .unwrap_or_else(|| "md".to_string())
             ),
         };
@@ -724,7 +711,7 @@ impl Form {
         &self.path
     }
 
-    pub fn entry(&self) -> Option<&ContentEntry> {
+    pub fn entry(&self) -> Option<&Collection> {
         self.entry.as_ref()
     }
 
@@ -733,8 +720,8 @@ impl Form {
         self.path = path.to_string();
     }
 
-    /// The schema changed (a `.pages.yml` or `.posto` edit).
-    pub fn set_entry(&mut self, entry: Option<ContentEntry>) {
+    /// The schema changed.
+    pub fn set_entry(&mut self, entry: Option<Collection>) {
         if entry.is_none() && self.entry.is_some() {
             self.inferred = infer_fields(&self.values);
         }
@@ -1415,8 +1402,8 @@ impl Form {
             "number" => Control::Number {
                 value: value.as_ref().and_then(Value::as_f64),
                 text,
-                min: option(field, "min").and_then(Value::as_f64),
-                max: option(field, "max").and_then(Value::as_f64),
+                min: field.options.min.as_ref().and_then(Number::as_f64),
+                max: field.options.max.as_ref().and_then(Number::as_f64),
                 disabled: locked,
             },
             "date" => {
@@ -1689,9 +1676,9 @@ fn library_input(base: &str) -> String {
     base.trim_matches('/').to_string()
 }
 
-fn create_reference_action(config: &PagesConfig, field: &Field) -> FieldAction {
+fn create_reference_action(config: &SiteConfig, field: &Field) -> FieldAction {
     let collection = reference_collection(config, field);
-    let fallback = option_str(field, "collection").unwrap_or("item");
+    let fallback = field.options.collection.as_deref().unwrap_or("item");
     let label = collection
         .map(|collection| {
             collection
@@ -1754,7 +1741,7 @@ fn materialize_data_defaults(
 fn apply_data_templates(
     parsed: &mut ParsedDataDocument,
     locator: &DataEntryLocator,
-    entry: Option<&ContentEntry>,
+    entry: Option<&Collection>,
 ) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
@@ -1866,7 +1853,7 @@ mod tests {
     }
 
     fn context<'a>(
-        config: &'a PagesConfig,
+        config: &'a SiteConfig,
         listed: &'a HashMap<String, Vec<FileEntry>>,
     ) -> FormContext<'a> {
         FormContext {
@@ -1936,7 +1923,7 @@ mod tests {
         let links = [key("links")];
         form.list_append(&links).expect("appended");
         form.list_move(&links, 2, 0).expect("moved");
-        let config = PagesConfig::default();
+        let config = SiteConfig::default();
         let listed = HashMap::new();
         let ids = |form: &Form| match &form.rows(&context(&config, &listed))[0].control {
             Control::List(list) => list
@@ -1964,7 +1951,7 @@ mod tests {
 
     #[test]
     fn rows_describe_each_field() {
-        let entry: ContentEntry = serde_json::from_value(json!({
+        let entry: Collection = serde_json::from_value(json!({
             "name": "posts", "type": "collection", "path": "posts",
             "fieldSchemas": {"summary": {"template": "{fields.title}", "editBehavior": "controlled", "rows": 3}},
             "fields": [
@@ -1982,7 +1969,7 @@ mod tests {
         .expect("entry");
         let content = "---\ntitle: Hello\ndate: Jul 08 2022\ntaken: 2026-10-06T14:27:43\ndraft: true\ntags: [x]\nauthor: people/ada.md\n---\nBody\n";
         let form = Form::frontmatter("/site/posts/a.md", content, Some(entry));
-        let config = PagesConfig::default();
+        let config = SiteConfig::default();
         let listed = HashMap::new();
         let rows = form.rows(&context(&config, &listed));
         let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
@@ -2063,7 +2050,7 @@ mod tests {
 
     #[test]
     fn edits_keep_the_documents_date_spelling_and_echoes_are_ignored() {
-        let entry: ContentEntry = serde_json::from_value(json!({
+        let entry: Collection = serde_json::from_value(json!({
             "name": "posts", "type": "collection", "path": "posts",
             "fields": [{"name": "date", "type": "date"}, {"name": "draft", "type": "boolean", "default": false}]
         }))
@@ -2115,7 +2102,7 @@ mod tests {
     #[test]
     fn list_rows_keep_their_ids_while_values_change() {
         let mut form = Form::frontmatter("/repo/post.md", "---\ntags:\n  - first\n---\n", None);
-        let config = PagesConfig::default();
+        let config = SiteConfig::default();
         let listed = HashMap::new();
         let items = |form: &Form| match &form.rows(&context(&config, &listed))[0].control {
             Control::List(list) => list

@@ -18,7 +18,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
 use posto_backend::git::ChangedFile;
 use posto_backend::paths::PathExt as _;
-use posto_core::{FileGroup, PagesConfig};
+use posto_core::{FileGroup, SiteConfig};
 use posto_engine::current_file::{FileEvent, RequestId};
 use posto_engine::media::media_io::MediaCredential;
 use posto_engine::publish::branches::{self, BranchPick, Branches, SwitchResult};
@@ -160,7 +160,7 @@ impl SiteGit {
             .map(str::to_string)
     }
 
-    fn config(&self, cx: &App) -> Option<Arc<PagesConfig>> {
+    fn config(&self, cx: &App) -> Option<Arc<SiteConfig>> {
         self.site
             .as_ref()
             .map(|site| site.read(cx).data.schemas.config.clone())

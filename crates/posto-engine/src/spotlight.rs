@@ -4,7 +4,7 @@
 
 use crate::date_values::js_trim;
 use crate::sidebar_tree::sidebar_display_groups;
-use posto_core::{FileEntry, FileGroup, PagesConfig};
+use posto_core::{FileEntry, FileGroup, SiteConfig};
 use regex::RegexBuilder;
 use std::ops::Range;
 
@@ -52,7 +52,7 @@ pub fn spotlight_filter<'a, T>(
 pub fn open_file_items(
     root: &str,
     groups: &[FileGroup],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Vec<SpotlightItem<FileEntry>> {
     let prefix = format!("{root}/");
     let prefix = prefix.as_str();

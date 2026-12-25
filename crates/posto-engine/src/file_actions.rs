@@ -20,9 +20,10 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::new_file::{build_new_file, rename_target_for_content};
-use posto_core::pagescms::config::{match_entry, renamed_filename};
 use posto_core::pagescms::frontmatter::parse_file;
-use posto_core::{ContentEntry, FileEntry, FileGroup, PagesConfig};
+use posto_core::schema::filename::renamed_filename;
+use posto_core::schema::matching::match_entry;
+use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
 
 /// What "New file" made.
@@ -46,7 +47,7 @@ pub enum CreatedFile {
 pub fn create_new_file(
     root: &str,
     group: &FileGroup,
-    config: &PagesConfig,
+    config: &SiteConfig,
 ) -> Result<Option<CreatedFile>, String> {
     if let Some(name) = &group.data_collection {
         let Some(collection) = config.content.iter().find(|entry| entry.name == *name) else {
@@ -108,7 +109,7 @@ pub fn rename_for_template(
     open_path: Option<&str>,
     saved_path: &str,
     content: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
 ) -> TemplateRename {
     if open_path != Some(saved_path) {
@@ -180,7 +181,7 @@ pub fn rename_failed_message(filename: &str) -> String {
 pub fn refresh_filename_template(
     open_path: &str,
     content: &str,
-    entry: &ContentEntry,
+    entry: &Collection,
     template: &str,
 ) -> Result<Option<String>, String> {
     let parsed = parse_file(content);
@@ -194,24 +195,6 @@ pub fn refresh_filename_template(
         &values,
         file_name(open_path),
     ))
-}
-
-/// What to refresh after a delete.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeleteFollowUp {
-    /// The deleted file was `.pages.yml`.
-    pub reload_pages_config: bool,
-    /// Only the data groups changed (a data-document entry).
-    pub data_groups_only: bool,
-}
-
-/// After [`FileEvent::DeleteFinished`](crate::current_file::FileEvent::DeleteFinished)
-/// with `Ok`: what to refresh. On `Err`, show the error.
-pub fn after_delete(root: &str, file: &FileEntry) -> DeleteFollowUp {
-    DeleteFollowUp {
-        reload_pages_config: file.path == format!("{root}/.pages.yml"),
-        data_groups_only: file.data_entry.is_some(),
-    }
 }
 
 #[cfg(test)]
@@ -235,7 +218,7 @@ mod tests {
         }]
     }
 
-    fn config() -> PagesConfig {
+    fn config() -> SiteConfig {
         serde_json::from_value(json!({"media": [], "content": [{
             "name": "posts", "type": "collection", "path": "posts", "filename": "{fields.title|slug}.md",
             "fields": [{"name": "title", "type": "string"}]
@@ -354,7 +337,7 @@ mod tests {
             "[\n  {\n    \"id\": \"ada\"\n  }\n]\n",
         )
         .expect("data file");
-        let config: PagesConfig = serde_json::from_value(json!({"media": [], "content": [
+        let config: SiteConfig = serde_json::from_value(json!({"media": [], "content": [
             {"name": "posts", "type": "collection", "path": "posts", "filename": "{fields.title|slug}.md",
              "fields": [{"name": "title", "type": "string"}]},
             {"name": "authors", "type": "collection", "path": "data", "dataFile": {"format": "json", "path": "data/authors.json"},
@@ -400,20 +383,5 @@ mod tests {
             std::fs::read_to_string(format!("{root}/data/authors.json")).expect("data file");
         assert!(written.contains("\"id\": \"untitled\""), "{written}");
         assert!(written.contains("\"name\": \"Untitled\""), "{written}");
-    }
-
-    #[test]
-    fn delete_follow_ups() {
-        let pages = FileEntry {
-            path: "/site/.pages.yml".into(),
-            ..FileEntry::default()
-        };
-        assert_eq!(
-            after_delete("/site", &pages),
-            DeleteFollowUp {
-                reload_pages_config: true,
-                data_groups_only: false
-            }
-        );
     }
 }

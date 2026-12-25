@@ -146,12 +146,9 @@ impl SiteData {
             }
             next.project = project;
         }
-        let pages_config = format!("{root}/.pages.yml");
         let preferences = format!("{root}/.posto/");
         if scopes.contains(&InvalidationScope::DerivedConfig)
-            || changed
-                .iter()
-                .any(|path| **path == pages_config || path.starts_with(&preferences))
+            || changed.iter().any(|path| path.starts_with(&preferences))
         {
             let schemas = Schemas::load(&root, self.adapter(), &NativeIo, Some(&self.schemas));
             next.schemas = Arc::new(schemas);

@@ -30,7 +30,7 @@ use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use posto_backend::paths::PathExt as _;
 use posto_backend::Backend;
-use posto_core::{FileGroup, PagesConfig};
+use posto_core::{FileGroup, SiteConfig};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ impl MediaContext {
         self.site.read(cx).root()
     }
 
-    pub fn config(&self, cx: &App) -> Arc<PagesConfig> {
+    pub fn config(&self, cx: &App) -> Arc<SiteConfig> {
         self.site.read(cx).data.schemas.config.clone()
     }
 

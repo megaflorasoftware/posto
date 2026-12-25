@@ -537,7 +537,7 @@ fn media_pick(root: &str, place: &Place, item: &MediaItem) -> Option<MarkdownMed
     let picker = RichTextImagePicker::new(
         root,
         "",
-        &posto_core::PagesConfig::default(),
+        &posto_core::SiteConfig::default(),
         None,
         &Map::new(),
         false,

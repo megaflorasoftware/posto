@@ -7,7 +7,7 @@ use media_common::{FakeMedia, Site};
 use posto_backend::{AppDirs, Backend};
 use posto_core::media::sources::ImageDimensions;
 use posto_core::project::media_library::{ImageDetails, ImageLibraryAsset};
-use posto_core::{CdnSource, FileEntry, FileGroup, MediaEntry, MediaLibrary, PagesConfig};
+use posto_core::{CdnSource, FileEntry, FileGroup, MediaEntry, MediaLibrary, SiteConfig};
 use posto_engine::media::image_library_assets::{load_library, LibraryStores};
 use posto_engine::media::image_library_import::{default_metadata_extension, ImageLibraryImport};
 use posto_engine::media::image_library_selection::{
@@ -655,7 +655,7 @@ fn saving_a_published_entry_keeps_its_url() {
     );
     let mut metadata = live.metadata.clone();
     metadata.insert("alt".to_string(), json!("New"));
-    let config: PagesConfig =
+    let config: SiteConfig =
         serde_json::from_value(json!({ "media": [], "content": [] })).expect("config");
     save_library_edit(LibraryEdit {
         root: &site.root,
@@ -683,7 +683,7 @@ fn published_images_cannot_be_moved() {
         &format!("image: {url}\n"),
         json!({ "imagePath": null, "imageUrl": url }),
     );
-    let config: PagesConfig =
+    let config: SiteConfig =
         serde_json::from_value(json!({ "media": [], "content": [] })).expect("config");
     let error = prepare_image_library_move(ImageLibraryMoveInput {
         root: site.root.clone(),
@@ -1007,7 +1007,7 @@ fn the_image_picker_inserts_source_images_relative_to_the_document() {
 
 #[test]
 fn the_rich_text_picker_opens_on_the_right_tab() {
-    let config: PagesConfig = serde_json::from_value(json!({
+    let config: SiteConfig = serde_json::from_value(json!({
         "media": [{ "name": "src", "input": "src", "output": "src", "relative": true }],
         "content": [],
         "mediaLibraries": [serde_json::to_value(library(json!([]))).expect("json")],
@@ -1284,7 +1284,7 @@ fn documents(site: &Site, paths: &[&str]) -> Vec<FileGroup> {
 }
 
 /// Posts with an image field, and people in a data file.
-fn referring_config() -> PagesConfig {
+fn referring_config() -> SiteConfig {
     serde_json::from_value(json!({
         "media": [{ "name": "public", "input": "public", "output": "/" }],
         "content": [

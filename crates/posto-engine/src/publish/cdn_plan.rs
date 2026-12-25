@@ -13,12 +13,12 @@ use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
 use posto_core::js::{decode_uri_component, encode_uri_component, locale_compare};
-use posto_core::media::sources::{
-    cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
-};
-use posto_core::pagescms::config::{
+use posto_core::media::paths::{
     expand_media_entry, media_input_path, media_output_path, resolve_media,
     resolve_media_for_value, resolve_relative_media_path,
+};
+use posto_core::media::sources::{
+    cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
 };
 use posto_core::pagescms::frontmatter::{
     parse_file, serialize_file, set_value, ParsedFile, SetOptions,
@@ -32,8 +32,8 @@ use posto_core::project::media_library::{
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
 use posto_core::{
-    CdnSource, ContentEntry, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
-    PagesConfig, PathSegment,
+    CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
+    PathSegment, SiteConfig,
 };
 use posto_richtext::markdown::media::{
     media_kind, media_output_path as markdown_media_output_path, MediaKind,
@@ -124,7 +124,7 @@ struct LibraryImage {
 
 struct ContentDocument {
     path: String,
-    entry: ContentEntry,
+    entry: Collection,
     previous: String,
 }
 
@@ -174,7 +174,7 @@ impl OpenDocument {
 
 struct PlanContext<'a> {
     root: &'a str,
-    config: &'a PagesConfig,
+    config: &'a SiteConfig,
     sources: HashMap<String, CdnSource>,
     /// CDN URLs still used by a library entry, which must never be deleted.
     live_urls: HashSet<String>,
@@ -205,17 +205,9 @@ fn add_pending(pending: &mut OrderedMap<PendingImage>, image: PendingImage) {
     }
 }
 
-fn option_str<'a>(field: &'a Field, name: &str) -> Option<&'a str> {
-    field
-        .options
-        .as_ref()
-        .and_then(|options| options.get(name))
-        .and_then(Value::as_str)
-}
-
 fn uses_cdn_binding(fields: &[Field]) -> bool {
     fields.iter().any(|field| {
-        option_str(field, "mediaSource").is_some()
+        field.options.media_source.is_some()
             || uses_cdn_binding(field.fields.as_deref().unwrap_or_default())
     })
 }
@@ -340,7 +332,7 @@ fn collect_library_images(
     Ok(images)
 }
 
-/// A Pages CMS media entry named after a CDN source hands that whole folder to
+/// A media entry named after a CDN source hands that whole folder to
 /// the CDN, matching how its picker offers every file inside.
 fn collect_media_source_images(
     context: &PlanContext,
@@ -527,13 +519,13 @@ fn local_candidates(
 fn bound_source(
     context: &PlanContext,
     field: &Field,
-    entry: &ContentEntry,
+    entry: &Collection,
     values: &Map<String, Value>,
 ) -> Option<CdnSource> {
     if field.kind != "image" {
         return None;
     }
-    let name = match option_str(field, "mediaSource") {
+    let name = match &field.options.media_source {
         Some(name) => Some(name.to_string()),
         None => {
             resolve_media(context.config, field, Some(entry), Some(values)).map(|media| media.name)
@@ -804,7 +796,7 @@ fn still_referenced(
     references
 }
 
-fn plan_context<'a>(root: &'a str, config: &'a PagesConfig) -> PlanContext<'a> {
+fn plan_context<'a>(root: &'a str, config: &'a SiteConfig) -> PlanContext<'a> {
     PlanContext {
         root,
         config,
@@ -822,7 +814,7 @@ fn plan_context<'a>(root: &'a str, config: &'a PagesConfig) -> PlanContext<'a> {
 /// and git state; changes nothing.
 pub fn plan_cdn_publish(
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
     media: &dyn MediaIo,
 ) -> Result<CdnPublishPlan, String> {
@@ -992,7 +984,7 @@ pub fn plan_cdn_publish(
 /// Publish can be offered when only a migration or a retried delete is pending.
 /// Images used only by CDN-bound content fields are found when that content is
 /// next published.
-pub fn count_pending_cdn_media(root: &str, config: &PagesConfig) -> Result<usize, String> {
+pub fn count_pending_cdn_media(root: &str, config: &SiteConfig) -> Result<usize, String> {
     let mut context = plan_context(root, config);
     if context.sources.is_empty() {
         return Ok(0);

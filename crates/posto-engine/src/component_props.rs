@@ -72,13 +72,9 @@ fn is_quoted(prop: Option<&MdxProp>, declared: Option<&str>) -> bool {
 /// order, then the rest in the order they're written.
 pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<PropRow> {
     let declared = schema.map_or(&[][..], |schema| &schema.fields);
-    let option = |field: &Field, name: &str| {
-        let value = field.options.as_ref()?.get(name)?;
-        value.as_str().map(str::to_string)
-    };
     let mut rows = Vec::new();
     for field in declared {
-        let raw_type = option(field, "mdxRawType");
+        let raw_type = field.options.mdx_raw_type.clone();
         let prop = find(props, &field.name);
         let fits = match prop.map(prop_js_value) {
             None => true,
@@ -92,7 +88,7 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
                 declared: None,
             }
         } else {
-            let declared = option(field, "mdxDeclaredType").or(raw_type);
+            let declared = field.options.mdx_declared_type.clone().or(raw_type);
             let quoted = is_quoted(prop, declared.as_deref());
             let field = text_field(&field.name, &field.name);
             PropRow {

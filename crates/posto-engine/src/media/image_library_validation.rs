@@ -7,7 +7,6 @@
 use crate::media::image_library_metadata::value_at_path;
 use crate::media::media_io::{DerivedSizes, MediaCredential, MediaIo, RemoteDeriveRequest};
 use posto_core::media::sources::{cdn_object_for_url, derived_image_sizes, srcset_for};
-use posto_core::pagescms::config::plain_date_field;
 use posto_core::pagescms::frontmatter::SetOptions;
 use posto_core::posto::annotations::{image_fields, AnnotatedField, FieldDefault};
 use posto_core::project::data_document::{
@@ -16,6 +15,7 @@ use posto_core::project::data_document::{
 use posto_core::project::media_library::{
     image_detail_targets, image_detail_updates, ImageDetails, ImageLibraryAsset, InitialFill,
 };
+use posto_core::schema::plain_date_field;
 use posto_core::{CdnSource, MediaLibrary, PathSegment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -2,7 +2,7 @@
 //! component blocks from `.astro` props, and page routes.
 
 use crate::astro::collections::{
-    build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
+    astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
 use crate::jsext::js_pattern;
 use crate::mdx::mdx::{
@@ -10,7 +10,6 @@ use crate::mdx::mdx::{
     parse_astro_slots, relative_import_path, resolve_import_path, AstroPropDef,
 };
 use crate::mdx::prop_fields::{astro_prop_field, AstroPropTypeContext};
-use crate::pagescms::config::astro_media;
 use crate::pagescms::frontmatter_scalars::scalar_frontmatter;
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
@@ -19,9 +18,10 @@ use crate::project::adapter::{
 use crate::project::detect::ProjectType;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
-use crate::types::{CollectionSchema, Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
+use crate::types::{
+    CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
+};
 use regex::Regex;
-use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
@@ -93,14 +93,6 @@ fn imported_types(
     Ok(types)
 }
 
-fn with_option(mut field: Field, key: &str, value: &str) -> Field {
-    field
-        .options
-        .get_or_insert_with(Map::new)
-        .insert(key.into(), Value::String(value.into()));
-    field
-}
-
 impl ComponentSchemaSource for AstroComponentBlocks {
     fn component_dirs(&self, root: &str) -> Vec<String> {
         vec![
@@ -128,7 +120,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         &self,
         component: &ComponentRef,
         io: &dyn ProjectIo,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String> {
         // Astro owns schemas only for .astro components. Framework islands
         // remain available in the insertion palette without being parsed as
@@ -148,7 +140,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             }));
         };
         let imported = imported_types(component, &source, io)?;
-        let empty = PagesConfig::default();
+        let empty = SiteConfig::default();
         let config = config.unwrap_or(&empty);
         let context = AstroPropTypeContext {
             collections: config.collection_schemas.clone().unwrap_or_else(|| {
@@ -167,24 +159,21 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         let definitions = parse_astro_props(&source, &imported);
         let mut fields: Vec<Field> = definitions
             .iter()
-            .map(
-                |definition| match astro_prop_field(definition, Some(&context)) {
-                    Some(field) => with_option(field, "mdxDeclaredType", &definition.kind),
-                    None => {
-                        let field = Field {
-                            name: definition.name.clone(),
-                            kind: "text".into(),
-                            required: Some(!definition.optional),
-                            ..Field::default()
-                        };
-                        with_option(
-                            with_option(field, "mdxRawType", &definition.kind),
-                            "mdxDeclaredType",
-                            &definition.kind,
-                        )
-                    }
-                },
-            )
+            .map(|definition| {
+                let mut field =
+                    astro_prop_field(definition, Some(&context)).unwrap_or_else(|| Field {
+                        name: definition.name.clone(),
+                        kind: "text".into(),
+                        required: Some(!definition.optional),
+                        options: FieldOptions {
+                            mdx_raw_type: Some(definition.kind.clone()),
+                            ..FieldOptions::default()
+                        },
+                        ..Field::default()
+                    });
+                field.options.mdx_declared_type = Some(definition.kind.clone());
+                field
+            })
             .collect();
         let props_type = parse_astro_props_type(&source, &imported);
         if let Some(props_type) = &props_type {
@@ -323,7 +312,7 @@ impl ProjectAdapter for AstroAdapter {
         load_astro_derived_config(root, io)
     }
 
-    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule> {
+    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut rules = vec![
             InvalidationRule {
                 paths: vec![
@@ -444,7 +433,6 @@ impl ProjectAdapter for AstroAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            media_libraries: true,
             data_documents: true,
             component_blocks: Some(&ASTRO_COMPONENT_BLOCKS),
             entry_ids: Some(&PATH_ENTRY_IDS),

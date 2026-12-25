@@ -2,11 +2,12 @@
 //! new-entry draft. Ported from `formModel.ts`.
 
 use posto_core::js::scalar_string;
-use posto_core::pagescms::config::{expand_field_template, plain_date_field};
 use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
 use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::plain_date_field;
 use posto_core::yaml::{js_value, YamlDoc};
-use posto_core::{ContentEntry, Field, FileEntry, PathSegment, TemplateEditBehavior};
+use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -63,7 +64,7 @@ pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSeg
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
-pub(crate) fn controlled_templates(entry: Option<&ContentEntry>) -> Vec<(&str, &str)> {
+pub(crate) fn controlled_templates(entry: Option<&Collection>) -> Vec<(&str, &str)> {
     entry
         .and_then(|entry| entry.field_schemas.as_ref())
         .into_iter()
@@ -89,7 +90,7 @@ pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
 
 /// Recomputes every controlled field after an edit. Repeated passes let
 /// controlled fields feed one another.
-pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&ContentEntry>) {
+pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&Collection>) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
         let mut changed = false;
@@ -155,15 +156,11 @@ pub struct SelectValue {
 /// A select field's choices: `options.values` as strings, or objects with
 /// `value` (or `name`) and `label`.
 pub fn select_values(field: &Field) -> Vec<SelectValue> {
-    let Some(Value::Array(values)) = field
+    field
         .options
-        .as_ref()
-        .and_then(|options| options.get("values"))
-    else {
-        return Vec::new();
-    };
-    values
+        .values
         .iter()
+        .flatten()
         .map(|item| match item {
             Value::Object(object) => {
                 let value = as_string(present(object.get("value")).or(object.get("name")));
@@ -210,10 +207,10 @@ pub(crate) fn root_relative(root: &str, path: &str) -> String {
     js_slice_from(path, utf16_len(root) + 1)
 }
 
-/// Expands a Pages CMS reference `value`/`label` template for one file:
+/// Expands a reference `value`/`label` template for one file:
 /// `{name}` (with extension), `{path}` (from the site root), `{filename}`
 /// (without extension), `{extension}` and `{primary}` (the title when known,
-/// else the filename). Unknown tokens expand to nothing, as in Pages CMS.
+/// else the filename). Unknown tokens expand to nothing.
 pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").expect("token"));
     let dot = file.name.rfind('.').filter(|dot| *dot > 0);
@@ -236,23 +233,14 @@ pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> Strin
 pub fn reference_options(
     files: &[FileEntry],
     field: &Field,
-    collection: Option<&ContentEntry>,
+    collection: Option<&Collection>,
     root: &str,
     entry_ids: Option<&dyn EntryIdSource>,
 ) -> Vec<SelectValue> {
-    let option = |key: &str| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get(key))
-            .and_then(Value::as_str)
-    };
-    let value_template = option("value");
-    let label_template = option("label");
     // Astro `reference()` frontmatter holds the entry id, not a path; ids
     // follow Astro's default `generateId` rules.
-    let framework = match (option("idScheme"), entry_ids, collection) {
-        (Some("framework"), Some(ids), Some(collection)) => {
+    let framework = match (field.options.id_scheme, entry_ids, collection) {
+        (Some(IdScheme::Framework), Some(ids), Some(collection)) => {
             Some((ids, format!("{root}/{}/", collection.path)))
         }
         _ => None,
@@ -272,13 +260,13 @@ pub fn reference_options(
                     ids.derive(&js_slice_from(&file.path, utf16_len(base)), slug)
                 }
             },
-            // Pages CMS stores the path from the site root by default.
-            None => match value_template {
+            // Without a template, the path from the site root.
+            None => match &field.options.value {
                 Some(template) => reference_template(template, root, file),
                 None => root_relative(root, &file.path),
             },
         };
-        let label = match label_template {
+        let label = match &field.options.label {
             Some(template) => reference_template(template, root, file),
             None => file.title.clone().unwrap_or_else(|| file.name.clone()),
         };
@@ -431,10 +419,10 @@ mod tests {
             "name": "author", "type": "reference",
             "options": {"collection": "authors", "idScheme": "framework"}
         }));
-        let collection = ContentEntry {
+        let collection = Collection {
             name: "authors".into(),
             path: "src/content/authors".into(),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
         let mut slugged = file("Grace Hopper.md", None);
         slugged.frontmatter = Some([("slug".to_string(), "grace".to_string())].into());
@@ -458,12 +446,12 @@ mod tests {
             edit_behavior: TemplateEditBehavior::Controlled,
             rows: None,
         };
-        let entry = ContentEntry {
+        let entry = Collection {
             field_schemas: Some(vec![
                 ("permalink".into(), schema("/{fields.slug}")),
                 ("slug".into(), schema("{fields.title|slug}")),
             ]),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
         apply_controlled_templates(&mut doc, Some(&entry));
         assert_eq!(

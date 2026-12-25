@@ -10,8 +10,8 @@
 //! let shown = seo_image_source(&image, |path| Path::new(path).exists()); // stats a file
 //! ```
 
+use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::is_remote_media_url;
-use posto_core::pagescms::config::media_input_path;
 use posto_core::seo::head::{truncate_seo_text, SeoData};
 use posto_core::MediaEntry;
 

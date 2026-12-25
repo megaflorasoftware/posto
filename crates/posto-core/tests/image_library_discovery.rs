@@ -3,7 +3,7 @@
 mod project_support;
 
 use posto_core::astro::collections::{build_astro_config, parse_loader_config, Loaders};
-use posto_core::{CollectionSchema, Field, ListOption, PagesConfig};
+use posto_core::{CollectionSchema, Field, IdScheme, ListOption, SiteConfig};
 use project_support::field;
 
 fn loaders() -> Loaders {
@@ -71,7 +71,7 @@ fn required(field: Field) -> Field {
     }
 }
 
-fn config() -> PagesConfig {
+fn config() -> SiteConfig {
     let nested = Field {
         fields: Some(vec![
             required(field("source", "string")),
@@ -143,16 +143,10 @@ fn discovers_image_libraries_and_their_diagnostics() {
         .iter()
         .find(|entry| entry.name == "blog")
         .unwrap();
-    let id_scheme = |field: &Field| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get("idScheme"))
-            .cloned()
-    };
+    let id_scheme = |field: &Field| field.options.id_scheme;
     assert_eq!(
         id_scheme(&blog.fields[0]),
-        Some("framework".into()),
+        Some(IdScheme::Framework),
         "top-level reference keeps Astro ID semantics"
     );
     assert_eq!(
@@ -161,7 +155,7 @@ fn discovers_image_libraries_and_their_diagnostics() {
     );
     assert_eq!(
         id_scheme(&blog.fields[2].fields.as_ref().unwrap()[0]),
-        Some("framework".into()),
+        Some(IdScheme::Framework),
         "nested reference keeps Astro ID semantics"
     );
 }

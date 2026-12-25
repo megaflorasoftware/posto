@@ -96,23 +96,6 @@ export default defineConfig({
                 },
               ],
             },
-            {
-              label: "Pages CMS sites",
-              items: [
-                {
-                  label: "Getting started",
-                  slug: "frameworks/pages-cms/getting-started",
-                },
-                {
-                  label: "Typed collections",
-                  slug: "frameworks/pages-cms/typed-collections",
-                },
-                {
-                  label: "Media libraries",
-                  slug: "frameworks/pages-cms/media-libraries",
-                },
-              ],
-            },
             { label: "CDN media", slug: "frameworks/cdn-media" },
             {
               label: "Contributing to Posto",

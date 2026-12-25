@@ -8,7 +8,7 @@ use posto_core::project::adapter::{
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER};
-use posto_core::PagesConfig;
+use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
 
@@ -91,7 +91,7 @@ fn eleventy_supplies_a_conservative_markdown_route() {
 #[test]
 fn eleventy_proves_the_seam_without_framework_only_capabilities() {
     let capabilities = ELEVENTY_ADAPTER.capabilities();
-    assert!(!capabilities.media_libraries && !capabilities.data_documents);
+    assert!(!capabilities.data_documents);
     assert!(capabilities.component_blocks.is_none() && capabilities.entry_ids.is_none());
     assert_eq!(
         ELEVENTY_ADAPTER
@@ -165,7 +165,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             },
         ]
     );
-    let config = PagesConfig::default();
+    let config = SiteConfig::default();
     let fields = source
         .component_fields(&refs[0], &io, Some(&config))
         .unwrap()
@@ -177,7 +177,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             (
                 field.name.clone(),
                 field.kind.clone(),
-                field.options.clone().map(serde_json::Value::Object),
+                serde_json::to_value(&field.options).unwrap(),
             )
         })
         .collect();
@@ -187,17 +187,17 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             (
                 "title".into(),
                 "string".into(),
-                Some(json!({ "mdxDeclaredType": "string" }))
+                json!({ "mdxDeclaredType": "string" })
             ),
             (
                 "count".into(),
                 "number".into(),
-                Some(json!({ "mdxDeclaredType": "number" }))
+                json!({ "mdxDeclaredType": "number" })
             ),
             (
                 "payload".into(),
                 "text".into(),
-                Some(json!({ "mdxRawType": "Date", "mdxDeclaredType": "Date" }))
+                json!({ "mdxRawType": "Date", "mdxDeclaredType": "Date" })
             ),
         ]
     );

@@ -12,7 +12,7 @@ Posto distinguishes between two kinds of media:
 - **Public media** includes images, audio, video, and other downloadable files under `public/`. Content stores the site's public URL, such as `/images/harbor.jpg`.
 - **Image libraries** pair each image with a YAML or JSON record containing reusable metadata such as alt text, caption, or credit. They are detected from supported Astro content collections.
 
-Pages CMS media sources can point image fields at public directories or other repository folders, but they do not create paired-metadata image libraries. Files under `public/` also appear in the public-media workflow. See the setup guides for [Astro](/frameworks/astro/media-libraries/) and [Pages CMS](/frameworks/pages-cms/media-libraries/).
+See [Media libraries](/frameworks/astro/media-libraries/) for setting one up.
 
 ## Importing media
 

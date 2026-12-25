@@ -3,9 +3,9 @@
 
 use crate::jsext::{js_key_order, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::{is_remote_media_url, ImageDimensions};
-use crate::pagescms::validate::validate_form;
 use crate::posto::annotations::{fields_with_default, image_fields, AnnotatedField, FieldDefault};
 use crate::project::entry_ids::path_entry_id;
+use crate::schema::validate::validate_form;
 use crate::types::{Field, MediaLibrary, MetadataExtension};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,7 @@ fn is_absolute(path: &str) -> bool {
 }
 
 fn normalize(path: &str) -> String {
-    crate::pagescms::config::normalize_path(path)
+    crate::media::paths::normalize_path(path)
 }
 
 fn join(parts: &[&str]) -> String {
@@ -156,7 +156,7 @@ fn join(parts: &[&str]) -> String {
 }
 
 fn dirname(path: &str) -> String {
-    crate::pagescms::config::path_dirname(path)
+    crate::media::paths::path_dirname(path)
 }
 
 fn basename(path: &str) -> String {

@@ -6,11 +6,11 @@
 
 use super::ordered_map::OrderedMap;
 use posto_core::js::encode_uri_component;
-use posto_core::media::sources::is_remote_media_url;
-use posto_core::pagescms::config::{
+use posto_core::media::paths::{
     expand_media_entry, media_input_path, media_output_path, relative_media_path,
     resolve_media_for_value, resolve_relative_media_path,
 };
+use posto_core::media::sources::is_remote_media_url;
 use posto_core::pagescms::frontmatter::{parse_file, serialize_file, set_value, SetOptions};
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document, serialize_data_document,
@@ -18,8 +18,8 @@ use posto_core::project::data_document::{
 };
 use posto_core::project::entry_ids::path_entry_id;
 use posto_core::{
-    ContentEntry, DataFormat, EntryType, Field, FileGroup, MediaEntry, MediaLibrary, PagesConfig,
-    PathSegment,
+    Collection, DataFormat, EntryType, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment,
+    SiteConfig,
 };
 use posto_richtext::markdown::media::media_output_path as markdown_media_output_path;
 use regex::{Captures, Regex};
@@ -75,10 +75,10 @@ pub fn is_image_value_field(field: &Field) -> bool {
 
 /// The content entry a file belongs to, by its path below `root`.
 pub fn entry_for_path<'a>(
-    config: &'a PagesConfig,
+    config: &'a SiteConfig,
     root: &str,
     file_path: &str,
-) -> Option<&'a ContentEntry> {
+) -> Option<&'a Collection> {
     let prefix = if root.ends_with('/') {
         root.to_string()
     } else {
@@ -232,10 +232,10 @@ pub(crate) fn visit_string_values(
 fn output_replacement(
     current: &str,
     field: &Field,
-    entry: &ContentEntry,
+    entry: &Collection,
     values: &Map<String, Value>,
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
     document_path: &str,
@@ -294,9 +294,9 @@ fn field_updates(
     fields: &[Field],
     values: &Map<String, Value>,
     base_path: &[PathSegment],
-    entry: &ContentEntry,
+    entry: &Collection,
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
     document_path: &str,
@@ -309,12 +309,7 @@ fn field_updates(
     let mut updates = Vec::new();
     visit_string_values(fields, values, base_path, &mut |field, path, value| {
         let references_library = field.kind == "reference"
-            && field
-                .options
-                .as_ref()
-                .and_then(|options| options.get("collection"))
-                .and_then(Value::as_str)
-                == Some(library.collection.as_str());
+            && field.options.collection.as_ref() == Some(&library.collection);
         if references_library {
             if let Some(replacement) = entry_ids.get(value).filter(|next| **next != value) {
                 updates.push(FieldUpdate {
@@ -356,10 +351,10 @@ struct ImageReplacement {
 #[allow(clippy::too_many_arguments)]
 fn markdown_output_map(
     document_path: &str,
-    entry: &ContentEntry,
+    entry: &Collection,
     values: &Map<String, Value>,
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
     include_alt: bool,
@@ -724,7 +719,7 @@ fn visit_strings(
 /// What a moved file is called in a site's content.
 struct FileMoves<'a> {
     root: &'a str,
-    config: &'a PagesConfig,
+    config: &'a SiteConfig,
     /// Old addresses and their new ones, as Markdown has them.
     replacements: OrderedMap<String>,
     relocations: &'a [MediaRelocation],
@@ -741,7 +736,7 @@ impl FileMoves<'_> {
         &self,
         field: &Field,
         value: &str,
-        entry: &ContentEntry,
+        entry: &Collection,
         values: &Map<String, Value>,
         document_path: &str,
     ) -> Option<String> {
@@ -759,7 +754,7 @@ impl FileMoves<'_> {
     /// The changes to an entry's image fields.
     fn field_updates(
         &self,
-        entry: &ContentEntry,
+        entry: &Collection,
         values: &Map<String, Value>,
         base_path: &[PathSegment],
         document_path: &str,
@@ -845,7 +840,7 @@ pub fn plan_markdown_media_reference_updates(
 /// Plans the same, and the rewrites in frontmatter and data files.
 pub fn plan_file_media_reference_updates(
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
     replacements: &OrderedMap<String>,
     relocations: &[MediaRelocation],
@@ -858,7 +853,7 @@ fn plan_media_updates(
     replacements: &OrderedMap<String>,
     root: Option<&str>,
     relocations: &[MediaRelocation],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Result<ImageLibraryReferenceUpdatePlan, String> {
     let root = root.filter(|root| !root.is_empty());
     let values = config.zip(root).map(|(config, root)| FileMoves {
@@ -954,7 +949,7 @@ fn plan_media_updates(
 /// abort the operation rather than allowing an untracked broken reference.
 pub fn plan_image_library_reference_updates(
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
@@ -1000,10 +995,10 @@ pub fn plan_image_library_reference_updates(
 
 fn rewrite_entry_references(
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     library: &MediaLibrary,
     relocations: &[ImageLibraryRelocation],
-    entry: &ContentEntry,
+    entry: &Collection,
     path: &str,
     previous: &str,
 ) -> Result<(String, usize), String> {
@@ -1170,7 +1165,7 @@ mod tests {
 
     #[test]
     fn finds_the_entry_that_owns_a_path() {
-        let config: PagesConfig = serde_json::from_value(serde_json::json!({
+        let config: SiteConfig = serde_json::from_value(serde_json::json!({
             "media": [],
             "content": [
                 { "name": "data", "type": "collection", "path": "src/data/team.json",

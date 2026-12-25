@@ -16,7 +16,7 @@
 
 use crate::date_values::js_trim;
 use posto_core::posto::config::{update_posto_field_template_source, POSTO_COLLECTIONS_DIR};
-use posto_core::{ContentEntry, FieldTemplateSchema, TemplateEditBehavior};
+use posto_core::{Collection, FieldTemplateSchema, TemplateEditBehavior};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -36,7 +36,7 @@ pub const BEHAVIORS: [(TemplateEditBehavior, &str, &str); 2] = [
 
 /// A field's template schema in a collection, by dotted field name.
 pub fn field_schema<'a>(
-    collection: &'a ContentEntry,
+    collection: &'a Collection,
     field_name: &str,
 ) -> Option<&'a FieldTemplateSchema> {
     collection

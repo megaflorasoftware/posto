@@ -4,7 +4,7 @@
 
 use crate::project::detect::ProjectType;
 use crate::project::entry_ids::EntryIdSource;
-use crate::types::{Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
+use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ pub type ProjectDiagnostic = Diagnostic;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DerivedConfig {
-    pub config: PagesConfig,
+    pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
 }
 
@@ -131,14 +131,13 @@ pub trait ComponentSchemaSource: Send + Sync {
         &self,
         component: &ComponentRef,
         io: &dyn ProjectIo,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
     fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
 }
 
 #[derive(Clone, Copy)]
 pub struct Capabilities {
-    pub media_libraries: bool,
     pub data_documents: bool,
     pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
     pub entry_ids: Option<&'static dyn EntryIdSource>,
@@ -148,7 +147,6 @@ impl std::fmt::Debug for Capabilities {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Capabilities")
-            .field("media_libraries", &self.media_libraries)
             .field("data_documents", &self.data_documents)
             .field("component_blocks", &self.component_blocks.is_some())
             .field("entry_ids", &self.entry_ids.is_some())
@@ -158,14 +156,14 @@ impl std::fmt::Debug for Capabilities {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when neither Pages CMS nor derived config declares one.
+    /// Media fallback applied only when the derived config declares none.
     fn default_media(&self) -> Vec<MediaEntry>;
     fn load_derived_config(
         &self,
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
-    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule>;
+    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
     fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
@@ -235,7 +233,7 @@ pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
     adapter: &dyn ProjectAdapter,
     root: &str,
     paths: &[S],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Vec<InvalidationScope> {
     invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
 }

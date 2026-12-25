@@ -4,7 +4,7 @@
 use super::js::{slice_utf16_from, utf16_len};
 use super::json::{to_model, JMark, JNode};
 use crate::model::Node;
-use posto_core::pagescms::config::relative_media_path;
+use posto_core::media::paths::relative_media_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::sync::Arc;

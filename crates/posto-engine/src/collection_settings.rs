@@ -20,7 +20,7 @@ use posto_core::posto::config::{
     parse_posto_collection, update_posto_collection_source, update_posto_index_source,
     PostoCollectionSettings, LABEL_SORT, POSTO_INDEX_PATH,
 };
-use posto_core::{CollectionSort, ContentEntry, FileEntry, Label, SortDirection};
+use posto_core::{Collection, CollectionSort, FileEntry, Label, SortDirection};
 
 /// The select works with whole sort tokens: `fields.<name>` for a field
 /// (hand-written bare names get the prefix) or the entry label.
@@ -75,7 +75,7 @@ impl CollectionSettings {
     }
 
     /// The dialog title.
-    pub fn title(collection: &ContentEntry) -> String {
+    pub fn title(collection: &Collection) -> String {
         format!(
             "{} settings",
             collection.label.as_deref().unwrap_or(&collection.name)
@@ -84,7 +84,7 @@ impl CollectionSettings {
 
     /// What entries can sort by: their label, or any field that isn't an
     /// object or a list.
-    pub fn sort_fields(collection: &ContentEntry) -> Vec<SelectValue> {
+    pub fn sort_fields(collection: &Collection) -> Vec<SelectValue> {
         let mut fields = vec![SelectValue {
             value: LABEL_SORT.to_string(),
             label: "Entry label".to_string(),
@@ -157,12 +157,12 @@ pub struct CollectionOrder {
 impl CollectionOrder {
     /// Reads `.posto/index.json`. Blocks. `collections` are in display
     /// order.
-    pub fn load(root: &str, collections: &[ContentEntry]) -> Self {
+    pub fn load(root: &str, collections: &[Collection]) -> Self {
         let source = posto_backend::fs::read_text_file(format!("{root}/{POSTO_INDEX_PATH}")).ok();
         Self::from_source(source, collections)
     }
 
-    pub fn from_source(source: Option<String>, collections: &[ContentEntry]) -> Self {
+    pub fn from_source(source: Option<String>, collections: &[Collection]) -> Self {
         Self {
             source,
             order: collections.iter().map(|entry| entry.name.clone()).collect(),
@@ -212,7 +212,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn collection() -> ContentEntry {
+    fn collection() -> Collection {
         serde_json::from_value(json!({
             "name": "posts", "label": "Posts", "type": "collection", "path": "posts",
             "fields": [
@@ -269,11 +269,11 @@ mod tests {
 
     #[test]
     fn orders_collections() {
-        let entries: Vec<ContentEntry> = ["a", "b", "c"]
+        let entries: Vec<Collection> = ["a", "b", "c"]
             .iter()
-            .map(|name| ContentEntry {
+            .map(|name| Collection {
                 name: name.to_string(),
-                ..ContentEntry::default()
+                ..Collection::default()
             })
             .collect();
         let mut order =

@@ -5,7 +5,7 @@
 
 use posto_core::mdx::*;
 use posto_core::{
-    CollectionSchema, ContentEntry, EntryType, Field, ListOption, MediaLibrary, MetadataExtension,
+    Collection, CollectionSchema, EntryType, Field, ListOption, MediaLibrary, MetadataExtension,
 };
 use serde_json::Value;
 
@@ -22,8 +22,8 @@ fn required(mut field: Field) -> Field {
     field
 }
 
-fn posts() -> ContentEntry {
-    ContentEntry {
+fn posts() -> Collection {
+    Collection {
         name: "posts".into(),
         label: Some("Posts".into()),
         kind: EntryType::Collection,
@@ -35,17 +35,17 @@ fn posts() -> ContentEntry {
                 ..field("author", "object")
             },
         ],
-        ..ContentEntry::default()
+        ..Collection::default()
     }
 }
 
-fn authors() -> ContentEntry {
-    ContentEntry {
+fn authors() -> Collection {
+    Collection {
         name: "authors".into(),
         kind: EntryType::Collection,
         path: "src/content/authors".into(),
         fields: vec![field("name", "string")],
-        ..ContentEntry::default()
+        ..Collection::default()
     }
 }
 
@@ -103,8 +103,11 @@ fn resolve(name: &str) -> Option<Field> {
     astro_prop_field(prop(&defs, name), Some(&context()))
 }
 
-fn option<'a>(field: &'a Field, key: &str) -> Option<&'a Value> {
-    field.options.as_ref()?.get(key)
+fn option(field: &Field, key: &str) -> Option<Value> {
+    serde_json::to_value(&field.options)
+        .unwrap()
+        .get(key)
+        .cloned()
 }
 
 fn names(fields: &Option<Vec<Field>>) -> String {
@@ -140,14 +143,14 @@ fn expands_entry_data_into_its_schema_fields() {
 fn maps_astro_entry_metadata_accessors_to_fields() {
     let id = resolve("id").expect("id field");
     assert_eq!(id.kind, "reference");
-    assert_eq!(option(&id, "idScheme"), Some(&Value::from("framework")));
+    assert_eq!(option(&id, "idScheme"), Some("framework".into()));
     let file_path = resolve("filePath").expect("filePath field");
     assert_eq!(file_path.kind, "reference");
     assert_eq!(option(&file_path, "idScheme"), None);
     let collection = resolve("collection").expect("collection field");
     assert_eq!(
         option(&collection, "values"),
-        Some(&serde_json::json!(["posts"]))
+        Some(serde_json::json!(["posts"]))
     );
     assert_eq!(resolve("body").map(|f| f.kind).as_deref(), Some("text"));
     assert_eq!(resolve("rendered"), None, "rendered content stays raw");
@@ -160,7 +163,7 @@ fn turns_collection_key_types_into_selectors() {
         assert_eq!(key.kind, "select");
         assert_eq!(
             option(&key, "values"),
-            Some(&serde_json::json!(["posts", "authors"]))
+            Some(serde_json::json!(["posts", "authors"]))
         );
     }
     assert_eq!(resolve("context"), None, "SchemaContext stays raw");
@@ -184,13 +187,13 @@ fn expands_a_whole_props_data_alias() {
 
 #[test]
 fn keeps_custom_generated_entry_ids_as_manual_strings() {
-    let custom = ContentEntry {
+    let custom = Collection {
         name: "customIds".into(),
         kind: EntryType::Collection,
         path: "src/data/custom".into(),
         opaque_entry_ids: Some(true),
         fields: vec![field("title", "string")],
-        ..ContentEntry::default()
+        ..Collection::default()
     };
     let context = AstroPropTypeContext {
         collections: vec![CollectionSchema {
@@ -238,7 +241,7 @@ fn resolves_image_library_ids_without_adding_sidebar_content() {
     let context = media_context(&["**/*.{yml,yaml}", "!videos/**/*.{yml,yaml}"]);
     let field = astro_prop_field(&def, Some(&context)).expect("a field");
     assert_eq!(field.kind, "reference");
-    assert_eq!(option(&field, "idScheme"), Some(&Value::from("framework")));
+    assert_eq!(option(&field, "idScheme"), Some("framework".into()));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use media_common::{rooted, unrooted, FakeMedia, Site};
 use posto_core::pagescms::frontmatter::parse_file;
 use posto_core::project::data_document::{data_document_format, parse_data_document};
 use posto_core::project::media_library::{discover_image_library_assets, ImageLibraryMetadataFile};
-use posto_core::{FileEntry, FileGroup, MediaLibrary, PagesConfig};
+use posto_core::{FileEntry, FileGroup, MediaLibrary, SiteConfig};
 use posto_engine::media::image_library_references::{
     apply_image_library_reference_updates, plan_image_library_reference_updates,
     plan_markdown_media_reference_updates, ImageLibraryRelocation, MediaRelocation,
@@ -171,7 +171,7 @@ struct Case {
     kind: String,
     recorded: Value,
     site: Site,
-    config: PagesConfig,
+    config: SiteConfig,
     groups: Vec<FileGroup>,
     input: Value,
 }

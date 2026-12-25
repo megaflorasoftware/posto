@@ -1,11 +1,14 @@
-//! Bridges Astro `Props` declarations and MDX prop attributes to the Pages CMS
+//! Bridges Astro `Props` declarations and MDX prop attributes to the schema
 //! field model, so component cards render the same controls as the frontmatter
 //! form. Types that don't map to a form control (generics, object shapes,
 //! imported types, …) return `None` and fall back to a raw expression input.
 
 use super::mdx::{is_js_space, js_trim, parse_type_members, AstroPropDef, MdxProp, MdxPropKind};
-use crate::types::{CollectionSchema, ContentEntry, EntryType, Field, ListOption, MediaLibrary};
-use serde_json::{Map, Number, Value};
+use crate::types::{
+    Collection, CollectionSchema, EntryType, Field, FieldOptions, IdScheme, ListOption,
+    MediaLibrary,
+};
+use serde_json::{Number, Value};
 
 /// Splits a type string on top-level `|`, respecting brackets and quotes.
 fn split_union(kind: &str) -> Vec<String> {
@@ -60,11 +63,10 @@ fn literal_value(member: &str) -> Option<&str> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AstroPropTypeContext {
-    /// Effective collections, including Astro schemas and any `.pages.yml`
-    /// overrides. Collection-aware Astro utility types resolve against these.
+    /// Every collection with a schema. Collection-aware Astro utility types resolve against these.
     pub collections: Vec<CollectionSchema>,
     /// File-backed collections that can power reference pickers.
-    pub editable_collections: Option<Vec<ContentEntry>>,
+    pub editable_collections: Option<Vec<Collection>>,
     /// Collections discovered as managed image libraries.
     pub media_libraries: Option<Vec<MediaLibrary>>,
 }
@@ -82,7 +84,7 @@ fn collection_schema<'a>(
 fn editable_collection<'a>(
     context: Option<&'a AstroPropTypeContext>,
     collection: &str,
-) -> Option<&'a ContentEntry> {
+) -> Option<&'a Collection> {
     context?
         .editable_collections
         .as_ref()?
@@ -105,19 +107,18 @@ fn simple_field(name: &str, kind: &str) -> Field {
     }
 }
 
-fn field_with_options(name: &str, kind: &str, options: Map<String, Value>) -> Field {
+fn field_with_options(name: &str, kind: &str, options: FieldOptions) -> Field {
     Field {
-        options: Some(options),
+        options,
         ..simple_field(name, kind)
     }
 }
 
 fn select_field(name: &str, values: Vec<String>) -> Field {
-    let mut options = Map::new();
-    options.insert(
-        "values".into(),
-        Value::Array(values.into_iter().map(Value::String).collect()),
-    );
+    let options = FieldOptions {
+        values: Some(values.into_iter().map(Value::String).collect()),
+        ..FieldOptions::default()
+    };
     field_with_options(name, "select", options)
 }
 
@@ -216,9 +217,11 @@ fn astro_content_field(
                 });
             let derivable = editable.is_some_and(|entry| entry.opaque_entry_ids != Some(true));
             if is_library || derivable {
-                let mut options = Map::new();
-                options.insert("collection".into(), collection_name.into());
-                options.insert("idScheme".into(), "framework".into());
+                let options = FieldOptions {
+                    collection: Some(collection_name.into()),
+                    id_scheme: Some(IdScheme::Framework),
+                    ..FieldOptions::default()
+                };
                 Some(field_with_options(name, "reference", options))
             } else {
                 Some(simple_field(name, "string"))
@@ -226,8 +229,10 @@ fn astro_content_field(
         }
         "filePath" => {
             if editable.is_some() {
-                let mut options = Map::new();
-                options.insert("collection".into(), collection_name.into());
+                let options = FieldOptions {
+                    collection: Some(collection_name.into()),
+                    ..FieldOptions::default()
+                };
                 Some(field_with_options(name, "reference", options))
             } else {
                 collection.map(|_| simple_field(name, "string"))

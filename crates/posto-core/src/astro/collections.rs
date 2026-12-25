@@ -1,5 +1,4 @@
-//! Builds a `PagesConfig` from Astro content collections, used as a fallback
-//! schema source when `.pages.yml` doesn't cover a folder. Astro generates a
+//! Builds a `SiteConfig` from Astro content collections. Astro generates a
 //! JSON Schema per collection at `.astro/collections/<name>.schema.json`
 //! (via `astro sync`, dev, or build — posto runs the dev server, which keeps
 //! them fresh), so no zod/TypeScript parsing is needed. The loader
@@ -22,20 +21,45 @@ use crate::astro::schema_analysis::{schema_image_fields, SchemaImageField};
 use crate::jsext::{
     is_js_whitespace, js_pattern, parse_json, skip_js_whitespace, word_at, word_before,
 };
-use crate::pagescms::config::{astro_media, SchemaDiagnostic};
+use crate::media::paths::default_media;
 use crate::posto::annotations::{annotated_fields, field_default_annotation};
 use crate::types::{
-    CollectionSchema, ContentEntry, DataFile, DataFormat, Diagnostic, EntryType, Field, ListOption,
-    MediaLibrary, MetadataExtension, PagesConfig, Pattern,
+    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, FieldOptions,
+    IdScheme, ListOption, MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig,
 };
 use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 type JsonSchema = Map<String, Value>;
+
+/// A scanner notice about an Astro collection, before it becomes a
+/// [`crate::types::Diagnostic`] with `feature: "derived-config"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaDiagnostic {
+    /// Collection name, or `None` for a project-wide scanner notice.
+    pub collection: Option<String>,
+    /// `custom-loader`, `missing-collections-export` or `missing-collection-config`.
+    pub code: String,
+    pub message: String,
+}
+
+/// Astro can optimize images anywhere under `src`, and its `image()` schema
+/// stores the selected image as a path relative to the content document.
+pub fn astro_media() -> Vec<MediaEntry> {
+    let mut media = vec![MediaEntry {
+        name: "src".into(),
+        label: None,
+        input: "src".into(),
+        output: "src".into(),
+        relative: Some(true),
+    }];
+    media.extend(default_media());
+    media
+}
 
 /// True for the branch shapes zod-to-json-schema emits for `z.coerce.date()`:
 /// string with a date format, or integer unix-time.
@@ -102,11 +126,7 @@ fn text_field(name: &str) -> Field {
 fn convert_schema(name: &str, schema: &JsonSchema, required: bool) -> Field {
     let mut field = convert_schema_shape(name, schema, required);
     if let Some(fill) = field_default_annotation(schema.get("description")) {
-        let options = field.options.get_or_insert_with(Map::new);
-        options.insert(
-            "defaultFrom".into(),
-            serde_json::to_value(fill).unwrap_or(Value::Null),
-        );
+        field.options.default_from = Some(fill);
     }
     field
 }
@@ -179,11 +199,11 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
 
     if let Some(Value::Array(values)) = schema.get("enum") {
         if values.iter().all(Value::is_string) {
-            return select(base, Value::Array(values.clone()));
+            return select(base, values.clone());
         }
     }
     if let Some(Value::String(constant)) = schema.get("const") {
-        return select(base, Value::Array(vec![Value::String(constant.clone())]));
+        return select(base, vec![Value::String(constant.clone())]);
     }
 
     match schema.get("type").and_then(Value::as_str) {
@@ -204,8 +224,7 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
                     ..base
                 };
                 if !date_backed {
-                    field.options =
-                        Some(Map::from_iter([("quoted".to_string(), Value::Bool(true))]));
+                    field.options.quoted = Some(true);
                 }
                 return field;
             }
@@ -216,15 +235,8 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
             if let Some(Value::String(pattern)) = schema.get("pattern") {
                 field.pattern = Some(Pattern::Regex(pattern.clone()));
             }
-            let mut options = Map::new();
-            for (from, to) in [("minLength", "minlength"), ("maxLength", "maxlength")] {
-                if let Some(value) = schema.get(from).filter(|value| value.is_number()) {
-                    options.insert(to.into(), value.clone());
-                }
-            }
-            if !options.is_empty() {
-                field.options = Some(options);
-            }
+            field.options.min_length = number(schema.get("minLength"));
+            field.options.max_length = number(schema.get("maxLength"));
             field
         }
         Some("number" | "integer") => {
@@ -232,24 +244,12 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
                 kind: "number".into(),
                 ..base
             };
-            let mut options = Map::new();
             let bound = |first: &str, second: &str| match schema.get(first) {
                 None | Some(Value::Null) => schema.get(second),
                 value => value,
             };
-            if let Some(min) =
-                bound("minimum", "exclusiveMinimum").filter(|value| value.is_number())
-            {
-                options.insert("min".into(), min.clone());
-            }
-            if let Some(max) =
-                bound("maximum", "exclusiveMaximum").filter(|value| value.is_number())
-            {
-                options.insert("max".into(), max.clone());
-            }
-            if !options.is_empty() {
-                field.options = Some(options);
-            }
+            field.options.min = number(bound("minimum", "exclusiveMinimum"));
+            field.options.max = number(bound("maximum", "exclusiveMaximum"));
             field
         }
         Some("boolean") => Field {
@@ -306,10 +306,17 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
     }
 }
 
-fn select(base: Field, values: Value) -> Field {
+fn number(value: Option<&Value>) -> Option<Number> {
+    value.and_then(Value::as_number).cloned()
+}
+
+fn select(base: Field, values: Vec<Value>) -> Field {
     Field {
         kind: "select".into(),
-        options: Some(Map::from_iter([("values".to_string(), values)])),
+        options: FieldOptions {
+            values: Some(values),
+            ..FieldOptions::default()
+        },
         ..base
     }
 }
@@ -796,13 +803,11 @@ fn resolve_references(
                             != Some(true) =>
                     {
                         Field {
-                            options: Some(Map::from_iter([
-                                (
-                                    "collection".to_string(),
-                                    Value::String(collection.to_string()),
-                                ),
-                                ("idScheme".to_string(), Value::String("framework".into())),
-                            ])),
+                            options: FieldOptions {
+                                collection: Some(collection.to_string()),
+                                id_scheme: Some(IdScheme::Framework),
+                                ..FieldOptions::default()
+                            },
                             ..field.clone()
                         }
                     }
@@ -840,10 +845,7 @@ fn resolve_images(fields: &[Field], images: &[SchemaImageField], prefix: &[Strin
                     .as_ref()
                     .filter(|source| !source.is_empty())
                 {
-                    resolved
-                        .options
-                        .get_or_insert_with(Map::new)
-                        .insert("mediaSource".into(), Value::String(source.clone()));
+                    resolved.options.media_source = Some(source.clone());
                 }
             }
             if let Some(children) = &resolved.fields {
@@ -988,14 +990,14 @@ fn capitalized(name: &str) -> String {
     }
 }
 
-/// Assembles the fallback config from parsed schemas + loader info.
+/// Assembles the config from parsed schemas + loader info.
 /// Collections loaded via `file()` become data-document entries; custom
 /// loaders stay out of the sidebar.
 pub fn build_astro_config(
     collections: &[CollectionSchema],
     loaders: &Loaders,
     scanner_diagnostics: &[SchemaDiagnostic],
-) -> PagesConfig {
+) -> SiteConfig {
     let mut content = Vec::new();
     let (libraries, library_diagnostics) = discover_image_libraries(collections, loaders);
     let mut schema_diagnostics = scanner_diagnostics.to_vec();
@@ -1046,7 +1048,7 @@ pub fn build_astro_config(
                     "toml" => DataFormat::Toml,
                     _ => DataFormat::Yaml,
                 };
-                content.push(ContentEntry {
+                content.push(Collection {
                     name: name.clone(),
                     label: Some(capitalized(name)),
                     kind: EntryType::Collection,
@@ -1056,7 +1058,7 @@ pub fn build_astro_config(
                         format,
                         path: file_path,
                     }),
-                    ..ContentEntry::default()
+                    ..Collection::default()
                 });
             }
             continue;
@@ -1096,7 +1098,7 @@ pub fn build_astro_config(
             .filter(|loader| loader.kind == LoaderKind::Glob)
             .and_then(|loader| loader.base.as_deref())
             .filter(|base| !base.is_empty());
-        content.push(ContentEntry {
+        content.push(Collection {
             name: name.clone(),
             label: Some(capitalized(name)),
             kind: EntryType::Collection,
@@ -1112,7 +1114,7 @@ pub fn build_astro_config(
             fields: resolved_fields(name, fields),
             opaque_entry_ids: (loader.and_then(|loader| loader.custom_ids) == Some(true))
                 .then_some(true),
-            ..ContentEntry::default()
+            ..Collection::default()
         });
     }
     let mut diagnostics: Vec<Diagnostic> = schema_diagnostics
@@ -1125,7 +1127,7 @@ pub fn build_astro_config(
         })
         .collect();
     diagnostics.extend(library_diagnostics);
-    PagesConfig {
+    SiteConfig {
         media: astro_media(),
         content,
         collection_schemas: Some(collection_schemas),

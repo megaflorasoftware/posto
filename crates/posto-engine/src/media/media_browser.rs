@@ -8,13 +8,13 @@ use super::image_library_items::{folder_items_in, image_library_items_in, Folder
 use super::media_io::{MediaCredential, MediaIo, MediaListing};
 use super::paths::normalize_directory;
 use posto_core::js::locale_compare;
+use posto_core::media::paths::{expand_media_entry, media_output_path};
 use posto_core::media::sources::{cdn_object_url, is_remote_media_url};
-use posto_core::pagescms::config::{expand_media_entry, media_output_path};
 use posto_core::project::media_library::{
     image_library_contains_asset, resolve_image_library_location, ImageLibraryAsset,
     ImageLibraryHealth,
 };
-use posto_core::{CdnProvider, CdnSource, FileEntry, MediaEntry, MediaLibrary, PagesConfig};
+use posto_core::{CdnProvider, CdnSource, FileEntry, MediaEntry, MediaLibrary, SiteConfig};
 use posto_richtext::markdown::media::{media_kind, public_media_output_path, MediaKind, MediaPick};
 use serde_json::{Map, Value};
 
@@ -704,7 +704,7 @@ impl RichTextImagePicker {
     pub fn new(
         root: &str,
         document_path: &str,
-        config: &PagesConfig,
+        config: &SiteConfig,
         configured_media: Option<&MediaEntry>,
         template_values: &Map<String, Value>,
         importing: bool,

@@ -101,9 +101,7 @@ pub fn scan_workspace(root: &str, inventory: &[ProjectInventory]) -> WorkspaceSc
             dir: item.dir.clone(),
             info: classify(Some(item)),
         })
-        .filter(|candidate| {
-            candidate.info.kind != ProjectType::Generic || candidate.info.has_pages_yml
-        })
+        .filter(|candidate| candidate.info.kind != ProjectType::Generic)
         .collect();
     candidates.sort_by(|a, b| crate::js::locale_compare(&a.dir, &b.dir));
     WorkspaceScan {
