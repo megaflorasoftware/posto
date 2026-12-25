@@ -53,7 +53,8 @@ impl ProjectIo for MemoryIo {
             .filter_map(|path| {
                 let name = path.strip_prefix(&prefix)?.rsplit('/').next()?;
                 let extension = name.rsplit_once('.')?.1;
-                extensions.contains(&extension).then(|| DirFile {
+                let wanted = extensions.is_empty() || extensions.contains(&extension);
+                wanted.then(|| DirFile {
                     name: name.to_string(),
                     path: path.clone(),
                 })

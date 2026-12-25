@@ -200,8 +200,7 @@ impl SiteData {
         if scopes.contains(&InvalidationScope::DerivedConfig)
             || changed.iter().any(|path| path.starts_with(&preferences))
         {
-            let schemas = Schemas::load(&root, self.adapter(), &NativeIo, Some(&self.schemas));
-            next.schemas = Arc::new(schemas);
+            next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
             next.components_revision += 1;
@@ -220,8 +219,7 @@ impl SiteData {
             && self.schemas.config.content.iter().any(guessed)
             && folders(&next.groups) != folders(&self.groups)
         {
-            let schemas = Schemas::load(&root, self.adapter(), &NativeIo, Some(&self.schemas));
-            next.schemas = Arc::new(schemas);
+            next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
             next.list_files(&root)?;
         }
         // Files' fields are listed with them.

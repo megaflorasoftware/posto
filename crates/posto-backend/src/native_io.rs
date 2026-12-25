@@ -28,6 +28,10 @@ impl ProjectIo for NativeIo {
         crate::front_matter::front_matter(path)
     }
 
+    fn prepare_front_matter(&self, paths: &[String]) {
+        crate::front_matter::prepare(paths);
+    }
+
     fn list_dir_files_optional(
         &self,
         dir: &str,

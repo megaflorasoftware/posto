@@ -2,6 +2,8 @@
 //! their data files give to each file in them. Eleventy itself goes by tags,
 //! which those data files or the config mostly give to a whole folder.
 
+mod shortcodes;
+
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::js::{glob_match, JsValue};
 use crate::jsext::parse_json;
@@ -25,10 +27,10 @@ use crate::project::layout::{eleventy_layout, SiteLayout};
 use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{eleventy_config, eleventy_input, eleventy_output, eleventy_server};
-use crate::project::shortcodes::eleventy::ELEVENTY_SHORTCODES;
 use crate::shortcodes::Shortcodes;
 use crate::types::{Collection, EntryLayout, Field, InheritedValues, Label, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
+use shortcodes::ELEVENTY_SHORTCODES;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 

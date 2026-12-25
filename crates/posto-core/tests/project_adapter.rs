@@ -8,7 +8,8 @@ use posto_core::project::adapter::{
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::project::eleventy::ELEVENTY_ADAPTER;
-use posto_core::project::generic::{GENERIC_ADAPTER, HUGO_ADAPTER};
+use posto_core::project::generic::GENERIC_ADAPTER;
+use posto_core::project::hugo::HUGO_ADAPTER;
 use posto_core::project::jekyll::JEKYLL_ADAPTER;
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
@@ -62,7 +63,12 @@ fn invalidations_return_only_affected_refresh_scopes() {
         let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
         assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
         assert_eq!(of(template), [Routes], "{template}");
-        assert_eq!(of("content/a.md"), [], "{settings}");
+        // Hugo's fields come from its pages.
+        let content = match settings.starts_with("config/") {
+            true => vec![DerivedConfig],
+            false => Vec::new(),
+        };
+        assert_eq!(of("content/a.md"), content, "{settings}");
     }
     // A folder's data says what its entries inherit.
     let data = "/site/src/posts/posts.json";

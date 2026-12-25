@@ -132,6 +132,18 @@ impl DevServer {
         }));
     }
 
+    /// The file, in full, that kept the server from starting.
+    pub fn failed_file(&self) -> Option<String> {
+        let ServerStatus::Setup { steps, .. } = &self.status else {
+            return None;
+        };
+        let failed = steps
+            .iter()
+            .any(|step| step.id == StepId::Server && step.status == StepStatus::Error);
+        let root = self.root.as_ref().filter(|_| failed)?;
+        Some(format!("{root}/{}", self.session.failed_file()?))
+    }
+
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.root.clone() {
             self.start(root, cx);

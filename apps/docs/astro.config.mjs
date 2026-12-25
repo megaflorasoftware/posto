@@ -97,6 +97,7 @@ export default defineConfig({
               ],
             },
             { label: "Eleventy sites", slug: "frameworks/eleventy" },
+            { label: "Hugo sites", slug: "frameworks/hugo" },
             { label: "Jekyll sites", slug: "frameworks/jekyll" },
             {
               label: "Describing collections",

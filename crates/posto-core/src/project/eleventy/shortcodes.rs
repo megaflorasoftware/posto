@@ -12,9 +12,9 @@ use crate::shortcodes::{Content, TagForm};
 use crate::types::{Field, Label, PathKind, ProjectIo, SiteConfig};
 use serde_json::json;
 
-pub struct EleventyShortcodes;
+pub(super) struct EleventyShortcodes;
 
-pub static ELEVENTY_SHORTCODES: EleventyShortcodes = EleventyShortcodes;
+pub(super) static ELEVENTY_SHORTCODES: EleventyShortcodes = EleventyShortcodes;
 
 /// Parameters are given by their position. The function's names for them say
 /// what they are.

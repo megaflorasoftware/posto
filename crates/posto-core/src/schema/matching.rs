@@ -252,20 +252,20 @@ pub fn match_collection_for_dir<'a>(
 /// every file of a large site takes long.
 fn matches_glob(glob: &str, inner: &str) -> bool {
     let mut segments = inner.split('/');
-    literal_folders(glob)
-        .iter()
-        .all(|folder| segments.next() == Some(folder))
-        && glob_match(glob, inner)
+    literal_segments(glob).all(|folder| segments.next() == Some(folder)) && glob_match(glob, inner)
 }
 
 /// The folders a glob's files are all in: `blog/2024` for `blog/2024/**/*.md`.
 fn literal_folders(glob: &str) -> Vec<&str> {
+    literal_segments(glob).collect()
+}
+
+fn literal_segments(glob: &str) -> impl Iterator<Item = &str> {
     let glob = glob.strip_prefix("./").unwrap_or(glob);
     let folders = glob.rsplit_once('/').map_or("", |(folders, _)| folders);
     folders
         .split('/')
         .take_while(|segment| !segment.is_empty() && is_literal(segment))
-        .collect()
 }
 
 /// The innermost folder that all of the collection's entries are in, relative
@@ -286,6 +286,18 @@ pub fn collection_folder(collection: &Collection) -> Option<String> {
         common.truncate(shared.count());
     }
     Some(joined(&collection.path, &common.join("/")))
+}
+
+/// The folders that a collection's globs name, relative to the site:
+/// `content/en/blog` and `content/fr/blog` for one in two languages.
+pub fn named_folders(collection: &Collection) -> Vec<String> {
+    let include = collection.include.iter().flatten();
+    let mut folders: Vec<_> = include
+        .map(|glob| joined(&collection.path, &literal_folders(glob).join("/")))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
 }
 
 /// Where a new entry goes when nothing else says, relative to the site: the

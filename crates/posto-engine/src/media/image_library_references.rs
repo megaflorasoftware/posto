@@ -654,7 +654,8 @@ impl Planner<'_> {
 
     fn update_data(&self, path: &str, previous: &str, format: DocumentFormat) -> Updated {
         let entry = match_entry(self.change.config, self.change.root, path);
-        let entry = entry.filter(|entry| entry.data_file.is_some());
+        // Without fields, a collection says no more of it than its text does.
+        let entry = entry.filter(|entry| entry.data_file.is_some() && !entry.fields.is_empty());
         let mut parsed = parse_data_document(previous, format);
         if parsed.error.is_some() {
             return self.unparsed(path, previous);

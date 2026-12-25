@@ -193,7 +193,9 @@ fn start_entry(
         if parsed.doc.format() != ParsedFile::with_format(format, "").doc.format() {
             let mut written = ParsedFile::with_format(format, parsed.body.clone());
             let own = parsed.doc.plain_values();
-            set_fields(&mut written, &fields_in(&entry.fields, &own), &own);
+            let mut fields = fields_in(&entry.fields, &own);
+            fields.sort_by_key(|field| own.keys().position(|key| *key == field.name));
+            set_fields(&mut written, &fields, &own);
             parsed = written;
         }
     }

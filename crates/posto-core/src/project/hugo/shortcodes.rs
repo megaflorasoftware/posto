@@ -1,10 +1,10 @@
 //! A Hugo site's shortcodes: which there are, and the parameters their templates
 //! ask for.
 
+use super::read_config;
 use crate::project::adapter::{
     ComponentFields, ComponentRef, ComponentSchemaSource, ProjectDiagnostic,
 };
-use crate::project::serving::hugo_value;
 use crate::shortcodes::{position, Content, TagForm};
 use crate::types::{Field, FieldOptions, Label, ProjectIo, SiteConfig};
 use regex::Regex;
@@ -12,9 +12,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-pub struct HugoShortcodes;
+pub(super) struct HugoShortcodes;
 
-pub static HUGO_SHORTCODES: HugoShortcodes = HugoShortcodes;
+pub(super) static HUGO_SHORTCODES: HugoShortcodes = HugoShortcodes;
 
 /// Those that come with Hugo: the name, what it does with its content, and its
 /// parameters as [`field`] reads them.
@@ -95,36 +95,23 @@ fn text(name: &str, label: Option<&str>) -> Field {
     }
 }
 
-/// The folders shortcodes are in, the ones that win first: the site's own,
-/// vendored modules, then themes.
+/// The folders shortcodes are in, the ones that win first: the site's own, its
+/// themes', then those of the modules that the themes use themselves.
 fn folders(root: &str, io: &dyn ProjectIo) -> Vec<String> {
-    let mut layouts = vec![format!("{root}/layouts")];
+    let mut parts = vec![root.to_string()];
+    let themes = read_config(root, io).themes().into_iter();
+    parts.extend(themes.map(|theme| format!("{root}/{theme}")));
     let vendored = io.read_text_file_optional(&format!("{root}/_vendor/modules.txt"));
     for line in vendored.ok().flatten().unwrap_or_default().lines() {
         // `# github.com/someone/theme v1.2.3`
         let module = line
             .strip_prefix("# ")
             .and_then(|line| line.split(' ').next());
-        layouts.extend(module.map(|module| format!("{root}/_vendor/{module}/layouts")));
+        parts.extend(module.map(|module| format!("{root}/_vendor/{module}")));
     }
-    let themes = hugo_value(root, "themesDir", io);
-    let themes = themes.as_ref().and_then(Value::as_str).unwrap_or("themes");
-    let names = match hugo_value(root, "theme", io) {
-        Some(Value::String(name)) => vec![name],
-        Some(Value::Array(names)) => {
-            let names = names.iter().filter_map(Value::as_str);
-            names.map(str::to_string).collect()
-        }
-        _ => Vec::new(),
-    };
-    layouts.extend(
-        names
-            .iter()
-            .map(|name| format!("{root}/{themes}/{name}/layouts")),
-    );
     // The first was the only one before Hugo 0.146.
-    let folders = layouts.iter().flat_map(|layouts| {
-        ["_shortcodes", "shortcodes"].map(|folder| format!("{layouts}/{folder}"))
+    let folders = parts.iter().flat_map(|part| {
+        ["_shortcodes", "shortcodes"].map(|folder| format!("{part}/layouts/{folder}"))
     });
     folders.collect()
 }

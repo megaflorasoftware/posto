@@ -64,7 +64,7 @@ If a file has formatting that the visual editor might change around an edit, it 
 A Hugo or Eleventy site's shortcodes are cards in the visual editor, with a field for each parameter. The component palette lists them, and inserting one doesn't add an import. What's between the tags of a paired shortcode can be edited in the card.
 
 - **Hugo:** Posto lists the shortcodes in `layouts/_shortcodes`, `layouts/shortcodes`, and the site's themes, and the ones that come with Hugo. The fields are the parameters their templates read, such as `.Get "src"` and `.Get 0`.
-- **Eleventy:** Posto lists the shortcodes that the Eleventy config, or a file of the site it imports, adds with `addShortcode` or `addPairedShortcode` and a name in quotes. The fields are the parameters of their functions. Shortcodes from packages aren't listed.
+- **Eleventy:** Posto lists the shortcodes that the Eleventy config, or a plugin in the site's own files, adds with methods such as `addShortcode` and `addPairedShortcode`. The fields are the parameters of their functions. Shortcodes from packages aren't listed.
 
 A shortcode that Posto doesn't find, or whose parameters it can't read, stays a template tag, as do tags such as `{% if %}` and `{% for %}`. On mobile, all shortcodes are kept as they're written.
 
