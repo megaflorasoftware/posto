@@ -261,7 +261,14 @@ fn only_its_own_frameworks_output_is_not_watched() {
     assert!(!ignored(".astro/collections/blog.schema.json", &astro));
     for rules in [&astro, &hugo, &jekyll] {
         assert!(ignored("node_modules/a/index.js", rules) && ignored("dist/index.html", rules));
-        assert!(!ignored("content/post.md", rules));
+        assert!(ignored("a/node_modules/b/index.js", rules) && ignored("cache/a", rules));
+        for path in [
+            "content/post.md",
+            "content/docs/build/a.md",
+            "content/cache/a.md",
+        ] {
+            assert!(!ignored(path, rules), "{path}");
+        }
     }
 }
 

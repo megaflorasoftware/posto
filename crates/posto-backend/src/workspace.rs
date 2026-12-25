@@ -4,9 +4,8 @@
 use crate::paths::PathExt as _;
 use crate::NativeIo;
 use posto_core::project::detect::{project_inventory, ProjectMarker};
-use posto_core::project::folders::is_skipped_folder;
 pub use posto_core::project::workspace::ProjectInventory;
-use posto_core::project::workspace::SCAN_DEPTH;
+use posto_core::project::workspace::{has_no_projects, SCAN_DEPTH};
 use posto_core::{PathKind, ProjectIo as _};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,7 +46,7 @@ fn scan_dir(dir: &Path, depth: usize, output: &mut Vec<ProjectInventory>) {
         return;
     }
     for (name, kind) in &entries {
-        if *kind == PathKind::Directory && !name.starts_with('.') && !is_skipped_folder(name) {
+        if *kind == PathKind::Directory && !has_no_projects(name) {
             scan_dir(&dir.join(name), depth + 1, output);
         }
     }

@@ -152,6 +152,15 @@ pub fn marker_paths(evidence: ProjectEvidence) -> Vec<&'static str> {
         .collect()
 }
 
+/// The files that a project of any kind has in its own folder.
+pub fn project_files() -> impl Iterator<Item = &'static str> {
+    let markers = PROJECT_MARKERS.iter();
+    let files = markers.filter(|marker| marker.kind == PathKind::File);
+    files
+        .map(|marker| marker.path)
+        .chain([".git", "Cargo.toml"])
+}
+
 /// Other generators have a config file of the same name: Zola's has a
 /// `base_url`.
 fn is_other_config(marker: &ProjectMarker, source: &str) -> bool {

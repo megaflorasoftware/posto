@@ -5,7 +5,8 @@
 use fs2::FileExt;
 use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
 use posto_core::project::detect::detect_project;
-use posto_core::project::folders::is_skipped_folder;
+use posto_core::project::detect::project_files;
+use posto_core::project::folders::{is_build_folder, is_package_folder};
 use posto_core::project::registry::project_adapter;
 use posto_core::schema::matching::CONTENT_EXTENSIONS;
 pub use posto_core::{FileEntry, FileGroup};
@@ -70,6 +71,14 @@ fn frontmatter_title(
     pairs.get("title").or_else(|| pairs.get("name")).cloned()
 }
 
+/// Whether the folder `name` in `dir` has installed packages, or is what a
+/// project in `dir` was built into. `top` is for the site's own folder, which
+/// can be a project without a file that says so.
+fn is_skipped(dir: &Path, name: &str, top: bool) -> bool {
+    is_package_folder(name)
+        || (is_build_folder(name) && (top || project_files().any(|file| dir.join(file).exists())))
+}
+
 /// What the site's framework writes when it builds, as full paths.
 fn output_paths(root: &str) -> Vec<PathBuf> {
     // Without knowing the framework, everything is listed.
@@ -128,7 +137,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
             continue;
         }
         if path.is_dir() {
-            if !is_skipped_folder(&name) && !output.contains(&path) {
+            if !is_skipped(dir, &name, dir == root) && !output.contains(&path) {
                 subdirs.push(path);
             }
         } else {
@@ -221,7 +230,7 @@ fn collect_dir_files(
             continue;
         }
         if path.is_dir() {
-            if !is_skipped_folder(&name) && !output.contains(&path) {
+            if !is_skipped(dir, &name, false) && !output.contains(&path) {
                 collect_dir_files(&path, extensions, output, out);
             }
         } else {
@@ -252,7 +261,13 @@ pub struct SiteFile {
 /// packages, and what its framework's builds write. Folders that are links
 /// aren't followed.
 pub fn site_files(root: &str) -> Vec<SiteFile> {
-    fn collect(dir: &Path, output: &[PathBuf], separate: bool, files: &mut Vec<SiteFile>) {
+    fn collect(
+        root: &Path,
+        dir: &Path,
+        output: &[PathBuf],
+        separate: bool,
+        files: &mut Vec<SiteFile>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -260,9 +275,10 @@ pub fn site_files(root: &str) -> Vec<SiteFile> {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if !name.starts_with('.') && !is_skipped_folder(&name) && !output.contains(&path) {
+                let skipped = name.starts_with('.') || is_skipped(dir, &name, dir == root);
+                if !skipped && !output.contains(&path) {
                     let separate = separate || path.join(".git").exists();
-                    collect(&path, output, separate, files);
+                    collect(root, &path, output, separate, files);
                 }
             } else if let Ok(metadata) = std::fs::metadata(&path) {
                 if metadata.is_file() {
@@ -276,7 +292,8 @@ pub fn site_files(root: &str) -> Vec<SiteFile> {
         }
     }
     let mut files = Vec::new();
-    collect(Path::new(root), &output_paths(root), false, &mut files);
+    let top = Path::new(root);
+    collect(top, top, &output_paths(root), false, &mut files);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
@@ -477,7 +494,7 @@ fn collect_directories(dir: &Path, out: &mut Vec<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() && !name.starts_with('.') && !is_skipped_folder(&name) {
+        if path.is_dir() && !name.starts_with('.') && !is_skipped(dir, &name, false) {
             out.push(path.to_text());
             collect_directories(&path, out);
         }
@@ -508,7 +525,7 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            (entry.path().is_dir() && !name.starts_with('.') && !is_skipped_folder(&name))
+            (entry.path().is_dir() && !name.starts_with('.') && !is_skipped(path, &name, false))
                 .then(|| entry.path().to_text())
         })
         .collect::<Vec<_>>();
@@ -1669,6 +1686,60 @@ mod tests {
         assert_eq!(labels(), ["content/public", "public", "Styles"]);
         write("hugo.toml");
         assert_eq!(labels(), ["content/public"]);
+    }
+
+    /// `build` is where a site is built, but also what a page can be about.
+    #[test]
+    fn build_folders_are_only_left_out_where_something_is_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "---\ntitle: A\n---\n").unwrap();
+        };
+        for path in [
+            "astro.config.mjs",
+            "build/index.html",
+            "node_modules/a/readme.md",
+            "packages/ui/package.json",
+            "packages/ui/dist/index.html",
+            "src/content/docs/build/first.md",
+            "src/content/docs/out/target/deep.md",
+            "src/node_modules/a/readme.md",
+        ] {
+            write(path);
+        }
+        let root = dir.path().to_text();
+        let groups = list_files(root.clone()).unwrap();
+        let labels: Vec<_> = groups.into_iter().map(|group| group.label).collect();
+        assert_eq!(
+            labels,
+            ["src/content/docs/build", "src/content/docs/out/target"]
+        );
+        let inside = |dir: String| -> Vec<String> {
+            let files = list_dir_files(dir.clone(), vec!["md".into(), "html".into()]).unwrap();
+            let inside = files.iter().map(|file| file.path.strip_prefix(&dir));
+            inside.map(|path| path.unwrap().to_string()).collect()
+        };
+        assert_eq!(
+            inside(root.clone()),
+            [
+                "/src/content/docs/build/first.md",
+                "/src/content/docs/out/target/deep.md"
+            ]
+        );
+        assert_eq!(
+            inside(format!("{root}/src/content/docs")),
+            ["/build/first.md", "/out/target/deep.md"]
+        );
+        let text: Vec<_> = site_files(&root)
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert!(text.iter().any(|path| path.ends_with("build/first.md")));
+        assert!(!text.iter().any(|path| path.ends_with(".html")));
+        let folders = list_directories(format!("{root}/src/content")).unwrap();
+        assert_eq!(folders.len(), 4);
     }
 
     #[test]

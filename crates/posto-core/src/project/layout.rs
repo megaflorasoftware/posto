@@ -5,7 +5,7 @@
 use crate::astro::config_source::source_folder;
 use crate::js::{decode_uri_component, JsValue};
 use crate::media::paths::{normalize_path, relative_media_path};
-use crate::project::folders::{is_skipped_folder, is_within};
+use crate::project::folders::{is_skipped, is_within};
 use crate::project::hugo::config::HugoConfig;
 use crate::project::serving::{
     astro_config, astro_server, eleventy_config, eleventy_input, eleventy_server, folder_or,
@@ -484,7 +484,7 @@ fn eleventy_copy(
         // These are all copied into the same folder, whatever theirs is.
         return None;
     }
-    if folder.split('/').any(is_skipped_folder) {
+    if is_skipped(&folder) {
         return None;
     }
     let url = match to {

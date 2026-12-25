@@ -5,7 +5,7 @@ use crate::project::detect::{
     marker_paths, project_info_from_markers, ProjectEvidence, ProjectInfo, ProjectType,
     PACKAGE_WORKSPACES, PROJECT_MARKERS,
 };
-use crate::project::folders::is_skipped_folder;
+use crate::project::folders::{is_build_folder, is_package_folder};
 use serde::{Deserialize, Serialize};
 
 /// How many folders down from the opened one projects are looked for.
@@ -56,6 +56,11 @@ pub fn workspace_files() -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether projects aren't looked for in a folder with this name.
+pub fn has_no_projects(name: &str) -> bool {
+    name.starts_with('.') || is_package_folder(name) || is_build_folder(name)
+}
+
 /// Whether a changed path can add a project under `root`, take one away or
 /// change its type.
 pub fn is_project_marker(root: &str, path: &str) -> bool {
@@ -73,7 +78,7 @@ pub fn is_project_marker(root: &str, path: &str) -> bool {
             return false;
         };
         let folders = || dir.split('/').filter(|name| !name.is_empty());
-        folders().count() <= SCAN_DEPTH && !folders().any(is_skipped_folder)
+        folders().count() <= SCAN_DEPTH && !folders().any(has_no_projects)
     })
 }
 
