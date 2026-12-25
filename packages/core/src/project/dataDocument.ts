@@ -8,6 +8,7 @@ import {
   removeListItem,
   setValue,
   withLineEndings,
+  yamlText,
   type ValuePath,
 } from "../pagescms/frontmatter";
 
@@ -230,12 +231,21 @@ export function moveDataListItem(
 }
 
 export function serializeDataDocument(parsed: ParsedDataDocument): string {
-  const text = () => {
-    if (parsed.yaml) return parsed.yaml.toString({ lineWidth: 0 });
-    if (parsed.format === "json") return JSON.stringify(parsed.value, null, 2) + "\n";
-    return stringifyToml(parsed.value as Record<string, unknown>);
-  };
-  return withLineEndings(text(), parsed.source);
+  const { source, value } = parsed;
+  if (parsed.yaml) return yamlText(parsed.yaml, source);
+  const text =
+    parsed.format === "json"
+      ? jsonText(value, source)
+      : stringifyToml(value as Record<string, unknown>);
+  return withLineEndings(text, source);
+}
+
+/** `value` indented the way `source` is, or on one line if that is. */
+function jsonText(value: unknown, source: string): string {
+  const indent = /\n([ \t]+)\S/.exec(source)?.[1];
+  const onOneLine = indent === undefined && /[[{][^\n]*\S[^\n]*[\]}]\s*$/.test(source.trim());
+  const text = JSON.stringify(value, null, onOneLine ? undefined : (indent ?? 2));
+  return source.trim() === "" || source.endsWith("\n") ? `${text}\n` : text;
 }
 
 export function removeDataEntry(parsed: ParsedDataDocument, locator: DataEntryLocator): void {

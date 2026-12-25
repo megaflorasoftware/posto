@@ -16,8 +16,22 @@ export interface ParsedFile {
   error?: string;
   /** A block this can't edit, with its fences. */
   kept?: { format: string; text: string };
-  /** The block's lines end as Windows has them. */
-  crlf?: boolean;
+  /** The block as it was read, for its style. */
+  source?: string;
+}
+
+/** `doc` written the way `source` is, so an edit leaves the other lines as they
+ * were: with its indentation, and with or without spaces inside brackets. */
+export function yamlText(doc: Document, source: string): string {
+  const indent = /^[^\s#-][^\n]*:[^\S\n]*\r?\n( +)[^\s#]/m.exec(source)?.[1].length ?? 2;
+  const style = {
+    // Long values stay on one line.
+    lineWidth: 0,
+    indent: Math.min(indent, 8),
+    indentSeq: !/^( *)[^\s#-][^\n]*:[^\S\n]*\r?\n\1- /m.test(source),
+    flowCollectionPadding: /[[{] +[^\s\]}]/.test(source) || !/[[{][^\s\]}]/.test(source),
+  };
+  return withLineEndings(doc.toString(style), source);
 }
 
 /** `text` with the line endings that `like` has, going by its first. */
@@ -111,7 +125,7 @@ export function parseFile(content: string): ParsedFile {
   const doc = parseDocument(match[1]);
   const body = content.slice(match[0].length);
   const error = doc.errors.length > 0 ? doc.errors[0].message : undefined;
-  return { doc, body, hadFrontmatter: true, error, crlf: match[0].startsWith("---\r\n") };
+  return { doc, body, hadFrontmatter: true, error, source: match[0] };
 }
 
 export function serializeFile(parsed: ParsedFile): string {
@@ -121,10 +135,9 @@ export function serializeFile(parsed: ParsedFile): string {
     (typeof (parsed.doc.contents as { items?: unknown[] }).items !== "undefined" &&
       (parsed.doc.contents as { items: unknown[] }).items.length === 0);
   if (!parsed.hadFrontmatter && empty) return parsed.body;
-  // lineWidth: 0 disables wrapping so long scalar values stay on one line.
-  const yamlText = empty ? "" : parsed.doc.toString({ lineWidth: 0 });
-  const block = `---\n${yamlText}---\n`;
-  return (parsed.crlf ? withLineEndings(block, "\r\n") : block) + parsed.body;
+  const source = parsed.source ?? "";
+  const fence = withLineEndings("---\n", source);
+  return fence + (empty ? "" : yamlText(parsed.doc, source)) + fence + parsed.body;
 }
 
 /** Throws rather than letting an edit of a block that is only kept get lost. */
