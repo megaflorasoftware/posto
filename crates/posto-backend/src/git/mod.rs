@@ -1224,6 +1224,9 @@ impl RepositoryLock {
 impl Drop for RepositoryLock {
     fn drop(&mut self) {
         let _ = self.file.set_len(0);
+        // Closing the file isn't enough while a process that was just started
+        // still has it too.
+        let _ = FileExt::unlock(&self.file);
     }
 }
 

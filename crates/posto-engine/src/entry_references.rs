@@ -36,6 +36,9 @@ pub(crate) struct DataEntry {
     pub id: String,
 }
 
+/// A component's file, and the name it exports it by.
+type Component = (String, Option<String>);
+
 pub(crate) struct References<'a> {
     root: &'a str,
     config: &'a SiteConfig,
@@ -50,7 +53,7 @@ pub(crate) struct References<'a> {
     /// Every value that a field can have for one of them.
     values: BTreeSet<String>,
     /// The reference fields of components, by their file and export.
-    known: RefCell<HashMap<(String, Option<String>), Vec<Field>>>,
+    known: RefCell<HashMap<Component, Vec<Field>>>,
 }
 
 /// Whether text goes on as a name.
