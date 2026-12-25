@@ -325,7 +325,7 @@ mod tests {
         assert!(names(&other).is_empty());
         assert!(other.error.is_some());
 
-        let other = load_at("/site", ProjectType::Hugo, &broken, Some(&good));
+        let other = load_at("/site", ProjectType::Jekyll, &broken, Some(&good));
         assert!(names(&other).is_empty());
     }
 

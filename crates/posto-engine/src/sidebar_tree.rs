@@ -7,8 +7,9 @@ use crate::new_file::EntryName;
 use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
 use posto_core::posto::config::expand_entry_name;
 use posto_core::project::layout::{SiteLayout, StaticFolder};
+use posto_core::schema::filename::is_index_file;
 use posto_core::schema::matching::{
-    collection_folder, match_collection_for_dir, match_entry, takes_entries,
+    collection_folder, match_collection_for_dir, match_entry, named_folders, takes_entries,
 };
 use posto_core::{Collection, EntryType, FileEntry, FileGroup, Language, SiteConfig};
 use std::cmp::Ordering;
@@ -121,6 +122,9 @@ fn with_folder_entries(
 ) -> Option<Vec<FileGroup>> {
     let folder_name = |file: &FileEntry| {
         let (folder, own) = file.path.rsplit_once('/')?;
+        if !is_index_file(own) {
+            return None;
+        }
         let entry = match_entry(config, root, &file.path)?;
         let name = EntryName::of(root, &file.path, Some(entry));
         let is_section = own.starts_with("_index.") && entry.kind != EntryType::File;
@@ -340,6 +344,32 @@ pub fn sidebar_display_groups(
     displays.into_iter().map(|(_, display)| display).collect()
 }
 
+/// The one of a collection's several folders that `path` is in, and what tells
+/// it from the others: `en` for `content/en/blog` beside `content/fr/blog`.
+fn named_folder(collection: &Collection, root: &str, path: &str) -> Option<(String, String)> {
+    let folders = named_folders(collection);
+    let found = folders.iter().find(|folder| {
+        let folder = joined_path(root, folder);
+        relative_path(&folder, path).is_some()
+    })?;
+    let segments: Vec<Vec<&str>> = folders
+        .iter()
+        .map(|folder| folder.split('/').rev().collect())
+        .collect();
+    let own: Vec<&str> = found.split('/').rev().collect();
+    let shared = (0..own.len())
+        .take_while(|index| {
+            let mut others = segments.iter();
+            folders.len() > 1 && others.all(|other| other.get(*index) == own.get(*index))
+        })
+        .count();
+    let above = collection_folder(collection)?;
+    let below = relative_path(&above, found)?;
+    let kept = below.split('/').count().checked_sub(shared)?;
+    let label: Vec<_> = below.split('/').take(kept.max(1)).collect();
+    Some((joined_path(root, found), label.join("/")))
+}
+
 /// Nests the display groups. A collection's folder is a root even when it is
 /// nested on disk; other folders hang from their first directory below `root`.
 /// Missing folders in between are filled in.
@@ -372,12 +402,12 @@ pub fn sidebar_display_tree(
             continue;
         };
 
-        let mut segments = relative.split('/').filter(|segment| !segment.is_empty());
+        let first = relative.split('/').find(|segment| !segment.is_empty());
         let (tree_root, root_label) = match (&collection_root, &collection) {
             (Some(path), Some(collection)) => {
                 (path.clone(), collection_label(collection).to_string())
             }
-            _ => match segments.next() {
+            _ => match first {
                 Some(segment) => (joined_path(root, segment), segment.to_string()),
                 // The site's own folder, labelled: nothing to nest it under.
                 None => {
@@ -413,10 +443,24 @@ pub fn sidebar_display_tree(
             continue;
         }
 
-        let segments: Vec<&str> = segments.collect();
+        let named = collection.as_deref().and_then(|collection| {
+            let named = named_folder(collection, root, &group_path)?;
+            Some((relative_path(&tree_root, &named.0)?, named.1))
+        });
+        let named = named.filter(|(folder, _)| !folder.is_empty());
+        let mut steps: Vec<(String, String)> = Vec::new();
+        let mut rest = relative.as_str();
+        if let Some((folder, label)) = named {
+            rest = rest[folder.len()..].trim_start_matches('/');
+            steps.push((folder, label));
+        } else if collection.is_none() {
+            rest = rest.split_once('/').map_or("", |(_, rest)| rest);
+        }
+        let segments = rest.split('/').filter(|segment| !segment.is_empty());
+        steps.extend(segments.map(|segment| (segment.to_string(), segment.to_string())));
         let mut parent = &mut roots[index];
         let mut path = tree_root;
-        for segment in &segments {
+        for (segment, label) in &steps {
             path = joined_path(&path, segment);
             let existing = parent
                 .children
@@ -424,17 +468,21 @@ pub fn sidebar_display_tree(
                 .position(|child| normalized_path(&child.display.group.path) == path);
             let child = existing.unwrap_or_else(|| {
                 let depth = parent.depth + 1;
-                let label = segment.to_string();
-                let node =
-                    DisplayGroupNode::inferred(&path, label, collection.clone(), false, depth);
+                let node = DisplayGroupNode::inferred(
+                    &path,
+                    label.clone(),
+                    collection.clone(),
+                    false,
+                    depth,
+                );
                 parent.children.push(node);
                 parent.children.len() - 1
             });
             parent = &mut parent.children[child];
         }
-        if let Some(segment) = segments.last() {
+        if let Some((_, label)) = steps.last() {
             parent.display = display;
-            parent.display.group.label = segment.to_string();
+            parent.display.group.label.clone_from(label);
         }
     }
     roots

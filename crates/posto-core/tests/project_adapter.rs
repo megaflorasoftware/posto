@@ -7,9 +7,8 @@ use posto_core::project::adapter::{
     InvalidationScope, PathMatcher, ProjectAdapter,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
-use posto_core::project::generic::{
-    ELEVENTY_ADAPTER, GENERIC_ADAPTER, HUGO_ADAPTER, JEKYLL_ADAPTER,
-};
+use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER, JEKYLL_ADAPTER};
+use posto_core::project::hugo::HUGO_ADAPTER;
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
@@ -58,7 +57,7 @@ fn invalidations_return_only_affected_refresh_scopes() {
     }
     assert!(scopes(&ASTRO_ADAPTER, "/site/app/pages/a/[id].astro").contains(&Routes));
     assert!(scopes(&ASTRO_ADAPTER, "/site/app/components/a.astro").contains(&ComponentSchemas));
-    for (adapter, settings, template) in [
+    let adapters: [(&dyn ProjectAdapter, _, _); 3] = [
         (
             &ELEVENTY_ADAPTER,
             "eleventy.config.js",
@@ -70,11 +69,17 @@ fn invalidations_return_only_affected_refresh_scopes() {
             "layouts/single.html",
         ),
         (&JEKYLL_ADAPTER, "_config.yml", "about.html"),
-    ] {
+    ];
+    for (adapter, settings, template) in adapters {
         let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
         assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
         assert_eq!(of(template), [Routes], "{template}");
-        assert_eq!(of("content/a.md"), [], "{settings}");
+        // Hugo's fields come from its pages.
+        let content = match settings.starts_with("config/") {
+            true => vec![DerivedConfig],
+            false => Vec::new(),
+        };
+        assert_eq!(of("content/a.md"), content, "{settings}");
     }
     assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(

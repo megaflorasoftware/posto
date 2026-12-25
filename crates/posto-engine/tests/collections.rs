@@ -318,21 +318,19 @@ fn posto_describes_a_site_of_any_framework() {
         let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
         assert_eq!(schemas.config.diagnostics, None);
         site.config = (*schemas.config).clone();
+        // Hugo has a collection for the pages of sections.
+        let sections = match kind {
+            ProjectType::Hugo => vec!["Section pages", "  posts", "content", "  posts"],
+            _ => vec!["content", "  posts", "    _index.md"],
+        };
         assert_eq!(
             site.sidebar(),
             [
-                "Posts",
-                "  trip",
-                "Home",
-                "Authors",
-                "  ada",
-                "  bob",
-                "content",
-                "  posts",
-                "    _index.md",
-                "    trip",
-                "      notes.md",
+                vec!["Posts", "  trip", "Home", "Authors", "  ada", "  bob"],
+                sections,
+                vec!["    trip", "      notes.md"],
             ]
+            .concat()
         );
 
         // An entry of a document goes by its ID; the path is the document's.
@@ -418,5 +416,10 @@ fn new_files_have_the_frontmatter_the_site_is_set_to() {
     };
     create_new_file(&site.root, &group, &site.config, adapter).expect("created");
     let content = site.read("content/untitled.md");
-    assert_eq!(content, "+++\ntitle = \"Untitled\"\n+++\n");
+    // What Hugo starts new pages with, but not as it writes it.
+    let start = "+++\ntitle = \"Untitled\"\ndate = 20";
+    assert!(
+        content.starts_with(start) && content.ends_with("draft = true\n+++\n"),
+        "{content}"
+    );
 }

@@ -3,26 +3,41 @@
 
 use super::{split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::project::dev_server::{options_of, site_command};
-use crate::project::serving::hugo_setting;
+use crate::project::hugo::config::HugoConfig;
 use crate::types::ProjectIo;
+use serde_json::Value;
 
 const CONTENT: [&str; 4] = ["md", "markdown", "html", "htm"];
 
-pub(crate) fn hugo_routes(site: &SiteFiles) -> Vec<FileRoute> {
-    let content = hugo_setting(site.root, "contentDir", site.io);
-    let content = format!(
-        "{}/",
-        content
-            .as_deref()
-            .unwrap_or("content")
-            .trim_matches(['.', '/'])
-    );
+pub(crate) fn hugo_routes(site: &SiteFiles, config: &HugoConfig) -> Vec<FileRoute> {
+    let folders = config.content_folders();
+    let languages = config.languages();
+    let default = config.default_language();
+    let in_subfolder = config.get(&["defaultContentLanguageInSubdir"]);
+    let in_subfolder = in_subfolder == Some(&Value::Bool(true));
     let route = |(file, whole): (&crate::types::FileEntry, &str)| {
-        let (folder, name, extension) = split_path(whole.strip_prefix(&content)?);
-        // With another dot, it's a translation.
-        if !CONTENT.contains(&extension) || name.contains('.') {
+        let (content, path) = folders.iter().find_map(|folder| {
+            let inside = whole.strip_prefix(&folder.path)?.strip_prefix('/')?;
+            Some((folder, inside))
+        })?;
+        let (folder, name, extension) = split_path(path);
+        if !CONTENT.contains(&extension) {
             return None;
         }
+        // With another dot, it's a translation.
+        let (name, language) = match name.rsplit_once('.') {
+            Some((name, code)) => {
+                let mut known = languages.iter();
+                let known = known.find(|language| language.code.eq_ignore_ascii_case(code));
+                (name, Some(known?.code.clone()))
+            }
+            None => (name, content.language.clone()),
+        };
+        let folder = match content.section.as_str() {
+            "" => folder.to_string(),
+            section => format!("{section}/{folder}"),
+        };
+        let folder = folder.as_str();
         let fields = site.front_matter(whole)?;
         let text = |name: &str| fields.get(name)?.as_str().filter(|text| !text.is_empty());
         let route = match (text("url"), name, text("slug")) {
@@ -39,7 +54,13 @@ pub(crate) fn hugo_routes(site: &SiteFiles) -> Vec<FileRoute> {
             .trim_start_matches('/')
             .to_lowercase()
             .replace(' ', "-");
-        Some(FileRoute::new(file.key(), &format!("/{route}"), false))
+        // The default language's pages are at the top, unless set otherwise.
+        let language = language.filter(|language| in_subfolder || *language != default);
+        let route = match language.filter(|_| languages.len() > 1) {
+            Some(language) => format!("/{language}/{route}"),
+            None => format!("/{route}"),
+        };
+        Some(FileRoute::new(file.key(), &route, false))
     };
     site.entries().filter_map(route).collect()
 }

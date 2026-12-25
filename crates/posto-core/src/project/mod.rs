@@ -9,6 +9,7 @@ pub mod dev_server;
 pub mod entry_ids;
 pub mod folders;
 pub mod generic;
+pub mod hugo;
 pub(crate) mod js_config;
 pub mod layout;
 pub mod media_library;

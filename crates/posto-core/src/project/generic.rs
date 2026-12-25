@@ -1,5 +1,5 @@
-//! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
-//! adapters built on it.
+//! The generic fallback adapter, and the Eleventy and Jekyll adapters built on
+//! it.
 
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
@@ -7,16 +7,12 @@ use crate::project::adapter::{
 };
 use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::{site_command, FrameworkServer};
-use crate::project::layout::{
-    eleventy_layout, generic_layout, hugo_layout, jekyll_layout, SiteLayout,
-};
+use crate::project::layout::{eleventy_layout, generic_layout, jekyll_layout, SiteLayout};
 use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
-use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::jekyll::jekyll_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
-    eleventy_output, eleventy_server, hugo_address, hugo_output, hugo_server, jekyll_output,
-    jekyll_server, jekyll_setting, plain_server,
+    eleventy_output, eleventy_server, jekyll_output, jekyll_server, jekyll_setting, plain_server,
 };
 use crate::types::{ProjectIo, SiteConfig};
 
@@ -31,9 +27,6 @@ pub static GENERIC_ADAPTER: GenericAdapter = GenericAdapter {
 };
 pub static ELEVENTY_ADAPTER: GenericAdapter = GenericAdapter {
     kind: ProjectType::Eleventy,
-};
-pub static HUGO_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Hugo,
 };
 pub static JEKYLL_ADAPTER: GenericAdapter = GenericAdapter {
     kind: ProjectType::Jekyll,
@@ -75,7 +68,6 @@ impl ProjectAdapter for GenericAdapter {
         let output = self.output_paths(root, io);
         match self.kind {
             ProjectType::Eleventy => eleventy_layout(root, io, &output),
-            ProjectType::Hugo => hugo_layout(root, io, &output),
             ProjectType::Jekyll => jekyll_layout(root, io, &output),
             _ => generic_layout(root, io),
         }
@@ -108,11 +100,6 @@ impl ProjectAdapter for GenericAdapter {
                 &[],
                 &["**.njk", "**.liquid", "**.html", "**.json", "**.11tydata.*"],
             ),
-            ProjectType::Hugo => (
-                ProjectEvidence::HugoConfig,
-                &["config.*", "config/**"],
-                &["**.html"],
-            ),
             ProjectType::Jekyll => (ProjectEvidence::JekyllConfig, &[], &["**.html"]),
             _ => return rules,
         };
@@ -144,7 +131,6 @@ impl ProjectAdapter for GenericAdapter {
     fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         match self.kind {
             ProjectType::Eleventy => eleventy_routes(site),
-            ProjectType::Hugo => hugo_routes(site),
             ProjectType::Jekyll => jekyll_routes(site),
             _ => html_routes(site),
         }
@@ -153,14 +139,12 @@ impl ProjectAdapter for GenericAdapter {
     fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
         match self.kind {
             ProjectType::Eleventy => Some(eleventy_page_list(root, io)),
-            ProjectType::Hugo => Some(hugo_page_list(root, io)),
             _ => None,
         }
     }
 
     fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
         match self.kind {
-            ProjectType::Hugo => hugo_address(root, io),
             ProjectType::Jekyll => jekyll_setting(root, "url", io),
             _ => None,
         }
@@ -169,7 +153,6 @@ impl ProjectAdapter for GenericAdapter {
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
         match self.kind {
             ProjectType::Eleventy => Ok(eleventy_server(root, io)),
-            ProjectType::Hugo => Ok(hugo_server(root, io)),
             ProjectType::Jekyll => jekyll_server(root, io),
             _ => plain_server(root, io),
         }
@@ -178,7 +161,6 @@ impl ProjectAdapter for GenericAdapter {
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         match self.kind {
             ProjectType::Eleventy => eleventy_output(root, io),
-            ProjectType::Hugo => hugo_output(root, io),
             ProjectType::Jekyll => jekyll_output(root, io),
             _ => Vec::new(),
         }

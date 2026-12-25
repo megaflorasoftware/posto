@@ -19,15 +19,6 @@ static ASTRO: SingleServer = SingleServer {
     since: "7.1",
 };
 
-static HUGO: Tool = Tool {
-    program: "hugo",
-    label: "Hugo",
-    // It has no --version.
-    version_argument: "version",
-    missing: "Not found. Install it as described at gohugo.io/installation \
-              (on a Mac: brew install hugo), then retry.",
-};
-
 static BUNDLER: Tool = Tool {
     program: "bundle",
     label: "Ruby and Bundler",
@@ -64,7 +55,7 @@ pub(crate) fn data_setting<T>(
     })
 }
 
-/// A top-level setting. Hugo's keys come in any case.
+/// A top-level setting, by a name in any case.
 pub(crate) fn value_of<'a>(settings: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     let mut settings = settings.iter();
     let (_, value) = settings.find(|(name, _)| name.eq_ignore_ascii_case(key))?;
@@ -77,7 +68,7 @@ fn text_of(settings: &Map<String, Value>, key: &str) -> Option<String> {
 
 /// `/docs` for `docs/`, `/docs/` and `https://example.org/docs/`; nothing for
 /// a site at the top.
-fn base_path(value: Option<String>) -> String {
+pub(crate) fn base_path(value: Option<String>) -> String {
     let value = value.unwrap_or_default();
     let path = match value.split_once("//") {
         Some((_, address)) => address.split_once('/').map_or("", |(_, path)| path),
@@ -105,7 +96,7 @@ pub(crate) fn folder_or(configured: Option<String>, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn with_output(folder: String, others: &[&str]) -> Vec<String> {
+pub(crate) fn with_output(folder: String, others: &[&str]) -> Vec<String> {
     let mut paths = vec![folder];
     paths.extend(others.iter().map(|path| path.to_string()));
     paths
@@ -163,64 +154,6 @@ pub(crate) fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkSe
         plain_files: io.path_exists(&format!("{root}/index.html"), Some(PathKind::File))?,
         ..FrameworkServer::default()
     })
-}
-
-/// What Hugo reads in an environment, the most specific first.
-fn hugo_files(environment: &str) -> impl Iterator<Item = String> {
-    let folders = [
-        format!("config/{environment}/"),
-        "config/_default/".into(),
-        String::new(),
-    ];
-    folders.into_iter().flat_map(|folder| {
-        ["hugo", "config"].into_iter().flat_map(move |name| {
-            let folder = folder.clone();
-            ["toml", "yaml", "yml", "json"]
-                .iter()
-                .map(move |extension| format!("{folder}{name}.{extension}"))
-        })
-    })
-}
-
-/// A setting as `hugo server` has it.
-pub(crate) fn hugo_value(root: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
-    data_setting(root, hugo_files("development"), io, |settings| {
-        value_of(settings, key).cloned()
-    })
-}
-
-pub(crate) fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
-    data_setting(root, hugo_files("development"), io, |settings| {
-        text_of(settings, key)
-    })
-}
-
-/// Where the site is once it's built.
-pub(crate) fn hugo_address(root: &str, io: &dyn ProjectIo) -> Option<String> {
-    data_setting(root, hugo_files("production"), io, |settings| {
-        text_of(settings, "baseURL")
-    })
-}
-
-pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
-    FrameworkServer {
-        // From memory, or it would leave pages that link to localhost in
-        // public/.
-        command: Some(
-            "hugo server --port {port} --renderToMemory --buildDrafts --buildFuture".into(),
-        ),
-        plain_files: false,
-        tool: Some(&HUGO),
-        single: None,
-        base_path: base_path(hugo_setting(root, "baseURL", io)),
-    }
-}
-
-pub(crate) fn hugo_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
-    with_output(
-        folder_or(hugo_setting(root, "publishDir", io), "public"),
-        &["resources", ".hugo_build.lock"],
-    )
 }
 
 pub(crate) fn jekyll_config(root: &str, io: &dyn ProjectIo) -> Option<Map<String, Value>> {

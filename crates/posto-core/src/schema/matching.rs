@@ -288,6 +288,18 @@ pub fn collection_folder(collection: &Collection) -> Option<String> {
     Some(joined(&collection.path, &common.join("/")))
 }
 
+/// The folders that a collection's globs name, relative to the site:
+/// `content/en/blog` and `content/fr/blog` for one in two languages.
+pub fn named_folders(collection: &Collection) -> Vec<String> {
+    let include = collection.include.iter().flatten();
+    let mut folders: Vec<_> = include
+        .map(|glob| joined(&collection.path, &literal_folders(glob).join("/")))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
 /// Where a new entry goes when nothing else says, relative to the site: the
 /// first folder that takes one.
 pub fn new_entry_folder(collection: &Collection) -> Option<String> {
