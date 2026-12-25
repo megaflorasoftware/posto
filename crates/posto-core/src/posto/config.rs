@@ -1,33 +1,31 @@
-//! Types and helpers for posto's own `.posto/` config directory: user
-//! preferences layered on top of the schemas derived from the framework
-//! (Astro collections). `.posto` never defines what content exists — only how
-//! it's presented and how schema-declared CDN sources connect — so every file
-//! is a sparse overlay: absent keys mean "use the derived default", and
-//! settings for unknown collections or unreferenced sources are ignored.
+//! Posto's own `.posto/` directory: settings on top of the collections the
+//! framework defines, and collections it doesn't describe. Files are sparse:
+//! an absent key means "as the framework has it".
 //!
 //! Layout:
 //!
 //! ```text
-//! .posto/index.json               workspace-level settings (version,
-//!                                 collection order, CDN media sources)
-//! .posto/collections/<name>.json  per-collection settings, keyed by the
-//!                                 collection's `name`
+//! .posto/index.json               settings of the site (version, project,
+//!                                 collection order, frontmatter, media)
+//! .posto/collections/<name>.json  a collection, by its `name`
 //! ```
 //!
-//! Parsing is tolerant: malformed
-//! JSON or wrong-shaped values are dropped rather than surfaced as errors, so
-//! a hand-edited typo degrades to defaults instead of breaking the app.
+//! Parsing is tolerant: malformed JSON or wrong-shaped values are dropped, so
+//! a typo doesn't break the app. `check` says what was dropped.
 //!
 //! The writers rewrite files in users' repos, so their output must match the
 //! TypeScript byte for byte: objects keep JavaScript's key order and print
 //! through `JSON.stringify(doc, null, 2)` rules (see `crate::jsext`).
 
+use super::check::{child, Report};
+use super::definition::{field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD};
 use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::parse_cdn_sources;
 use crate::types::{
-    CdnSource, CollectionSort, Diagnostic, Field, FieldTemplateSchema, SiteConfig, SortDirection,
-    TemplateEditBehavior,
+    CdnSource, Collection, CollectionSort, DataFormat, Diagnostic, Field, FieldTemplateSchema,
+    MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -57,6 +55,8 @@ pub struct PostoCollectionSettings {
     /// Templates shown beside item fields, but shared by the collection.
     /// `None` values are explicit removals. In file order.
     pub fields: Option<Vec<(String, Option<FieldTemplateSchema>)>>,
+    /// Where the entries are and which fields they have.
+    pub definition: Definition,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,6 +69,12 @@ pub struct PostoConfig {
     pub collections: BTreeMap<String, PostoCollectionSettings>,
     /// Connections for CDN sources named by the site's schemas.
     pub media_sources: Option<Vec<CdnSource>>,
+    /// Folders images are picked from, besides the framework's.
+    pub media_folders: Vec<MediaEntry>,
+    /// Frontmatter format of new files.
+    pub frontmatter: Option<DataFormat>,
+    /// What's wrong with the files.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// The settings `.posto/index.json` holds.
@@ -77,6 +83,8 @@ pub struct PostoIndex {
     pub collection_order: Option<Vec<String>>,
     pub project: Option<String>,
     pub media_sources: Option<Vec<CdnSource>>,
+    pub media_folders: Vec<MediaEntry>,
+    pub frontmatter: Option<DataFormat>,
 }
 
 fn optional_string(value: Option<&Value>) -> Option<String> {
@@ -111,7 +119,22 @@ pub fn parse_posto_index(source: &str) -> PostoIndex {
             .and_then(|collections| string_array(collections.get("order"))),
         project: optional_string(doc.get("project")),
         media_sources: media.and_then(|media| parse_cdn_sources(media.get("sources"))),
+        media_folders: media.map(parse_media_folders).unwrap_or_default(),
+        frontmatter: doc
+            .get("frontmatter")
+            .and_then(|format| DataFormat::deserialize(format).ok()),
     }
+}
+
+fn parse_media_folders(media: &Map<String, Value>) -> Vec<MediaEntry> {
+    let mut folders: Vec<MediaEntry> = Vec::new();
+    let given = media.get("folders").and_then(Value::as_array);
+    for folder in given.into_iter().flatten().filter_map(media_folder) {
+        if !folders.iter().any(|known| known.name == folder.name) {
+            folders.push(folder);
+        }
+    }
+    folders
 }
 
 fn parse_sort(value: Option<&Value>) -> Option<PostoSort> {
@@ -139,12 +162,27 @@ fn template_behavior(value: Option<&Value>, field_name: &str) -> TemplateEditBeh
 type FieldSchemas = Vec<(String, Option<FieldTemplateSchema>)>;
 
 fn parse_fields(value: Option<&Value>) -> Option<FieldSchemas> {
-    let fields = value?.as_object()?;
     let mut parsed: FieldSchemas = Vec::new();
+    collect_field_schemas(value?.as_object()?, "", &mut parsed);
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+/// Fields in fields are named by their path (`seo.title`), as a file can also
+/// name them itself.
+fn collect_field_schemas(fields: &Map<String, Value>, parent: &str, parsed: &mut FieldSchemas) {
+    let mut set = |name: String, schema| match parsed.iter_mut().find(|(known, _)| *known == name) {
+        Some(known) => known.1 = schema,
+        None => parsed.push((name, schema)),
+    };
+    let mut nested = Vec::new();
     for (name, value) in fields {
+        let name = &child(parent, name);
         if value.is_null() {
-            parsed.push((name.clone(), None));
+            set(name.clone(), None);
             continue;
+        }
+        if let Some(children) = value.get("fields").and_then(Value::as_object) {
+            nested.push((children, name.clone()));
         }
         let field = value.as_object();
         let template = field.and_then(|field| optional_string(field.get("template")));
@@ -158,7 +196,7 @@ fn parse_fields(value: Option<&Value>) -> Option<FieldSchemas> {
         if template.is_none() && rows.is_none() && name != "filename" {
             continue;
         }
-        parsed.push((
+        set(
             name.clone(),
             Some(FieldTemplateSchema {
                 template,
@@ -168,9 +206,15 @@ fn parse_fields(value: Option<&Value>) -> Option<FieldSchemas> {
                 ),
                 rows,
             }),
-        ));
+        );
     }
-    (!parsed.is_empty()).then_some(parsed)
+    for (children, name) in nested {
+        let mut inner = FieldSchemas::new();
+        collect_field_schemas(children, &name, &mut inner);
+        // What the file says of the path itself comes first.
+        inner.retain(|(name, _)| !parsed.iter().any(|(known, _)| known == name));
+        parsed.extend(inner);
+    }
 }
 
 /// Parses one `.posto/collections/<name>.json`; malformed input yields `None`.
@@ -184,16 +228,27 @@ pub fn parse_posto_collection(source: &str) -> Option<PostoCollectionSettings> {
         sort: parse_sort(doc.get("sort")),
         pinned: string_array(doc.get("pinned")),
         fields: parse_fields(doc.get("fields")),
+        definition: parse_definition(doc),
     };
     (settings != PostoCollectionSettings::default()).then_some(settings)
 }
 
-/// Overlays `.posto` settings onto the derived config. Entries are matched by
-/// collection name; settings for names with no entry are ignored, and entries
-/// without settings pass through unchanged (aside from `order`, which every
-/// collection named in `collection_order` receives).
+/// Overlays `.posto` settings onto the derived config, matching collections by
+/// name, and adds the ones only `.posto` defines. Collections without settings
+/// pass through unchanged (aside from `order`, which every collection named in
+/// `collection_order` receives).
 pub fn merge_posto_config(config: &SiteConfig, posto: Option<&PostoConfig>) -> SiteConfig {
-    let merged = merge_collection_settings(config, posto);
+    let mut merged = merge_collection_settings(config, posto);
+    for folder in posto.iter().flat_map(|posto| &posto.media_folders) {
+        match merged
+            .media
+            .iter_mut()
+            .find(|known| known.name == folder.name)
+        {
+            Some(known) => known.clone_from(folder),
+            None => merged.media.push(folder.clone()),
+        }
+    }
     let sources = posto
         .and_then(|posto| posto.media_sources.as_deref())
         .unwrap_or_default();
@@ -275,10 +330,30 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
         return config.clone();
     }
     let mut config = config.clone();
-    for entry in &mut config.content {
-        if entry.kind != crate::types::EntryType::Collection {
-            continue;
+    let mut diagnostics = config.diagnostics.take().unwrap_or_default();
+    let count = diagnostics.len();
+    for (name, settings) in &posto.collections {
+        let definition = &settings.definition;
+        let mut report = Report::collection(name);
+        let entry = config.content.iter_mut().find(|entry| entry.name == *name);
+        if let Some(entry) = entry {
+            definition.adjust(entry, &mut report);
+            if definition.place.is_some() {
+                diagnostics.retain(|known| {
+                    known.code != UNRESOLVED_COLLECTION || known.collection.as_ref() != Some(name)
+                });
+            }
+            report_unknown_templates(entry, settings, &mut report);
+        } else if let Some(mut defined) = definition.define(name, &mut report) {
+            report_unknown_templates(&mut defined, settings, &mut report);
+            config.content.push(defined);
         }
+        diagnostics.append(&mut report.found);
+    }
+    if count > 0 || !diagnostics.is_empty() {
+        config.diagnostics = Some(diagnostics);
+    }
+    for entry in &mut config.content {
         let settings = posto.collections.get(&entry.name);
         // A repeated name takes its last position, as `new Map(pairs)` does.
         if let Some(index) = order.iter().rposition(|name| *name == entry.name) {
@@ -324,6 +399,85 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
         }
     }
     config
+}
+
+/// Templates for fields the collection doesn't have. Without a schema, any
+/// field may be there.
+fn report_unknown_templates(
+    entry: &mut Collection,
+    settings: &PostoCollectionSettings,
+    report: &mut Report,
+) {
+    if entry.fields.is_empty() {
+        return;
+    }
+    for (name, schema) in settings.fields.iter().flatten() {
+        let known = name == "filename" || field_mut(&mut entry.fields, name).is_some();
+        if schema.is_some() && !known {
+            report.add("unknown-field", &child("fields", name), NO_SUCH_FIELD);
+        }
+    }
+}
+
+/// What `.posto` names that the merged site doesn't have.
+pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagnostic> {
+    let has_entries = |name: &str| config.content.iter().any(|entry| entry.name == name);
+    let is_read = |name: &str| {
+        let mut schemas = config.collection_schemas.iter().flatten();
+        schemas.any(|schema| schema.name == name)
+    };
+    let mut index = Report::index();
+    for name in posto.collection_order.iter().flatten() {
+        if !has_entries(name) && !is_read(name) {
+            let reason = format!("names \"{name}\", which isn't a collection of this site");
+            index.add("unknown-collection", "collections.order", reason);
+        }
+    }
+    let mut found = index.found;
+    for (name, settings) in &posto.collections {
+        let mut report = Report::collection(name);
+        if !has_entries(name) {
+            let reason = if is_read(name) {
+                "has no effect: this collection's entries can't be edited in Posto"
+            } else {
+                "has no effect: the site has no collection of that name. Give it a \"path\" to \
+                 define one"
+            };
+            report.add("unknown-collection", "", reason);
+        }
+        check_field_names(config, &settings.definition.fields, "fields", &mut report);
+        found.append(&mut report.found);
+    }
+    found
+}
+
+fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &mut Report) {
+    for field in fields {
+        let key = child(key, &field.name);
+        if let Some(name) = &field.options.collection {
+            if !config.content.iter().any(|entry| entry.name == *name) {
+                let reason = format!("names \"{name}\", which isn't a collection of this site");
+                report.add(
+                    "unknown-collection",
+                    &child(&key, "options.collection"),
+                    reason,
+                );
+            }
+        }
+        if let Some(name) = &field.options.media {
+            if !config.media.iter().any(|media| media.name == *name) {
+                let reason =
+                    format!("names \"{name}\", which isn't in media.folders of {POSTO_INDEX_PATH}");
+                report.add(
+                    "unknown-media-folder",
+                    &child(&key, "options.media"),
+                    reason,
+                );
+            }
+        }
+        let children = field.fields.as_deref().unwrap_or_default();
+        check_field_names(config, children, &key, report);
+    }
 }
 
 // Write-back: the UI reads a file, changes the keys it owns, and rewrites.
@@ -409,11 +563,30 @@ pub fn update_posto_collection_source(
     serialize(doc)
 }
 
+/// Where the file defines the field a path names: `seo.title` in the fields of
+/// `seo`, if that has them, else under the path itself.
+fn fields_holding<'a, 'b>(
+    fields: &'a mut Map<String, Value>,
+    path: &'b str,
+) -> (&'a mut Map<String, Value>, &'b str) {
+    let nested = path.split_once('.').filter(|(parent, _)| {
+        let children = fields.get(*parent).and_then(|parent| parent.get("fields"));
+        !fields.contains_key(path) && children.is_some_and(Value::is_object)
+    });
+    let Some((parent, rest)) = nested else {
+        return (fields, path);
+    };
+    match &mut fields[parent]["fields"] {
+        Value::Object(children) => fields_holding(children, rest),
+        _ => unreachable!("checked above"),
+    }
+}
+
 /// Updates one item-visible field template without disturbing collection
 /// settings or templates owned by other fields. Passing `None` removes it.
 pub fn update_posto_field_template_source(
     source: Option<&str>,
-    field_name: &str,
+    path: &str,
     schema: Option<&FieldTemplateSchema>,
 ) -> String {
     let mut doc = parse_source_object(source);
@@ -422,9 +595,18 @@ pub fn update_posto_field_template_source(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let (fields_of_field, field_name) = fields_holding(&mut fields, path);
+    // The rest of the field's definition stays.
+    let mut object = fields_of_field
+        .get(field_name)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for key in ["template", "editBehavior", "rows"] {
+        object.shift_remove(key);
+    }
     let value = match schema {
         Some(schema) => {
-            let mut object = Map::new();
             if let Some(template) = schema
                 .template
                 .as_ref()
@@ -441,14 +623,16 @@ pub fn update_posto_field_template_source(
             }
             Value::Object(object)
         }
-        None => Value::Null,
+        None if object.is_empty() => Value::Null,
+        None => Value::Object(object),
     };
-    fields.insert(field_name.to_string(), value);
+    fields_of_field.insert(field_name.to_string(), value);
+    let is_filename = field_name == "filename" && !path.contains('.');
     doc.insert("fields".into(), Value::Object(fields));
     // Migrate the old filename-template location when the new filename schema
     // is touched. Entry-name remains readable for older hand-authored config,
     // but is no longer exposed by the collection dialog.
-    if field_name == "filename" {
+    if is_filename {
         doc.shift_remove("filename");
     }
     serialize(doc)

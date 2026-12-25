@@ -1,0 +1,572 @@
+//! `.posto/` as a schema format: collections it defines, how it adjusts the
+//! framework's, and what it says about mistakes.
+
+use posto_core::posto::check::{
+    check_posto_collection, check_posto_index, COLLECTION_SCHEMA, INDEX_SCHEMA,
+};
+use posto_core::posto::config::{
+    check_posto_names, merge_posto_config, parse_posto_collection, parse_posto_index,
+    update_posto_collection_source, update_posto_field_template_source, update_posto_index_source,
+    PostoCollectionSettings, PostoConfig, PostoIndex,
+};
+use posto_core::project::detect::PROJECT_TYPES;
+use posto_core::{
+    Collection, DataFormat, Diagnostic, EntryLayout, EntryType, FieldTemplateSchema, Label,
+    SiteConfig, TemplateEditBehavior,
+};
+use serde_json::{json, Value};
+
+fn posto(collections: &[(&str, Value)]) -> PostoConfig {
+    let mut config = PostoConfig::default();
+    for (name, doc) in collections {
+        let source = doc.to_string();
+        config
+            .diagnostics
+            .extend(check_posto_collection(name, &source));
+        let settings = parse_posto_collection(&source).unwrap_or_default();
+        config.collections.insert(name.to_string(), settings);
+    }
+    config
+}
+
+fn merged(derived: Value, collections: &[(&str, Value)]) -> (SiteConfig, Vec<String>) {
+    let derived: SiteConfig = serde_json::from_value(derived).unwrap();
+    let posto = posto(collections);
+    let mut config = merge_posto_config(&derived, Some(&posto));
+    let mut found = posto.diagnostics.clone();
+    found.extend(config.diagnostics.take().unwrap_or_default());
+    found.extend(check_posto_names(&config, &posto));
+    let messages = found.into_iter().map(|found| found.message).collect();
+    (config, messages)
+}
+
+fn defined(doc: Value) -> Collection {
+    let (mut config, problems) = merged(json!({}), &[("posts", doc)]);
+    assert_eq!(problems, Vec::<String>::new());
+    config.content.remove(0)
+}
+
+#[test]
+fn a_file_with_a_path_defines_a_collection() {
+    let posts = defined(json!({
+        "$schema": "https://example.com/posto-collection.schema.json",
+        "displayName": "Writing",
+        "path": "./content/posts/",
+        "include": ["**/*.md"],
+        "exclude": ["**/_index.md"],
+        "layout": "bundle",
+        "fields": {
+            "title": { "type": "string", "label": "Title", "required": true },
+            "status": { "type": "select", "options": { "values": ["draft", { "value": "live", "label": "Live" }] } },
+            "seo": { "type": "object", "fields": { "title": { "type": "string", "rows": 2 } } },
+            "tags": { "type": "string", "list": { "max": 5 }, "default": [] },
+            "slug": { "type": "string", "template": "{fields.title|slug}", "editBehavior": "manual" }
+        }
+    }));
+    assert_eq!(posts.label.as_deref(), Some("Writing"));
+    assert_eq!(posts.path, "content/posts");
+    assert_eq!(posts.layout, Some(EntryLayout::Bundle));
+    assert_eq!(posts.exclude, Some(vec!["**/_index.md".to_string()]));
+    assert_eq!(posts.filename_fallback.as_deref(), Some("{primary}.md"));
+    let names: Vec<_> = posts
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    assert_eq!(names, ["title", "status", "seo", "tags", "slug"]);
+    assert_eq!(posts.fields[0].label, Some(Label::Text("Title".into())));
+    assert_eq!(posts.fields[0].required, Some(true));
+    assert_eq!(posts.fields[1].options.values.as_ref().unwrap().len(), 2);
+    assert_eq!(posts.fields[3].default, Some(json!([])));
+    // Fields in fields can have templates and rows too.
+    let schemas = posts.field_schemas.unwrap();
+    let schemas: Vec<_> = schemas.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(schemas, ["slug", "seo.title"]);
+}
+
+#[test]
+fn new_files_get_a_type_the_collection_takes() {
+    let posts = defined(json!({ "path": "posts", "include": ["**/*.mdx"] }));
+    assert_eq!(posts.filename_fallback.as_deref(), Some("{primary}.mdx"));
+    assert_eq!(posts.label.as_deref(), Some("Posts"));
+    assert_eq!(defined(json!({ "path": "." })).path, "");
+}
+
+#[test]
+fn a_collection_can_be_one_document_or_one_file() {
+    let authors = defined(json!({ "dataFile": "data/authors.yml" }));
+    assert_eq!(authors.kind, EntryType::Collection);
+    assert_eq!(authors.data_file.unwrap().format, DataFormat::Yaml);
+
+    let home = defined(json!({ "file": "content/_index.md" }));
+    assert_eq!((home.kind, home.data_file), (EntryType::File, None));
+    assert_eq!(home.path, "content/_index.md");
+
+    let settings = defined(json!({ "file": "/data/site.toml" }));
+    assert_eq!(settings.kind, EntryType::File);
+    assert_eq!(settings.path, "data/site.toml");
+    assert_eq!(settings.data_file.unwrap().format, DataFormat::Toml);
+}
+
+fn astro() -> Value {
+    json!({
+        "media": [{ "name": "default", "input": "public", "output": "/" }],
+        "content": [{
+            "name": "posts", "label": "Posts", "type": "collection", "path": "src/content/posts",
+            "extension": "md", "subfolders": false, "filenameFallback": "{primary}.md",
+            "fields": [
+                { "name": "title", "type": "string", "required": true },
+                { "name": "kind", "type": "select", "options": { "values": ["a", "b"] } },
+                { "name": "cover", "type": "image" },
+                { "name": "seo", "type": "object", "fields": [{ "name": "title", "type": "string" }] },
+                { "name": "meta", "type": "unsupported", "required": true }
+            ]
+        }]
+    })
+}
+
+#[test]
+fn settings_change_how_a_frameworks_field_looks() {
+    let (config, problems) = merged(
+        astro(),
+        &[(
+            "posts",
+            json!({ "fields": {
+                "title": { "type": "string", "label": "Headline", "description": "Short", "required": true },
+                "kind": { "hidden": true, "options": { "values": [{ "value": "b", "label": "Bee" }] } },
+                "cover": { "options": { "media": "default" } },
+                "seo": { "fields": { "title": { "label": false }, "image": { "type": "image" } } },
+                "seo.title": { "description": "For search engines" },
+                "meta": { "type": "object", "fields": { "a": { "type": "number" } } },
+                "extra": { "type": "boolean", "default": true }
+            } }),
+        )],
+    );
+    assert_eq!(problems, Vec::<String>::new());
+    let fields = serde_json::to_value(&config.content[0].fields).unwrap();
+    assert_eq!(
+        fields,
+        json!([
+            { "name": "title", "type": "string", "label": "Headline", "description": "Short", "required": true },
+            { "name": "kind", "type": "select", "hidden": true,
+              "options": { "values": ["a", { "value": "b", "label": "Bee" }] } },
+            { "name": "cover", "type": "image", "options": { "media": "default" } },
+            { "name": "seo", "type": "object", "fields": [
+                { "name": "title", "type": "string", "label": false, "description": "For search engines" },
+                { "name": "image", "type": "image" }] },
+            { "name": "meta", "type": "object", "required": true,
+              "fields": [{ "name": "a", "type": "number" }] },
+            { "name": "extra", "type": "boolean", "default": true }
+        ])
+    );
+}
+
+#[test]
+fn settings_cannot_change_what_a_frameworks_field_takes() {
+    let derived: SiteConfig = serde_json::from_value(astro()).unwrap();
+    let (config, problems) = merged(
+        astro(),
+        &[(
+            "posts",
+            json!({ "fields": {
+                "title": { "type": "number", "required": false, "options": { "maxlength": 5 } },
+                "kind": { "options": { "values": ["c"] } },
+                "tilte": { "label": "Typo" },
+                "sumary": { "template": "{fields.title}" }
+            } }),
+        )],
+    );
+    assert_eq!(config.content[0].fields, derived.content[0].fields);
+    let file = ".posto/collections/posts.json";
+    let follows = "is set by the site's own schema, which Posto follows";
+    assert_eq!(
+        problems,
+        [
+            format!("{file}: fields.title.options.maxlength has no effect on a number field"),
+            format!("{file}: fields.title.type {follows}"),
+            format!("{file}: fields.title.required {follows}"),
+            format!("{file}: fields.title.options.maxlength {follows}"),
+            format!("{file}: fields.kind.options.values has \"c\", which the site's own schema doesn't allow"),
+            format!("{file}: fields.tilte isn't a field of this collection. Give it a type to add it"),
+            format!("{file}: fields.sumary isn't a field of this collection. Give it a type to add it"),
+        ]
+    );
+}
+
+#[test]
+fn settings_can_move_a_frameworks_collection() {
+    let place = json!({ "path": "content/news", "include": ["**/*.mdx"] });
+    let (config, problems) = merged(astro(), &[("posts", place)]);
+    assert_eq!(problems, Vec::<String>::new());
+    let posts = &config.content[0];
+    assert_eq!(posts.path, "content/news");
+    assert_eq!((posts.subfolders, &posts.extension), (None, &None));
+    assert_eq!(posts.filename_fallback.as_deref(), Some("{primary}.mdx"));
+    assert_eq!(posts.fields.len(), 5);
+
+    let mut lost = astro();
+    lost["content"][0]["path"] = json!("");
+    lost["content"][0]["unresolved"] = json!(true);
+    lost["diagnostics"] = json!([{ "feature": "derived-config", "collection": "posts",
+        "code": "unresolved-collection", "message": "Where is it?" }]);
+    let (_, problems) = merged(lost.clone(), &[("posts", json!({ "layout": "file" }))]);
+    assert_eq!(problems, ["Where is it?"]);
+    let (config, problems) = merged(lost, &[("posts", json!({ "path": "content/news" }))]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(config.content[0].unresolved, None);
+}
+
+fn only_message(found: &[Diagnostic], context: &Value) -> String {
+    let messages: Vec<_> = found.iter().map(|found| &found.message).collect();
+    assert_eq!(found.len(), 1, "{context}: {messages:?}");
+    messages[0].clone()
+}
+
+#[test]
+fn mistakes_name_the_file_and_the_key() {
+    let field = |field: Value| json!({ "path": "posts", "fields": { "x": field } });
+    let cases = [
+        (json!({ "dispayName": "Posts" }), "dispayName isn't a setting Posto knows"),
+        (json!({ "displayName": 5 }), "displayName must be text"),
+        (json!({ "sort": { "by": "title", "direction": "up" } }), "sort.direction must be one of asc, desc"),
+        (json!({ "sort": {} }), "sort needs \"by\""),
+        (json!({ "path": "../posts" }), "path must be a path in the site"),
+        (json!({ "path": "posts", "dataFile": "a.json" }), "dataFile isn't used beside path: a collection is in one place"),
+        (json!({ "dataFile": "a.json", "include": ["*"] }), "include isn't used: dataFile is a single file"),
+        (json!({ "dataFile": "a.md" }), "dataFile must be a JSON, YAML or TOML file"),
+        (json!({ "file": "a.png" }), "file must be a Markdown, JSON, YAML or TOML file"),
+        (json!({ "path": "posts", "layout": "folder" }), "layout must be one of file, bundle"),
+        (json!({ "path": "posts", "include": [] }), "include is empty"),
+        (json!({ "path": "posts", "include": "**/*.md" }), "include must be a list"),
+        (json!({ "path": "posts", "include": ["*.md", "/a.md"] }), "include[1] must be relative to path, and in it"),
+        (json!({ "path": "posts", "include": ["**/*.json"] }), "include[0] matches nothing: an entry is a Markdown or other text file. For a file that holds many, use \"dataFile\""),
+        (json!({ "path": "posts", "fields": [] }), "fields must be an object"),
+        (field(json!("string")), "fields.x must be an object or null"),
+        (field(json!({ "type": "strnig" })), "fields.x.type must be one of string, text, number, boolean, date, select, image, reference, object"),
+        (field(json!({ "type": "string", "lable": "X" })), "fields.x.lable isn't a setting Posto knows"),
+        (field(json!({ "type": "string", "label": true })), "fields.x.label must be text or false"),
+        (field(json!({ "type": "string", "rows": 0 })), "fields.x.rows must be at least 1"),
+        (field(json!({ "type": "string", "list": { "min": "1" } })), "fields.x.list.min must be a number"),
+        (field(json!({ "type": "select" })), "fields.x needs options.values to choose from"),
+        (field(json!({ "type": "reference" })), "fields.x needs options.collection to pick from"),
+        (field(json!({ "type": "object" })), "fields.x needs fields of its own, being an object"),
+        (field(json!({ "type": "number", "options": { "time": true } })), "fields.x.options.time has no effect on a number field"),
+        (field(json!({ "type": "object", "fields": { "y": { "type": "nope" } } })), "fields.x.fields.y.type must be one of string, text, number, boolean, date, select, image, reference, object"),
+        (json!({ "path": "posts", "fields": { "body": { "type": "text" } } }), "fields.body isn't used: the body is what follows the frontmatter"),
+        (json!([]), "the file must be an object"),
+    ];
+    for (doc, expected) in cases {
+        let found = check_posto_collection("posts", &doc.to_string());
+        let message = only_message(&found, &doc);
+        assert_eq!(
+            message,
+            format!(".posto/collections/posts.json: {expected}")
+        );
+        assert_eq!(found[0].collection.as_deref(), Some("posts"));
+        // What was wrong is left out, and the rest still counts.
+        parse_posto_collection(&doc.to_string());
+    }
+    let found = check_posto_collection("posts", "{ \"path\": ");
+    assert!(found[0]
+        .message
+        .contains("posts.json: the file isn't valid JSON"));
+
+    let folder = |folder: Value| json!({ "media": { "folders": [folder] } });
+    let source = |source: Value| json!({ "media": { "sources": [source] } });
+    let cases = [
+        (
+            json!({ "projet": "hugo" }),
+            "projet isn't a setting Posto knows",
+        ),
+        (
+            json!({ "project": "gatsby" }),
+            "project must be one of astro, eleventy, hugo, generic",
+        ),
+        (
+            json!({ "frontmatter": "ini" }),
+            "frontmatter must be one of yaml, toml, json",
+        ),
+        (
+            json!({ "collections": { "order": ["a", 1] } }),
+            "collections.order[1] must be text",
+        ),
+        (
+            folder(json!({ "name": "a" })),
+            "media.folders[0] needs \"input\"",
+        ),
+        (
+            folder(json!({ "name": "a", "input": "static" })),
+            "media.folders[0] needs \"output\", unless it's \"relative\"",
+        ),
+        (
+            folder(json!({ "name": "a", "input": "../x", "output": "/" })),
+            "media.folders[0].input must be a folder in the site",
+        ),
+        (
+            source(json!({ "name": "a", "provider": "bunny", "bucket": "b" })),
+            "media.sources[0] needs \"publicUrl\"",
+        ),
+    ];
+    for (doc, expected) in cases {
+        let found = check_posto_index(&doc.to_string());
+        let message = only_message(&found, &doc);
+        assert_eq!(message, format!(".posto/index.json: {expected}"));
+        parse_posto_index(&doc.to_string());
+    }
+    let insecure =
+        json!({ "name": "a", "provider": "bunny", "bucket": "b", "publicUrl": "http://a.com" });
+    let found = check_posto_index(&source(insecure).to_string());
+    assert!(only_message(&found, &json!(null)).contains("media.sources[0] isn't used"));
+}
+
+#[test]
+fn names_the_site_does_not_have_are_reported() {
+    let mut posto = posto(&[
+        (
+            "posts",
+            json!({ "path": "posts", "fields": {
+            "author": { "type": "reference", "options": { "collection": "people" } },
+            "cover": { "type": "image", "options": { "media": "photos" } } } }),
+        ),
+        ("pots", json!({ "displayName": "Typo" })),
+        ("photos", json!({ "displayName": "Photos" })),
+    ]);
+    posto.collection_order = Some(vec!["posts".into(), "photos".into(), "gone".into()]);
+    let derived: SiteConfig = serde_json::from_value(
+        json!({ "collectionSchemas": [{ "name": "photos", "fields": [] }] }),
+    )
+    .unwrap();
+    let config = merge_posto_config(&derived, Some(&posto));
+    let messages: Vec<_> = check_posto_names(&config, &posto)
+        .into_iter()
+        .map(|found| found.message)
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            ".posto/index.json: collections.order names \"gone\", which isn't a collection of this site",
+            ".posto/collections/photos.json: the file has no effect: this collection's entries can't be edited in Posto",
+            ".posto/collections/posts.json: fields.author.options.collection names \"people\", which isn't a collection of this site",
+            ".posto/collections/posts.json: fields.cover.options.media names \"photos\", which isn't in media.folders of .posto/index.json",
+            ".posto/collections/pots.json: the file has no effect: the site has no collection of that name. Give it a \"path\" to define one",
+        ]
+    );
+}
+
+#[test]
+fn media_folders_join_the_frameworks() {
+    let index = parse_posto_index(
+        &json!({ "frontmatter": "toml", "media": { "folders": [
+            { "name": "default", "input": "static", "output": "/" },
+            { "name": "photos", "input": "./static/photos/", "output": "/photos" },
+            { "name": "beside", "input": "content", "relative": true }
+        ] } })
+        .to_string(),
+    );
+    assert_eq!(index.frontmatter, Some(DataFormat::Toml));
+    let posto = PostoConfig {
+        media_folders: index.media_folders,
+        ..PostoConfig::default()
+    };
+    let derived: SiteConfig = serde_json::from_value(astro()).unwrap();
+    let media = merge_posto_config(&derived, Some(&posto)).media;
+    let inputs: Vec<_> = media.iter().map(|media| media.input.as_str()).collect();
+    assert_eq!(inputs, ["static", "static/photos", "content"]);
+}
+
+#[test]
+fn writers_keep_what_a_file_defines() {
+    let source = json!({
+        "path": "posts", "include": ["**/*.md"],
+        "fields": {
+            "slug": { "type": "string", "label": "Slug", "template": "{fields.a}", "editBehavior": "manual" },
+            "seo": { "type": "object", "fields": { "title": { "type": "string" } } }
+        }
+    });
+    let text = source.to_string();
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let schema = FieldTemplateSchema {
+        template: Some("{fields.title}".into()),
+        edit_behavior: TemplateEditBehavior::Controlled,
+        rows: None,
+    };
+    let write = |field: &str, schema| {
+        parsed(&update_posto_field_template_source(
+            Some(&text),
+            field,
+            schema,
+        ))
+    };
+
+    let written = write("slug", Some(&schema));
+    assert_eq!(
+        written["fields"]["slug"],
+        json!({ "type": "string", "label": "Slug", "template": "{fields.title}", "editBehavior": "controlled" })
+    );
+    assert_eq!(written["fields"]["seo"], source["fields"]["seo"]);
+    let written = write("slug", None);
+    assert_eq!(
+        written["fields"]["slug"],
+        json!({ "type": "string", "label": "Slug" })
+    );
+    let written = write("seo.title", Some(&schema));
+    assert_eq!(
+        written["fields"]["seo"]["fields"]["title"]["type"],
+        "string"
+    );
+    assert_eq!(written["fields"].get("seo.title"), None);
+    let read = parse_posto_collection(&written.to_string()).unwrap();
+    assert!(read
+        .fields
+        .unwrap()
+        .contains(&("seo.title".into(), Some(schema))));
+
+    let settings = PostoCollectionSettings {
+        display_name: Some("Writing".into()),
+        ..PostoCollectionSettings::default()
+    };
+    let mut expected = source.clone();
+    expected["displayName"] = json!("Writing");
+    assert_eq!(
+        parsed(&update_posto_collection_source(Some(&text), &settings)),
+        expected
+    );
+
+    let index = json!({ "version": 0, "frontmatter": "toml",
+        "media": { "folders": [{ "name": "a", "input": "static", "output": "/" }] } });
+    let mut expected = index.clone();
+    expected["collections"] = json!({ "order": ["posts"] });
+    assert_eq!(
+        parsed(&update_posto_index_source(
+            Some(&index.to_string()),
+            &["posts".into()]
+        )),
+        expected
+    );
+}
+
+fn keys<'a>(schema: &'a Value, pointer: &str) -> Vec<&'a str> {
+    let object = schema.pointer(pointer).and_then(Value::as_object).unwrap();
+    object.keys().map(String::as_str).collect()
+}
+
+/// Every key the published schemas offer has to do something: each is given
+/// alone, must pass the check, and must change what's read.
+#[test]
+fn the_parser_reads_every_key_the_schemas_offer() {
+    let index: Value = serde_json::from_str(INDEX_SCHEMA).unwrap();
+    let collection: Value = serde_json::from_str(COLLECTION_SCHEMA).unwrap();
+
+    let samples = json!({
+        "displayName": "a", "entryName": "a", "filename": "a.md", "sort": { "by": "a" },
+        "pinned": ["a"], "path": "a", "dataFile": "a.json", "file": "a.md", "include": ["*.md"],
+        "exclude": ["a.md"], "layout": "bundle", "fields": { "a": { "type": "string" } }
+    });
+    for key in keys(&collection, "/properties") {
+        if key == "$schema" {
+            continue;
+        }
+        let doc = json!({ key: samples[key] }).to_string();
+        assert_eq!(check_posto_collection("a", &doc), [], "{key}");
+        assert!(parse_posto_collection(&doc).is_some(), "{key}");
+    }
+
+    let field = |field: Value| {
+        let doc = json!({ "path": "a", "fields": { "a": field } }).to_string();
+        assert_eq!(check_posto_collection("a", &doc), [], "{doc}");
+        parse_posto_collection(&doc).unwrap()
+    };
+    let samples = json!({
+        "type": "text", "label": "a", "description": "a", "required": true, "hidden": true,
+        "default": null, "list": true, "pattern": "a", "options": { "maxlength": 5 },
+        "template": "a", "editBehavior": "controlled", "rows": 2
+    });
+    for key in keys(&collection, "/$defs/field/properties") {
+        // An edit behavior is for a template.
+        let base = json!({ "type": "string", "template": "b" });
+        let mut changed = base.clone();
+        changed[key] = samples[key].clone();
+        if key == "fields" {
+            changed = json!({ "type": "object", "fields": { "b": { "type": "string" } } });
+        }
+        assert_ne!(field(base), field(changed), "{key}");
+    }
+    for option in keys(&collection, "/$defs/options/properties") {
+        let (kind, value) = match option {
+            "values" => ("select", json!(["a"])),
+            "collection" => ("reference", json!("a")),
+            "value" | "label" => ("reference", json!("{name}")),
+            "media" | "mediaSource" => ("image", json!("a")),
+            "time" | "quoted" => ("date", json!(true)),
+            "min" | "max" => ("number", json!(1)),
+            _ => ("string", json!(1)),
+        };
+        let mut options = json!({ option: value });
+        if kind == "reference" {
+            options["collection"] = json!("a");
+        }
+        let read = field(json!({ "type": kind, "options": options }));
+        let read = serde_json::to_value(&read.definition.fields[0].options).unwrap();
+        assert_eq!(read, options, "{option}");
+    }
+    for kind in collection["$defs"]["field"]["properties"]["type"]["enum"]
+        .as_array()
+        .unwrap()
+    {
+        let options = match kind.as_str().unwrap() {
+            "select" => json!({ "values": [1] }),
+            "reference" => json!({ "collection": "a" }),
+            _ => json!({}),
+        };
+        let mut doc = json!({ "type": kind, "options": options });
+        if kind == "object" {
+            doc["fields"] = json!({});
+        }
+        assert_eq!(field(doc).definition.fields[0].kind, kind.as_str().unwrap());
+    }
+
+    // Read by the dev server.
+    let elsewhere = ["$schema", "version", "dev"];
+    let samples = json!({
+        "project": "hugo", "collections": { "order": ["a"] }, "frontmatter": "json",
+        "media": { "folders": [{ "name": "a", "input": "a", "output": "/" }] }
+    });
+    for key in keys(&index, "/properties") {
+        if elsewhere.contains(&key) {
+            continue;
+        }
+        let doc = json!({ key: samples[key] }).to_string();
+        assert_eq!(check_posto_index(&doc), [], "{key}");
+        assert_ne!(parse_posto_index(&doc), PostoIndex::default(), "{key}");
+    }
+    let projects: Vec<_> = PROJECT_TYPES
+        .iter()
+        .map(|kind| json!(kind.as_str()))
+        .collect();
+    assert_eq!(index["properties"]["project"]["enum"], json!(projects));
+
+    let source = json!({
+        "name": "a", "label": "a", "provider": "s3", "bucket": "a", "region": "a", "prefix": "a",
+        "publicUrl": "https://a.com", "endpoint": "https://b.com", "pathStyle": true,
+        "images": { "widths": [100], "format": "jpeg", "quality": 70 }
+    });
+    let doc = json!({ "media": { "sources": [source] } }).to_string();
+    assert_eq!(check_posto_index(&doc), []);
+    let read = parse_posto_index(&doc).media_sources.unwrap().remove(0);
+    assert_eq!(serde_json::to_value(read).unwrap(), source);
+    let mut offered = keys(&index, "/$defs/source/properties");
+    offered.sort_unstable();
+    let mut given: Vec<_> = source.as_object().unwrap().keys().collect();
+    given.sort_unstable();
+    assert_eq!(offered, given);
+
+    let folder =
+        json!({ "name": "a", "label": "a", "input": "a", "output": "/a", "relative": false });
+    let doc = json!({ "media": { "folders": [folder] } }).to_string();
+    let read = parse_posto_index(&doc).media_folders.remove(0);
+    assert_eq!(serde_json::to_value(read).unwrap(), folder);
+    assert_eq!(
+        keys(&index, "/$defs/folder/properties").len(),
+        folder.as_object().unwrap().len()
+    );
+}

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Posto site settings",
+  "description": "`.posto/index.json`: how Posto treats this site.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": {
+      "description": "Version of this format. Posto writes it.",
+      "type": "number"
+    },
+    "project": {
+      "description": "The site's framework, when Posto doesn't recognize it.",
+      "enum": ["astro", "eleventy", "hugo", "generic"]
+    },
+    "collections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "description": "Collection names in sidebar order. Others follow by label.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "frontmatter": {
+      "description": "Frontmatter format of new files. Existing files keep theirs.",
+      "enum": ["yaml", "toml", "json"]
+    },
+    "dev": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Command that serves the site for the preview. `{port}` stands for the port to serve on.",
+          "type": "string"
+        }
+      }
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "folders": {
+          "description": "Folders that images are picked from. The first is the default. One with the name of a folder the framework defines replaces it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/folder" }
+        },
+        "sources": {
+          "description": "CDN storage that images are published to.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/source" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "folder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "input"],
+      "properties": {
+        "name": {
+          "description": "What a field's `media` option calls it.",
+          "type": "string"
+        },
+        "label": { "type": "string" },
+        "input": {
+          "description": "The folder, relative to the site. `{fields.x}` stands for a field's value.",
+          "type": "string"
+        },
+        "output": {
+          "description": "The address its files have on the site, which is what content stores.",
+          "type": "string"
+        },
+        "relative": {
+          "description": "Store paths relative to the document instead of an address.",
+          "type": "boolean"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "provider", "bucket", "publicUrl"],
+      "properties": {
+        "name": {
+          "description": "Letters, digits, `-` and `_`.",
+          "type": "string"
+        },
+        "label": { "type": "string" },
+        "provider": { "enum": ["bunny", "s3"] },
+        "bucket": {
+          "description": "Bunny storage zone or S3 bucket.",
+          "type": "string"
+        },
+        "region": { "type": "string" },
+        "prefix": {
+          "description": "Folder in the bucket.",
+          "type": "string"
+        },
+        "publicUrl": {
+          "description": "The https address that serves the bucket.",
+          "type": "string"
+        },
+        "endpoint": {
+          "description": "The https address of an S3 service.",
+          "type": "string"
+        },
+        "pathStyle": {
+          "description": "Address S3 buckets by path instead of by host.",
+          "type": "boolean"
+        },
+        "images": {
+          "description": "Smaller copies made of each image.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["widths"],
+          "properties": {
+            "widths": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 16383 }
+            },
+            "format": { "enum": ["webp", "jpeg"] },
+            "quality": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        }
+      }
+    }
+  }
+}

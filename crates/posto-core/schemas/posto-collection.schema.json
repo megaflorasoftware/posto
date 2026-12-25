@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Posto collection",
+  "description": "`.posto/collections/<name>.json`: a collection's settings, and what it is when the site's framework doesn't say.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "displayName": {
+      "description": "The collection's label in Posto.",
+      "type": "string"
+    },
+    "entryName": {
+      "description": "Label of each entry, such as `{fields.title}`.",
+      "type": "string"
+    },
+    "filename": {
+      "description": "Filename template of new entries, such as `{fields.title|slug}.md`.",
+      "type": "string"
+    },
+    "sort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by"],
+      "properties": {
+        "by": {
+          "description": "`fields.<name>`, or `label` for the entry's label.",
+          "type": "string"
+        },
+        "direction": { "enum": ["asc", "desc"] }
+      }
+    },
+    "pinned": {
+      "description": "Filenames of entries to keep on top.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "path": {
+      "description": "Folder that holds one file per entry, relative to the site.",
+      "type": "string"
+    },
+    "dataFile": {
+      "description": "JSON, YAML or TOML file that holds all entries, relative to the site.",
+      "type": "string"
+    },
+    "file": {
+      "description": "The only file, such as the site's settings or home page, relative to the site.",
+      "type": "string"
+    },
+    "include": {
+      "description": "Globs for the files that belong, relative to `path`. All content files without it.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "exclude": {
+      "description": "Globs for files that don't belong, relative to `path`.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "layout": {
+      "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file.",
+      "enum": ["file", "bundle"]
+    },
+    "fields": { "$ref": "#/$defs/fields" }
+  },
+  "$defs": {
+    "fields": {
+      "description": "Fields by name.",
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [{ "$ref": "#/$defs/field" }, { "type": "null" }]
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "description": "Needed for a field the framework doesn't define.",
+          "enum": [
+            "string",
+            "text",
+            "number",
+            "boolean",
+            "date",
+            "select",
+            "image",
+            "reference",
+            "object"
+          ]
+        },
+        "label": {
+          "description": "`false` shows no label.",
+          "anyOf": [{ "type": "string" }, { "const": false }]
+        },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "default": { "description": "Value in new entries." },
+        "list": {
+          "description": "The field holds several values.",
+          "anyOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min": { "type": "number" },
+                "max": { "type": "number" }
+              }
+            }
+          ]
+        },
+        "pattern": {
+          "description": "Regular expression the value has to match.",
+          "anyOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["regex"],
+              "properties": {
+                "regex": { "type": "string" },
+                "message": { "type": "string" }
+              }
+            }
+          ]
+        },
+        "options": { "$ref": "#/$defs/options" },
+        "fields": { "$ref": "#/$defs/fields" },
+        "template": {
+          "description": "Builds the value from other fields, such as `{fields.title|slug}`.",
+          "type": "string"
+        },
+        "editBehavior": {
+          "description": "`controlled` keeps the value in step with its template. `manual` applies it on request.",
+          "enum": ["controlled", "manual", "disabled"]
+        },
+        "rows": {
+          "description": "Lines the text box shows.",
+          "type": "number",
+          "minimum": 1
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "values": {
+          "description": "A select's choices.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              { "type": ["string", "number", "boolean"] },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value"],
+                "properties": {
+                  "value": { "type": ["string", "number", "boolean"] },
+                  "label": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "collection": {
+          "description": "The collection a reference picks from.",
+          "type": "string"
+        },
+        "value": {
+          "description": "What a reference stores, such as `{filename}`. Its path without it.",
+          "type": "string"
+        },
+        "label": {
+          "description": "How a reference shows an entry, such as `{primary}`.",
+          "type": "string"
+        },
+        "media": {
+          "description": "The media folder an image is picked from, by name.",
+          "type": "string"
+        },
+        "mediaSource": {
+          "description": "The CDN source an image is published to, by name.",
+          "type": "string"
+        },
+        "time": {
+          "description": "A date also has a time.",
+          "type": "boolean"
+        },
+        "quoted": {
+          "description": "Write a date as quoted text.",
+          "type": "boolean"
+        },
+        "min": { "description": "Smallest number.", "type": "number" },
+        "max": { "description": "Largest number.", "type": "number" },
+        "minlength": { "description": "Fewest characters.", "type": "number" },
+        "maxlength": { "description": "Most characters.", "type": "number" }
+      }
+    }
+  }
+}

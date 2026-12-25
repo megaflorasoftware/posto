@@ -311,6 +311,10 @@ pub struct DataFile {
     pub path: String,
 }
 
+/// Code of the diagnostic for a collection that is `unresolved`. Saying in
+/// `.posto` where it is settles it.
+pub const UNRESOLVED_COLLECTION: &str = "unresolved-collection";
+
 /// How a collection's entries are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
