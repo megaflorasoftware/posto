@@ -309,6 +309,27 @@ mod tests {
         );
     }
 
+    /// Finding F2: a template renamed bundles, sections and translations.
+    #[test]
+    fn templates_leave_index_files_and_languages_alone() {
+        let content = "---\ntitle: Taken\n---\n";
+        let config = config();
+        let (entry, template) = (&config.content[0], "{fields.title|slug}.md");
+        for (name, expected) in [
+            ("trip/index.md", None),
+            ("trip/index.fr.md", None),
+            ("_index.md", None),
+            ("first.fr.md", Some("taken.fr.md")),
+        ] {
+            let path = format!("/site/posts/{name}");
+            let automatic = rename_target_for_content("/site", &path, content, &config);
+            let expected_path = expected.map(|name| format!("/site/posts/{name}"));
+            assert_eq!(automatic, expected_path);
+            let regenerated = refresh_filename_template(&path, content, entry, template);
+            assert_eq!(regenerated, Ok(expected.map(str::to_string)));
+        }
+    }
+
     #[test]
     fn refreshing_a_filename_needs_valid_frontmatter() {
         let entry = &config().content[0];

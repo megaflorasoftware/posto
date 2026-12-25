@@ -14,8 +14,7 @@ use posto_core::schema::matching::{
 use posto_core::schema::{frontmatter_fields, plain_date_field};
 use posto_core::yaml::YamlDoc;
 use posto_core::{
-    Collection, EntryLayout, EntryType, Field, FileGroup, PathSegment, SiteConfig,
-    TemplateEditBehavior,
+    Collection, EntryType, Field, FileGroup, PathSegment, SiteConfig, TemplateEditBehavior,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -164,10 +163,6 @@ pub fn rename_target_for_content(
         return None;
     }
     let slash = path.rfind('/').map_or(0, |slash| slash + 1);
-    // A bundle goes by its folder. Its index file has to keep its name.
-    if entry.layout == Some(EntryLayout::Bundle) && path[slash..].starts_with("index.") {
-        return None;
-    }
     let pattern = entry
         .filename
         .as_deref()

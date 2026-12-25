@@ -288,8 +288,37 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
     }
 }
 
+/// ISO 639-1 codes, run together.
+const LANGUAGES: &str = "aaabaeafakamanarasavayazbabebgbhbibmbnbobrbscacechcocrcscucvcydadedvdzeeeleneoeseteufafffifjfofrfygagdglgngugvhahehihohrhthuhyhziaidieigiiikioisitiujajvkakgkikjkkklkmknkokrkskukvkwkylalblglilnloltlulvmgmhmimkmlmnmrmsmtmynanbndnengnlnnnonrnvnyocojomorospapiplpsptqurmrnrorurwsascsdsesgsiskslsmsnsosqsrssstsusvswtatetgthtitktltntotrtstttwtyugukuruzvevivowawoxhyiyozazhzu";
+
+/// The language a translation has in its name, with the dot before it: `.fr`
+/// in `first.fr.md`, `.pt-br` in `first.pt-br.md`.
+fn language_suffix(name: &str) -> Option<&str> {
+    let (stem, _) = name.rsplit_once('.')?;
+    let dot = stem.rfind('.').filter(|dot| *dot > 0)?;
+    let (language, region) = match stem[dot + 1..].split_once(['-', '_']) {
+        Some((language, region)) => (language, Some(region)),
+        None => (&stem[dot + 1..], None),
+    };
+    let known = language.len() == 2
+        && LANGUAGES
+            .as_bytes()
+            .chunks(2)
+            .any(|code| code == language.as_bytes());
+    let is_region = |region: &str| {
+        (2..=4).contains(&region.len()) && region.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    (known && region.is_none_or(is_region)).then(|| &stem[dot..])
+}
+
+/// Whether a file is its folder's own page (`index.md`), or a section's
+/// (`_index.md`), in any language. Such a name says what the file is.
+pub fn is_index_file(name: &str) -> bool {
+    matches!(name.split_once('.'), Some(("index" | "_index", _)))
+}
+
 /// Filename a file should have after its frontmatter changed, per the
-/// pattern. Date/time tokens keep the values baked into the current filename
+/// pattern. An index file keeps its name, and a translation its language. Date/time tokens keep the values baked into the current filename
 /// when it still matches the pattern (a title edit must not move an old
 /// post's date prefix to today); only when it doesn't do they fall back to
 /// now. Returns `None` when the pattern derives from no fields, a needed
@@ -301,9 +330,17 @@ pub fn renamed_filename(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    if pattern_fields(pattern, entry).is_empty() {
+    if is_index_file(current_name) || pattern_fields(pattern, entry).is_empty() {
         return None;
     }
+    let language = language_suffix(current_name);
+    let untranslated = match (language, current_name.rsplit_once('.')) {
+        (Some(language), Some((stem, extension))) => {
+            let stem = stem.strip_suffix(language).unwrap_or(stem);
+            format!("{stem}.{extension}")
+        }
+        _ => current_name.to_string(),
+    };
     for token in filename_field_tokens(pattern, entry) {
         let text = scalar_string(values.get(&token.name));
         if js_trim(&text).is_empty() || (token.slugged && slugify(&text).is_empty()) {
@@ -332,17 +369,22 @@ pub fn renamed_filename(
     source.push_str(&regex::escape(&pattern[last..]));
     source.push('$');
     let mut dates = BTreeMap::new();
-    if let Some(found) = Regex::new(&source)
-        .ok()
-        .and_then(|regex| regex.captures(current_name))
-    {
+    let matches = Regex::new(&source).ok();
+    if let Some(found) = matches.as_ref().and_then(|regex| {
+        let names = [current_name, untranslated.as_str()];
+        names.into_iter().find_map(|name| regex.captures(name))
+    }) {
         for (index, token) in captured.iter().enumerate() {
             if let Some(value) = found.get(index + 1) {
                 dates.insert(token.to_string(), value.as_str().to_string());
             }
         }
     }
-    let next = generate_filename(pattern, entry, values, Some(&dates));
+    let mut next = generate_filename(pattern, entry, values, Some(&dates));
+    // Unless the template names the language itself.
+    if let (Some(language), None) = (language, language_suffix(&next)) {
+        next.insert_str(next.rfind('.').unwrap_or(next.len()), language);
+    }
     if next == current_name || next.is_empty() || next.contains('/') || next.starts_with('.') {
         return None;
     }
