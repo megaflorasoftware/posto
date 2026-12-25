@@ -10,6 +10,7 @@ use crate::backend::run;
 use crate::form::{FieldForm, FormEvent};
 use crate::ui::notify_error;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -21,16 +22,17 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use posto_backend::heif::prepare_image_source;
 use posto_core::{MediaLibrary, MetadataExtension};
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_import::{
-    details_for, ImageLibraryImport, ImageLibraryImportDraft,
+    details_for, draft_problems, DraftProblems, ImageLibraryImport, ImageLibraryImportDraft,
 };
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::media_browser::{media_library_tabs, CardModes, PUBLIC_MEDIA_TAB};
 use posto_engine::media::media_io::BackendMediaIo;
 use posto_engine::media::public_media_files::import_public_media;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -78,6 +80,10 @@ struct ImportDialog {
     browser: Entity<MediaBrowser>,
     filename: Entity<InputState>,
     fields: Entity<FieldForm>,
+    /// The source of the image whose details `fields` has.
+    shown: Option<String>,
+    /// The forms of the other images looked at, by source.
+    left: HashMap<String, Form>,
     on_imported: OnImported,
     busy: bool,
 }
@@ -223,11 +229,8 @@ pub fn import_images(
 
 fn draft_form(library: &MediaLibrary, draft: Option<&ImageLibraryImportDraft>) -> Form {
     let metadata = draft.map(|draft| draft.metadata.clone());
-    Form::props(
-        "",
-        image_library_metadata_fields(library),
-        metadata.unwrap_or_default(),
-    )
+    let fields = image_library_metadata_fields(library);
+    Form::record("", fields, &metadata.unwrap_or_default())
 }
 
 impl ImportDialog {
@@ -255,7 +258,7 @@ impl ImportDialog {
         let fields = metadata_form(&context, form, window, cx);
         cx.subscribe(&fields, |this: &mut Self, fields, event, cx| {
             if let FormEvent::Changed(_) = event {
-                let metadata = fields.read(cx).form().values().clone();
+                let metadata = fields.read(cx).form().draft_values();
                 let index = this.import.index;
                 this.import
                     .update_draft(index, |draft| draft.metadata = metadata);
@@ -276,9 +279,36 @@ impl ImportDialog {
             folder_chosen: request.folder_chosen,
             filename,
             fields,
+            shown: None,
+            left: HashMap::new(),
             on_imported: request.on_imported,
             busy: false,
         }
+    }
+
+    /// The values typed for a draft that can't be saved.
+    fn unsaved(&self, draft: &ImageLibraryImportDraft, cx: &App) -> Vec<Unsaved> {
+        let path = &draft.source_image_path;
+        if self.shown.as_ref() == Some(path) {
+            return self.fields.read(cx).form().unsaved();
+        }
+        self.left.get(path).map(Form::unsaved).unwrap_or_default()
+    }
+
+    /// What's wrong with the drafts, naming the image when there are several.
+    fn problems(&self, cx: &App) -> DraftProblems {
+        let mut all = DraftProblems::default();
+        let several = self.import.drafts.len() > 1;
+        for draft in &self.import.drafts {
+            let found = draft_problems(&self.import.library, draft, &self.unsaved(draft, cx));
+            let named = |problem: String| match several {
+                true => format!("{}: {problem}", draft.filename),
+                false => problem,
+            };
+            all.blocking.extend(found.blocking.into_iter().map(named));
+            all.left_out.extend(found.left_out.into_iter().map(named));
+        }
+        all
     }
 
     fn title(&self, cx: &App) -> String {
@@ -318,6 +348,7 @@ impl ImportDialog {
                 match prepared {
                     Ok(paths) => {
                         let paths = this.import.set_sources(&paths);
+                        this.forget_forms();
                         this.prefill(paths, cx);
                         this.step = match this.folder_chosen {
                             true => Step::Details,
@@ -391,11 +422,30 @@ impl ImportDialog {
         }
     }
 
+    /// The drafts are new, and so are their forms.
+    fn forget_forms(&mut self) {
+        self.shown = None;
+        self.left.clear();
+    }
+
     fn show_draft(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // What couldn't be saved stays with its image while others are shown.
+        if let Some(path) = self.shown.take() {
+            let form = self.fields.read(cx).form().clone();
+            self.left.insert(path, form);
+        }
         self.import.index = index;
         let draft = self.import.drafts.get(index);
         let name = draft.map(|draft| draft.filename.clone());
-        let form = draft_form(&self.import.library, draft);
+        self.shown = draft.map(|draft| draft.source_image_path.clone());
+        let left = self.shown.as_ref().and_then(|path| self.left.remove(path));
+        let form = match (left, draft) {
+            (Some(mut form), Some(draft)) => {
+                form.set_values(draft.metadata.clone());
+                form
+            }
+            _ => draft_form(&self.import.library, draft),
+        };
         self.filename.update(cx, |input, cx| {
             input.set_value(name.unwrap_or_default(), window, cx)
         });
@@ -418,6 +468,7 @@ impl ImportDialog {
         let place = match library {
             Some(library) => {
                 let paths = self.import.retarget(library.clone());
+                self.forget_forms();
                 self.prefill(paths, cx);
                 self.show_draft(0, window, cx);
                 Place::library(library)
@@ -645,10 +696,9 @@ impl ImportDialog {
             return div().into_any_element();
         };
         let library = &self.import.library;
-        let ready =
-            self.import.drafts.iter().all(|draft| {
-                !draft.filename.is_empty() && draft_form(library, Some(draft)).is_valid()
-            });
+        let problems = self.problems(cx);
+        let mut names = self.import.drafts.iter().map(|draft| &draft.filename);
+        let ready = names.all(|name| !name.is_empty()) && problems.blocking.is_empty();
         let path = &draft.source_image_path;
         let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
         let pager = |id: &'static str, icon: IconName, label: &'static str, to: Option<usize>| {
@@ -735,6 +785,16 @@ impl ImportDialog {
                 form.child(labeled("Metadata format", choices, None, cx))
             })
             .child(self.fields.clone())
+            .when(!problems.blocking.is_empty(), |form| {
+                let needed = problems.blocking.join("; ");
+                let message = format!("The site needs these before it can build: {needed}.");
+                form.child(Alert::error("import-blocked", message).small())
+            })
+            .when(!problems.left_out.is_empty(), |form| {
+                let left_out = problems.left_out.join("; ");
+                let message = format!("These values won't be imported: {left_out}.");
+                form.child(Alert::warning("import-left-out", message).small())
+            })
             .child(
                 Button::new("import-images")
                     .primary()
