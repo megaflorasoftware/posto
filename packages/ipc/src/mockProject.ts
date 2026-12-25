@@ -7,6 +7,7 @@
 import { Document } from "yaml";
 import {
   entryFilenamePattern,
+  frontmatterFields,
   generateFilename,
   newEntryValues,
   plainDateField,
@@ -27,8 +28,12 @@ import {
 import {
   EMPTY_PROJECT,
   type ComponentFields,
+  type CreatedEntry,
+  type EntryPlace,
+  type FormFields,
   type InsertableComponent,
   type LoadedProject,
+  type RenamedEntry,
 } from "@posto/core/project/project";
 import recorded from "./demo-project.json";
 import type { FileEntry, FileGroup } from "./index";
@@ -44,6 +49,8 @@ export interface MockFiles {
   read(path: string): string | null;
   list(dir: string): string[];
   groups(): FileGroup[];
+  write(path: string, content: string): void;
+  remove(path: string): void;
 }
 
 let project = answers.project;
@@ -115,6 +122,11 @@ function owner(root: string, config: PagesConfig, path: string): string | null {
   return found?.name ?? null;
 }
 
+/** No entry of the demo site is a folder. */
+function placeOf(root: string, config: PagesConfig, path: string): EntryPlace {
+  return { collection: owner(root, config, path), folder: null };
+}
+
 function dataGroup(root: string, entry: ContentEntry, files: MockFiles): FileGroup[] {
   if (!entry.dataFile) return [];
   const { format } = entry.dataFile;
@@ -160,12 +172,62 @@ function route(root: string, path: string, content: string) {
   return { route: `/${post[1]}/${typeof slug === "string" ? slug : post[2]}`, certain: false };
 }
 
-function planEntry(
+function inferField(name: string, value: unknown): Field {
+  if (Array.isArray(value)) {
+    const items = value.filter((v) => v !== null && v !== undefined && !Array.isArray(v));
+    if (value.length > 0 && items.length === 0) {
+      // Arrays of arrays (or all-null) have no editable item shape.
+      return { name, type: "text", list: true };
+    }
+    const objects = items.filter(
+      (v): v is Record<string, unknown> => typeof v === "object" && v !== null,
+    );
+    if (objects.length > 0) {
+      // Union of keys across items, so sparse objects stay fully editable.
+      const keys: string[] = [];
+      for (const item of objects) {
+        for (const key of Object.keys(item)) {
+          if (!keys.includes(key)) keys.push(key);
+        }
+      }
+      return {
+        name,
+        type: "object",
+        list: true,
+        fields: keys.map((key) => inferField(key, objects[0][key])),
+      };
+    }
+    return { ...inferField(name, items[0]), list: true };
+  }
+  if (value !== null && typeof value === "object") {
+    return {
+      name,
+      type: "object",
+      fields: Object.entries(value).map(([key, child]) => inferField(key, child)),
+    };
+  }
+  if (typeof value === "boolean") return { name, type: "boolean" };
+  if (typeof value === "number") return { name, type: "number" };
+  if (typeof value === "string" && value.includes("\n")) return { name, type: "text" };
+  return { name, type: "string" };
+}
+
+/** A collection's fields are what they are here: none is a guess. */
+function formFields(entry: ContentEntry | null, content: string): FormFields {
+  const declared = entry ? frontmatterFields(entry) : [];
+  if (declared.length > 0) return { fields: declared, error: null };
+  const parsed = parseFile(content);
+  const values = (parsed.doc.toJS() ?? {}) as Json;
+  const fields = Object.entries(values).map(([name, value]) => inferField(name, value));
+  return { fields, error: parsed.error ?? null };
+}
+
+function createEntry(
   folder: string,
   entry: ContentEntry | null,
   given: Json | null,
   files: MockFiles,
-) {
+): CreatedEntry {
   const pattern = entry ? entryFilenamePattern(entry) : "untitled.md";
   const values = given ?? (entry ? newEntryValues(pattern, entry) : { title: "Untitled" });
   const name = entry ? generateFilename(pattern, entry, values) : pattern;
@@ -179,16 +241,48 @@ function planEntry(
     const field = entry?.fields.find((candidate) => candidate.name === key);
     setValue(doc, [key], value, { dateField: plainDateField(field) });
   }
-  return { path, content: serializeFile({ doc, body: "", hadFrontmatter: true }) };
+  files.write(path, serializeFile({ doc, body: "", hadFrontmatter: true }));
+  return { path, notices: [] };
 }
 
-function renameTarget(root: string, config: PagesConfig, path: string, content: string) {
+/** Gives the file at `from` another name, or says why not. */
+function rename(
+  root: string,
+  config: PagesConfig,
+  from: string,
+  filename: string | null,
+  files: MockFiles,
+): RenamedEntry {
+  const at = (path: string, problem: string | null): RenamedEntry => ({
+    ...placeOf(root, config, path),
+    path,
+    problem,
+  });
+  const folder = from.slice(0, from.lastIndexOf("/") + 1);
+  if (filename === null || folder + filename === from) return at(from, null);
+  if (filename.includes("/")) return at(from, "A filename can't contain “/”.");
+  const to = folder + filename;
+  if (files.read(to) !== null) return at(from, `A file named ${filename} already exists.`);
+  files.write(to, files.read(from) ?? "");
+  files.remove(from);
+  return at(to, null);
+}
+
+/** The name that a template makes of a file's fields. */
+function templatedName(
+  root: string,
+  config: PagesConfig,
+  path: string,
+  content: string,
+  template?: string,
+): string | null {
   const entry = config.content.find(({ name }) => name === owner(root, config, path));
-  if (!entry?.filename || entry.fieldSchemas?.filename?.editBehavior === "manual") return null;
-  const folder = path.slice(0, path.lastIndexOf("/") + 1);
+  if (!entry) return null;
+  if (!template && entry.fieldSchemas?.filename?.editBehavior === "manual") return null;
+  const pattern = template ?? entry.filename;
   const values = parseFile(content).doc.toJS() as Json;
-  const next = renamedFilename(entry.filename, entry, values, path.slice(folder.length));
-  return next && folder + next;
+  const current = path.slice(path.lastIndexOf("/") + 1);
+  return pattern ? renamedFilename(pattern, entry, values, current) : null;
 }
 
 /** `source` with some keys set, and those without a value removed. */
@@ -217,7 +311,7 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "list_site":
       return listSite(root, config, files);
     case "match_files":
-      return (args.paths as string[]).map((path) => owner(root, config, path));
+      return (args.paths as string[]).map((path) => placeOf(root, config, path));
     case "affected_by": {
       const has = (pattern: RegExp) => (args.paths as string[]).some((path) => pattern.test(path));
       const isData = config.content.some(
@@ -276,18 +370,32 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
       return (args.components as Array<{ path: string }>).map(({ path }) =>
         componentSchema(path, files),
       );
-    case "plan_new_file": {
+    case "form_fields":
+      return formFields(args.collection as ContentEntry | null, args.content as string);
+    case "create_file": {
       const group = args.group as FileGroup;
       const entry = config.content.find(({ name }) => name === group.collection) ?? null;
-      return planEntry(group.path, entry, null, files);
+      return createEntry(group.path, entry, null, files);
     }
-    case "plan_new_entry": {
+    case "create_entry": {
       const entry = config.content.find(({ name }) => name === args.collection);
       if (!entry) throw new Error(`${String(args.collection)} takes no new files`);
-      return planEntry(`${root}/${entry.path}`, entry, args.values as Json, files);
+      return createEntry(`${root}/${entry.path}`, entry, args.values as Json, files);
     }
-    case "rename_target":
-      return renameTarget(root, config, args.path as string, args.content as string);
+    case "rename_entry":
+      return rename(root, config, args.path as string, args.filename as string, files);
+    case "follow_filename_template":
+    case "regenerate_filename": {
+      const path = args.path as string;
+      const template = args.template as string | undefined;
+      const name = templatedName(root, config, path, args.content as string, template);
+      return rename(root, config, path, name, files);
+    }
+    case "entry_deletion":
+      return { folder: null, question: null };
+    case "delete_entry":
+      files.remove(args.path as string);
+      return null;
     case "collection_preferences": {
       const { displayName, entryName, sort, pinned } = json(source);
       return { displayName, entryName, sort, pinned };

@@ -184,6 +184,19 @@ struct StatusNotice: Codable, Hashable, Sendable {
     var isError: Bool { severity == "error" }
 }
 
+/// What deleting a file takes with it.
+struct EntryDeletion: Codable, Hashable, Sendable {
+    struct Question: Codable, Hashable, Sendable {
+        let title: String
+        let message: String
+    }
+
+    /// The folder that goes, if that is all of the entry.
+    let folder: String?
+    /// What to ask first, if more goes than the entry's own file.
+    let question: Question?
+}
+
 struct SchemaDiagnostic: Codable, Hashable, Sendable {
     let feature: String
     let collection: String?
@@ -313,6 +326,8 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     let label: String
     let showLabel: Bool
     let description: String?
+    /// What the site has while the file has no text here.
+    var placeholder: String? = nil
     let required: Bool
     let hidden: Bool
     /// The field belongs to one branch of a union: it's only there while the
@@ -373,6 +388,8 @@ struct FormState: Codable, Hashable, Sendable {
     var values: JSONValue
     var errors: [String: String]
     var dates: [String: DateControl]
+    /// What the file inherits for its fields, by dotted path.
+    var inherited: [String: String]? = nil
 }
 
 struct FilenameState: Codable, Hashable, Sendable {
@@ -415,6 +432,7 @@ struct FormValues: Codable, Sendable {
     let values: JSONValue
     let errors: [String: String]
     let dates: [String: DateControl]
+    var inherited: [String: String]? = nil
 }
 
 struct ImagePreview: Codable, Hashable, Sendable {

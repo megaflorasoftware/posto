@@ -33,18 +33,29 @@ import {
   useGitSync,
   useProject,
   affectedBy,
+  basename,
   collectionNamed,
-  collectionOf,
-  planNewFile,
-  renameTarget,
+  createFile,
+  deleteEntry,
+  entryDeletion,
+  entryFilename,
+  followFilenameTemplate,
+  placeOf,
+  regenerateFilename,
+  renameEntry,
   repositoryProjects,
   WorkspaceChooser,
   FileTree,
   type EditorTab,
 } from "@posto/editor";
-import { renamedFilename, type MediaLibrary, type ContentEntry } from "@posto/core/pagescms/config";
-import { parseFile } from "@posto/core/pagescms/frontmatter";
-import type { ProjectCandidate, RepositoryProjects } from "@posto/core/project/project";
+import type { ContentEntry, MediaLibrary } from "@posto/core/pagescms/config";
+import type {
+  EntryDeletion,
+  EntryPlace,
+  ProjectCandidate,
+  RenamedEntry,
+  RepositoryProjects,
+} from "@posto/core/project/project";
 import { invoke } from "@posto/ipc";
 import type {
   ChangedFile,
@@ -92,6 +103,18 @@ function notifyError(notification: string) {
   });
 }
 
+/** What came up while making an entry, such as what its template asks for. */
+function notifyWarnings(warnings: string[]) {
+  for (const warning of warnings) {
+    notifications.show({
+      message: warning,
+      color: "yellow",
+      autoClose: false,
+      withCloseButton: true,
+    });
+  }
+}
+
 export default function RepoHome({
   root: repoRoot,
   repo,
@@ -131,12 +154,11 @@ export default function RepoHome({
   const [importLibrary, setImportLibrary] = useState<MediaLibrary | null>(null);
   const [editorTab, setEditorTab] = useState<EditorTab>("content");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletion, setDeletion] = useState<EntryDeletion | null>(null);
   const site = useProject(setError);
-  /** The collection of an open file that isn't among the listed ones: it was
-   * just renamed, or the list doesn't show its type. */
-  const [unlisted, setUnlisted] = useState<{ path: string; collection: string | null } | null>(
-    null,
-  );
+  /** The place of an open file that isn't among the listed ones: it was just
+   * renamed, or the list doesn't show its type. */
+  const [unlisted, setUnlisted] = useState<(EntryPlace & { path: string }) | null>(null);
 
   useEffect(() => {
     if (developerMode) return;
@@ -183,19 +205,25 @@ export default function RepoHome({
     }
   }
 
-  /** Reads again what a saved file has a part in. */
-  async function refreshAffected(path: string) {
-    const scopes = await affectedBy(root, site.current(), [path]).catch(() => new Set<string>());
+  /** Reads again what these files have a part in. */
+  async function refreshAffected(paths: string[], filesChanged = false) {
+    const scopes = await affectedBy(root, site.current(), paths).catch(() => new Set<string>());
     if (scopes.has("siteUrl")) setSiteUrlVersion((version) => version + 1);
     if (scopes.has("componentSchemas")) setComponentSchemaVersion((version) => version + 1);
     if (scopes.has("projectType") || scopes.has("derivedConfig")) await reloadProject(root);
-    else if (scopes.has("dataDocuments")) await site.refreshFiles(root);
+    else if (filesChanged || scopes.has("dataDocuments")) await site.refreshFiles(root);
+  }
+
+  /** The same once files were made, renamed or deleted. */
+  async function refreshMoved(...paths: string[]) {
+    void git.refreshLocalChanges(root);
+    await refreshAffected(paths, true);
   }
 
   const currentFile = useCurrentFile({
     onAfterSave(path, content) {
       site.updateSidebarTitle(path, content);
-      void refreshAffected(path);
+      void refreshAffected([path]);
       // Frontmatter drives template-derived filenames; each (already
       // debounced) save is the moment to bring the name back in line.
       void renameForTemplate(path, content);
@@ -204,6 +232,8 @@ export default function RepoHome({
       setEditorTab(defaultEditorTabForFile(path, file?.dataEntry));
     },
     onOpenError: setError,
+    // Its form stays as it is when its collection is known at once.
+    onRenamed: setUnlisted,
   });
   const git = useGitSync(root, {
     onStatus: (message) => setStatus(message),
@@ -397,72 +427,48 @@ export default function RepoHome({
     }
     let path: string;
     try {
-      const created = await planNewFile(root, site.current().config, group);
-      await invoke("create_text_file", { ...created });
+      const created = await createFile(root, site.current(), group);
+      notifyWarnings(created.notices);
       path = created.path;
     } catch (createError) {
       setStatus(`Create failed: ${message(createError)}`);
       return;
     }
-    await site.refreshFiles(root);
-    await openFile(path);
+    await refreshMoved(path);
+    const files = site.groupsRef.current.flatMap((listed) => listed.files);
+    await openFile(files.find((file) => file.path === path) ?? path);
+  }
+
+  /** Renames the open file, and says why if it keeps its name. */
+  async function renameOpen(from: string, rename: () => Promise<RenamedEntry>): Promise<boolean> {
+    const renamed = await currentFile.renameOpenFile(from, rename);
+    if (renamed?.problem) notifyError(renamed.problem);
+    if (!renamed || renamed.path === from) return false;
+    void refreshMoved(from, renamed.path);
+    return true;
   }
 
   // Keeps a template-derived filename in step with the frontmatter it's
-  // derived from, riding the (debounced) autosave: rename on disk, retarget
-  // the editor, refresh the file list.
+  // derived from, riding the (debounced) autosave.
   async function renameForTemplate(path: string, content: string) {
     if (currentFile.filePathRef.current !== path) return;
-    const target = await renameTarget(root, site.current().config, path, content).catch(() => null);
-    if (!target || currentFile.filePathRef.current !== path) return;
-    // Another entry already owns the name; keep ours until the fields change.
-    if (site.groupsRef.current.some((g) => g.files.some((f) => f.path === target))) {
-      notifyError(`A file named ${target.slice(target.lastIndexOf("/") + 1)} already exists.`);
-      return;
-    }
-    if (!(await moveOpenFile(path, target))) return;
-    void site.refreshFiles(root);
-    void git.refreshLocalChanges(root);
-  }
-
-  /** Renames the open file and finds its collection first, so its form stays
-   * as it is. */
-  async function moveOpenFile(from: string, to: string): Promise<boolean> {
-    const collection = await collectionOf(root, site.current().config, to).catch(() => null);
-    setUnlisted({ path: to, collection });
-    return currentFile.renameOpenFile(from, to);
+    const { config } = site.current();
+    await renameOpen(path, () => followFilenameTemplate(root, config, path, content));
   }
 
   async function renameOpenFilename(filename: string): Promise<boolean> {
     const from = currentFile.filePathRef.current;
-    if (!from || filename.includes("/")) return false;
-    const target = from.slice(0, from.lastIndexOf("/") + 1) + filename;
-    if (target === from) return true;
-    if (site.groupsRef.current.some((group) => group.files.some((file) => file.path === target))) {
-      notifyError(`A file named ${filename} already exists.`);
-      return false;
-    }
-    if (!(await moveOpenFile(from, target))) {
-      notifyError(`Could not rename the file to ${filename}.`);
-      return false;
-    }
-    void site.refreshFiles(root);
-    void git.refreshLocalChanges(root);
-    return true;
+    if (!from) return false;
+    return renameOpen(from, () => renameEntry(root, site.current(), from, filename));
   }
 
   function refreshFilenameTemplate(template: string) {
     const path = currentFile.filePathRef.current;
-    if (!path || !entry) return;
-    const parsed = parseFile(currentFile.fileContentRef.current);
-    const raw = parsed.doc.toJSON() as unknown;
-    if (parsed.error || !raw || typeof raw !== "object" || Array.isArray(raw)) {
-      notifyError("Fix the file's frontmatter before refreshing its filename.");
-      return;
-    }
-    const currentName = path.slice(path.lastIndexOf("/") + 1);
-    const next = renamedFilename(template, entry, raw as Record<string, unknown>, currentName);
-    if (next) void renameOpenFilename(next);
+    if (!path) return;
+    const content = currentFile.fileContentRef.current;
+    void renameOpen(path, () =>
+      regenerateFilename(root, site.current(), { path, content, template }),
+    );
   }
 
   useEffect(() => {
@@ -471,18 +477,37 @@ export default function RepoHome({
     return () => clearTimeout(timer);
   }, [confirmingRemoveRepo]);
 
-  async function deleteOpenFile() {
+  function openEntry(): FileEntry | null {
     const path = currentFile.filePathRef.current;
-    if (!path) return;
-    setConfirmingDelete(false);
-    // A pending autosave would recreate the file right after the delete.
-    currentFile.clearPendingSave();
+    if (!path) return null;
+    const files = site.groupsRef.current.flatMap((group) => group.files);
+    const listed = files.find((file) => (file.key ?? file.path) === currentFile.activeKey);
+    return listed ?? { name: basename(path), path };
+  }
+
+  async function askToDelete() {
+    const file = openEntry();
+    if (!file) return;
+    const { config } = site.current();
     try {
-      const selected = site.groupsRef.current
-        .flatMap((group) => group.files)
-        .find((file) => (file.key ?? file.path) === currentFile.activeKey);
-      if (selected?.dataEntry) await deleteDataDocumentEntry(selected);
-      else await invoke("delete_file", { path });
+      setDeletion(file.dataEntry ? null : await entryDeletion(root, config, file));
+      setConfirmingDelete(true);
+    } catch (deleteError) {
+      notifyError(`Delete failed: ${message(deleteError)}`);
+    }
+  }
+
+  async function deleteOpenFile() {
+    setConfirmingDelete(false);
+    // A pending autosave would recreate the file right after the delete, and
+    // one that is running has to finish first.
+    currentFile.clearPendingSave();
+    await currentFile.flushPendingSave();
+    const file = openEntry();
+    if (!file) return;
+    try {
+      if (file.dataEntry) await deleteDataDocumentEntry(file);
+      else await deleteEntry(file.path, deletion?.folder ?? null);
     } catch (deleteError) {
       // The repo home screen is the only surface that shows status messages.
       setStatus(`Delete failed: ${message(deleteError)}`);
@@ -491,8 +516,7 @@ export default function RepoHome({
     }
     currentFile.closeFile();
     setShowEditor(false);
-    void site.refreshFiles(root);
-    void git.refreshLocalChanges(root);
+    void refreshMoved(file.path);
   }
 
   const pullRefresh = usePullRefresh(async () => {
@@ -571,22 +595,20 @@ export default function RepoHome({
   useEffect(() => {
     if (!filePath || dataEntry || listed || !config || unlisted?.path === filePath) return;
     let active = true;
-    void collectionOf(root, config, filePath)
-      .catch(() => null)
-      .then((collection) => {
-        if (active) setUnlisted({ path: filePath, collection });
+    void placeOf(root, config, filePath)
+      .catch(() => ({ collection: null, folder: null }))
+      .then((place) => {
+        if (active) setUnlisted({ ...place, path: filePath });
       });
     return () => {
       active = false;
     };
   }, [root, config, filePath, dataEntry, listed, unlisted]);
-  const entry = collectionNamed(
-    config,
-    dataEntry?.collection ??
-      (listed ? listed.collection : unlisted?.path === filePath ? unlisted?.collection : null),
-  );
-  const openFileName =
-    currentFile.dataEntry?.id ?? currentFile.filePath?.split("/").pop() ?? "File";
+  const place = listed ?? (unlisted?.path === filePath ? unlisted : null);
+  const entry = collectionNamed(config, dataEntry?.collection ?? place?.collection);
+  const openFileName = filePath
+    ? entryFilename({ path: filePath, folder: place?.folder, dataEntry })
+    : "File";
   const mobileEditorTabs = editorTabsForFile({
     filePath: currentFile.filePath,
     fileContent: currentFile.fileContent,
@@ -611,15 +633,17 @@ export default function RepoHome({
         onBack={navigateBack}
         onTabChange={setEditorTab}
         onOpenSettings={() => setShowSettings(true)}
-        onRequestDelete={() => setConfirmingDelete(true)}
+        onRequestDelete={() => void askToDelete()}
       />
       <Modal
         opened={confirmingDelete && showEditor}
         onClose={() => setConfirmingDelete(false)}
-        title={`Delete ${openFileName}?`}
+        title={deletion?.question?.title ?? `Delete ${openFileName}?`}
         centered
       >
-        <Text size="sm">This file will be permanently deleted.</Text>
+        <Text size="sm">
+          {deletion?.question?.message ?? "This file will be permanently deleted."}
+        </Text>
         <Group justify="flex-end" mt="lg">
           <Button variant="default" onClick={() => setConfirmingDelete(false)}>
             Cancel
@@ -651,7 +675,9 @@ export default function RepoHome({
         <main className="mobile-editor-screen">
           <EditorPane
             root={root}
+            session={currentFile.session}
             filePath={currentFile.filePath}
+            folder={place?.folder}
             fileContent={currentFile.fileContent}
             saveState={currentFile.saveState}
             entry={entry}
@@ -666,9 +692,10 @@ export default function RepoHome({
             onRenameFile={renameOpenFilename}
             onRefreshFilename={refreshFilenameTemplate}
             onPostoSaved={() => void reloadProject(root)}
-            onReferenceCreated={async () => {
-              await site.refreshFiles(root);
+            onReferenceCreated={async (_collection, notices) => {
+              notifyWarnings(notices);
               void git.refreshLocalChanges(root);
+              await site.refreshFiles(root);
             }}
             onBeforeMediaChange={currentFile.flushPendingSave}
             onMediaChanged={(options) => {

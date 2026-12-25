@@ -34,7 +34,7 @@ struct FieldSections: View {
                 } header: {
                     Text(field.displayLabel)
                 } footer: {
-                    FieldFooter(field: field, error: state.errors[path.dotted])
+                    FieldFooter(field: field, error: state.errors[path.dotted], inherited: state.inherited?[path.dotted])
                 }
             }
         }
@@ -91,10 +91,13 @@ extension DocumentView {
 struct FieldFooter: View {
     let field: FieldView
     let error: String?
+    /// What the file inherits for the field.
+    let inherited: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let error { Text(error).foregroundStyle(.red) }
+            if let inherited { Text(inherited) }
             if let description = field.description, !description.isEmpty { Text(description) }
         }
     }
@@ -130,6 +133,9 @@ struct FieldRow: View {
             control
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if showLabel, let inherited = state.inherited?[path.dotted] {
+                Text(inherited).font(.caption).foregroundStyle(.secondary)
             }
             if showLabel, let description = field.description, !description.isEmpty, field.type != "boolean" {
                 Text(description).font(.caption).foregroundStyle(.secondary)
@@ -197,7 +203,7 @@ struct FieldRow: View {
         case "number":
             LabeledField(label: label) {
                 BufferedTextField(
-                    placeholder: field.label,
+                    placeholder: field.placeholder ?? field.label,
                     source: value?.stringValue ?? "",
                     target: FieldTarget(sink, path),
                     disabled: field.locked,
@@ -257,7 +263,7 @@ struct FieldRow: View {
         LabeledField(label: label) {
             HStack(alignment: .top) {
                 BufferedTextField(
-                    placeholder: field.label,
+                    placeholder: field.placeholder ?? field.label,
                     source: value?.stringValue ?? "",
                     target: FieldTarget(sink, path),
                     lines: lines,
@@ -614,7 +620,7 @@ struct ListFieldSection: View {
         } header: {
             Text(field.displayLabel)
         } footer: {
-            FieldFooter(field: field, error: state.errors[path.dotted])
+            FieldFooter(field: field, error: state.errors[path.dotted], inherited: state.inherited?[path.dotted])
         }
     }
 

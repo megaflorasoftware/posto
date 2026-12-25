@@ -5,7 +5,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./sync": "./src/sync.ts",
     "./styles.css": "./src/editor.css"
   },
   "scripts": {

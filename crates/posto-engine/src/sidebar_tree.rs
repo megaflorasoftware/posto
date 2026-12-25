@@ -117,7 +117,7 @@ impl DisplayGroupNode {
 /// The site's folders with each entry that is a folder shown as one file in the
 /// folder above, by the folder's name, and so the page of a section. `None`
 /// when there are none.
-fn with_folder_entries<'a>(
+pub fn with_folder_entries<'a>(
     groups: &'a [FileGroup],
     config: &SiteConfig,
     root: &str,

@@ -32,12 +32,14 @@ export function FormEditor(props: {
   /** `valid` is false while the form shows values that aren't in `content`. */
   onChange: (content: string, valid: boolean) => void;
   onPostoSaved?: () => void;
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
-  const { form, values, emit, context } = useFileForm({
+  const { form, values, edit, context } = useFileForm({
+    root: props.root,
+    path: props.path,
     content: props.content,
     entry: props.entry,
-    create: (content, currentEntry) => new FrontmatterForm(content, props.entry, currentEntry),
+    create: (content, fields, currentEntry) => new FrontmatterForm(content, fields, currentEntry),
     onChange: props.onChange,
   });
   const ctx: FieldContext = {
@@ -52,6 +54,7 @@ export function FormEditor(props: {
     onReferenceCreated: props.onReferenceCreated,
   };
 
+  if (!form) return null;
   if (form.parseError) {
     return (
       <div className="form-unavailable">
@@ -64,7 +67,7 @@ export function FormEditor(props: {
   }
 
   const body = form.body();
-  const onBodyEdit = (text: string) => emit(form.setBody(text));
+  const onBodyEdit = (text: string) => edit((form) => form.setBody(text));
   const bodyEditor = /\.(md|mdx|markdown)$/i.test(props.path) ? (
     <BodyEditor
       value={body}

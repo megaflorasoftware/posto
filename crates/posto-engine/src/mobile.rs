@@ -5,13 +5,14 @@
 //! `src-tauri` and `apps/ios/native` expose these functions as commands of the
 //! same names. All of them block.
 
-use crate::file_actions::folder_on_disk;
+mod entries;
+
+pub use entries::*;
+
 use crate::file_groups::{load_data_groups, load_physical_groups};
-use crate::new_file::{
-    build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
-    rename_target_for_content, NewFile, NewFileSite,
-};
+use crate::new_file::EntryName;
 use crate::schemas::Schemas;
+use crate::sidebar_tree::with_folder_entries;
 use crate::site_url::resolve_site_url;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::FrontmatterFormat;
@@ -39,7 +40,7 @@ use posto_core::{
     Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo, SiteConfig,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// A site as the apps need it: what it is, and its schemas.
@@ -197,34 +198,59 @@ pub struct SiteEntry {
     pub collection: Option<String>,
 }
 
+/// Where a file belongs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryPlace {
+    /// The collection it's in, by name.
+    pub collection: Option<String>,
+    /// The folder that is all of the entry, which goes by its name.
+    pub folder: Option<String>,
+}
+
+impl EntryPlace {
+    fn of(root: &str, config: &SiteConfig, path: &str) -> Self {
+        let entry = match_entry(config, root, path);
+        Self {
+            collection: name_of(entry),
+            folder: EntryName::of(root, path, entry).folder(),
+        }
+    }
+}
+
 fn name_of(collection: Option<&Collection>) -> Option<String> {
     collection.map(|entry| entry.name.clone())
 }
 
 /// The site's files and the entries of its data files, each with the
-/// collection it belongs to.
+/// collection it belongs to. An entry that is a folder is listed as one file in
+/// the folder above, by the folder's name.
 pub fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, String> {
     let mut groups = load_physical_groups(&root)?;
     groups.extend(load_data_groups(&root, Some(&config)));
+    if let Some(shown) = with_folder_entries(&groups, &config, &root) {
+        groups = shown.into_iter().map(Cow::into_owned).collect();
+    }
     let group = |group: FileGroup| {
         // One data file can hold several collections' entries, one group each.
         let data = group.data_collection.clone();
-        let owner = |path: &str| {
-            data.clone()
-                .or_else(|| name_of(match_entry(&config, &root, path)))
+        let listed = |file: FileEntry| match &data {
+            Some(collection) => SiteEntry {
+                collection: Some(collection.clone()),
+                file,
+            },
+            None => {
+                let EntryPlace { collection, folder } = EntryPlace::of(&root, &config, &file.path);
+                SiteEntry {
+                    collection,
+                    file: FileEntry { folder, ..file },
+                }
+            }
         };
         SiteGroup {
+            files: group.files.into_iter().map(listed).collect(),
             collection: data
                 .clone()
                 .or_else(|| name_of(match_collection_for_dir(&config, &root, &group.path))),
-            files: group
-                .files
-                .into_iter()
-                .map(|file| SiteEntry {
-                    collection: owner(&file.path),
-                    file,
-                })
-                .collect(),
             label: group.label,
             path: group.path,
             kind: group.kind,
@@ -234,13 +260,10 @@ pub fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, Str
     Ok(groups.into_iter().map(group).collect())
 }
 
-/// The names of the collections that files belong to, in the order they were
-/// asked for.
-pub fn match_files(root: String, config: SiteConfig, paths: Vec<String>) -> Vec<Option<String>> {
-    paths
-        .iter()
-        .map(|path| name_of(match_entry(&config, &root, path)))
-        .collect()
+/// Where files belong, in the order they were asked for.
+pub fn match_files(root: String, config: SiteConfig, paths: Vec<String>) -> Vec<EntryPlace> {
+    let place = |path: &String| EntryPlace::of(&root, &config, path);
+    paths.iter().map(place).collect()
 }
 
 /// A file that a reference may name.
@@ -437,75 +460,6 @@ pub fn component_fields_from(
                 .flatten()
         })
         .collect()
-}
-
-/// A file to create.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlannedFile {
-    pub path: String,
-    pub content: String,
-}
-
-impl From<NewFile> for PlannedFile {
-    fn from(file: NewFile) -> Self {
-        Self {
-            path: file.path,
-            content: file.content,
-        }
-    }
-}
-
-/// The file "New file" makes in a sidebar folder, in the format the ones
-/// beside it have.
-pub fn plan_new_file(
-    root: String,
-    config: SiteConfig,
-    group: FileGroup,
-) -> Result<PlannedFile, String> {
-    let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
-    let format = new_file_format(&root, &group.path, &config);
-    let site = NewFileSite {
-        root: &root,
-        config: &config,
-        adapter: project_adapter(detect_project(&root, &NativeIo)?.kind),
-        io: &NativeIo,
-    };
-    build_new_file(site, &group, format).map(PlannedFile::from)
-}
-
-/// A new entry of `collection` with the values the user gave it.
-pub fn plan_new_entry(
-    root: String,
-    config: SiteConfig,
-    collection: String,
-    values: Map<String, Value>,
-) -> Result<PlannedFile, String> {
-    let entry = config
-        .content
-        .iter()
-        .find(|entry| entry.name == collection)
-        .filter(|entry| entry.data_file.is_none() && takes_entries(entry))
-        .ok_or_else(|| format!("{collection} takes no new files"))?;
-    let folder = new_entry_folder(entry).unwrap_or_default();
-    let group = folder_on_disk(format!("{root}/{folder}").trim_end_matches('/').to_string());
-    let format = collection_format(&root, entry, &config);
-    let site = NewFileSite {
-        root: &root,
-        config: &config,
-        adapter: project_adapter(detect_project(&root, &NativeIo)?.kind),
-        io: &NativeIo,
-    };
-    build_filled_file(site, entry, &group, &values, format).map(PlannedFile::from)
-}
-
-/// Where a saved file moves to when its name follows its fields.
-pub fn rename_target(
-    root: String,
-    config: SiteConfig,
-    path: String,
-    content: String,
-) -> Option<String> {
-    rename_target_for_content(&root, &path, &content, &config)
 }
 
 /// The settings that the collection dialog owns.

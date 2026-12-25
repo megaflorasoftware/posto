@@ -10,6 +10,8 @@ import { FieldList, type FieldContext } from "./FieldEditor";
 /** The form of one entry in a data document. */
 export function DataFormEditor(props: {
   content: string;
+  /** Absolute path of the data file. */
+  path: string;
   entry: ContentEntry;
   dataEntry: NonNullable<FileEntry["dataEntry"]>;
   config: PagesConfig;
@@ -19,13 +21,16 @@ export function DataFormEditor(props: {
   fieldsHeader?: ReactNode;
   onChange: (content: string, valid: boolean) => void;
   onPostoSaved?: () => void;
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
   const { form, context } = useFileForm({
+    root: props.root,
+    path: props.path,
+    dataEntry: props.dataEntry,
     content: props.content,
     entry: props.entry,
-    create: (content, currentEntry) =>
-      new DataEntryForm(content, props.entry, props.dataEntry, currentEntry),
+    create: (content, fields, currentEntry) =>
+      new DataEntryForm(content, fields, props.dataEntry, currentEntry),
     onChange: props.onChange,
   });
   const ctx: FieldContext = {
@@ -39,6 +44,7 @@ export function DataFormEditor(props: {
     onReferenceCreated: props.onReferenceCreated,
   };
 
+  if (!form) return null;
   if (form.parseError) {
     return <Alert color="yellow">Form editing is unavailable: {form.parseError}</Alert>;
   }

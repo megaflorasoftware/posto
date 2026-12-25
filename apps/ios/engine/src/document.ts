@@ -10,21 +10,19 @@ import { isRemoteMediaUrl, type CdnSource } from "@posto/core/media/sources";
 import {
   mediaInputPath,
   mediaOutputPath,
-  renamedFilename,
   resolveMedia,
   resolveMediaForValue,
   relativeMediaPath,
   resolveRelativeMediaPath,
   type ContentEntry,
   type Field,
-  type FieldTemplateSchema,
   type MediaEntry,
   type MediaLibrary,
   type PagesConfig,
 } from "@posto/core/pagescms/config";
-import { parseFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { ValuePath } from "@posto/core/pagescms/frontmatter";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
-import type { ImportedComponent } from "@posto/core/project/project";
+import type { FormFields, ImportedComponent, RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../../../../packages/editor/src/autosave";
 import {
   markdownMediaHtml,
@@ -38,23 +36,24 @@ import {
   resolveEditorTab,
   type EditorTab,
 } from "../../../../packages/editor/src/editorTabs";
+import { entryFilename, filenameRules } from "../../../../packages/editor/src/entryNames";
 import { fieldFor, type SelectValue } from "../../../../packages/editor/src/formModel";
 import {
   DataEntryForm,
   FrontmatterForm,
   type FormEmit,
-  type FormStore,
 } from "../../../../packages/editor/src/forms";
 import {
   collectionNamed,
-  collectionOf,
+  formFields,
   importedComponents,
+  placeOf,
   referenceChoices,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
-import { fieldViews, shownValues, type FieldView } from "./fieldViews";
+import { fieldViews, inheritedNotes, shownValues, type FieldView } from "./fieldViews";
 import { errorMessage, invoke } from "./host";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
@@ -129,6 +128,8 @@ export interface DocumentView {
     values: unknown;
     errors: Record<string, string>;
     dates: Record<string, DateControl>;
+    /** What the file inherits for its fields, by path. */
+    inherited: Record<string, string>;
   } | null;
   body: { kind: "markdown" | "mdx" | "plain"; text: string; componentBlocks: boolean } | null;
   /** The whole file, only while the raw tab is showing. */
@@ -147,11 +148,15 @@ export class DocumentSession {
   content: string;
   /** The collection it belongs to, by name. */
   collection: string | null;
+  /** The folder that is all of the entry. */
+  folder: string | null;
+  /** The schema that the form's fields are from. */
+  private schema = "";
   private state: SaveState = "saved";
   /** The form shows values that aren't in `content`. */
   private incomplete = false;
   tab: EditorTab;
-  private form: FormStore | null = null;
+  private form: FrontmatterForm | DataEntryForm | null = null;
   private imports: ManagedImport[] = [];
   private revision = 0;
   private bodyText = "";
@@ -159,7 +164,7 @@ export class DocumentSession {
   private activeSave: Promise<void> | null = null;
   closed = false;
 
-  constructor(
+  private constructor(
     private readonly host: DocumentHost,
     file: FileEntry,
     content: string,
@@ -168,19 +173,19 @@ export class DocumentSession {
     this.key = file.key ?? file.path;
     this.dataEntry = file.dataEntry;
     this.collection = file.dataEntry?.collection ?? file.collection ?? null;
+    this.folder = file.folder ?? null;
     this.content = content;
     this.tab = this.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
-    this.rebuild();
   }
 
   static async open(host: DocumentHost, file: FileEntry): Promise<DocumentSession> {
-    const [content, collection] = await Promise.all([
+    const [content, place] = await Promise.all([
       invoke<string>("read_text_file", { path: file.path }),
-      file.collection !== undefined
-        ? file.collection
-        : collectionOf(host.root, host.project().config, file.path),
+      file.collection !== undefined ? {} : placeOf(host.root, host.project().config, file.path),
     ]);
-    return new DocumentSession(host, { ...file, collection }, content);
+    const document = new DocumentSession(host, { ...file, ...place }, content);
+    await document.rebuild();
+    return document;
   }
 
   /** "invalid" while the form shows a value the file can't have. Everything
@@ -198,7 +203,7 @@ export class DocumentSession {
   }
 
   get name(): string {
-    return this.dataEntry?.id ?? this.path.slice(this.path.lastIndexOf("/") + 1);
+    return entryFilename(this);
   }
 
   private get isMdx(): boolean {
@@ -215,13 +220,52 @@ export class DocumentSession {
     });
   }
 
-  /** Rebuilds the form from `content`, as FormEditor does for external changes. */
-  rebuild(): void {
+  /** What the fields of the form come from, apart from the file. */
+  private currentSchema(): string {
+    const entry = this.entry as (ContentEntry & { inherited?: unknown }) | null;
+    return JSON.stringify([entry?.fields, entry?.inherited]);
+  }
+
+  /** The form for `content`, from Rust. */
+  private fieldsFor(content: string): Promise<FormFields> {
+    const { entry: collection, path, dataEntry } = this;
+    return formFields({ root: this.host.root, collection, path, content, dataEntry });
+  }
+
+  /** Builds the form for `content` as it is once Rust has answered. */
+  private async rebuild(): Promise<void> {
+    for (;;) {
+      const { content } = this;
+      const schema = this.currentSchema();
+      const fields = await this.fieldsFor(content);
+      if (content !== this.content || schema !== this.currentSchema()) continue;
+      this.build(fields);
+      return;
+    }
+  }
+
+  /** Has the form follow the schema, with all that the user has put in it.
+   * Resolves true when it changed. */
+  async followSchema(): Promise<boolean> {
+    const { form } = this;
+    const schema = this.currentSchema();
+    if (schema === this.schema) return false;
+    const { fields } = await this.fieldsFor(this.content);
+    if (form !== this.form || schema !== this.currentSchema()) return false;
+    // A file that had no form can have one now.
+    if (!form) await this.rebuild();
+    form?.setFields(fields);
+    this.schema = schema;
+    return true;
+  }
+
+  private build(fields: FormFields): void {
     this.revision += 1;
     this.incomplete = false;
+    this.schema = this.currentSchema();
     const entry = this.entry;
     if (this.dataEntry && entry) {
-      this.form = new DataEntryForm(this.content, entry, this.dataEntry, () => this.entry);
+      this.form = new DataEntryForm(this.content, fields, this.dataEntry, () => this.entry);
       this.bodyText = "";
       return;
     }
@@ -229,7 +273,7 @@ export class DocumentSession {
       this.form = null;
       return;
     }
-    const form = new FrontmatterForm(this.content, entry, () => this.entry);
+    const form = new FrontmatterForm(this.content, fields, () => this.entry);
     this.form = form;
     const body = form.body();
     if (this.isMdx) {
@@ -286,10 +330,7 @@ export class DocumentSession {
     const entry = this.entry;
     const tabs = this.tabs();
     const tab = resolveEditorTab(tabs, this.tab);
-    const schema: FieldTemplateSchema | undefined =
-      entry?.fieldSchemas?.filename ??
-      (entry?.filename ? { template: entry.filename, editBehavior: "controlled" } : undefined);
-    const readOnly = Boolean(this.dataEntry) || schema?.editBehavior === "controlled";
+    const { schema, readOnly, regenerate } = filenameRules(entry, this.dataEntry, this.name);
     const project = this.host.project();
     const form = this.form;
     const markdown = MARKDOWN.test(this.path);
@@ -307,10 +348,7 @@ export class DocumentSession {
       filename: {
         value: this.name,
         readOnly,
-        refreshTemplate:
-          !readOnly && schema?.template && schema.editBehavior === "manual"
-            ? schema.template
-            : null,
+        refreshTemplate: regenerate,
         template: schema?.template ?? null,
         controlled: schema?.editBehavior === "controlled",
       },
@@ -326,7 +364,8 @@ export class DocumentSession {
               fields: fieldViews(form.fields, entry, project.config, project.capabilities.entryIds),
               values: shownValues(form.fields, form.values()),
               errors: Object.fromEntries(form.errors()),
-              dates: dateControls(form.fields, form.values()),
+              dates: dateControls(form.fields, shownValues(form.fields, form.values())),
+              inherited: inheritedNotes(form.fields, form.values()),
             }
           : null,
       body:
@@ -341,10 +380,10 @@ export class DocumentSession {
     };
   }
 
-  setTab(tab: EditorTab): void {
+  async setTab(tab: EditorTab): Promise<void> {
     if (tab === this.tab) return;
+    if (tab === "content") await this.rebuild();
     this.tab = tab;
-    if (tab === "content") this.rebuild();
   }
 
   // --- Edits -------------------------------------------------------------
@@ -366,7 +405,7 @@ export class DocumentSession {
     if (content !== this.content) this.onEdit(content);
   }
 
-  private requireForm(): FormStore {
+  private requireForm(): FrontmatterForm | DataEntryForm {
     if (!this.form) throw new Error("This file has no form");
     return this.form;
   }
@@ -428,23 +467,22 @@ export class DocumentSession {
     return task;
   }
 
-  /** Moves the open file on disk, queued behind any in-flight save. Resolves
-   * false when the rename failed; the file then keeps its name. */
-  renameOpenFile(from: string, to: string): Promise<boolean> {
+  /** Renames the open file, queued behind any in-flight save. */
+  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
     const previous = this.activeSave ?? Promise.resolve();
-    let renamed = false;
+    const { collection, folder } = this;
+    let renamed: RenamedEntry = { path: this.path, collection, folder, problem: null };
     const task = previous
-      .then(() => invoke("rename_file", { from, to }))
-      .then(() => collectionOf(this.host.root, this.config, to).catch(() => this.collection))
-      .then((collection) => {
-        renamed = true;
-        if (this.path === from) this.collection = collection;
-        if (this.path === from) {
-          this.path = to;
-          this.key = to;
-        }
+      .then(async () => {
+        renamed = await rename(this.path);
+        if (renamed.path === this.path) return;
+        this.path = this.key = renamed.path;
+        this.collection = renamed.collection;
+        this.folder = renamed.folder;
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        renamed = { ...renamed, problem: errorMessage(error) };
+      })
       .finally(() => {
         if (this.activeSave === task) this.activeSave = null;
       });
@@ -481,11 +519,14 @@ export class DocumentSession {
     } catch {
       return false;
     }
-    if (this.path !== path || this.saveTimer !== undefined || content === this.content)
-      return false;
+    const before = this.content;
+    if (content === before) return false;
+    // The form and what it's for change at once, so no edit is of the old text.
+    const fields = await this.fieldsFor(content);
+    if (this.path !== path || this.saveTimer !== undefined || this.content !== before) return false;
     this.content = content;
     this.state = "saved";
-    this.rebuild();
+    this.build(fields);
     return true;
   }
 
@@ -751,18 +792,6 @@ export class DocumentSession {
       }),
       collection: { name: collection.name, label: collection.label ?? collection.name },
     };
-  }
-
-  /** The filename a manual template would produce now, or null. */
-  templatedFilename(template: string): string | null {
-    const entry = this.entry;
-    if (!entry) return null;
-    const parsed = parseFile(this.content);
-    const raw = parsed.doc.toJSON() as unknown;
-    if (parsed.error || !raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Fix the file's frontmatter before refreshing its filename.");
-    }
-    return renamedFilename(template, entry, raw as Record<string, unknown>, this.name);
   }
 
   close(): Promise<void> {

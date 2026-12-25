@@ -14,10 +14,10 @@ import {
 import { serializeFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
 import { fieldFor } from "../../../../packages/editor/src/formModel";
 import { FrontmatterForm } from "../../../../packages/editor/src/forms";
-import { createReferencedEntry } from "../../../../packages/editor/src/project";
+import { createReferencedEntry, formFields } from "../../../../packages/editor/src/project";
 import { dateControls } from "./dates";
 import type { FieldScope } from "./document";
-import { fieldViews, shownValues } from "./fieldViews";
+import { fieldViews, inheritedNotes, shownValues } from "./fieldViews";
 import type { RepoSession } from "./repo";
 
 interface Draft {
@@ -34,7 +34,7 @@ export function referenceDraftForm(): FrontmatterForm {
   return draft.form;
 }
 
-export function startReferenceDraft(repo: RepoSession, path: ValuePath) {
+export async function startReferenceDraft(repo: RepoSession, path: ValuePath) {
   const field = referenceField(repo, path);
   const name = typeof field?.options?.collection === "string" ? field.options.collection : null;
   const collection = repo.config.content.find(
@@ -43,22 +43,33 @@ export function startReferenceDraft(repo: RepoSession, path: ValuePath) {
   if (!collection) throw new Error("The reference's collection is unavailable.");
   const seeded = new Document(newEntryValues(entryFilenamePattern(collection), collection));
   const content = serializeFile({ doc: seeded, body: "", hadFrontmatter: true });
-  draft = { collection, path, form: new FrontmatterForm(content, collection) };
+  const fields = await formFields({
+    root: repo.root,
+    collection,
+    path: provisionalPath(repo, collection),
+    content,
+  });
+  draft = { collection, path, form: new FrontmatterForm(content, fields, () => collection) };
   return referenceDraftView(repo);
+}
+
+/** Where the entry-to-be is taken to be: the data file, or an `untitled` file in
+ * the collection's folder. */
+function provisionalPath(repo: RepoSession, collection: ContentEntry): string {
+  if (collection.dataFile) return `${repo.root}/${collection.dataFile.path}`;
+  const folder = repo.project.folders[collection.name]?.newEntries ?? collection.path;
+  return `${repo.root}/${folder}/untitled.md`;
 }
 
 /** What the draft's image fields resolve against, as the desktop draft's
  * context: the referenced collection (its media and templates), the draft's
- * own values, and a provisional path for the entry-to-be (the data file, or
- * an `untitled` file in the collection's folder). */
+ * own values, and a provisional path. */
 export function referenceDraftScope(repo: RepoSession): FieldScope {
   if (!draft) throw new Error("No entry is being created");
   const { collection, form } = draft;
   return {
     entry: collection,
-    documentPath: collection.dataFile
-      ? `${repo.root}/${collection.dataFile.path}`
-      : `${repo.root}/${repo.project.folders[collection.name]?.newEntries ?? collection.path}/untitled.md`,
+    documentPath: provisionalPath(repo, collection),
     templateValues: () => form.values(),
   };
 }
@@ -77,7 +88,8 @@ export function referenceDraftView(repo: RepoSession) {
     fields: fieldViews(form.fields, collection, repo.config, repo.project.capabilities.entryIds),
     values: shownValues(form.fields, form.values()),
     errors: Object.fromEntries(form.errors()),
-    dates: dateControls(form.fields, form.values()),
+    dates: dateControls(form.fields, shownValues(form.fields, form.values())),
+    inherited: inheritedNotes(form.fields, form.values()),
   };
 }
 
@@ -89,19 +101,19 @@ export async function finishReferenceDraft(repo: RepoSession): Promise<void> {
   if (form.errors().size > 0) throw new Error("Fix the highlighted fields first.");
   const document = repo.requireDocument();
   const target = referenceField(repo, path);
-  const referenceValue = await createReferencedEntry({
+  const created = await createReferencedEntry({
     root: repo.root,
     project: repo.project,
-    config: repo.config,
     groups: repo.files.groups,
     collection,
     field: target,
     values: form.values(),
   });
   await repo.files.refresh(repo.root, repo.config).catch(() => {});
-  if (target?.list) document.listAppend(path, referenceValue);
-  else document.edit(path, referenceValue);
+  if (target?.list) document.listAppend(path, created.value);
+  else document.edit(path, created.value);
   draft = null;
+  repo.warn(created.notices);
   void repo.git.refreshLocalChanges();
   repo.changed();
 }

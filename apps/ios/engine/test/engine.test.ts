@@ -783,7 +783,7 @@ describe("repository home", () => {
       expect(await readData()).toEqual({});
     } finally {
       forgetInDemo("team");
-      await call("backend.invoke", { command: "delete_file", args: { path: dataPath } });
+      await call("backend.invoke", { command: "delete_entry", args: { path: dataPath } });
       await call("repo.refresh");
     }
   });

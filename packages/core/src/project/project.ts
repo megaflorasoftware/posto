@@ -97,9 +97,42 @@ export interface ComponentFields {
   hasDefaultSlot?: boolean;
 }
 
-export interface PlannedFile {
+/** The form for one file. */
+export interface FormFields {
+  /** They fit the file's values, and know what it inherits. */
+  fields: Field[];
+  /** Why the file can't be read. */
+  error: string | null;
+}
+
+/** Where a file belongs. */
+export interface EntryPlace {
+  /** The collection it's in, by name. */
+  collection: string | null;
+  /** The folder that is all of the entry, which goes by its name. */
+  folder: string | null;
+}
+
+export interface CreatedEntry {
   path: string;
-  content: string;
+  /** What to tell the user about it. */
+  notices: string[];
+}
+
+/** An entry after a rename. */
+export interface RenamedEntry extends EntryPlace {
+  /** Its file: the one from before, unless it was renamed. */
+  path: string;
+  /** What went wrong, for the user. */
+  problem: string | null;
+}
+
+/** What deleting an entry takes with it. */
+export interface EntryDeletion {
+  /** The folder that goes, if that is all of the entry. */
+  folder: string | null;
+  /** What to ask first, if more goes than the entry's own file. */
+  question: { title: string; message: string } | null;
 }
 
 /** A project before one is loaded. */
