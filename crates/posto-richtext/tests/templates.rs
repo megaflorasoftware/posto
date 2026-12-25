@@ -122,3 +122,116 @@ fn loaded_bodies_have_them_too() {
     let doc = body.doc.clone();
     assert_eq!(body.compose(&doc).trim_end(), "{{< a_b_c >}}");
 }
+
+mod editing {
+    use super::*;
+    use posto_richtext::clipboard::{copy, cut, paste, PasteInput};
+    use posto_richtext::input_rules::handle_text_input;
+    use posto_richtext::state::{EditorConfig, EditorState, Selection};
+
+    fn open(markdown: &str) -> EditorState {
+        EditorState::new(parse(markdown, MARKDOWN), EditorConfig::default())
+    }
+
+    fn type_text(state: &EditorState, text: &str) -> EditorState {
+        let mut state = state.clone();
+        for ch in text.chars() {
+            let (from, to) = (state.selection.from(), state.selection.to());
+            let ch = ch.to_string();
+            let tr = handle_text_input(&state, from, to, &ch).unwrap_or_else(|| {
+                let mut tr = state.tr();
+                tr.insert_text(&ch, Some((from, to))).unwrap();
+                tr
+            });
+            state = state.apply(tr);
+        }
+        state
+    }
+
+    fn pasted(state: &EditorState, text: Option<&str>, html: Option<&str>) -> EditorState {
+        let input = PasteInput {
+            text: text.map(String::from),
+            html: html.map(String::from),
+            plain: false,
+        };
+        state.apply(paste(state, &input).1.unwrap())
+    }
+
+    fn saved(state: &EditorState) -> String {
+        check(&state.doc).unwrap();
+        serialize(&state.doc, MARKDOWN).trim_end().to_string()
+    }
+
+    #[test]
+    fn typing() {
+        for text in [
+            "{{< figure src=\"a_b_c.jpg\" title=\"*x* [y]\" >}}",
+            "See {{< ref \"a_b_c.md\" >}} and {{ user_name_here | default: \"_a_\" }}!",
+            "{% set x = [1, 2] %} then {# a *note* #} and {{{ raw }}}",
+            "{% if a > 3 and b < 4 %}text{% endif %}",
+            "A {{< youtube https://example.com/a_b_c >}} b",
+            "Not {{ closed",
+        ] {
+            assert_eq!(saved(&type_text(&open(""), text)), text);
+        }
+        let state = type_text(&open(""), "a {{ b }}");
+        assert_eq!(state.doc.content[0].content[1].kind, NodeKind::RawInline);
+        // In code it's text.
+        let state = type_text(&open("```\n```"), "{{ a }}");
+        assert_eq!(state.doc.content[0].content[0].kind, NodeKind::Text);
+    }
+
+    #[test]
+    fn pasting_text() {
+        let shortcode = "{{< figure\n  src=\"a_b_c.jpg\"\n>}}";
+        let code = "{% highlight js %}\nconst a_b = [1]; // *x*\n\n<b>\n{% endhighlight %}";
+        for text in [
+            "{{< figure src=\"a_b_c.jpg\" >}}".to_string(),
+            "a {% if b_c > d_e %} f".to_string(),
+            shortcode.to_string(),
+            code.to_string(),
+            format!("before\n\n{code}\n\nafter"),
+        ] {
+            assert_eq!(saved(&pasted(&open(""), Some(&text), None)), text);
+        }
+        let state = pasted(&open(""), Some(&format!("a\n{shortcode}\nb")), None);
+        assert_eq!(saved(&state), format!("a\n\n{shortcode}\n\nb"));
+    }
+
+    #[test]
+    fn pasting_html() {
+        let html = "<p>See <b>{{&lt; ref \"a_b_c\" &gt;}}</b> and <i>{{ a</i>_b }}.</p>";
+        let state = pasted(&open(""), None, Some(html));
+        assert_eq!(
+            saved(&state),
+            "See **{{< ref \"a_b_c\" >}}** and *{{ a_b }}*."
+        );
+    }
+
+    #[test]
+    fn copying_and_moving() {
+        for markdown in [
+            "{{< a_b_c >}}\n\nx",
+            "{{< a\n  b=\"_c_\" >}}\n\nx",
+            "{{ a_b }} x",
+        ] {
+            let state = open(markdown);
+            let at = usize::from(state.doc.content[0].kind == NodeKind::Paragraph);
+            let node = Selection::node(&state.doc, at).unwrap();
+            let state =
+                EditorState::with_selection(state.doc.clone(), node, EditorConfig::default());
+            let source = markdown
+                .split("\n\n")
+                .next()
+                .unwrap()
+                .trim_end_matches(" x");
+            assert_eq!(copy(&state).unwrap().text, source);
+            let (data, tr) = cut(&state).unwrap();
+            let state = state.apply(tr);
+            assert!(!saved(&state).contains("{{"));
+            // Into the empty paragraph that is always at the end.
+            let state = pasted(&open(""), None, Some(&data.html));
+            assert_eq!(saved(&state), source);
+        }
+    }
+}

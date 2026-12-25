@@ -142,7 +142,8 @@ pub struct ChipForm {
 }
 
 enum ChipContent {
-    Html(Entity<TextareaState>),
+    /// HTML, or a template tag.
+    Source(Entity<TextareaState>),
     Component {
         block: JsxBlock,
         /// `None` when the tag's props can't be parsed.
@@ -155,7 +156,7 @@ enum ChipContent {
 impl EventEmitter<ChipEvent> for ChipForm {}
 
 impl ChipForm {
-    pub fn html(source: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn source(source: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let area = text_area(source, 4, window, cx);
         cx.subscribe(&area, |this, area, event, cx| {
             if let InputEvent::Change = event {
@@ -166,7 +167,7 @@ impl ChipForm {
         .detach();
         Self {
             source: source.to_string(),
-            content: ChipContent::Html(area),
+            content: ChipContent::Source(area),
         }
     }
 
@@ -273,7 +274,7 @@ impl Render for ChipForm {
         };
         let form = v_flex().w_full().gap_2();
         match &self.content {
-            ChipContent::Html(source) => form.child(area(source, "HTML source".into())),
+            ChipContent::Source(source) => form.child(area(source, "Source".into())),
             ChipContent::Component {
                 block,
                 props,

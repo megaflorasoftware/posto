@@ -21,6 +21,7 @@ use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
@@ -29,7 +30,9 @@ use gpui_kit::{prelude::*, *};
 use posto_core::pagescms::config::match_entry;
 use posto_core::{ContentEntry, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
-use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
+use posto_engine::editor_pane::{
+    body_loss_notice, config_error_notice, editor_header, EditorHeader, PaneContent,
+};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
 use posto_engine::form::{Form, FormChange};
 use props::DocumentContext;
@@ -96,6 +99,10 @@ struct OpenFile {
     path: String,
     entry: Option<ContentEntry>,
     data_entry: Option<DataEntryRef>,
+    /// Why the file opened as text, until the user goes on to the visual editor.
+    notice: Option<SharedString>,
+    /// The visual editor might not keep all of it, so it can be edited as text.
+    raw_for_all: bool,
     /// Holds the document that the fields and the body both edit.
     fields: Entity<FieldForm>,
     body: Option<Body>,
@@ -351,10 +358,23 @@ impl EditorPane {
                 Body::Plain(area)
             }
         });
+        let notice = body.as_ref().and_then(|editor| match editor {
+            Body::Formatted(editor) => {
+                let loss = editor.read(cx).loss.as_ref()?;
+                let body = fields.read(cx).form().body().unwrap_or_default();
+                Some(body_loss_notice(content, body, loss.line, &loss.source).into())
+            }
+            Body::Plain(_) => None,
+        });
+        if notice.is_some() {
+            self.tab = EditorTab::Raw;
+        }
         self.file = Some(OpenFile {
             path: path.to_string(),
             entry,
             data_entry,
+            raw_for_all: notice.is_some(),
+            notice,
             fields,
             body,
             raw: None,
@@ -452,6 +472,7 @@ impl EditorPane {
         match &mut self.file {
             Some(file) if !raw => {
                 file.raw = None;
+                file.notice = None;
                 self.show_content(window, cx);
             }
             Some(_) => self.show_raw(window, cx),
@@ -462,7 +483,8 @@ impl EditorPane {
 
     /// Leaving developer mode leaves the raw view, as the Tauri app did.
     fn developer_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !developer_mode(cx) && self.tab != EditorTab::Content {
+        let raw_for_all = self.file.as_ref().is_some_and(|file| file.raw_for_all);
+        if !developer_mode(cx) && !raw_for_all && self.tab != EditorTab::Content {
             self.tab = EditorTab::Content;
             let raw = self.header(cx).content == PaneContent::Raw;
             if let Some(file) = self.file.as_mut().filter(|file| !raw && file.raw.is_some()) {
@@ -648,6 +670,7 @@ impl EditorPane {
             file.and_then(|file| file.data_entry.as_ref()),
             self.tab,
             developer_mode(cx),
+            file.is_some_and(|file| file.raw_for_all),
         )
     }
 
@@ -831,6 +854,31 @@ impl EditorPane {
         pane_toolbar(start, title, end, cx)
     }
 
+    /// Why the file is shown as text, and the way to the visual editor.
+    fn render_body_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let file = self.file.as_ref().filter(|file| file.raw.is_some())?;
+        let notice = file.notice.clone()?;
+        let go_on = Button::new("edit-visually")
+            .label("Edit visually anyway")
+            .small()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_tab(EditorTab::Content, window, cx);
+            }));
+        Some(
+            h_flex()
+                .flex_none()
+                .p_2()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Alert::warning("body-notice", notice).small()),
+                )
+                .child(go_on),
+        )
+    }
+
     /// Opens a file at its body, with the fields above it, out of view. Without
     /// a body it opens at the fields.
     fn start_at_body(&mut self, window: &Window, cx: &App) {
@@ -984,6 +1032,7 @@ impl Render for EditorPane {
                     .p_2()
                     .child(Alert::warning("schema-notice", notice).small())
             }))
+            .children(self.render_body_notice(cx))
             .child(
                 div()
                     .flex_1()

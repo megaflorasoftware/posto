@@ -23,7 +23,7 @@ use posto_richtext::commands::media::{insert_media_at_location, media_editor_con
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::media::media_output_path;
-use posto_richtext::markdown::{BodySyntax, Original};
+use posto_richtext::markdown::{BodySyntax, Loss, Original};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
 use std::rc::Rc;
@@ -52,6 +52,8 @@ pub struct BodyEditor {
     pub(super) imports: ManagedImports,
     /// The body as it's in the file, for what isn't edited to stay that way.
     original: Original,
+    /// What writing the body as the editor does would change in it.
+    pub loss: Option<Loss>,
     /// The last markdown sent out, to tell it from an outside change when it
     /// comes back.
     emitted: Option<String>,
@@ -78,6 +80,7 @@ impl BodyEditor {
         let (site, path) = (document.site.clone(), document.path.clone());
         let syntax = BodySyntax::for_path(&path);
         let loaded = LoadedBody::load(body, syntax);
+        let loss = loaded.loss();
         let config = EditorConfig {
             syntax,
             ..EditorConfig::default()
@@ -115,6 +118,7 @@ impl BodyEditor {
             syntax,
             imports: loaded.imports,
             original: loaded.original,
+            loss,
             emitted: None,
             components_read: None,
             components: Task::ready(()),
@@ -186,7 +190,9 @@ impl BodyEditor {
     /// Takes the body from disk or the raw editor. Its own last change coming
     /// back is ignored, so the caret and undo history stay.
     pub fn set_body(&mut self, body: &str, cx: &mut Context<Self>) {
-        if self.emitted.as_deref() == Some(body) {
+        // The file's line endings are only known once it has more than one line.
+        let lines = |text: &str| text.replace("\r\n", "\n");
+        if self.emitted.as_deref().map(lines) == Some(lines(body)) {
             return;
         }
         let loaded = LoadedBody::load(body, self.syntax);

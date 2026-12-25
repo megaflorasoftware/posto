@@ -10,6 +10,7 @@ use super::js::js_re;
 use super::marked::{Level, Lexer, Token, TokenizerExtension};
 use super::sources::{is_stand_in, Sources};
 use posto_core::TemplateSyntax;
+use std::ops::Range;
 
 struct Template {
     length: usize,
@@ -41,10 +42,47 @@ fn template(src: &str, syntax: TemplateSyntax) -> Option<Template> {
     Some(Template { length, output })
 }
 
+fn brace_count(src: &str) -> usize {
+    src.len() - src.trim_start_matches('{').len()
+}
+
+/// Whether text ends inside of a template that isn't closed yet.
+pub(crate) fn is_unclosed(text: &str, syntax: TemplateSyntax) -> bool {
+    let end = find_templates(text, syntax)
+        .last()
+        .map_or(0, |last| last.end);
+    let opens = [
+        (syntax.output || syntax.shortcodes, "{{"),
+        (syntax.tags, "{%"),
+        (syntax.comments, "{# "),
+    ];
+    let rest = &text[end..];
+    opens
+        .iter()
+        .any(|(used, open)| *used && rest.contains(open))
+}
+
+/// The templates in text without any Markdown, such as what's typed or pasted.
+pub(crate) fn find_templates(text: &str, syntax: TemplateSyntax) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(next) = text[at..].find('{').map(|next| at + next) {
+        at = match template_length(&text[next..], syntax) {
+            Some(length) => {
+                found.push(next..next + length);
+                next + length
+            }
+            // `{{{ a }}` isn't a `{{ a }}` with a brace before it.
+            None => next + brace_count(&text[next..]),
+        };
+    }
+    found
+}
+
 /// The length of the template at the start of `src` if it's a block: a tag,
 /// shortcode or comment with nothing after it on its line. A value is one only
 /// as a paragraph of its own, as it's part of the text otherwise.
-fn block_length(src: &str, syntax: TemplateSyntax) -> Option<usize> {
+pub(crate) fn block_length(src: &str, syntax: TemplateSyntax) -> Option<usize> {
     let indent = src.len() - src.trim_start_matches(' ').len();
     if indent > 3 || !src[indent..].starts_with('{') {
         return None;
@@ -215,6 +253,7 @@ pub(super) fn mask(text: &str, syntax: TemplateSyntax, sources: &mut Sources) ->
         let length = match chars.next() {
             Some('\\') => 1 + width(chars.next()),
             Some('`') => code_length(rest),
+            Some('{') => brace_count(rest),
             ch => width(ch),
         };
         match rest.chars().next().filter(|ch| is_stand_in(*ch)) {

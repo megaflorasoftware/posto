@@ -91,6 +91,17 @@ impl Render for DraggedNode {
     }
 }
 
+/// The start of a source, on one line.
+fn short(source: &str) -> String {
+    const LONGEST: usize = 40;
+    let words: Vec<&str> = source.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
 fn attr<'a>(node: &'a Node, name: &str) -> &'a str {
     node.attrs
         .get(name)
@@ -119,22 +130,7 @@ impl Frame<'_> {
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
             NodeKind::MarkdownBlock => self.markdown_block(node, position, cx),
-            NodeKind::RawBlock => {
-                let source = attr(node, "source").to_string();
-                self.selectable(("raw", position), position, cx)
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_dashed()
-                    .border_color(cx.theme().border)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(source)
-                    .into_any_element()
-            }
+            NodeKind::RawBlock => self.raw_block(node, position, cx),
             NodeKind::MdxImport => {
                 let statement = attr(node, "statement").to_string();
                 let names = import_info(&statement).names;
@@ -179,21 +175,7 @@ impl Frame<'_> {
                     InlineContent::Element(element)
                 });
             }
-            NodeKind::HtmlInline => self.chip(node, position, cx),
-            NodeKind::RawInline if scan_jsx_block(attr(node, "source")).is_some() => {
-                self.chip(node, position, cx)
-            }
-            NodeKind::RawInline => div()
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_dashed()
-                .border_color(cx.theme().border)
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(attr(node, "source").to_string())
-                .into_any_element(),
+            NodeKind::HtmlInline | NodeKind::RawInline => self.chip(node, position, cx),
             _ => return None,
         };
         Some(InlineContent::Element(element))
@@ -224,6 +206,33 @@ impl Frame<'_> {
                         .border_color(ring),
                 )
             })
+    }
+
+    /// Syntax that's kept as it is, such as a template tag.
+    fn raw_block(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
+        let target = self.reference(position);
+        let source = attr(node, "source").to_string();
+        let dragged = DraggedNode {
+            label: short(&source).into(),
+            source: target.clone(),
+            image: None,
+        };
+        self.selectable(("raw", target.id.0), position, cx)
+            .child(self.nodes.record(position, false))
+            .when(self.dragged == Some(target.id), faded)
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_dashed()
+            .border_color(cx.theme().border)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(source)
+            .into_any_element()
     }
 
     /// A table to look at, or other Markdown as it is. It's edited in the Raw
@@ -410,10 +419,11 @@ impl Frame<'_> {
     fn chip(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let target = self.reference(position);
         let source = attr(node, "source").to_string();
-        let component = matches!(node.kind, NodeKind::RawInline);
-        let (icon, title, label) = if component {
-            let name = scan_jsx_block(&source).map_or_else(String::new, |block| block.name);
-            (IconName::Component, name.clone(), name)
+        let component = scan_jsx_block(&source).filter(|_| node.kind == NodeKind::RawInline);
+        let (icon, title, label) = if let Some(component) = component {
+            (IconName::Component, component.name.clone(), component.name)
+        } else if node.kind == NodeKind::RawInline {
+            (IconName::Braces, "Source".to_string(), short(&source))
         } else {
             let trimmed = source.trim();
             let name = scan_html_element(trimmed)

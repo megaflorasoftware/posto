@@ -27,7 +27,7 @@ mod parse;
 mod serialize;
 mod sources;
 mod table;
-mod templates;
+pub(crate) mod templates;
 
 use crate::model::Node;
 use entities::Entities;

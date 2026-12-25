@@ -78,6 +78,7 @@ pub fn is_draggable_body_node(kind: NodeKind) -> bool {
         NodeKind::Image
             | NodeKind::BlockImage
             | NodeKind::MdxComponent
+            | NodeKind::RawBlock
             | NodeKind::RawInline
             | NodeKind::HtmlBlock
             | NodeKind::HtmlInline

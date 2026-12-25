@@ -66,7 +66,9 @@ pub fn filename_schema(entry: Option<&ContentEntry>) -> Option<FieldTemplateSche
     })
 }
 
-/// The header for `file_path` (`None` when no file is open).
+/// The header for `file_path` (`None` when no file is open). `raw_for_all`
+/// offers the raw file to everyone, for one that the visual editor can't write
+/// as it is.
 pub fn editor_header(
     file_path: Option<&str>,
     file_content: &str,
@@ -74,6 +76,7 @@ pub fn editor_header(
     data_entry: Option<&DataEntryRef>,
     requested_tab: EditorTab,
     developer_mode: bool,
+    raw_for_all: bool,
 ) -> EditorHeader {
     let file_name = data_entry
         .map(|entry| entry.id.clone())
@@ -90,7 +93,8 @@ pub fn editor_header(
     let regenerate = template
         .clone()
         .filter(|_| !read_only && behavior == Some(TemplateEditBehavior::Manual));
-    let tabs = editor_tabs_for_file(file_path, file_content, entry, developer_mode);
+    let raw_action = developer_mode || raw_for_all;
+    let tabs = editor_tabs_for_file(file_path, file_content, entry, raw_action);
     let active_tab = resolve_editor_tab(&tabs, requested_tab);
     let show_form = active_tab != EditorTab::Raw;
     let content = match (file_path, show_form, data_entry, entry) {
@@ -105,9 +109,9 @@ pub fn editor_header(
         filename_schema: schema,
         filename_read_only: read_only,
         regenerate_filename: regenerate,
-        show_raw_action: file_path.is_some() && developer_mode && show_form,
+        show_raw_action: file_path.is_some() && raw_action && show_form,
         show_visual_action: file_path.is_some()
-            && developer_mode
+            && raw_action
             && !show_form
             && tabs.contains(&EditorTab::Content),
         tabs,
@@ -128,6 +132,27 @@ pub fn config_error_notice(
         ""
     };
     Some(format!("Schema configuration issue{fallback} — {error}"))
+}
+
+/// The notice above a raw file that the visual editor would change more of than
+/// what's edited. `line` is where that starts in the `body`, and `source` what's
+/// on it.
+pub fn body_loss_notice(content: &str, body: &str, line: usize, source: &str) -> String {
+    const LONGEST: usize = 60;
+    let above = content.strip_suffix(body).unwrap_or_default();
+    let line = above.matches('\n').count() + line;
+    let source = source.trim();
+    let source = match source.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &source[..end]),
+        None => source.to_string(),
+    };
+    let place = match source.is_empty() {
+        true => format!("around line {line}"),
+        false => format!("on line {line} ({source})"),
+    };
+    format!(
+        "This file is shown as text because editing it visually could change the formatting {place}."
+    )
 }
 
 /// What leaving the filename field does.
@@ -176,6 +201,7 @@ mod tests {
             None,
             EditorTab::Content,
             false,
+            false,
         );
         assert!(header.filename_read_only);
         assert_eq!(header.regenerate_filename, None);
@@ -198,6 +224,7 @@ mod tests {
             None,
             EditorTab::Content,
             true,
+            false,
         );
         assert!(!header.filename_read_only);
         assert_eq!(
@@ -224,11 +251,32 @@ mod tests {
             Some(&data),
             EditorTab::Content,
             true,
+            false,
         );
         assert_eq!(header.file_name, "ada");
         assert!(header.filename_read_only);
         assert!(!header.filename_template_action);
         assert_eq!(header.content, PaneContent::DataForm);
+    }
+
+    #[test]
+    fn files_the_visual_editor_would_change_offer_raw() {
+        let header = |tab| {
+            let content = "---\ntitle: a\n---\nBody";
+            editor_header(Some("/site/a.md"), content, None, None, tab, false, true)
+        };
+        assert_eq!(header(EditorTab::Raw).content, PaneContent::Raw);
+        assert!(header(EditorTab::Raw).show_visual_action);
+        assert_eq!(header(EditorTab::Content).content, PaneContent::Form);
+        assert!(header(EditorTab::Content).show_raw_action);
+
+        let notice = body_loss_notice("---\na: b\n---\nx\n  <y>\n", "x\n  <y>\n", 2, "  <y>");
+        assert!(
+            notice.ends_with("the formatting on line 5 (<y>)."),
+            "{notice}"
+        );
+        let notice = body_loss_notice("x", "x", 1, "");
+        assert!(notice.ends_with("around line 1."), "{notice}");
     }
 
     #[test]
@@ -240,10 +288,11 @@ mod tests {
             None,
             EditorTab::Content,
             true,
+            false,
         );
         assert_eq!(header.content, PaneContent::Raw);
         assert!(!header.show_visual_action);
-        let header = editor_header(None, "", None, None, EditorTab::Content, true);
+        let header = editor_header(None, "", None, None, EditorTab::Content, true, false);
         assert_eq!(header.content, PaneContent::Placeholder);
         assert!(!header.show_raw_action);
     }

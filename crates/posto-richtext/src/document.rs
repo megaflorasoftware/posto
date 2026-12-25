@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{BodySyntax, Original};
+use crate::markdown::{BodySyntax, Loss, Original};
 use crate::model::Node;
 use posto_core::mdx::{import_info, split_leading_imports};
 use std::collections::BTreeSet;
@@ -169,6 +169,15 @@ impl LoadedBody {
             original,
             body,
         }
+    }
+
+    /// See [`Original::loss`]. The line is the one in the whole body.
+    pub fn loss(&self) -> Option<Loss> {
+        let above = self.imports.source.as_deref().unwrap_or_default();
+        self.original.loss().map(|loss| Loss {
+            line: above.matches('\n').count() + loss.line,
+            ..loss
+        })
     }
 
     /// The markdown to save for `doc`, imports included.
