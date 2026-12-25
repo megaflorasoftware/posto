@@ -406,6 +406,8 @@ fn run(case: &Case) -> Result<Value, String> {
                 .map(|path| format!("/{path}\n"))
                 .collect();
             case.site.write(".gitignore", &ignore_file);
+            // The TypeScript looked for a content config in any site.
+            case.site.write("astro.config.mjs", "");
             let git = case.site.init_git();
             for intent in case.recorded["site"]["deletes"]
                 .as_array()
@@ -418,6 +420,7 @@ fn run(case: &Case) -> Result<Value, String> {
             let plan = plan_cdn_publish(root, &case.config, &case.groups, &media)?;
             let pending = count_pending_cdn_media(root, &case.config)?;
             std::fs::remove_file(case.site.path(".gitignore")).expect("remove .gitignore");
+            std::fs::remove_file(case.site.path("astro.config.mjs")).expect("remove config");
             std::fs::remove_dir_all(case.site.path(".git")).expect("remove .git");
             drop(git);
             Ok(json!({ "plan": plan, "pending": pending }))

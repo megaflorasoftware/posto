@@ -15,7 +15,7 @@ use crate::media::media_io::{
     MediaCredential, MediaIo, MediaPublishProgress, MediaPublishRequest, PublishDelete,
     PublishWrite,
 };
-use posto_backend::git::{ChangedFile, PreviewWrite};
+use posto_backend::git::{ChangedFile, LeftOut, PreviewWrite, WorkingChanges};
 use posto_backend::media::publish::RecoveryOutcome;
 use posto_core::{CdnSource, FileGroup, SiteConfig};
 use serde::{Deserialize, Serialize};
@@ -148,6 +148,8 @@ pub fn recover_interrupted_publish(root: &str) -> Option<RecoveryNotice> {
 pub struct LocalChanges {
     /// `None` when git can't say, such as outside a repository.
     pub changed: Option<Vec<ChangedFile>>,
+    /// What isn't published because the site's tools wrote it.
+    pub left_out: Vec<LeftOut>,
     /// Only counted when the tree is clean: any change already enables
     /// Publish.
     pub pending_media_count: usize,
@@ -155,18 +157,21 @@ pub struct LocalChanges {
 
 /// Reads local changes, and pending CDN media when there are none.
 pub fn local_changes(root: &str, config: Option<&SiteConfig>) -> LocalChanges {
-    let Ok(changed) = posto_backend::git::changed_files(root.to_string()) else {
+    let Ok(changes) = posto_backend::git::working_changes(root.to_string()) else {
         return LocalChanges {
             changed: None,
+            left_out: Vec::new(),
             pending_media_count: 0,
         };
     };
+    let WorkingChanges { changed, left_out } = changes;
     let pending_media_count = match media_config(config) {
         Some(config) if changed.is_empty() => count_pending_cdn_media(root, config).unwrap_or(0),
         _ => 0,
     };
     LocalChanges {
         changed: Some(changed),
+        left_out,
         pending_media_count,
     }
 }
@@ -544,6 +549,8 @@ pub struct GitSync {
     /// `None` while the Publish dialog loads its change list.
     pub changes: Option<Vec<ChangedFile>>,
     pub changes_error: Option<String>,
+    /// What the change list doesn't hold because the site's tools wrote it.
+    pub left_out: Vec<LeftOut>,
     cached: Option<(String, Vec<ChangedFile>)>,
     pub media: MediaPublishState,
 }
@@ -606,6 +613,7 @@ impl GitSync {
                     self.changes = Some(changed.clone());
                 }
                 self.cached = Some((root.to_string(), changed));
+                self.left_out = local.left_out;
                 self.pending_media_count = local.pending_media_count;
             }
             None => self.has_local_changes = true,
@@ -627,7 +635,7 @@ impl GitSync {
     }
 
     /// Opens the Publish dialog's list. Returns true when the change list
-    /// must be read with `changed_files`; preview the media plan either way.
+    /// must be read with `working_changes`; preview the media plan either way.
     pub fn begin_load_changes(&mut self, root: &str) -> bool {
         self.changes_error = None;
         self.media.publish_error = None;
@@ -646,9 +654,10 @@ impl GitSync {
         }
     }
 
-    pub fn changes_loaded(&mut self, root: &str, changed: Result<Vec<ChangedFile>, String>) {
-        match changed {
-            Ok(changed) => {
+    pub fn changes_loaded(&mut self, root: &str, changes: Result<WorkingChanges, String>) {
+        match changes {
+            Ok(WorkingChanges { changed, left_out }) => {
+                self.left_out = left_out;
                 self.has_local_changes = !changed.is_empty();
                 self.changes = Some(changed.clone());
                 self.cached = Some((root.to_string(), changed));
