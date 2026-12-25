@@ -9,7 +9,9 @@ use posto_engine::current_file::{CurrentFile, FileChanges, FileEvent, StepOutput
 use posto_engine::entry_files::{deletion, rename_entries, translation_renames};
 use posto_engine::file_actions::{rename_for_template, TemplateRename};
 use posto_engine::media::image_library_references::LeftBehind;
-use posto_engine::media::media_manage::{delete_file_media_items, other_files_text};
+use posto_engine::media::media_manage::{
+    delete_file_media_items, other_files_text, rename_file_media_item,
+};
 use posto_engine::media::media_moves::{prepare_file_media_move, FileMediaMoveInput};
 use posto_engine::media::public_media_files::MediaFolder;
 use serde_json::json;
@@ -309,6 +311,42 @@ fn an_open_page_follows_a_media_folder_that_moves() {
     );
     assert_eq!(file.file_path(), Some(&*site.abs("images/rome/index.md")));
     assert!(site.read("images/rome/index.md").ends_with("More.\n"));
+}
+
+#[test]
+fn an_open_page_keeps_new_addresses_and_what_is_typed_meanwhile() {
+    let (site, folder) = served_site();
+    site.write(
+        "page.md",
+        "---\ntitle: P\n---\n![](/trips/rome/a.jpg)\n\nText.\n",
+    );
+    let root = folder.root(&site.root);
+    site.write("trips/rome/a.jpg", "a");
+    let mut file = open(&site, "page.md");
+    run_exclusive(&mut file, || {
+        let config = SiteConfig {
+            layout: posto_core::project::layout::SiteLayout {
+                static_folders: vec![posto_core::project::layout::StaticFolder::at_top("")],
+                ..Default::default()
+            },
+            ..SiteConfig::default()
+        };
+        let path = site.abs("trips/rome/a.jpg");
+        let left = LeftBehind::Leave;
+        let renamed = rename_file_media_item(
+            &site.root,
+            &root,
+            &config,
+            &groups(&site),
+            &path,
+            "b.jpg",
+            left,
+        );
+        renamed.expect("renamed").changes()
+    });
+    let saved = site.read("page.md");
+    assert!(saved.contains("/trips/rome/b.jpg"), "{saved}");
+    assert!(saved.ends_with("More.\n"), "{saved}");
 }
 
 #[test]

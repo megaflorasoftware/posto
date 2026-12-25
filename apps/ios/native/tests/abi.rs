@@ -326,27 +326,29 @@ fn media_is_renamed_with_what_mentions_it() {
     let post = root.join("content/post.md");
     std::fs::write(&post, "---\ncover: /a.png\n---\n![](a.png)\n").unwrap();
     let config = ok("load_project", json!({ "root": root }))["config"].clone();
-    let rename = |from: &str, to: &str, agreed: bool| {
+    let rename = |from: &str, to: &str, agreed: Value| {
         let args = json!({
             "root": root,
             "config": config,
-            "mediaRoot": root.join("static"),
+            "folder": "static",
             "path": root.join("static").join(from),
             "filename": to,
             "agreed": agreed,
         });
         ok("rename_media", args)
     };
-    assert_eq!(rename("a.png", "b.png", false), Value::Null);
+    let renamed = rename("a.png", "b.png", json!([]));
+    let paths = json!([[root.join("static/a.png"), root.join("static/b.png")]]);
+    assert_eq!(renamed["moved"], paths);
     assert!(std::fs::read_to_string(&post).unwrap().contains("/b.png"));
 
     // Something that can't be updated is asked about before anything changes.
     std::fs::write(root.join("content/bare.md"), "+++\ncover = /b.png\n+++\n").unwrap();
-    let question = rename("b.png", "c.png", false);
-    let message = question["message"].as_str().unwrap();
-    assert!(message.contains("content/bare.md"), "{message}");
+    let question = rename("b.png", "c.png", json!([]))["question"].clone();
+    assert_eq!(question["files"], json!(["content/bare.md"]));
     assert!(root.join("static/b.png").exists());
-    assert_eq!(rename("b.png", "c.png", true), Value::Null);
+    let renamed = rename("b.png", "c.png", question["files"].clone());
+    assert_eq!(renamed["question"], Value::Null);
     assert!(root.join("static/c.png").exists());
 
     let args = json!({ "root": root, "config": config });

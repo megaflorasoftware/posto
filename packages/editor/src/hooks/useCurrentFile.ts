@@ -3,6 +3,7 @@ import { invoke } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
 import type { RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../autosave";
+import { isRemoved, pathAfter, type FileChanges } from "../fileChanges";
 import { OpenEntry } from "../openEntry";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
@@ -54,6 +55,8 @@ export function useCurrentFile(callbacks: Callbacks) {
   // Bumped when another document opens or the file closes, never on renames,
   // so a close that waited on a save can tell it still applies.
   const openGeneration = useRef(0);
+  // Files that were deleted with edits still to be saved.
+  const removedPaths = useRef(new Set<string>());
 
   useEffect(() => {
     return () => clearTimeout(saveTimer.current);
@@ -69,6 +72,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     let target = path;
     const task = previous
       .then(() => {
+        if (removedPaths.current.has(target)) throw new Error("The file was deleted.");
         if (filePathRef.current !== null) target = filePathRef.current;
         return entry
           ? saveEntry(entry, target, content)
@@ -151,6 +155,44 @@ export function useCurrentFile(callbacks: Callbacks) {
     return task.then(() => renamed);
   }
 
+  /** Runs work that can move, rewrite or delete files, between saves: edits are
+   * saved before it, and later ones wait. The open file follows, and shows what
+   * it was left with. */
+  function changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    void flushPendingSave();
+    const previous = activeSave.current ?? Promise.resolve();
+    const result = previous.then(async () => {
+      const changes = await work();
+      const path = filePathRef.current;
+      if (path && isRemoved(path, changes)) {
+        clearPendingSave();
+        removedPaths.current.add(path);
+        closeFile();
+      } else if (path) {
+        const next = pathAfter(path, changes);
+        if (next !== path) {
+          setFilePath(next);
+          filePathRef.current = next;
+          setActiveKey(next);
+          activeKeyRef.current = next;
+          followEntry();
+        }
+        await reloadFromDisk();
+      }
+      return changes;
+    });
+    const task = result
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (activeSave.current === task) activeSave.current = null;
+      });
+    activeSave.current = task;
+    return result;
+  }
+
   async function flushPendingSave() {
     if (saveTimer.current !== undefined) {
       clearTimeout(saveTimer.current);
@@ -226,6 +268,7 @@ export function useCurrentFile(callbacks: Callbacks) {
       setActiveKey(key);
       activeKeyRef.current = key;
       openEntry.current = entry;
+      removedPaths.current.delete(path);
       followEntry();
       setSaveState("saved");
       cb.current.onOpened?.(path, content, file);
@@ -318,6 +361,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     onEdit,
     onFormEdit,
     renameOpenFile,
+    changeFiles,
     flushPendingSave,
     clearPendingSave,
     hasPendingSave,

@@ -1,4 +1,4 @@
-import { layoutOf, sourceFolder, type SiteLayout } from "@posto/core/media/layout";
+import { layoutOf, sourceFolder } from "@posto/core/media/layout";
 import { useState, type ReactNode } from "react";
 import { Alert, Button } from "@mantine/core";
 import {
@@ -14,11 +14,7 @@ import {
 } from "@posto/core/site/config";
 import { openPath, type FileGroup } from "@posto/ipc";
 import { refreshImageLibraryAssets, useImageLibraryAssets } from "../hooks/useImageLibraryAssets";
-import {
-  chooseAndImportPublicMedia,
-  usePublicMediaFiles,
-  useSourceImageFiles,
-} from "../hooks/usePublicMediaFiles";
+import { chooseAndImportMedia, useMediaFolder } from "../hooks/useMediaFolder";
 import { markdownMediaKind, staticOutputPath, type MarkdownMediaPick } from "../markdownMedia";
 import { Dialog } from "./Dialog";
 import { ImageLibraryImportDialog } from "./ImageLibraryImportDialog";
@@ -122,21 +118,23 @@ function LibraryGrid(props: {
 
 function PublicGrid(props: {
   root: string;
-  layout: SiteLayout;
+  config: SiteConfig;
   toolbar: ReactNode;
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
-  const state = usePublicMediaFiles(props.root, props.layout.staticFolders[0].path);
+  const layout = layoutOf(props.config);
+  const folder = layout.staticFolders[0].path;
+  const state = useMediaFolder(props.root, props.config, folder);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openDirectory = currentDirectory
-    ? `${state.publicRoot}/${currentDirectory}`
-    : state.publicRoot;
+    ? `${state.directoryRoot}/${currentDirectory}`
+    : state.directoryRoot;
 
   const pick = (path: string, name: string) => {
-    const outputPath = staticOutputPath(props.root, path, props.layout);
+    const outputPath = staticOutputPath(props.root, path, layout);
     if (!outputPath) return;
     props.onPick({ outputPath, sourcePath: path, label: name, kind: markdownMediaKind(path) });
   };
@@ -145,12 +143,11 @@ function PublicGrid(props: {
     setImporting(true);
     setError(null);
     try {
-      const imported = await chooseAndImportPublicMedia(
-        props.root,
-        state.publicRoot,
-        currentDirectory,
-        { multiple: false },
-      );
+      const imported = await chooseAndImportMedia(props.root, props.config, {
+        folder,
+        directory: currentDirectory,
+        multiple: false,
+      });
       if (imported[0]) {
         await state.refresh();
         pick(imported[0], imported[0].split("/").pop() ?? "media");
@@ -163,19 +160,14 @@ function PublicGrid(props: {
   };
 
   return (
-    <Dialog
-      opened
-      onClose={props.onClose}
-      title={`Choose from ${props.layout.staticFolders[0].path || "the site"}`}
-      size="xl"
-    >
+    <Dialog opened onClose={props.onClose} title={`Choose from ${folder || "the site"}`} size="xl">
       {(error || state.error) && (
         <Alert color="red" mb="sm">
           {error ?? `Could not read the site's media: ${state.error}`}
         </Alert>
       )}
       <PublicMediaBrowser
-        rootDirectory={state.publicRoot}
+        rootDirectory={state.directoryRoot}
         currentDirectory={currentDirectory}
         directories={state.directories}
         files={state.files}
@@ -197,13 +189,14 @@ function PublicGrid(props: {
 
 function SourceGrid(props: {
   root: string;
+  config: SiteConfig;
   documentPath: string;
   media: MediaEntry;
   toolbar: ReactNode;
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
-  const state = useSourceImageFiles(props.root, props.media.input);
+  const state = useMediaFolder(props.root, props.config, props.media.input);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const pick = (path: string, name: string) => {
     const outputPath = mediaOutputPath(props.root, props.media, path, props.documentPath);
@@ -218,7 +211,7 @@ function SourceGrid(props: {
         </Alert>
       )}
       <PublicMediaBrowser
-        rootDirectory={state.sourceRoot}
+        rootDirectory={state.directoryRoot}
         currentDirectory={currentDirectory}
         directories={state.directories}
         files={state.files}
@@ -304,6 +297,7 @@ export function RichTextImagePickerDialog(props: {
     return (
       <SourceGrid
         root={props.root}
+        config={props.config}
         documentPath={props.documentPath}
         media={sourceMedia}
         toolbar={toolbar}
@@ -315,7 +309,7 @@ export function RichTextImagePickerDialog(props: {
 
   return (
     <PublicGrid
-      layout={layout}
+      config={props.config}
       root={props.root}
       toolbar={toolbar}
       onClose={props.onClose}

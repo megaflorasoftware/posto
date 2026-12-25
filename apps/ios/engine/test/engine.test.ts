@@ -1149,6 +1149,67 @@ describe("media", () => {
     await reopen();
   });
 
+  it("has the open document follow a media folder that moves", async () => {
+    const backend = <T>(command: string, args: Record<string, unknown>) =>
+      call<T>("backend.invoke", { command, args });
+    const read = (path: string) => backend<string | null>("read_text_file_optional", { path });
+    const page = "/mock/site/public/trips/page.md";
+    await backend("write_text_file", { path: page, content: "---\ntitle: A\n---\nOne.\n" });
+    await backend("write_text_file", { path: "/mock/site/public/trips/a.png", content: "x" });
+    await call("doc.open", { key: page });
+    await call("media.moveItems", {
+      tab: "__posto_public__",
+      ids: [],
+      folders: ["/mock/site/public/trips"],
+      destination: "images",
+    });
+    await call("doc.setBody", { text: "Two.\n" });
+    await call("doc.flush");
+    expect(await read(page)).toBeNull();
+    const moved = "/mock/site/public/images/trips";
+    expect(await read(`${moved}/page.md`)).toContain("Two.");
+
+    // Deleting the folder says that the page goes too, and closes it.
+    const tab = "__posto_public__";
+    const remove = (agreed: string[]) =>
+      call<{ files: string[]; message: string } | null>("media.deleteItems", {
+        tab,
+        ids: [],
+        folders: [moved],
+        agreed,
+      });
+    const question = await remove([]);
+    expect(question?.message).toContain("page.md");
+    expect(await read(`${moved}/page.md`)).toContain("Two.");
+    expect(await remove(question!.files)).toBeNull();
+    expect(await read(`${moved}/page.md`)).toBeNull();
+    expect((await call<{ documentKey: string | null }>("repo.view")).documentKey).toBeNull();
+  });
+
+  it("shows new addresses in the open document, so an edit keeps them", async () => {
+    const backend = <T>(command: string, args: Record<string, unknown>) =>
+      call<T>("backend.invoke", { command, args });
+    // In no collection, whose template would name it after its title.
+    const page = "/mock/site/drafts/page.md";
+    const content = "---\ntitle: A\n---\n![](/images/photo.jpg)\n\nOne.\n";
+    await backend("write_text_file", { path: page, content });
+    await call("doc.open", { key: page });
+    // An edit that isn't saved yet.
+    await call("doc.setBody", { text: "![](/images/photo.jpg)\n\nTwo.\n" });
+    const [tab, folder] = ["__posto_public__", "/mock/site/public/images"];
+    const rename = (from: string, filename: string) =>
+      call("media.renamePublic", { tab, path: `${folder}/${from}`, filename });
+    await rename("photo.jpg", "other.jpg");
+    const { body } = await call<{ body: { text: string } }>("doc.view");
+    expect(body.text).toBe("![](/images/other.jpg)\n\nTwo.\n");
+    await call("doc.setBody", { text: body.text.replace("Two.", "Three.") });
+    await call("doc.flush");
+    const saved = await backend<string>("read_text_file", { path: page });
+    expect(saved).toBe(content.replace("photo", "other").replace("One.", "Three."));
+    await call("doc.close");
+    await rename("other.jpg", "photo.jpg");
+  });
+
   it("renames and moves media with what mentions it", async () => {
     const read = (path: string) =>
       call<string>("backend.invoke", { command: "read_text_file", args: { path } });

@@ -7,6 +7,7 @@ use posto_core::frontmatter::can_have_frontmatter;
 use posto_core::project::layout::{SourceFolder, StaticFolder};
 use posto_core::{FileEntry, SiteConfig};
 use posto_richtext::markdown::media::{media_kind, MediaKind};
+use serde::Serialize;
 
 /// Extensions of text files, which static folders also hold but the media
 /// browser leaves out.
@@ -48,7 +49,8 @@ pub fn directories_containing_files(root: &str, files: &[FileEntry]) -> Vec<Stri
 }
 
 /// The browsable files of a media folder, and its folders.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaDirectoryFiles {
     pub directory_root: String,
     pub files: Vec<FileEntry>,

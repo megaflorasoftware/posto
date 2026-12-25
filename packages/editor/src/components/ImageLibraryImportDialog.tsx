@@ -1,4 +1,4 @@
-import { layoutOf, staticRoot, type SiteLayout } from "@posto/core/media/layout";
+import { layoutOf } from "@posto/core/media/layout";
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Alert, Button, Group, Loader, Text, TextInput } from "@mantine/core";
 import { Dropzone, IMAGE_MIME_TYPE } from "@mantine/dropzone";
@@ -7,7 +7,6 @@ import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ValuePath } from "@posto/core/site/frontmatter";
 import { validateForm } from "@posto/core/site/validate";
 import {
-  importFileMediaItem,
   onFileDrop,
   prepareImageSources,
   type FileGroup,
@@ -24,7 +23,8 @@ import { ImageLibraryBrowser } from "./ImageLibraryBrowser";
 import { AdaptiveSelect } from "./AdaptiveSelect";
 import { MediaLibraryTabs, PUBLIC_MEDIA_TAB } from "./MediaLibraryTabs";
 import { PublicMediaBrowser } from "./PublicMediaBrowser";
-import { usePublicMediaFiles } from "../hooks/usePublicMediaFiles";
+import { useMediaFolder } from "../hooks/useMediaFolder";
+import { importMedia } from "../mediaChanges";
 
 type ImportStep = "source" | "location" | "details";
 
@@ -34,12 +34,16 @@ function normalizeFolder(folder: string | undefined): string {
 
 function PublicImportLocation(props: {
   root: string;
-  layout: SiteLayout;
+  config: SiteConfig;
   currentDirectory: string;
   toolbar?: ReactNode;
   onDirectoryChange: (directory: string) => void;
 }) {
-  const state = usePublicMediaFiles(props.root, props.layout.staticFolders[0].path);
+  const state = useMediaFolder(
+    props.root,
+    props.config,
+    layoutOf(props.config).staticFolders[0].path,
+  );
   return (
     <>
       {state.error && (
@@ -48,7 +52,7 @@ function PublicImportLocation(props: {
         </Alert>
       )}
       <PublicMediaBrowser
-        rootDirectory={state.publicRoot}
+        rootDirectory={state.directoryRoot}
         currentDirectory={props.currentDirectory}
         directories={state.directories}
         files={state.files}
@@ -184,11 +188,10 @@ export function ImageLibraryImportDialog(props: {
     let imported = 0;
     try {
       for (const item of drafts) {
-        const path = await importFileMediaItem({
-          repositoryRoot: props.root,
-          mediaRoot: staticRoot(props.root, layoutOf(props.config)),
-          sourceFilePath: item.sourceImagePath,
+        const [path] = await importMedia(props.root, props.config, {
+          folder: layoutOf(props.config).staticFolders[0].path,
           directory: currentDirectory,
+          sources: [item.sourceImagePath],
         });
         imported += 1;
         props.onPublicImported?.(path);
@@ -344,7 +347,7 @@ export function ImageLibraryImportDialog(props: {
             />
           ) : (
             <PublicImportLocation
-              layout={layoutOf(props.config)}
+              config={props.config}
               root={props.root}
               currentDirectory={currentDirectory}
               toolbar={locationTabs}

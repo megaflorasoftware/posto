@@ -562,11 +562,13 @@ struct DeploymentStatus: Codable, Sendable {
     }
 }
 
-/// What to ask before a change to media that some files can't follow. Nothing
-/// has changed yet; the same change with `agreed` goes on.
+/// What to ask before a change to media: some files can't follow it, or go with
+/// it. Nothing has changed yet; the same change goes on when `agreed` has these
+/// files.
 struct MediaQuestion: Codable, Hashable, Sendable {
     let title: String
     let message: String
+    let files: [String]
 }
 
 struct MediaTab: Codable, Hashable, Identifiable, Sendable {

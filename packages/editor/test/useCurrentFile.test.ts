@@ -348,4 +348,78 @@ describe("useCurrentFile concurrency", () => {
     expect(outcome).toBe("closed");
     expect(result.current.filePath).toBeNull();
   });
+
+  /** The commands of a disk with these files. */
+  function disk(files: Record<string, string>) {
+    invokeMock.mockImplementation(async (command, args) => {
+      const { path, content } = args as { path: string; content: string };
+      if (command === "write_text_file") files[path] = content;
+      else if (path in files) return files[path];
+      else throw new Error("No such file");
+    });
+    return files;
+  }
+
+  test("follows a folder that moves, with what's typed meanwhile", async () => {
+    const files = disk({ "/site/trips/a.md": "One." });
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/trips/a.md"));
+    act(() => result.current.onEdit("Two."));
+    const work = deferred<void>();
+    let changed!: Promise<unknown>;
+    act(() => {
+      changed = result.current.changeFiles(async () => {
+        await work.promise;
+        files["/site/old/trips/a.md"] = files["/site/trips/a.md"];
+        delete files["/site/trips/a.md"];
+        return { moved: [["/site/trips", "/site/old/trips"]], removed: [] };
+      });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(files).toEqual({ "/site/trips/a.md": "Two." });
+    await act(async () => {
+      result.current.onEdit("Three.");
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS);
+      work.resolve();
+      await changed;
+      await result.current.flushPendingSave();
+    });
+    expect(result.current.filePath).toBe("/site/old/trips/a.md");
+    expect(files).toEqual({ "/site/old/trips/a.md": "Three." });
+  });
+
+  test("shows what a change left in the file before it's done", async () => {
+    const files = disk({ "/site/a.md": "![](/old.png) One." });
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/a.md"));
+    act(() => result.current.onEdit("![](/old.png) Two."));
+    await act(() =>
+      result.current.changeFiles(async () => {
+        files["/site/a.md"] = files["/site/a.md"].replace("old", "new");
+        return { moved: [], removed: [] };
+      }),
+    );
+    expect(result.current.fileContent).toBe("![](/new.png) Two.");
+  });
+
+  test("closes a file that's deleted, and doesn't bring it back", async () => {
+    const files = disk({ "/site/trips/a.md": "One." });
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/trips/a.md"));
+    const work = deferred<void>();
+    await act(async () => {
+      const changed = result.current.changeFiles(async () => {
+        await work.promise;
+        delete files["/site/trips/a.md"];
+        return { moved: [], removed: ["/site/trips"] };
+      });
+      result.current.onEdit("Two.");
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS);
+      work.resolve();
+      await changed;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.filePath).toBeNull();
+    expect(files).toEqual({});
+  });
 });

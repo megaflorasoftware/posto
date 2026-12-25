@@ -76,10 +76,29 @@ struct NativeSmoke {
             try Data(content.utf8).write(to: URL(fileURLWithPath: path))
         }
         let question = try await engine.call("media.renamePublic", [
-            "tab": "__posto_public__", "path": .string(image), "filename": "smoked.png", "agreed": false,
+            "tab": "__posto_public__", "path": .string(image), "filename": "smoked.png",
         ], as: JSONValue.self)
         let followed = try String(contentsOfFile: page, encoding: .utf8)
         expect(question.isNull && followed.contains("![](/smoked.png)"), "Rust renames media with what mentions it")
+
+        // A page in a folder of media is asked about, and follows it when open.
+        let folder = "\(repoRoot)/public/trips"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for (name, content) in [("a.png", "image"), ("page.md", "One.\n")] {
+            try Data(content.utf8).write(to: URL(fileURLWithPath: "\(folder)/\(name)"))
+        }
+        let deletion: [String: JSONValue] = ["tab": "__posto_public__", "ids": [], "folders": [.string(folder)]]
+        let asked = try await engine.call("media.deleteItems", deletion, as: JSONValue.self)
+        expect(asked["files"]?.arrayValue?.first?.stringValue == "trips/page.md", "deleting media asks about pages")
+        _ = try await engine.call("doc.open", ["key": .string("\(folder)/page.md")], as: JSONValue.self)
+        try await engine.run("media.createFolder", ["tab": "__posto_public__", "directory": "", "name": "old"])
+        _ = try await engine.call("media.moveItems", [
+            "tab": "__posto_public__", "ids": [], "folders": [.string(folder)], "destination": "old",
+        ], as: JSONValue.self)
+        _ = try await engine.call("doc.setBody", ["text": "Two.\n"], as: JSONValue.self)
+        try await engine.run("doc.flush")
+        let moved = try String(contentsOfFile: "\(repoRoot)/public/old/trips/page.md", encoding: .utf8)
+        expect(moved == "Two.\n" && !FileManager.default.fileExists(atPath: folder), "an open page follows its folder")
 
         try await engine.run("repo.close")
         print(failures == 0 ? "native smoke: all checks passed" : "native smoke: \(failures) failed")

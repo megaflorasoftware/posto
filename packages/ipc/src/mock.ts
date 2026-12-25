@@ -243,19 +243,23 @@ const mockSite: MockMediaFiles = {
   remove(path) {
     delete mockFiles[path];
     mockDeleted.add(path);
+    const below = (other: string) => other.startsWith(`${path}/`);
+    Object.keys(mockFiles)
+      .filter(below)
+      .forEach((other) => mockSite.remove(other));
+    mockDirectories.delete(path);
+    [...mockDirectories].filter(below).forEach((directory) => mockDirectories.delete(directory));
   },
+  directories: (path) => [...mockDirectories].filter((other) => other.startsWith(`${path}/`)),
   exists: (path) => (path in mockFiles && !mockDeleted.has(path)) || mockDirectories.has(path),
   move(from, to) {
     const within = (path: string) => path === from || path.startsWith(`${from}/`);
-    for (const path of Object.keys(mockFiles).filter(within)) {
-      const content = mockFiles[path];
-      this.remove(path);
-      this.write(to + path.slice(from.length), content);
-    }
-    for (const path of [...mockDirectories].filter(within)) {
-      mockDirectories.delete(path);
-      mockDirectories.add(to + path.slice(from.length));
-    }
+    const paths = Object.keys(mockFiles).filter(within);
+    const contents = paths.map((path) => [to + path.slice(from.length), mockFiles[path]] as const);
+    const directories = [...mockDirectories].filter(within);
+    this.remove(from);
+    for (const [path, content] of contents) this.write(path, content);
+    for (const path of directories) mockDirectories.add(to + path.slice(from.length));
   },
 };
 
@@ -289,8 +293,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       return { state: "clean" };
     case "media_list_objects":
       return { objects: [], directories: [] };
-    case "media_record_delete":
-      return null;
     case "media_publish": {
       const request = args?.request as {
         writes: Array<{ path: string; content: string }>;
@@ -305,9 +307,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     }
     case "media_placeholder":
       return "data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
-    case "media_derive_remote":
-      return { placeholder: null, uploaded: 0 };
-    case "media_remote_image_details":
     case "media_image_details":
       return { captureDate: null, dimensions: { width: 1200, height: 800 } };
     case "list_directories": {
@@ -322,22 +321,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
         }
       }
       return [...directories].sort();
-    }
-    case "import_file_media_item": {
-      const request = args?.request as {
-        mediaRoot: string;
-        sourceFilePath: string;
-        directory: string;
-      };
-      const name = request.sourceFilePath.split("/").pop() as string;
-      const target = [request.mediaRoot, request.directory, name].filter(Boolean).join("/");
-      if (target in mockFiles && !mockDeleted.has(target)) {
-        throw new Error(`File already exists: ${target}`);
-      }
-      mockFiles[target] = "mock binary file";
-      mockDirectories.add(target.slice(0, target.lastIndexOf("/")));
-      mockDeleted.delete(target);
-      return target;
     }
     case "create_file_media_directory": {
       const mediaRoot = args?.mediaRoot as string;
@@ -393,14 +376,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       // Writing recreates a file that was deleted earlier.
       mockDeleted.delete(args?.path as string);
       return null;
-    case "delete_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      if (!path.startsWith(`${mediaRoot}/`)) throw new Error("Media file is outside its root");
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      return null;
-    }
     case "create_image_library_directory": {
       const path = args?.directoryPath as string;
       if ((path.split("/").pop() ?? "").startsWith(".")) {
@@ -408,31 +383,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       if (mockDirectories.has(path)) throw new Error(`Folder already exists: ${path}`);
       mockDirectories.add(path);
-      return null;
-    }
-    case "delete_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "delete_media_directory":
-    case "delete_image_library_directory": {
-      const directory = args?.directoryPath as string;
-      const root = (args?.mediaRoot ?? args?.libraryRoot) as string;
-      if (!directory.startsWith(`${root}/`)) throw new Error("Media folder is outside its root");
-      for (const path of Object.keys(mockFiles)) {
-        if (path.startsWith(`${directory}/`)) {
-          delete mockFiles[path];
-          mockDeleted.add(path);
-        }
-      }
-      for (const path of Array.from(mockDirectories)) {
-        if (path === directory || path.startsWith(`${directory}/`)) mockDirectories.delete(path);
-      }
       return null;
     }
     case "import_image_library_asset": {

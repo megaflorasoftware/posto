@@ -10,7 +10,9 @@ use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::media::image_library_assets::load_library;
-use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile, KnownEntry};
+use posto_engine::mobile::{
+    self, CollectionPreferences, CreatedEntry, EntryFile, KnownEntry, MediaChanged,
+};
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::with_folder_entries;
 use serde_json::{json, Value};
@@ -956,42 +958,43 @@ fn a_site_comes_with_every_static_folder_that_has_media() {
     assert_eq!(folders(&eleventy), ["img", "files"]);
 }
 
+fn done(changed: Result<MediaChanged, String>) -> MediaChanged {
+    let changed = changed.expect("changed");
+    assert_eq!((&changed.question, &changed.error), (&None, &None));
+    changed
+}
+
 #[test]
 fn everything_that_mentions_media_follows_it() {
     let site = site_with_media();
     let config = || mobile::load_project(site.root.clone()).unwrap().config;
     let rename = |from: &str, to: &str| {
-        let (root, media_root) = (site.root.clone(), site.at("static"));
-        mobile::rename_media(root, config(), media_root, site.at(from), to.into(), false)
+        let (root, folder) = (site.root.clone(), "static".to_string());
+        mobile::rename_media(root, config(), folder, site.at(from), to.into(), vec![])
     };
     let before = text_of(&site);
-    assert_eq!(rename("static/img/x.png", "y.png"), Ok(None));
+    let renamed = done(rename("static/img/x.png", "y.png"));
+    let paths = (site.at("static/img/x.png"), site.at("static/img/y.png"));
+    assert_eq!(renamed.moved, [paths]);
     assert_eq!(text_of(&site).matches("img/y.png").count(), 6);
     assert!(!text_of(&site).contains("x.png"));
     assert!(rename("static/img/y.png", "y.jpg").is_err());
-    assert_eq!(rename("static/img/y.png", "x.png"), Ok(None));
+    done(rename("static/img/y.png", "x.png"));
     assert_eq!(
         text_of(&site).replace(['"', '\''], ""),
         before.replace(['"', '\''], "")
     );
 
     let shift = |files: Vec<String>, folders: Vec<String>, to: &str| {
-        let (root, media_root) = (site.root.clone(), site.at("static"));
-        mobile::move_media(
-            root,
-            config(),
-            media_root,
-            files,
-            folders,
-            site.at(to),
-            false,
-        )
+        let (root, folder) = (site.root.clone(), "static".to_string());
+        mobile::move_media(root, config(), folder, files, folders, site.at(to), vec![])
     };
     let (image, folder) = (site.at("static/img/x.png"), site.at("static/img/deep"));
     let gone = shift(vec![site.at("static/img/gone.png")], vec![], "static/keep");
     assert!(gone.unwrap_err().contains("aren't there any more"));
     assert!(shift(vec![image.clone()], vec![], "static/img").is_err());
-    assert_eq!(shift(vec![image], vec![folder], "static/keep"), Ok(None));
+    let moved = done(shift(vec![image], vec![folder.clone()], "static/keep"));
+    assert_eq!(moved.moved[1], (folder, site.at("static/keep/deep")));
     assert!(Path::new(&site.at("static/keep/deep/z.png")).exists());
     assert_eq!(text_of(&site).matches("keep/x.png").count(), 6);
 }
@@ -1004,25 +1007,58 @@ fn what_cannot_follow_media_is_asked_about_first() {
     let config = mobile::load_project(site.root.clone()).unwrap().config;
     let before = text_of(&site);
     let rename = |agreed| {
-        let (root, media_root) = (site.root.clone(), site.at("static"));
+        let (root, folder) = (site.root.clone(), "static".to_string());
         let path = site.at("static/img/x.png");
-        mobile::rename_media(
-            root,
-            config.clone(),
-            media_root,
-            path,
-            "y.png".into(),
-            agreed,
-        )
+        mobile::rename_media(root, config.clone(), folder, path, "y.png".into(), agreed)
     };
-    let question = rename(false).expect("asked").expect("question");
+    let question = rename(vec![]).expect("asked").question.expect("question");
+    assert_eq!(question.files, ["layouts/list.html"]);
     assert!(question.message.ends_with("\n\nlayouts/list.html"));
     assert_eq!(text_of(&site), before);
     assert!(Path::new(&site.at("static/img/x.png")).exists());
 
-    assert_eq!(rename(true), Ok(None));
+    done(rename(question.files));
     assert!(Path::new(&site.at("static/img/y.png")).exists());
     assert!(!text_of(&site).contains("x.png"));
+}
+
+#[test]
+fn pages_in_a_folder_of_media_are_not_deleted_unasked() {
+    // Jekyll serves the whole of its folder.
+    let site = Site::new(&[
+        ("_config.yml", ""),
+        ("_posts/2026-01-01-a.md", "---\ntitle: A\n---\n"),
+        ("notes/page.md", "---\ntitle: Page\n---\n"),
+        ("trips/a.jpg", "a"),
+        ("trips/rome/index.md", "---\ntitle: Rome\n---\n"),
+        ("trips/rome/b.jpg", "b"),
+        ("trips/data.txt", "text"),
+    ]);
+    let config = mobile::load_project(site.root.clone()).unwrap().config;
+    let listed = mobile::list_media(site.root.clone(), config.clone(), String::new()).unwrap();
+    // A folder of pages isn't one of media.
+    assert_eq!(
+        listed.directories,
+        [site.at("trips"), site.at("trips/rome")]
+    );
+    let files: Vec<_> = listed.files.into_iter().map(|file| file.path).collect();
+    assert_eq!(files, [site.at("trips/a.jpg"), site.at("trips/rome/b.jpg")]);
+
+    let delete = |agreed| {
+        let folders = vec![site.at("trips")];
+        let (root, config) = (site.root.clone(), config.clone());
+        mobile::delete_media(root, config, String::new(), vec![], folders, agreed)
+    };
+    let asked = delete(vec![]);
+    let question = asked.question.expect("question");
+    assert_eq!(question.title, "Delete item?");
+    assert!(question.message.contains("2 files that aren't media"));
+    assert!(asked.removed.is_empty() && Path::new(&site.at("trips/a.jpg")).exists());
+    assert_eq!(question.files.len(), 2);
+
+    let gone = done(Ok(delete(question.files)));
+    assert_eq!(gone.removed, [site.at("trips")]);
+    assert!(!Path::new(&site.at("trips")).exists());
 }
 
 /// An Astro site with a library of photos, whose schema `.posto/` gives.
@@ -1088,17 +1124,17 @@ fn a_librarys_images_are_saved_and_moved_with_what_refers_to_them() {
             asset,
             values,
             filename,
-            false,
+            vec![],
         )
     };
-    assert_eq!(save("Dawn", None), Ok(None));
+    done(save("Dawn", None));
     assert_eq!(
         read("src/photos/harbor.yaml"),
         "src: ./harbor.jpg\nalt: Dawn # shown\n"
     );
     assert!(read("src/content/posts/a.md").contains("![Dawn](../../photos/harbor.jpg)"));
 
-    assert_eq!(save("Dawn", Some("port.jpg")), Ok(None));
+    done(save("Dawn", Some("port.jpg")));
     assert!(read("src/photos/port.yaml").contains("./port.jpg"));
     let post = read("src/content/posts/a.md");
     assert!(
@@ -1116,13 +1152,89 @@ fn a_librarys_images_are_saved_and_moved_with_what_refers_to_them() {
         vec![site.at("src/photos/port.yaml")],
         Vec::new(),
         site.at("src/photos/old"),
-        false,
+        vec![],
     );
-    assert_eq!(moved, Ok(None));
+    let moved = done(moved).moved;
+    assert_eq!(moved[1].1, site.at("src/photos/old/port.yaml"));
     let post = read("src/content/posts/a.md");
     assert!(post.contains("old/port"), "{post}");
     assert!(post.contains("(../../photos/old/port.jpg)"), "{post}");
     assert!(read("src/pages/index.astro").contains("../photos/old/port.jpg"));
+}
+
+#[test]
+fn a_librarys_images_are_deleted_with_their_entries() {
+    let (site, config) = site_with_library();
+    std::fs::write(site.at("src/photos/old/notes.md"), "Notes\n").expect("written");
+    let delete = |entries: &[&str], agreed| {
+        let entries = entries.iter().map(|entry| site.at(entry)).collect();
+        let (root, folders) = (site.root.clone(), vec![site.at("src/photos/old")]);
+        mobile::delete_library_images(
+            root,
+            config.clone(),
+            "photos".into(),
+            entries,
+            folders,
+            agreed,
+        )
+    };
+    let entry = "src/photos/harbor.yaml";
+    let question = delete(&[entry], vec![])
+        .unwrap()
+        .question
+        .expect("question");
+    assert_eq!(question.title, "Delete 2 items?");
+    assert!(Path::new(&site.at(entry)).exists());
+    done(delete(&[entry], question.files));
+    for gone in [entry, "src/photos/harbor.jpg", "src/photos/old"] {
+        assert!(!Path::new(&site.at(gone)).exists(), "{gone}");
+    }
+}
+
+#[test]
+fn validating_keeps_what_changed_since_the_library_was_shown() {
+    let (site, mut config) = site_with_library();
+    let validate = |config: &SiteConfig, folders: Vec<String>| {
+        let (root, library) = (site.root.clone(), "photos".to_string());
+        let needs = mobile::library_validation_needs(
+            root.clone(),
+            config.clone(),
+            library.clone(),
+            vec![],
+            folders.clone(),
+        );
+        let mut progress = Vec::new();
+        let report = |now| progress.push(now);
+        let result =
+            mobile::validate_library_images(root, config.clone(), library, vec![], folders, report);
+        (needs.expect("needs"), result.expect("validated"), progress)
+    };
+    let folder = || vec![site.at("src/photos")];
+    let (needs, ..) = validate(&config, folder());
+    assert!(needs.not_applicable.expect("reason").contains("no fields"));
+
+    let width = json!({ "name": "width", "type": "number",
+        "options": { "defaultFrom": { "field": ["src"], "value": "width", "locked": true } } });
+    let library = &mut config.media_libraries.as_mut().unwrap()[0];
+    library
+        .fields
+        .push(serde_json::from_value(width).expect("field"));
+    // A picture of two pixels, and an entry that someone else edited just now.
+    let gif = b"GIF89a\x02\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x02\0\x01\0\0\x02\x02\x04\n\0;";
+    std::fs::write(site.at("src/photos/harbor.jpg"), gif).expect("written");
+    let entry = site.at("src/photos/harbor.yaml");
+    std::fs::write(&entry, "src: ./harbor.jpg\nalt: Theirs # kept\n").expect("written");
+    let (needs, result, progress) = validate(&config, folder());
+    assert_eq!((needs.not_applicable, needs.sources), (None, vec![]));
+    assert_eq!(
+        (result.updated, result.failed),
+        (vec!["harbor".to_string()], vec![])
+    );
+    assert_eq!((progress[0].done, progress[0].total), (1, 1));
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry"),
+        "src: ./harbor.jpg\nalt: Theirs # kept\nwidth: 2\n"
+    );
 }
 
 #[test]

@@ -56,6 +56,11 @@ import {
   referenceChoices,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
+import {
+  isRemoved,
+  pathAfter,
+  type FileChanges,
+} from "../../../../packages/editor/src/fileChanges";
 import { OpenEntry } from "../../../../packages/editor/src/openEntry";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
@@ -170,6 +175,8 @@ export class DocumentSession {
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private activeSave: Promise<void> | null = null;
   closed = false;
+  /** Its file was deleted, which a save would bring back. */
+  removed = false;
 
   private constructor(
     private readonly host: DocumentHost,
@@ -488,6 +495,7 @@ export class DocumentSession {
     let target = path;
     const task = previous
       .then(() => {
+        if (this.removed) throw new Error("The file was deleted.");
         if (!this.closed) target = this.path;
         const { openEntry } = this;
         return openEntry
@@ -547,6 +555,37 @@ export class DocumentSession {
       });
     this.activeSave = task;
     return task.then(() => renamed);
+  }
+
+  /** Runs work that can move, rewrite or delete files, between saves: edits are
+   * saved before it, and later ones wait. The document follows its file, and has
+   * what that was left with. */
+  changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    void this.flushPendingSave();
+    const previous = this.activeSave ?? Promise.resolve();
+    const result = previous.then(async () => {
+      const changes = await work();
+      if (isRemoved(this.path, changes)) {
+        this.clearPendingSave();
+        this.closed = this.removed = true;
+        return changes;
+      }
+      const path = pathAfter(this.path, changes);
+      if (path !== this.path) this.path = this.key = path;
+      this.followEntry();
+      await this.reloadFromDisk();
+      return changes;
+    });
+    const task = result
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (this.activeSave === task) this.activeSave = null;
+      });
+    this.activeSave = task;
+    return result;
   }
 
   async flushPendingSave(): Promise<void> {

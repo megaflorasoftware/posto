@@ -36,6 +36,7 @@ import {
   sidebarDisplayTree,
   type DisplayGroupNode,
 } from "../../../../packages/editor/src/sidebarTree";
+import type { FileChanges } from "../../../../packages/editor/src/fileChanges";
 import { DocumentSession, type DocumentHost, type DocumentView } from "./document";
 import { FileGroups } from "./files";
 import { Branches, GitSync } from "./git";
@@ -484,6 +485,18 @@ export class RepoSession {
   private async refreshMoved(...paths: string[]): Promise<void> {
     void this.git.refreshLocalChanges(this.root);
     await this.refreshAffected(paths, true);
+  }
+
+  /** Runs a change to media between the open document's saves. */
+  async changeMedia<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    const { document } = this;
+    const changes = await (document ? document.changeFiles(work) : work());
+    if (document?.removed && this.document === document) this.document = null;
+    const paths = [...changes.moved.flat(), ...changes.removed];
+    if (paths.length > 0) void this.refreshMoved(...paths);
+    this.documentChanged();
+    this.changed();
+    return changes;
   }
 
   // --- Documents ---------------------------------------------------------

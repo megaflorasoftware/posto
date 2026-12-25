@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Alert, TextInput } from "@mantine/core";
 import { Code2, Maximize2, RefreshCw, X } from "lucide-react";
+import type { RunChange } from "../fileChanges";
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import type { Collection } from "@posto/core/site/config";
 import type { KnownEntry } from "@posto/core/project/project";
@@ -48,7 +49,7 @@ export function EditorPane(props: {
   onRefreshFilename: (template: string) => void;
   onPostoSaved: () => void;
   onReferenceCreated?: FieldContext["onReferenceCreated"];
-  onBeforeMediaChange?: () => Promise<void>;
+  onMediaChange?: RunChange;
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   /** Reveals controls that write repository-level Posto configuration. */
   developerMode?: boolean;
@@ -285,7 +286,7 @@ export function EditorPane(props: {
             onChange={props.onFormEdit}
             onPostoSaved={developerMode ? props.onPostoSaved : undefined}
             onReferenceCreated={props.onReferenceCreated}
-            onBeforeMediaChange={props.onBeforeMediaChange}
+            onMediaChange={props.onMediaChange}
             onMediaChanged={props.onMediaChanged}
           />
         )}

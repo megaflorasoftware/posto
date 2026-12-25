@@ -175,7 +175,11 @@ export interface MediaPublishRequest {
     size: number;
     contentType: string;
     /** Smaller copies to make and upload beside the original. */
-    derived?: RemoteDeriveRequest["derived"];
+    derived?: {
+      format: "webp" | "jpeg";
+      quality: number;
+      sizes: Array<{ key: string; width: number; height: number }>;
+    };
   }>;
   writes: Array<{ path: string; previous: string; content: string }>;
   removals: string[];
@@ -188,16 +192,6 @@ export interface MediaPublishSummary {
   kept: string[];
   /** CDN objects that couldn't be deleted; they're retried next publish. */
   failedDeletes: string[];
-}
-
-/** A CDN object waiting to be deleted at the next Publish. */
-export interface MediaDeleteIntent {
-  sourceName: string;
-  key: string;
-  url: string;
-  /** The library entry whose deletion requested it. Restoring the entry
-   * cancels the delete. */
-  metadataPath?: string | null;
 }
 
 export interface MediaListing {
@@ -219,10 +213,6 @@ export function saveMediaCredential(
   return invoke("media_credential_save", { source, credential, prefix });
 }
 
-export function recordMediaDelete(root: string, intent: MediaDeleteIntent): Promise<void> {
-  return invoke("media_record_delete", { root, intent });
-}
-
 export type MediaPublishRecovery =
   | { state: "clean" }
   | { state: "rolledBack" }
@@ -241,26 +231,38 @@ export function changedFilesPreview(
   return invoke("changed_files_preview", { root, writes, removals });
 }
 
+/** Runs a command that says how far it is. */
+function invokeWithProgress<T, Progress>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: Progress) => void,
+): Promise<T> {
+  if (!inTauri) return invoke(command, { ...args, onProgress: null });
+  const channel = new Channel<Progress>();
+  channel.onmessage = onProgress;
+  return invoke(command, { ...args, onProgress: channel });
+}
+
 export function publishMedia(
   request: MediaPublishRequest,
   onProgress: (progress: MediaPublishProgress) => void,
 ): Promise<MediaPublishSummary> {
-  if (!inTauri) return invoke("media_publish", { request, onProgress: null });
-  const channel = new Channel<MediaPublishProgress>();
-  channel.onmessage = onProgress;
-  return invoke("media_publish", { request, onProgress: channel });
+  return invokeWithProgress("media_publish", { request }, onProgress);
 }
 
-export interface FileMediaImportRequest {
-  repositoryRoot: string;
-  mediaRoot: string;
-  sourceFilePath: string;
-  directory: string;
+/** What validating a library's entries did, in the order they're listed. */
+export interface LibraryValidation {
+  updated: string[];
+  unchanged: number;
+  failed: Array<{ entryId: string; message: string }>;
 }
 
-export interface FileMediaItemRequest {
-  mediaRoot: string;
-  path: string;
+/** Brings entries up to date with their images and the library's schema. */
+export function validateLibraryImages(
+  args: { root: string; config: unknown; library: string; entries: string[]; folders: string[] },
+  onProgress: (progress: { done: number; total: number }) => void,
+): Promise<LibraryValidation> {
+  return invokeWithProgress("validate_library_images", args, onProgress);
 }
 
 type BrowserBackend = {
@@ -301,30 +303,12 @@ export function importImageLibraryAsset(
   return invoke("import_image_library_asset", { plan });
 }
 
-export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {
-  return invoke("import_file_media_item", { request });
-}
-
 export function createFileMediaDirectory(request: {
   repositoryRoot: string;
   mediaRoot: string;
   directory: string;
 }): Promise<void> {
   return invoke("create_file_media_directory", request);
-}
-
-export function deleteFileMediaItem(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-  });
-}
-
-export function deleteFileMediaDirectory(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-  });
 }
 
 export const openDirectory: (defaultPath?: string) => Promise<string | null> = inTauri
@@ -416,36 +400,9 @@ export interface ImageDetails {
   dimensions: { width: number; height: number } | null;
 }
 
-/** The size, and when needed the capture date, of an image on a CDN. Only the
- * start of the file is downloaded unless the rest is needed. */
-export function readRemoteImageDetails(url: string, needsDate: boolean): Promise<ImageDetails> {
-  return invoke("media_remote_image_details", { url, needsDate });
-}
-
 /** A tiny copy of a local image as a `data:` URI, for a placeholder field. */
 export function mediaPlaceholder(path: string): Promise<string> {
   return invoke("media_placeholder", { path });
-}
-
-export interface RemoteDeriveRequest {
-  source: unknown;
-  /** The original's object key, and where it can be downloaded. */
-  key: string;
-  url: string;
-  derived?: {
-    format: "webp" | "jpeg";
-    quality: number;
-    sizes: Array<{ key: string; width: number; height: number }>;
-  };
-  placeholder: boolean;
-}
-
-/** Makes what an image already on a CDN is missing: sizes, uploaded beside
- * it, and a placeholder. The original is only downloaded when needed. */
-export function deriveRemoteMedia(
-  request: RemoteDeriveRequest,
-): Promise<{ placeholder: string | null; uploaded: number }> {
-  return invoke("media_derive_remote", { request });
 }
 
 /** A photo's capture date and display size. A converted HEIC is measured as
