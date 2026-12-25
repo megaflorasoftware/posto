@@ -13,7 +13,7 @@ use super::braces::MdxBraces;
 use super::extensions::Footnote;
 use super::js::is_js_space;
 use super::marked::{Lexer, TableCell, Token, TokenizerExtension};
-use super::{ensure_trailing_paragraph, parse, serialize_with, BodySyntax, Entities};
+use super::{ensure_trailing_paragraph, parse, serialize_with, BodySyntax, Style};
 use crate::model::check;
 use posto_core::seo::head::decode_html;
 use std::sync::Arc;
@@ -39,8 +39,8 @@ pub fn round_trip(markdown: &str, syntax: BodySyntax) -> RoundTrip {
     if let Err(error) = check(&doc) {
         reasons.push(format!("the editor's document is invalid: {}", error.0));
     }
-    let entities = Entities::of(markdown);
-    let output = serialize_with(&ensure_trailing_paragraph(&doc), syntax, &entities);
+    let style = Style::of(markdown);
+    let output = serialize_with(&ensure_trailing_paragraph(&doc), syntax, &style);
     let unchanged = output.trim_end() == markdown.trim_end();
     if !unchanged {
         let before = outline(markdown, syntax);
@@ -79,7 +79,11 @@ fn outline(markdown: &str, syntax: BodySyntax) -> Vec<String> {
     if syntax.is_mdx() {
         extensions.push(Arc::new(MdxBraces));
     }
-    let mut lexer = Lexer::new(extensions);
+    let mut lexer = {
+        let mut lexer = Lexer::new(extensions);
+        lexer.templates = syntax.templates;
+        lexer
+    };
     let tokens = lexer.lex(markdown);
     let mut out = Vec::new();
     blocks(&tokens, 0, &mut out);

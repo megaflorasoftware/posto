@@ -119,7 +119,7 @@ impl Frame<'_> {
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
             NodeKind::MarkdownBlock => self.markdown_block(node, position, cx),
-            NodeKind::MdxRawBlock => {
+            NodeKind::RawBlock => {
                 let source = attr(node, "source").to_string();
                 self.selectable(("raw", position), position, cx)
                     .w_full()
@@ -180,10 +180,10 @@ impl Frame<'_> {
                 });
             }
             NodeKind::HtmlInline => self.chip(node, position, cx),
-            NodeKind::MdxRawInline if scan_jsx_block(attr(node, "source")).is_some() => {
+            NodeKind::RawInline if scan_jsx_block(attr(node, "source")).is_some() => {
                 self.chip(node, position, cx)
             }
-            NodeKind::MdxRawInline => div()
+            NodeKind::RawInline => div()
                 .px_1()
                 .rounded(px(4.))
                 .border_1()
@@ -410,7 +410,7 @@ impl Frame<'_> {
     fn chip(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let target = self.reference(position);
         let source = attr(node, "source").to_string();
-        let component = matches!(node.kind, NodeKind::MdxRawInline);
+        let component = matches!(node.kind, NodeKind::RawInline);
         let (icon, title, label) = if component {
             let name = scan_jsx_block(&source).map_or_else(String::new, |block| block.name);
             (IconName::Component, name.clone(), name)

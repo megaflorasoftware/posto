@@ -12,6 +12,7 @@
 
 mod braces;
 mod entities;
+mod escape;
 mod extensions;
 mod html;
 pub(crate) mod js;
@@ -22,18 +23,52 @@ pub mod media;
 mod normalize;
 mod parse;
 mod serialize;
+mod sources;
 mod table;
+mod templates;
 
 use crate::model::Node;
+use entities::Entities;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub use entities::Entities;
 pub use loss::{round_trip, would_lose_content, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
 };
 pub use posto_core::BodySyntax;
 pub use table::{read_table, ColumnAlign, Table};
+
+/// How a file writes what Markdown has several ways for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Style {
+    entities: Entities,
+    /// The names of its link definitions, `[name]: /address`.
+    labels: BTreeSet<String>,
+}
+
+impl Style {
+    pub fn of(markdown: &str) -> Self {
+        let labels = js::js_re!(r"(?m)^[ >\t]*\[((?:\\.|[^\[\]\\\n])+)\]:")
+            .captures_iter(markdown)
+            .map(|found| label(&found[1]))
+            .filter(|label| !label.starts_with('^'))
+            .collect();
+        Self {
+            entities: Entities::of(markdown),
+            labels,
+        }
+    }
+
+    fn has_label(&self, text: &str) -> bool {
+        self.labels.contains(&label(text))
+    }
+}
+
+fn label(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
 
 /// The document the editor holds right after loading `markdown` (a body
 /// without frontmatter; for MDX, without the leading imports, see
@@ -43,15 +78,19 @@ pub use table::{read_table, ColumnAlign, Table};
 /// inside a list item, a paragraph inside a paragraph); [`round_trip`]
 /// reports those.
 pub fn parse(markdown: &str, syntax: BodySyntax) -> Arc<Node> {
-    let mut lexer = marked::Lexer::new(extensions::registered(syntax.is_mdx()));
-    let tokens = lexer.lex(markdown);
-    let doc = parse::Parser.parse_document(&tokens);
-    let doc = if doc.content.as_ref().is_some_and(|c| !c.is_empty()) {
-        doc
-    } else {
+    let tokens = extensions::lexer(syntax).lex(markdown);
+    let blocks = parse::Parser.parse_document(&tokens);
+    document(markdown, blocks)
+}
+
+fn document(markdown: &str, blocks: Vec<Vec<json::JNode>>) -> Arc<Node> {
+    let content: Vec<_> = blocks.into_iter().flatten().collect();
+    let doc = if content.is_empty() {
         // TipTap keeps the markdown string as the content when it parses to
         // nothing, and the editor then reads that string as HTML.
         html::html_document(markdown)
+    } else {
+        json::JNode::create("doc", None, Some(content))
     };
     // `nodeFromJSON` only fails on unknown types or empty text nodes, which
     // the parser never builds; TipTap would show an empty paragraph then.
@@ -60,17 +99,17 @@ pub fn parse(markdown: &str, syntax: BodySyntax) -> Arc<Node> {
 
 /// The markdown `editor.getMarkdown()` returns for `doc`.
 pub fn serialize(doc: &Node, syntax: BodySyntax) -> String {
-    serialize_with(doc, syntax, &Entities::default())
+    serialize_with(doc, syntax, &Style::default())
 }
 
-/// [`serialize`], with the entities the file was using.
-pub fn serialize_with(doc: &Node, syntax: BodySyntax, entities: &Entities) -> String {
-    serialize::serialize_doc(doc, syntax, entities)
+/// [`serialize`], the way the file did it.
+pub fn serialize_with(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
+    serialize::serialize_doc(doc, syntax, style)
 }
 
 /// What the app saves after loading `markdown` and making its first
 /// transaction (which adds the trailing paragraph): parse, then serialize.
 pub fn normalize(markdown: &str, syntax: BodySyntax) -> String {
     let doc = ensure_trailing_paragraph(&parse(markdown, syntax));
-    serialize_with(&doc, syntax, &Entities::of(markdown))
+    serialize_with(&doc, syntax, &Style::of(markdown))
 }

@@ -141,8 +141,11 @@ fn footnotes() {
     keeps("Text[^1].\n\n[^1]: One\n    - a\n    - b\n\nAfter");
     // Files where the TypeScript editor escaped them work again.
     becomes("Text\\[^1\\].\n\n\\[^1\\]: One", "Text[^1].\n\n[^1]: One");
-    // Other brackets stay escaped.
-    keeps("\\[a\\] and \\[^\\] and \\[^a\\](/b)");
+    // Other brackets are escaped where they'd make a link.
+    becomes(
+        "\\[a\\] and \\[^\\] and \\[^a\\](/b)",
+        "[a] and [^] and \\[^a\\](/b)",
+    );
 }
 
 #[test]
@@ -158,7 +161,7 @@ fn entities() {
     keeps("&#123;a&#125; &lbrace;");
     keeps("&amp;copy; is how to write &copy;");
     becomes("&quot;a&quot; &#39;b&#39;", "\"a\" 'b'");
-    becomes("&#42;a&#42; &notit;", "\\*a\\* &amp;notit;");
+    becomes("&#42;a&#42; &notit;", "\\*a\\* &notit;");
 }
 
 #[test]
@@ -174,6 +177,11 @@ fn text_that_looks_like_other_blocks() {
     // Nothing else is escaped.
     keeps("#a -b 1.c +d\n-e 2) f\n\n[![i](i.png)](/a) - b");
     keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
+}
+
+#[test]
+fn headings_of_several_lines() {
+    becomes("a\nb\n===", "# a b");
 }
 
 #[track_caller]
@@ -207,9 +215,9 @@ fn expressions() {
     keeps_mdx("[^1]: a\n\n    b {a +\n  c_d} e\n\nf");
     keeps_mdx("{/* block */}\n\n{\n  a_b\n}\n\nafter");
     // Markdown has text there.
-    becomes("{a_b} {c < d}", "{a\\_b} {c &lt; d}");
+    keeps("Use {a_b} and {c}.");
     // Braces that don't close are text, for the page being typed in.
-    assert_eq!(normalize("a { b_c", BodySyntax::MDX), "a { b\\_c");
+    assert_eq!(normalize("a { b_c", BodySyntax::MDX), "a { b_c");
 
     let doc = LoadedBody::load("- {a}\n\n1. {b}", BodySyntax::MDX).doc;
     check(&doc).unwrap();

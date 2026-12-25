@@ -30,8 +30,13 @@ pub enum NodeKind {
     MdxImport,
     MdxComponent,
     MdxSlot,
-    MdxRawBlock,
-    MdxRawInline,
+    /// Syntax kept as its source: a template tag, or an export or expression
+    /// in MDX. The name is the one the TypeScript editor has for it.
+    #[serde(rename = "mdxRawBlock")]
+    RawBlock,
+    /// The same among text, or an inline component.
+    #[serde(rename = "mdxRawInline")]
+    RawInline,
     HtmlBlock,
     HtmlInline,
     /// Markdown kept as its source: a table, or a footnote that is more than
@@ -130,7 +135,7 @@ impl NodeKind {
     pub fn is_inline(self) -> bool {
         matches!(
             self,
-            Self::Text | Self::HardBreak | Self::Image | Self::MdxRawInline | Self::HtmlInline
+            Self::Text | Self::HardBreak | Self::Image | Self::RawInline | Self::HtmlInline
         )
     }
 
@@ -148,8 +153,8 @@ impl NodeKind {
                 | Self::Image
                 | Self::BlockImage
                 | Self::MdxImport
-                | Self::MdxRawBlock
-                | Self::MdxRawInline
+                | Self::RawBlock
+                | Self::RawInline
                 | Self::HtmlBlock
                 | Self::HtmlInline
                 | Self::MarkdownBlock

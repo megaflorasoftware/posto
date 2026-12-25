@@ -9,6 +9,7 @@ use super::jsregex::Caps;
 use super::lexer::{Lexer, PrevChar};
 use super::rules::{indent_sources, list_item_source, RULES};
 use super::token::{TableCell, Token};
+use crate::markdown::extensions::is_tag_line;
 
 fn text_token(kind: &str, raw: &str, text: &str) -> Token {
     Token {
@@ -306,7 +307,8 @@ impl Lexer {
                     next_line = raw_line.clone();
                     let next_line_without_tabs = next_line.replace('\t', "    ");
 
-                    if fences_begin.test(&next_line)
+                    if is_tag_line(src, self.templates)
+                        || fences_begin.test(&next_line)
                         || heading_begin.test(&next_line)
                         || html_begin.test(&next_line)
                         || blockquote_begin.test(&next_line)
@@ -662,7 +664,7 @@ impl Lexer {
     ) -> Token {
         let text = RULES.other.output_link_replace.replace_all(label, "$1");
         self.state.in_link = true;
-        let tokens = self.inline_tokens(&text);
+        let tokens = self.nested_inline_tokens(&text);
         self.state.in_link = false;
         let kind = if raw.starts_with('!') {
             "image"
@@ -835,7 +837,7 @@ impl Lexer {
                 ("strong", 2)
             };
             let text = js_slice(raw, cut, Some(-cut)).to_string();
-            let tokens = self.inline_tokens(&text);
+            let tokens = self.nested_inline_tokens(&text);
             return Some(Token {
                 tokens: Some(tokens),
                 ..text_token(kind, raw, &text)
@@ -902,7 +904,7 @@ impl Lexer {
             let index = len16(&masked[..m.start()]) as i64;
             let raw = js_slice(src, 0, Some(l_length + index + last_char_length + r_length));
             let text = js_slice(raw, l_length, Some(-l_length)).to_string();
-            let tokens = self.inline_tokens(&text);
+            let tokens = self.nested_inline_tokens(&text);
             return Some(Token {
                 tokens: Some(tokens),
                 ..text_token("del", raw, &text)

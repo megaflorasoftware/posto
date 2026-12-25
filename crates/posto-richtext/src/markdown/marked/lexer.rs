@@ -10,6 +10,9 @@ use super::helpers::{advance, byte16, len16};
 use super::jsregex::JsRegex;
 use super::rules::RULES;
 use super::token::{TableCell, Token};
+use crate::markdown::sources::Sources;
+use crate::markdown::templates;
+use posto_core::TemplateSyntax;
 
 /// Which loop an extension's tokenizer runs in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,6 +83,8 @@ const LONE_SURROGATE: char = '\u{FFFF}';
 /// no `breaks`).
 pub struct Lexer {
     pub state: LexerState,
+    /// Template syntax to read as the `template` tokens marked doesn't have.
+    pub(crate) templates: TemplateSyntax,
     pub(super) links: HashMap<String, LinkDef>,
     /// Block tokenizers newest first, as marked unshifts them.
     block_exts: Vec<Arc<dyn TokenizerExtension>>,
@@ -106,6 +111,7 @@ impl Lexer {
         let inline_starts = of_level(Level::Inline);
         Lexer {
             state: LexerState::default(),
+            templates: TemplateSyntax::NONE,
             links: HashMap::new(),
             block_exts: block_starts.iter().rev().cloned().collect(),
             inline_exts: inline_starts.iter().rev().cloned().collect(),
@@ -149,6 +155,17 @@ impl Lexer {
 
     /// `lexer.inlineTokens(src)`, run immediately.
     pub fn inline_tokens(&mut self, src: &str) -> Vec<Token> {
+        let mut sources = Sources::default();
+        let Some(masked) = templates::mask(src, self.templates, &mut sources) else {
+            return self.nested_inline_tokens(src);
+        };
+        let mut tokens = self.nested_inline_tokens(&masked);
+        templates::unmask(&mut tokens, &sources);
+        tokens
+    }
+
+    /// The same for part of a text whose templates are out of the way.
+    pub(super) fn nested_inline_tokens(&mut self, src: &str) -> Vec<Token> {
         let mut tokens = Vec::new();
         self.inline_tokens_into(src, &mut tokens);
         tokens

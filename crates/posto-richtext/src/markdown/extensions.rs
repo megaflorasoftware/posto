@@ -5,15 +5,18 @@
 use super::braces::{block_expression_length, MdxBraces};
 use super::js::{is_js_space, js_re, js_trim, js_trim_end, js_trim_start};
 use super::marked::{Level, Lexer, Token, TokenizerExtension};
+use super::sources::Sources;
+use super::templates::{self, TemplateBlock};
 use posto_core::mdx::{
     dedent, is_block_html_tag, scan_html_element, scan_jsx_block, split_slots, JsxBlock,
     SlotPieceKind,
 };
+use posto_core::{BodySyntax, TemplateSyntax};
 use std::sync::Arc;
 
 /// The extensions in TipTap's registration order (sorted extension list),
 /// which is the order `marked.use()` sees them.
-pub(crate) fn registered(mdx: bool) -> Vec<Arc<dyn TokenizerExtension>> {
+fn registered(syntax: BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
     let mut list: Vec<Arc<dyn TokenizerExtension>> = vec![
         Arc::new(OrderedList),
         Arc::new(Footnote),
@@ -21,7 +24,10 @@ pub(crate) fn registered(mdx: bool) -> Vec<Arc<dyn TokenizerExtension>> {
         Arc::new(HtmlBlock),
         Arc::new(HtmlInline),
     ];
-    if mdx {
+    if !syntax.templates.is_none() {
+        list.push(Arc::new(TemplateBlock(syntax.templates)));
+    }
+    if syntax.is_mdx() {
         list.push(Arc::new(MdxImport));
         list.push(Arc::new(MdxComponent));
         list.push(Arc::new(MdxRawBlock));
@@ -29,6 +35,13 @@ pub(crate) fn registered(mdx: bool) -> Vec<Arc<dyn TokenizerExtension>> {
         list.push(Arc::new(MdxBraces));
     }
     list
+}
+
+/// A lexer for bodies with this syntax.
+pub(crate) fn lexer(syntax: BodySyntax) -> Lexer {
+    let mut lexer = Lexer::new(registered(syntax));
+    lexer.templates = syntax.templates;
+    lexer
 }
 
 /// What TipTap's tokenizer wrapper returns: the token plus `tokens: []`.
@@ -80,21 +93,36 @@ impl TokenizerExtension for BlockImage {
     fn start(&self, src: &str) -> Option<usize> {
         line_start(src, |rest| rest.starts_with("!["))
     }
-    fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
+    fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
+        if !src.starts_with("![") {
+            return None;
+        }
         let re = js_re!(
-            r#"^!\[([^\]]*)\]\((\S+?)(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\)[ \t]*(?:\n|$)"#
+            r#"^!\[([^\[\]]*)\]\((<[^<>\n]+>|\S+?)(?:\s+(?:"((?:\\"|[^"])*)"|'([^']*)'|\(([^)]*)\)))?\)[ \t]*(?:\n|$)"#
         );
-        let caps = re.captures(src)?;
-        let group = |i: usize| caps.get(i).map(|m| m.as_str().to_string());
+        // Its address can be a template, which can have spaces in it.
+        let paragraph = &src[..src.find("\n\n").map_or(src.len(), |end| end + 1)];
+        let mut sources = Sources::default();
+        let masked = templates::mask(paragraph, lexer.templates, &mut sources);
+        let caps = re.captures(masked.as_deref().unwrap_or(paragraph))?;
+        let group = |i: usize| caps.get(i).map(|m| sources.unmask(m.as_str().to_string()));
         // Differs from the TypeScript on purpose: two images with nothing
         // between them matched there as one, with a path running through both.
         if caps.get(2)?.as_str().contains("![") {
             return None;
         }
-        let mut token = custom_token("blockImage", caps.get(0)?.as_str());
+        let mut token = custom_token("blockImage", &group(0)?);
         token.text = group(1);
-        token.href = group(2);
-        token.title = group(3).or_else(|| group(4)).or_else(|| group(5));
+        token.href = group(2).map(|href| {
+            let bare = href
+                .strip_prefix('<')
+                .and_then(|href| href.strip_suffix('>'));
+            bare.map(str::to_string).unwrap_or(href)
+        });
+        token.title = group(3)
+            .map(|title| title.replace("\\\"", "\""))
+            .or_else(|| group(4))
+            .or_else(|| group(5));
         Some(token)
     }
 }
@@ -367,7 +395,7 @@ impl TokenizerExtension for OrderedList {
         let mut items = Vec::new();
         let mut at = 0;
         while let Some(marker) = lines.get(at).copied().and_then(OrderedMarker::read) {
-            let end = at + 1 + item_body_length(&marker, &lines[at + 1..]);
+            let end = at + 1 + item_body_length(&marker, &lines[at + 1..], lexer.templates);
             let raw = lines[at..end].join("\n");
             let checkbox = js_re!(r"^\[([ xX])\] +(\S.*)$").captures(marker.text);
             let (checked, text) = match &checkbox {
@@ -560,7 +588,7 @@ impl<'a> Fences<'a> {
 const NESTED: usize = 2;
 
 /// How many of the lines after an item's first one belong to it.
-fn item_body_length(marker: &OrderedMarker, lines: &[&str]) -> usize {
+fn item_body_length(marker: &OrderedMarker, lines: &[&str], templates: TemplateSyntax) -> usize {
     let mut fences = Fences::default();
     fences.advance(marker.text);
     // Whether a line further out could continue the text above it.
@@ -572,12 +600,18 @@ fn item_body_length(marker: &OrderedMarker, lines: &[&str]) -> usize {
             let code = fences.open();
             fences.advance(line);
             text = !code && !fences.open() && !is_heading_or_rule(line);
-        } else if !text || is_block_content_line(line) {
+        } else if !text || is_block_content_line(line) || is_tag_line(line, templates) {
             // The next item, or the end of the list.
             return index;
         }
     }
     lines.len()
+}
+
+/// Whether the line at the start of `src` is a tag around lists rather than
+/// text in one. Tags are gone by the time Markdown is read.
+pub(super) fn is_tag_line(src: &str, templates: TemplateSyntax) -> bool {
+    src.starts_with("{%") && templates::starts_block(src, templates)
 }
 
 fn is_heading_or_rule(line: &str) -> bool {
@@ -613,10 +647,22 @@ fn item_tokens(marker: &OrderedMarker, body: &[&str], lexer: &mut Lexer) -> Vec<
     let mut tokens = Vec::new();
     let mut blocks = 0;
     let mut first = vec![marker.text];
-    if !is_block_content_line(marker.text) {
-        blocks = body
-            .iter()
-            .position(|line| js_trim(line).is_empty() || is_block_content_line(line))
+    let template_at = |lines: &[&str]| {
+        lines[0].trim_start().starts_with('{')
+            && templates::starts_block(&lines.join("\n"), lexer.templates)
+    };
+    let lines: Vec<&str> = first
+        .iter()
+        .copied()
+        .chain(body.iter().map(String::as_str))
+        .collect();
+    if !is_block_content_line(marker.text) && !template_at(&lines) {
+        blocks = (0..body.len())
+            .find(|&at| {
+                js_trim(&body[at]).is_empty()
+                    || is_block_content_line(&body[at])
+                    || template_at(&lines[at + 1..])
+            })
             .unwrap_or(body.len());
         first.extend(body[..blocks].iter().map(String::as_str));
         let text = js_trim(&first.join("\n")).to_string();

@@ -8,6 +8,7 @@ use super::html::parse_html_token;
 use super::js::{js_re, js_trim_end};
 use super::json::{JMark, JNode};
 use super::marked::Token;
+use super::templates::is_template;
 use posto_core::mdx::parse_props;
 use serde_json::{Map, Value};
 
@@ -44,39 +45,34 @@ fn opt_string(value: &Option<String>) -> Value {
 }
 
 impl Parser {
-    pub fn parse_document(&mut self, tokens: &[Token]) -> JNode {
-        JNode::create("doc", None, Some(self.parse_tokens(tokens, true)))
+    /// The document's blocks, by the token they come from.
+    pub fn parse_document(&mut self, tokens: &[Token]) -> Vec<Vec<JNode>> {
+        self.parse_each(tokens, true)
     }
 
     /// `parseTokens(tokens, parseImplicitEmptyParagraphs)`.
     fn parse_tokens(&mut self, tokens: &[Token], implicit: bool) -> Vec<JNode> {
-        let non_space: Vec<usize> = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.kind != "space")
-            .map(|(i, _)| i)
-            .collect();
-        let mut out = Vec::new();
-        for (index, token) in tokens.iter().enumerate() {
-            if implicit && token.kind == "space" {
-                let previous = non_space.iter().rev().find(|&&i| i < index);
-                let next = non_space.iter().find(|&&i| i > index);
-                let separators = token.raw.replace("\r\n", "\n").matches("\n\n").count();
-                if separators == 0 {
-                    continue;
-                }
-                let boundary = previous.is_none() || next.is_none();
-                let count = separators.saturating_sub(usize::from(!boundary));
-                for _ in 0..count {
-                    out.push(JNode::create("paragraph", None, Some(Vec::new())));
-                }
-                continue;
+        self.parse_each(tokens, implicit)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn parse_each(&mut self, tokens: &[Token], implicit: bool) -> Vec<Vec<JNode>> {
+        let is_block = |token: &Token| token.kind != "space";
+        let first = tokens.iter().position(is_block);
+        let last = tokens.iter().rposition(is_block);
+        let each = tokens.iter().enumerate().map(|(index, token)| {
+            if !implicit || is_block(token) {
+                return self.parse_token(token, implicit).unwrap_or_default();
             }
-            if let Some(nodes) = self.parse_token(token, implicit) {
-                out.extend(nodes);
-            }
-        }
-        out
+            let separators = token.raw.replace("\r\n", "\n").matches("\n\n").count();
+            let boundary =
+                first.is_none_or(|first| index < first) || last.is_none_or(|last| index > last);
+            let count = separators.saturating_sub(usize::from(!boundary));
+            vec![JNode::create("paragraph", None, Some(Vec::new())); count]
+        });
+        each.collect()
     }
 
     /// `parseToken`: the registered handlers, then the fallbacks.
@@ -216,8 +212,9 @@ impl Parser {
         match handler {
             Handler::Paragraph => {
                 if tokens.len() == 1 && tokens[0].kind == "image" {
-                    // A paragraph holding only an image unwraps to the image.
-                    return Some(Parsed::Nodes(self.parse_tokens(&tokens[..1], false)));
+                    // A paragraph holding only an image is a block. TypeScript
+                    // leaves it inline, where the document can't have one.
+                    return self.call_handler(Handler::BlockImage, &tokens[0]);
                 }
                 let content = self.parse_inline(tokens);
                 let marker = tokens.len() == 1 && tokens[0].kind == "text" && {
@@ -535,8 +532,8 @@ fn handlers_for(kind: &str) -> &'static [Handler] {
         // dropped them.
         "table" | "footnote" => &[Source("markdownBlock", "source", true)],
         "mdxImport" => &[Source("mdxImport", "statement", true)],
-        "mdxRawBlock" => &[Source("mdxRawBlock", "source", true)],
-        "mdxRawInline" => &[Source("mdxRawInline", "source", false)],
+        "mdxRawBlock" | "templateBlock" => &[Source("mdxRawBlock", "source", true)],
+        "mdxRawInline" | "template" => &[Source("mdxRawInline", "source", false)],
         "mdxComponent" => &[MdxComponent],
         _ => &[],
     }
@@ -610,6 +607,16 @@ fn parse_html(token: &Token) -> Option<Vec<JNode>> {
     Some(vec![JNode::create(kind, Some(attrs), None)])
 }
 
+/// Whether `node` is a template, which is part of the text around it.
+fn is_template_node(node: &JNode) -> bool {
+    source_of(node).is_some_and(is_template)
+}
+
+fn source_of(node: &JNode) -> Option<&str> {
+    let raw = matches!(node.kind.as_str(), "mdxRawBlock" | "mdxRawInline");
+    node.attrs.as_ref().filter(|_| raw)?.get("source")?.as_str()
+}
+
 /// `applyMarkToContent`: the mark goes on text nodes, and recursively into
 /// other nodes' content. Links also go on images and other inline atoms,
 /// which TypeScript leaves out, so a linked image lost its link there.
@@ -619,7 +626,7 @@ fn apply_mark(kind: &str, content: Vec<JNode>, attrs: Option<&Map<String, Value>
         .map(|mut node| {
             let linked = kind == "link"
                 && matches!(node.kind.as_str(), "image" | "htmlInline" | "mdxRawInline");
-            if node.is_text() || linked {
+            if node.is_text() || linked || is_template_node(&node) {
                 node.marks.push(JMark {
                     kind: kind.to_string(),
                     attrs: attrs.cloned(),
@@ -668,15 +675,17 @@ fn expression_to_text(content: &mut [JNode]) {
     let Some(first) = content.first_mut().filter(|n| n.kind == "mdxRawBlock") else {
         return;
     };
-    let source = first.attrs.as_ref().and_then(|attrs| attrs.get("source"));
-    if let Some(source) = source
-        .and_then(Value::as_str)
-        .filter(|s| s.starts_with('{'))
-    {
-        *first = JNode::create(
-            "paragraph",
-            None,
-            Some(vec![JNode::text(source.to_string())]),
-        );
-    }
+    let Some(source) = source_of(first).map(str::to_string) else {
+        return;
+    };
+    let text = if is_template(&source) {
+        let mut inline = first.clone();
+        inline.kind = "mdxRawInline".into();
+        inline
+    } else if source.starts_with('{') {
+        JNode::text(source)
+    } else {
+        return;
+    };
+    *first = JNode::create("paragraph", None, Some(vec![text]));
 }

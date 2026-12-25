@@ -88,7 +88,7 @@ fn collect(parent: &Node, start: usize, found: &mut Vec<Named>) {
             NodeKind::Image
                 | NodeKind::BlockImage
                 | NodeKind::MdxComponent
-                | NodeKind::MdxRawInline
+                | NodeKind::RawInline
                 | NodeKind::HtmlBlock
                 | NodeKind::HtmlInline
         ) {

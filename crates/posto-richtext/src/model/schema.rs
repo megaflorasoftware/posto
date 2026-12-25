@@ -35,8 +35,8 @@ pub const SCHEMA_ORDER: [NodeKind; 21] = [
     NodeKind::MdxImport,
     NodeKind::MdxComponent,
     NodeKind::MdxSlot,
-    NodeKind::MdxRawBlock,
-    NodeKind::MdxRawInline,
+    NodeKind::RawBlock,
+    NodeKind::RawInline,
     NodeKind::MarkdownBlock,
 ];
 
@@ -92,7 +92,7 @@ pub const BLOCK_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HtmlBlock)
     .with(NodeKind::MdxImport)
     .with(NodeKind::MdxComponent)
-    .with(NodeKind::MdxRawBlock)
+    .with(NodeKind::RawBlock)
     .with(NodeKind::MarkdownBlock);
 
 pub const INLINE_GROUP: KindSet = KindSet::EMPTY
@@ -100,7 +100,7 @@ pub const INLINE_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::Text)
     .with(NodeKind::Image)
     .with(NodeKind::HtmlInline)
-    .with(NodeKind::MdxRawInline);
+    .with(NodeKind::RawInline);
 
 pub const LIST_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::BulletList)
@@ -149,8 +149,8 @@ impl NodeKind {
             Self::MdxImport => "mdxImport",
             Self::MdxComponent => "mdxComponent",
             Self::MdxSlot => "mdxSlot",
-            Self::MdxRawBlock => "mdxRawBlock",
-            Self::MdxRawInline => "mdxRawInline",
+            Self::RawBlock => "mdxRawBlock",
+            Self::RawInline => "mdxRawInline",
             Self::HtmlBlock => "htmlBlock",
             Self::HtmlInline => "htmlInline",
             Self::MarkdownBlock => "markdownBlock",
@@ -268,8 +268,8 @@ impl NodeKind {
                 ("raw", Value::Null),
             ],
             Self::MdxSlot => vec![("slot", Value::Null)],
-            Self::MdxRawBlock
-            | Self::MdxRawInline
+            Self::RawBlock
+            | Self::RawInline
             | Self::HtmlBlock
             | Self::HtmlInline
             | Self::MarkdownBlock => vec![("source", json!(""))],

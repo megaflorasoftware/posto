@@ -23,7 +23,7 @@ use posto_richtext::commands::media::{insert_media_at_location, media_editor_con
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::media::media_output_path;
-use posto_richtext::markdown::{serialize_with, BodySyntax, Entities};
+use posto_richtext::markdown::{serialize_with, BodySyntax, Style};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
 use std::rc::Rc;
@@ -50,7 +50,7 @@ pub struct BodyEditor {
     syntax: BodySyntax,
     /// Component imports, which the document itself doesn't show.
     pub(super) imports: ManagedImports,
-    entities: Entities,
+    style: Style,
     /// The last markdown sent out, to tell it from an outside change when it
     /// comes back.
     emitted: Option<String>,
@@ -113,7 +113,7 @@ impl BodyEditor {
             host,
             syntax,
             imports: loaded.imports,
-            entities: loaded.entities,
+            style: loaded.style,
             emitted: None,
             components_read: None,
             components: Task::ready(()),
@@ -192,7 +192,7 @@ impl BodyEditor {
         self.imports = loaded.imports;
         self.emitted = None;
         let unchanged = loaded.body == self.serialize(cx);
-        self.entities = loaded.entities;
+        self.style = loaded.style;
         if !unchanged {
             self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
         }
@@ -201,7 +201,7 @@ impl BodyEditor {
 
     fn serialize(&self, cx: &App) -> String {
         let doc = &self.rich.read(cx).state().doc;
-        serialize_with(doc, self.syntax, &self.entities)
+        serialize_with(doc, self.syntax, &self.style)
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {

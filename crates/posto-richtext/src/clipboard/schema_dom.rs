@@ -182,8 +182,8 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
             };
             element("div", &[("data-mdx-slot", &slot)])
         }
-        NodeKind::MdxRawBlock => element("div", &[("data-mdx-raw", &json!(""))]),
-        NodeKind::MdxRawInline => element("span", &[("data-mdx-raw-inline", &json!(""))]),
+        NodeKind::RawBlock => element("div", &[("data-mdx-raw", &json!(""))]),
+        NodeKind::RawInline => element("span", &[("data-mdx-raw-inline", &json!(""))]),
         NodeKind::Doc => Element::new("div"),
         NodeKind::Text => Element::new("span"),
     };
@@ -514,11 +514,11 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             node_match(NodeKind::MdxSlot, read_attrs(el, &["slot"], attrs))
         }
         "div" if mdx && el.has_attr("data-mdx-raw") => node_match(
-            NodeKind::MdxRawBlock,
+            NodeKind::RawBlock,
             read_attrs(el, &["source"], Attrs::new()),
         ),
         "span" if mdx && el.has_attr("data-mdx-raw-inline") => node_match(
-            NodeKind::MdxRawInline,
+            NodeKind::RawInline,
             read_attrs(el, &["source"], Attrs::new()),
         ),
         _ => None,

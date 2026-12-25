@@ -192,7 +192,7 @@ impl NodeHost for BodyHost {
         if let Some(chip) = existing.filter(|chip| chip.read(cx).is_for(source)) {
             return chip.into_any_element();
         }
-        let chip = if matches!(node.kind, NodeKind::MdxRawInline) {
+        let chip = if matches!(node.kind, NodeKind::RawInline) {
             let name = posto_core::mdx::scan_jsx_block(source).map(|block| block.name);
             let components = self.components();
             let schema = name.and_then(|name| components.get(&name));

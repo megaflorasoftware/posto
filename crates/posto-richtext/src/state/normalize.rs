@@ -365,7 +365,7 @@ pub fn used_component_names(doc: &Node) -> BTreeSet<String> {
                     &mut names,
                 );
             }
-            NodeKind::MdxRawBlock | NodeKind::MdxRawInline => {
+            NodeKind::RawBlock | NodeKind::RawInline => {
                 scan(
                     node.attrs
                         .get("source")
@@ -380,7 +380,7 @@ pub fn used_component_names(doc: &Node) -> BTreeSet<String> {
             || node
                 .content
                 .iter()
-                .any(|child| child.kind == NodeKind::MdxRawInline)
+                .any(|child| child.kind == NodeKind::RawInline)
     });
     names
 }
