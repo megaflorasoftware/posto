@@ -98,6 +98,8 @@ A new file starts with a title of "Untitled", today for the dates it needs, and 
 
 Other formats, such as Eleventy's `---js`, and frontmatter that is never closed can only be edited as raw source. Posto leaves them exactly as they are.
 
+The mobile app edits only YAML between `---` lines. It shows the fields of the other formats, and you can edit the body below them.
+
 ## Deleting an entry
 
 Deleting an entry that is a folder deletes everything in it. Posto counts the other files first, including hidden ones and folders such as `build`, and asks.
