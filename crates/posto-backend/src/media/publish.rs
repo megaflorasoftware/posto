@@ -723,7 +723,9 @@ pub fn recover(root: &str) -> Result<RecoveryOutcome, String> {
         Ok(Unfinished::PutBack(message)) => RecoveryOutcome::Restored {
             message: format!("{undone}{message}"),
         },
-        Ok(Unfinished::Elsewhere(message)) => RecoveryOutcome::Blocked { message },
+        Ok(Unfinished::Elsewhere(message) | Unfinished::Old(message)) => {
+            RecoveryOutcome::Blocked { message }
+        }
         Err(error) => RecoveryOutcome::Blocked {
             message: format!(
                 "The last update from the server didn't finish, and your unpublished changes \

@@ -68,13 +68,18 @@ const TOGETHER: &[(&str, Option<&str>)] = &[
     ("untouched.md", Some("untouched, theirs\n")),
 ];
 
+/// Deletes and writes files. A folder without files goes, as it does in git.
 fn put(root: &Path, files: &[(&str, Option<&str>)]) {
+    for (path, _) in files.iter().filter(|(_, content)| content.is_none()) {
+        let _ = std::fs::remove_file(root.join(path));
+        let folders = Path::new(path).ancestors().skip(1);
+        for folder in folders.filter(|folder| !folder.as_os_str().is_empty()) {
+            let _ = std::fs::remove_dir(root.join(folder));
+        }
+    }
     for (path, content) in files {
-        match content {
-            Some(content) => write(root, path, content),
-            None => {
-                let _ = std::fs::remove_file(root.join(path));
-            }
+        if let Some(content) = content {
+            write(root, path, content);
         }
     }
 }
@@ -100,25 +105,30 @@ fn files(root: &Path) -> BTreeMap<String, String> {
 
 /// A site with both changes, where the server's were fetched.
 fn site() -> Fixture {
+    let before = [
+        ("long.md", Some(LINES)),
+        ("gone.md", Some("gone\n")),
+        ("theirs-deleted.md", Some("deleted\n")),
+        ("untouched.md", Some("untouched\n")),
+    ];
+    changed(&before, THEIRS, YOURS)
+}
+
+type Files<'a> = &'a [(&'a str, Option<&'a str>)];
+
+fn changed(before: Files, theirs: Files, yours: Files) -> Fixture {
     let f = fixture();
-    for (path, content) in [
-        ("long.md", LINES),
-        ("gone.md", "gone\n"),
-        ("theirs-deleted.md", "deleted\n"),
-        ("untouched.md", "untouched\n"),
-    ] {
-        write(&f.other, path, content);
-    }
+    put(&f.other, before);
     commit_all(&f.other, "more");
     push(&f.other);
     Client::open(f.local.to_str().unwrap())
         .unwrap()
         .pull()
         .unwrap();
-    put(&f.other, THEIRS);
+    put(&f.other, theirs);
     commit_all(&f.other, "theirs");
     push(&f.other);
-    put(&f.local, YOURS);
+    put(&f.local, yours);
     let client = Client::open(f.local.to_str().unwrap()).unwrap();
     assert!(client.fetch_and_check_behind().unwrap());
     f
@@ -134,7 +144,7 @@ fn stash(repo: &mut git2::Repository, message: &str) {
 fn died(at: At) -> Fixture {
     let f = site();
     let mut repo = git2::Repository::open(&f.local).unwrap();
-    stash(&mut repo, "posto-fetch");
+    stash(&mut repo, "posto-update");
     match at {
         At::Stashed => put(&f.local, YOURS),
         At::Cleared => {}
@@ -241,7 +251,7 @@ fn what_was_written_since_stays() {
 fn other_stashes_are_not_postos_to_touch() {
     let f = died(At::Landed);
     let mut repo = git2::Repository::open(&f.local).unwrap();
-    for (content, message) in [("mine\n", "my work"), ("mine too\n", "before posto-fetch")] {
+    for (content, message) in [("mine\n", "my work"), ("mine too\n", "before posto-update")] {
         write(&f.local, "index.md", content);
         stash(&mut repo, message);
     }
@@ -270,19 +280,298 @@ fn changes_wait_for_their_own_branch() {
     assert_eq!(read(&f.local, "index.md"), "# home, yours\n");
 }
 
+/// Folders that became files, and the other way around, on either side. Each
+/// is what was there, the server's changes, the user's, and all of it after an
+/// update.
+#[rustfmt::skip]
+const TURNED: &[[Files; 4]] = &[
+    // The user edited a file that's a folder now.
+    [
+        &[("about", Some("old\n"))],
+        &[("about", None), ("about/index.md", Some("theirs\n"))],
+        &[("about", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about/index.md", Some("theirs\n")), ("about (yours)", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+    ],
+    // The user edited files in a folder that's a file now.
+    [
+        &[("about/index.md", Some("old\n")), ("about/more/a.md", Some("a\n")), ("about/b.md", Some("b\n"))],
+        &[("about/index.md", None), ("about/b.md", None), ("about/more/a.md", None), ("about", Some("theirs\n"))],
+        &[("about/index.md", Some("yours\n")), ("about/more/a.md", Some("a, yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about", Some("theirs\n")), ("about (yours)/index.md", Some("yours\n")), ("about (yours)/more/a.md", Some("a, yours\n")), ("index.md", Some("home, yours\n"))],
+    ],
+    // Both are new.
+    [
+        &[],
+        &[("about", Some("theirs\n"))],
+        &[("about/index.md", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about", Some("theirs\n")), ("about (yours)/index.md", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+    ],
+    [
+        &[],
+        &[("about/index.md", Some("theirs\n"))],
+        &[("about", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about/index.md", Some("theirs\n")), ("about (yours)", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+    ],
+    // The user did it, and the server changed something else.
+    [
+        &[("about", Some("old\n"))],
+        &[("index.md", Some("home, theirs\n"))],
+        &[("about", None), ("about/index.md", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about/index.md", Some("yours\n")), ("index.md", Some("home, theirs\n")), ("index (yours).md", Some("home, yours\n"))],
+    ],
+    [
+        &[("about/index.md", Some("old\n"))],
+        &[("index.md", Some("home, theirs\n"))],
+        &[("about/index.md", None), ("about", Some("yours\n")), ("index.md", Some("home, yours\n"))],
+        &[("about", Some("yours\n")), ("index.md", Some("home, theirs\n")), ("index (yours).md", Some("home, yours\n"))],
+    ],
+    // The user did it, and the server changed what was there.
+    [
+        &[("about/index.md", Some("old\n"))],
+        &[("about/index.md", Some("theirs\n"))],
+        &[("about/index.md", None), ("about", Some("yours\n"))],
+        &[("about/index.md", Some("theirs\n")), ("about (yours)", Some("yours\n"))],
+    ],
+    [
+        &[("about", Some("old\n"))],
+        &[("about", Some("theirs\n"))],
+        &[("about", None), ("about/index.md", Some("yours\n"))],
+        &[("about", Some("theirs\n")), ("about (yours)/index.md", Some("yours\n"))],
+    ],
+    // Both did it.
+    [
+        &[("about", Some("old\n"))],
+        &[("about", None), ("about/index.md", Some("theirs\n"))],
+        &[("about", None), ("about/index.md", Some("yours\n"))],
+        &[("about/index.md", Some("theirs\n")), ("about/index (yours).md", Some("yours\n"))],
+    ],
+    [
+        &[("about", Some("old\n"))],
+        &[("about", None), ("about/index.md", Some("theirs\n"))],
+        &[("about", None), ("about/index.md", Some("yours\n")), ("about/more/new.md", Some("new\n"))],
+        &[("about/index.md", Some("theirs\n")), ("about/index (yours).md", Some("yours\n")), ("about/more/new.md", Some("new\n"))],
+    ],
+    // The user only added to the folder.
+    [
+        &[("about/index.md", Some("old\n"))],
+        &[("about/index.md", None), ("about", Some("theirs\n"))],
+        &[("about/new.md", Some("new\n"))],
+        &[("about", Some("theirs\n")), ("about (yours)/new.md", Some("new\n"))],
+    ],
+];
+
+/// Git doesn't keep these, and wouldn't say that they're gone.
+#[test]
+fn ignored_files_are_not_lost_with_their_folder() {
+    let ignores: Files = &[(".gitignore", Some("*.log\n"))];
+    let cases: &[[Files; 3]] = &[
+        [
+            &[("about/index.md", Some("old\n"))],
+            &[("about/index.md", None), ("about", Some("theirs\n"))],
+            &[("about/a.log", Some("log\n"))],
+        ],
+        [
+            &[("about", Some("old\n"))],
+            &[("about", None), ("about/index.md", Some("theirs\n"))],
+            &[("about", None), ("about/a.log", Some("log\n"))],
+        ],
+        // The update has nothing to do with it.
+        [
+            &[("about", Some("old\n"))],
+            &[("index.md", Some("theirs\n"))],
+            &[
+                ("about", None),
+                ("about/a.log", Some("log\n")),
+                ("index.md", Some("yours\n")),
+            ],
+        ],
+    ];
+    for (number, [before, theirs, yours]) in cases.iter().enumerate() {
+        let f = changed(&[before, ignores].concat(), theirs, yours);
+        let undisturbed = files(&f.local);
+        let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+        let error = client.pull().unwrap_err();
+        assert!(error.contains("about/a.log"), "{number}: {error}");
+        assert_eq!(files(&f.local), undisturbed, "{number}");
+        assert_eq!(stashes(&f), 0, "{number}");
+    }
+}
+
+/// Switching to a branch with a folder where the user made one too.
+#[test]
+fn switching_branches_keeps_a_folder_that_was_a_file() {
+    let theirs: Files = &[("about", None), ("about/index.md", Some("theirs\n"))];
+    let yours: Files = &[("about", None), ("about/new.md", Some("new\n"))];
+    let f = changed(&[("about", Some("old\n"))], theirs, yours);
+    let repo = git2::Repository::open(&f.local).unwrap();
+    let upstream = repo.revparse_single("refs/remotes/origin/main").unwrap();
+    let upstream = upstream.peel_to_commit().unwrap();
+    repo.branch("other", &upstream, false).unwrap();
+    let client = Client::open(f.local.to_str().unwrap()).unwrap();
+    let outcome = client.checkout_branch("other", false, false).unwrap();
+    assert!(!outcome.switched);
+    assert_eq!(outcome.conflicts, ["about/new.md"]);
+    assert_eq!(read(&f.local, "about/new.md"), "new\n");
+}
+
+#[test]
+fn a_folder_where_a_file_should_be_stops_nothing_else() {
+    let first = |f: &Fixture| {
+        let mut own = files(&f.local);
+        own.retain(|path, _| path != "posts/first.md");
+        own
+    };
+    for (number, [before, theirs, yours, together]) in TURNED.iter().enumerate() {
+        let mut expected = with(BTreeMap::new(), together);
+        expected
+            .entry("index.md".into())
+            .or_insert("# home\n".into());
+        let f = changed(before, theirs, yours);
+        let undisturbed = first(&f);
+        let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+        let message = client.pull().unwrap();
+        assert!(message.contains("(yours)"), "{number}: {message}");
+        assert_eq!(first(&f), expected, "{number}");
+        assert_eq!(stashes(&f), 0, "{number}");
+
+        for at in [
+            "cleared",
+            "partly written",
+            "written",
+            "landed",
+            "partly back",
+        ] {
+            let at = format!("{number}, {at}");
+            let f = changed(before, theirs, yours);
+            let mut repo = git2::Repository::open(&f.local).unwrap();
+            stash(&mut repo, "posto-update");
+            let upstream = repo.revparse_single("refs/remotes/origin/main").unwrap();
+            if at.ends_with("landed") || at.ends_with("back") {
+                repo.reset(&upstream, git2::ResetType::Hard, None).unwrap();
+                if at.ends_with("back") {
+                    put(&f.local, &together[1..]);
+                }
+            } else if at.ends_with("partly written") {
+                put(&f.local, &theirs[..1]);
+            } else if at.ends_with("written") {
+                put(&f.local, theirs);
+            }
+            let outcome = recover(&f);
+            let restored = matches!(outcome, RecoveryOutcome::Restored { .. });
+            assert!(restored, "{at}: {outcome:?}");
+            assert_eq!(stashes(&f), 0, "{at}");
+            let landed = at.ends_with("landed") || at.ends_with("back");
+            assert_eq!(
+                first(&f),
+                if landed { &expected } else { &undisturbed }.clone(),
+                "{at}"
+            );
+            assert_eq!(recover(&f), RecoveryOutcome::Clean, "{at}");
+            let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+            client.pull().unwrap();
+            assert_eq!(first(&f), expected, "{at}");
+        }
+    }
+}
+
+#[test]
+fn reverting_a_file_keeps_what_took_its_place() {
+    let cases: [Files; 2] = [
+        &[("about", None), ("about/new.md", Some("new\n"))],
+        &[("more/a.md", None), ("more", Some("new\n"))],
+    ];
+    let before: Files = &[("about", Some("old\n")), ("more/a.md", Some("old\n"))];
+    for yours in cases {
+        let f = changed(before, &[("x.md", Some("x\n"))], yours);
+        let here = files(&f.local);
+        let client = Client::open(f.local.to_str().unwrap()).unwrap();
+        assert!(client.revert_file(yours[0].0).is_err());
+        assert_eq!(files(&f.local), here);
+        std::fs::remove_file(f.local.join(yours[1].0)).unwrap();
+        let _ = std::fs::remove_dir(f.local.join("about"));
+        client.revert_file(yours[0].0).unwrap();
+        assert_eq!(status_pairs(&client), []);
+    }
+}
+
+/// An earlier version could leave its stash behind after an update that did
+/// finish.
+#[test]
+fn what_an_earlier_version_left_is_only_mentioned() {
+    let f = site();
+    let mut repo = git2::Repository::open(&f.local).unwrap();
+    stash(&mut repo, "posto-fetch");
+    write(&f.local, "index.md", "mine\n");
+    stash(&mut repo, "my work");
+    let before = files(&f.local);
+    let RecoveryOutcome::Blocked { message } = recover(&f) else {
+        panic!("told");
+    };
+    assert!(
+        message.contains("branch main in git's stash, today"),
+        "{message}"
+    );
+    assert!(message.contains("git stash apply stash@{1}"), "{message}");
+    assert_eq!((files(&f.local), stashes(&f)), (before.clone(), 2));
+    // Once is enough.
+    assert_eq!(recover(&f), RecoveryOutcome::Clean);
+    assert_eq!((files(&f.local), stashes(&f)), (before, 2));
+}
+
+#[test]
+fn large_files_come_through_an_update() {
+    let large = |first: &str| format!("{first}\n{}", "0123456789abcde\n".repeat(800_000));
+    let [old, theirs, yours, new] = ["old", "theirs", "yours", "new"].map(large);
+    let before: Files = &[
+        ("a.txt", Some(&old)),
+        ("b.txt", Some(&old)),
+        ("c.txt", Some(&old)),
+    ];
+    let theirs: Files = &[("a.txt", Some(&theirs)), ("b.txt", Some(&theirs))];
+    let yours: Files = &[
+        ("b.txt", Some(&yours)),
+        ("c.txt", Some(&yours)),
+        ("d.txt", Some(&new)),
+    ];
+    let f = changed(before, theirs, yours);
+    let expected = with(
+        files(&f.other),
+        &[
+            yours,
+            &[("b.txt", theirs[1].1), ("b (yours).txt", yours[0].1)],
+        ]
+        .concat(),
+    );
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    client.pull().unwrap();
+    assert!(files(&f.local) == expected);
+
+    let f = changed(before, theirs, yours);
+    let undisturbed = files(&f.local);
+    let mut repo = git2::Repository::open(&f.local).unwrap();
+    stash(&mut repo, "posto-update");
+    // Cut off in the middle of one.
+    write(&f.local, "a.txt", &theirs[0].1.unwrap()[..11_000_000]);
+    recover(&f);
+    assert!(files(&f.local) == undisturbed);
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    client.pull().unwrap();
+    assert!(files(&f.local) == expected);
+}
+
 /// The user's commits that aren't on the server yet.
 #[test]
 fn a_merge_that_was_cut_short_is_undone() {
     let f = site();
     let mut repo = git2::Repository::open(&f.local).unwrap();
-    stash(&mut repo, "posto-fetch");
+    stash(&mut repo, "posto-update");
     write(&f.local, "mine.md", "committed\n");
     commit_all(&f.local, "mine");
     put(&f.local, YOURS);
     // Its first stash was of another commit.
     repo.stash_drop(0).unwrap();
     let before = files(&f.local);
-    stash(&mut repo, "posto-fetch");
+    stash(&mut repo, "posto-update");
     put(&f.local, THEIRS);
     recover(&f);
     assert_eq!(files(&f.local), before);

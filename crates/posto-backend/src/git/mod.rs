@@ -3,6 +3,7 @@
 
 pub mod creds;
 mod left_out;
+mod submodules;
 mod unfinished_pull;
 
 use fs2::FileExt;
@@ -20,8 +21,9 @@ use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
 pub use left_out::LeftOut;
+use submodules::{is_submodule, submodules_in};
 pub(crate) use unfinished_pull::Unfinished;
-use unfinished_pull::{kept_text, STASH};
+use unfinished_pull::{in_the_way, is_folder, kept_text, STASH};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedFile {
@@ -65,6 +67,17 @@ pub struct CheckoutOutcome {
 
 /// What a pull says when there's nothing else to.
 pub const UPDATED: &str = "Updated from server.";
+
+/// The files in the folder at `path`, if there is one, relative to the
+/// repository.
+fn files_in_folder(workdir: &Path, path: &str) -> Vec<String> {
+    let folder = workdir.join(path);
+    if !folder.symlink_metadata().is_ok_and(|found| found.is_dir()) {
+        return Vec::new();
+    }
+    let files = crate::fs::everything_in(&folder.to_text()).into_iter();
+    files.map(|file| format!("{path}/{file}")).collect()
+}
 
 fn err_str(e: git2::Error) -> String {
     e.message().to_string()
@@ -308,6 +321,12 @@ impl Client {
         if tree.get_path(Path::new(path)).is_err() {
             return Err(format!("{path} has no committed state to revert to"));
         }
+        // That would delete it.
+        if let Some(other) = in_the_way(self.workdir()?, path) {
+            return Err(format!(
+                "There's something else called {other} now. Move or delete that first."
+            ));
+        }
         // Restores both index and working tree from HEAD (checkout HEAD -- path).
         let mut checkout = CheckoutBuilder::new();
         // A name such as `[slug].astro` isn't a pattern.
@@ -379,6 +398,10 @@ impl Client {
     /// are the files in the way. Git itself overwrites ignored files, but they
     /// may be the only copy.
     fn check_out(&self, tree: &git2::Tree) -> Result<Vec<String>, String> {
+        let lost = self.lost_with_folders(tree)?;
+        if !lost.is_empty() {
+            return Ok(lost);
+        }
         let attempt = |overwrite_ignored: bool| {
             let mut in_the_way = Vec::new();
             let mut checkout = CheckoutBuilder::new();
@@ -415,6 +438,61 @@ impl Client {
             true => attempt(true),
             false => Ok(in_the_way),
         }
+    }
+
+    /// The user's files that git would delete without a word when it puts
+    /// `tree` in place: those in a folder where that has a file, or in one that
+    /// was a file and is a folder in `tree` too.
+    fn lost_with_folders(&self, tree: &git2::Tree) -> Result<Vec<String>, String> {
+        let Some(head) = self
+            .repo
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_tree().ok())
+        else {
+            return Ok(Vec::new());
+        };
+        let workdir = self.workdir()?;
+        let is_file = |tree: &git2::Tree, path: &str| {
+            tree.get_path(Path::new(path)).is_ok() && !is_folder(tree, path)
+        };
+        let mut lost = Vec::new();
+        for path in self.differing(&head, tree)? {
+            let turns = is_file(tree, &path) || is_file(&head, &path) && is_folder(tree, &path);
+            if !turns || is_submodule(&head, &path) || is_submodule(tree, &path) {
+                continue;
+            }
+            let files = files_in_folder(workdir, &path).into_iter();
+            lost.extend(files.filter(|file| {
+                let incoming = tree.get_path(Path::new(file)).ok();
+                let same = incoming.is_some_and(|incoming| {
+                    let place = workdir.join(file);
+                    let here = git2::Oid::hash_file(git2::ObjectType::Blob, place);
+                    here.is_ok_and(|here| here == incoming.id())
+                });
+                head.get_path(Path::new(file)).is_err() && !same
+            }));
+        }
+        Ok(lost)
+    }
+
+    /// Ignored files in a folder that takes the place of a file that git has.
+    /// A stash puts the file back, without keeping them.
+    fn lost_in_stash(&self) -> Result<Vec<String>, String> {
+        let workdir = self.workdir()?;
+        let statuses = self
+            .repo
+            .statuses(Some(&mut self.scoped_status_options()))
+            .map_err(err_str)?;
+        let gone = statuses
+            .iter()
+            .filter(|entry| entry.status().is_wt_deleted());
+        let mut lost: Vec<_> = gone
+            .filter_map(|entry| Some(files_in_folder(workdir, entry.path().ok()?)))
+            .flatten()
+            .collect();
+        lost.retain(|path| self.repo.is_path_ignored(path).unwrap_or(false));
+        Ok(lost)
     }
 
     /// One merge attempt of the already-fetched upstream into HEAD, server
@@ -547,6 +625,15 @@ impl Client {
     /// The part of a pull that changes files, once the upstream was fetched.
     pub fn pull_fetched(&mut self) -> Result<String, String> {
         let _lock = self.lock()?;
+        let before = self.head_oid();
+        let message = self.update()?;
+        let outdated = before.map(|before| self.outdated_text(before));
+        // The update itself went well.
+        let outdated = outdated.and_then(Result::ok).unwrap_or_default();
+        Ok(format!("{message}{outdated}"))
+    }
+
+    fn update(&mut self) -> Result<String, String> {
         self.leave_out_generated()?;
         let first = match self.merge_upstream() {
             Ok(in_the_way) if in_the_way.is_empty() => {
@@ -576,6 +663,10 @@ impl Client {
         // Uncommitted local edits block the merge: stash them around it —
         // reapplied afterwards. Where they collide with what the server
         // changed, the merged version stays and theirs goes beside it.
+        let lost = self.lost_in_stash()?;
+        if !lost.is_empty() {
+            return Err(Self::in_the_way_message(&lost));
+        }
         let sig = self.signature()?;
         let stash = self
             .repo
@@ -955,7 +1046,15 @@ impl Client {
     /// Stages the selected scope and commits it, leaving the push to the
     /// caller. The working tree is never touched.
     pub(crate) fn commit_scoped(&self, message: &str) -> Result<ScopedCommit, String> {
-        self.leave_out_generated()?;
+        let changed = self.changed_files()?;
+        // Git would only record which version it is, and not from where.
+        if let Some(folder) = changed.iter().find_map(|file| file.path.strip_suffix('/')) {
+            return Err(format!(
+                "{folder} is a git repository of its own, so its files can't be published with \
+                 the site. Delete the hidden .git folder in it, or add it as a submodule, then \
+                 publish again."
+            ));
+        }
         let mut index = self.repo.index().map_err(err_str)?;
         // add_all picks up new/modified files, update_all staged deletions —
         // together they are `git add -A`.
@@ -964,11 +1063,19 @@ impl Client {
         } else {
             self.scope.to_text()
         };
+        // Staging a submodule records the version in its folder, which may be
+        // older than what's recorded, or none at all.
+        let submodules = submodules_in(&index);
+        let mut is_submodule = |path: &Path, _: &[u8]| {
+            let path = path.to_text();
+            i32::from(submodules.contains(path.trim_end_matches('/')))
+        };
+        let (scope, default) = ([scope.as_str()], IndexAddOption::DEFAULT);
         index
-            .add_all([scope.as_str()].iter(), IndexAddOption::DEFAULT, None)
+            .add_all(scope.iter(), default, Some(&mut is_submodule))
             .map_err(err_str)?;
         index
-            .update_all([scope.as_str()].iter(), None)
+            .update_all(scope.iter(), Some(&mut is_submodule))
             .map_err(err_str)?;
         index.write().map_err(err_str)?;
         let head_commit = self.repo.head().ok().and_then(|h| h.peel_to_commit().ok());
