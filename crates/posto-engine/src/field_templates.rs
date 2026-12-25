@@ -15,7 +15,10 @@
 //! ```
 
 use crate::date_values::js_trim;
-use posto_core::posto::config::{update_posto_field_template_source, POSTO_COLLECTIONS_DIR};
+use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_core::posto::config::{
+    is_posto_source, update_posto_field_template_source, POSTO_COLLECTIONS_DIR,
+};
 use posto_core::{Collection, FieldTemplateSchema, TemplateEditBehavior};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -161,6 +164,27 @@ pub fn rows_schema(existing: Option<&FieldTemplateSchema>, rows: u32) -> FieldTe
     }
 }
 
+/// Rewrites a `.posto` file from what's in it now, or makes it. One that can't
+/// be read is left alone. Blocks.
+pub(crate) fn update_settings_file(
+    path: &str,
+    update: impl FnOnce(Option<&str>) -> String,
+) -> Result<(), String> {
+    let source = posto_backend::fs::read_text_file_optional(path.to_string())?;
+    let Some(source) = source else {
+        return posto_backend::fs::create_text_file(path.to_string(), update(None));
+    };
+    if !is_posto_source(&source) {
+        return Err(format!(
+            "{path} has a mistake in it, so it wasn't changed. Fix it first."
+        ));
+    }
+    match save_text_file(path, &source, &update(Some(&source)))? {
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+    }
+}
+
 /// Writes one field's template schema (`None` removes it) into the
 /// collection's settings file, keeping everything else in it. Blocks.
 pub fn write_field_template(
@@ -170,10 +194,9 @@ pub fn write_field_template(
     schema: Option<&FieldTemplateSchema>,
 ) -> Result<(), String> {
     let path = collection_settings_path(root, collection);
-    // The collection gets its first settings file on save.
-    let source = posto_backend::fs::read_text_file(path.clone()).ok();
-    let content = update_posto_field_template_source(source.as_deref(), field_name, schema);
-    posto_backend::fs::write_text_file(path, content)
+    update_settings_file(&path, |source| {
+        update_posto_field_template_source(source, field_name, schema)
+    })
 }
 
 #[cfg(test)]
@@ -190,6 +213,23 @@ mod tests {
             template: template.map(str::to_string),
             edit_behavior: behavior,
             rows,
+        }
+    }
+
+    #[test]
+    fn a_settings_file_with_a_mistake_is_left_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_text();
+        let path = collection_settings_path(&root, "posts");
+        std::fs::create_dir_all(dir.path().join(POSTO_COLLECTIONS_DIR)).expect("folder");
+        for broken in [
+            &b"{ \"displayName\": \"Posts\", }"[..],
+            b"{\"a\": \"Caf\xe9\"}",
+        ] {
+            std::fs::write(&path, broken).expect("settings");
+            let written = write_field_template(&root, "posts", "title", None);
+            assert!(written.is_err());
+            assert_eq!(std::fs::read(&path).expect("settings"), broken);
         }
     }
 
