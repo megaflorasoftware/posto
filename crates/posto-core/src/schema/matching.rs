@@ -287,6 +287,14 @@ pub fn new_entry_folder(collection: &Collection) -> Option<String> {
     Some(found.unwrap_or(folder))
 }
 
+/// Whether the collection has entries Posto can list and add to. One whose
+/// folder isn't known has none, nor has one with a data file per entry.
+pub fn takes_entries(collection: &Collection) -> bool {
+    collection.data_file.is_some()
+        || new_entry_folder(collection)
+            .is_some_and(|folder| new_entry_extension(collection, &folder).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

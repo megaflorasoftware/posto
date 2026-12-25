@@ -3,8 +3,7 @@
 //! connection details. Secrets are never part of this model: they stay in each
 //! device's keychain.
 
-use crate::jsext::{as_integer, js_trim, skip_js_whitespace};
-use crate::posto::annotations::media_source_from_description;
+use crate::jsext::{as_integer, js_trim};
 use crate::types::{CdnImageSizes, CdnProvider, CdnSource, ImageFormat};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -234,60 +233,6 @@ pub fn cdn_object_for_url<'a>(sources: &'a [CdnSource], url: &str) -> Option<Cdn
     None
 }
 
-/// Reads the CDN source named by a schema expression's `.describe()` text, as
-/// in `image().describe("value=posto.media.cdn")`.
-pub fn media_source_annotation(expression: &str) -> Option<String> {
-    describe_calls(expression)
-        .into_iter()
-        .find_map(|text| media_source_from_description(&text))
-}
-
-/// The string arguments of `.describe("…")` calls. A hand-written scan of
-/// the TypeScript's ``/\.describe\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g``,
-/// whose backreference the `regex` crate can't express.
-fn describe_calls(expression: &str) -> Vec<String> {
-    const CALL: &str = ".describe(";
-    let mut calls = Vec::new();
-    let mut from = 0;
-    while let Some(found) = expression[from..].find(CALL) {
-        let start = from + found;
-        from = start + 1;
-        let open = skip_js_whitespace(expression, start + CALL.len());
-        let Some(quote) = expression[open..]
-            .chars()
-            .next()
-            .filter(|c| matches!(c, '"' | '\'' | '`'))
-        else {
-            continue;
-        };
-        let mut chars = expression[open + 1..].char_indices();
-        let mut text = String::new();
-        let mut closed = None;
-        while let Some((offset, c)) = chars.next() {
-            if c == '\\' {
-                // `.` doesn't match a line terminator, so the scan ends there.
-                match chars.next() {
-                    Some((_, next)) if !matches!(next, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
-                        text.push(c);
-                        text.push(next);
-                    }
-                    _ => break,
-                }
-            } else if c == quote {
-                closed = Some(open + 1 + offset + 1);
-                break;
-            } else {
-                text.push(c);
-            }
-        }
-        if let Some(end) = closed {
-            calls.push(text);
-            from = end;
-        }
-    }
-    calls
-}
-
 fn text(value: Option<&Value>) -> Option<String> {
     let trimmed = js_trim(value?.as_str()?);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -385,18 +330,4 @@ pub fn parse_cdn_sources(value: Option<&Value>) -> Option<Vec<CdnSource>> {
         }
     }
     (!sources.is_empty()).then_some(sources)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn describe_scan_handles_escapes() {
-        assert_eq!(
-            describe_calls(r#"x.describe("a\"b").describe('c')"#),
-            ["a\\\"b", "c"]
-        );
-        assert_eq!(describe_calls(".describe(\"open"), Vec::<String>::new());
-    }
 }

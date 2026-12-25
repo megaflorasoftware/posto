@@ -8,7 +8,7 @@ pub mod json;
 mod plain;
 mod toml;
 
-use crate::schema::plain_date_field;
+use crate::schema::{missing_value, plain_date_field};
 use crate::types::{Field, PathSegment};
 use crate::yaml::{EditError, StringStyle, YamlDoc};
 use json::JsonDoc;
@@ -473,12 +473,16 @@ impl EditableDoc {
     /// that aren't lists. Forms run this on the first real edit, so opening a
     /// file never changes it.
     pub fn materialize_defaults(&mut self, fields: &[Field], base: &[PathSegment]) {
+        let record = match self.get(base) {
+            Some(Value::Object(record)) => record,
+            _ => Map::new(),
+        };
         for field in fields.iter().filter(|field| field.name != "body") {
             let mut path = base.to_vec();
             path.push(field.name.as_str().into());
             if self.get(&path).is_none() {
-                if let Some(default) = &field.default {
-                    self.set_field(&path, field, default);
+                if let Some(value) = missing_value(field, &record) {
+                    self.set_field(&path, field, &value);
                 }
             } else if field.kind == "object" && !field.is_list() {
                 if let Some(children) = &field.fields {

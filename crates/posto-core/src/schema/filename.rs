@@ -1,8 +1,9 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
+use super::field_applies;
 use crate::jsext::js_trim;
-use crate::types::{Collection, Field};
+use crate::types::{Collection, Field, UNSUPPORTED};
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -41,7 +42,10 @@ pub fn primary_field(entry: &Collection) -> Option<&Field> {
         .fields
         .iter()
         .find(|field| field.name == "title")
-        .or_else(|| entry.fields.iter().find(|field| field.kind != "object"))
+        .or_else(|| {
+            let mut fields = entry.fields.iter();
+            fields.find(|field| field.kind != "object" && field.kind != UNSUPPORTED)
+        })
 }
 
 /// Slugification for filenames: lowercase, non-alphanumerics collapsed to `-`.
@@ -250,6 +254,8 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
         }
         if let Some(default) = &field.default {
             values.insert(field.name.clone(), default.clone());
+        } else if field.options.empty_as_null == Some(true) && field_applies(field, &values) {
+            values.insert(field.name.clone(), Value::Null);
         }
     }
     // `toISOString` is UTC.
@@ -258,13 +264,13 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
         if values.contains_key(&name) {
             continue;
         }
-        if entry
-            .fields
-            .iter()
-            .find(|field| field.name == name)
-            .is_some_and(|field| field.kind == "date")
-        {
+        let Some(field) = entry.fields.iter().find(|field| field.name == name) else {
+            continue;
+        };
+        if field.kind == "date" {
             values.insert(name, today.clone());
+        } else if let Some(default) = &field.options.build_default {
+            values.insert(name, default.clone());
         }
     }
     if let Some(primary) = primary_field(entry) {

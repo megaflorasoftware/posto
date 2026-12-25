@@ -1,9 +1,10 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 
-use crate::astro::collections::{
-    astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
-};
+use crate::astro::collections::{astro_media, build_astro_config};
+use crate::astro::config_source::{load_content_config, ASTRO_CONFIGS, CONTENT_CONFIGS};
+use crate::astro::content_config::Location;
+use crate::astro::json_schema::schema_fields;
 use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
@@ -29,6 +30,7 @@ use crate::types::{
 };
 use regex::Regex;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
@@ -278,18 +280,19 @@ impl ComponentSchemaSource for AstroComponentBlocks {
 }
 
 /// Reads `.astro/collections/*.schema.json` and the content config.
-/// `None` when the site has no generated schemas yet.
+/// `None` when Astro hasn't generated anything for the site yet.
 pub fn load_astro_derived_config(
     root: &str,
     io: &dyn ProjectIo,
 ) -> Result<Option<DerivedConfig>, String> {
     const SUFFIX: &str = ".schema.json";
     let Some(listed) =
-        io.list_dir_files_optional(&format!("{root}/.astro/collections"), &["json"])?
+        io.list_dir_files_optional(&format!("{root}/{GENERATED_SCHEMAS}"), &["json"])?
     else {
         return Ok(None);
     };
-    let mut collections = Vec::new();
+    let content_config = load_content_config(root, io)?;
+    let mut schemas = BTreeMap::new();
     for file in listed {
         let Some(name) = file.name.strip_suffix(SUFFIX) else {
             continue;
@@ -297,26 +300,16 @@ pub fn load_astro_derived_config(
         let Some(source) = io.read_text_file_optional(&file.path)? else {
             continue;
         };
-        if let Some(fields) =
-            parse_collection_schema(name, &source).filter(|fields| !fields.is_empty())
-        {
-            collections.push(CollectionSchema {
-                name: name.to_string(),
-                fields,
-            });
-        }
+        let items = content_config
+            .collections
+            .get(name)
+            .is_some_and(|source| matches!(source.location, Location::File { .. }));
+        schemas.insert(name.to_string(), schema_fields(&source, items));
     }
-    if collections.is_empty() {
+    let config = build_astro_config(&schemas, &content_config);
+    if config.content.is_empty() && config.collection_schemas.iter().flatten().next().is_none() {
         return Ok(None);
     }
-    let mut scanned = LoaderConfig::default();
-    for path in ["src/content.config.ts", "src/content/config.ts"] {
-        if let Some(source) = io.read_text_file_optional(&format!("{root}/{path}"))? {
-            scanned = parse_loader_config(&source);
-            break;
-        }
-    }
-    let config = build_astro_config(&collections, &scanned.loaders, &scanned.diagnostics);
     let diagnostics = config.diagnostics.clone().unwrap_or_default();
     Ok(Some(DerivedConfig {
         config,
@@ -326,16 +319,21 @@ pub fn load_astro_derived_config(
 
 const GENERATED_SCHEMAS: &str = ".astro/collections";
 
-static CONTENT_CONFIGS: [&str; 8] = [
-    "src/content.config.ts",
-    "src/content.config.mts",
-    "src/content.config.js",
-    "src/content.config.mjs",
-    "src/content/config.ts",
-    "src/content/config.mts",
-    "src/content/config.js",
-    "src/content/config.mjs",
-];
+/// The site's own scripts, and the settings that say what an import means.
+fn script_paths(root: &str) -> Vec<PathMatcher> {
+    // `**/` needs at least one folder.
+    ["src/", "src/**/"]
+        .iter()
+        .flat_map(|dir| {
+            ["ts", "tsx", "mts", "js", "jsx", "mjs"]
+                .map(|extension| PathMatcher::glob(format!("{root}/{dir}*.{extension}")))
+        })
+        .chain(
+            ["tsconfig.json", "jsconfig.json"]
+                .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
+        )
+        .collect()
+}
 
 const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
 
@@ -378,13 +376,22 @@ impl ProjectAdapter for AstroAdapter {
     }
 
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/{GENERATED_SCHEMAS}/"))];
+        // The content config can be in any source folder, and import from any
+        // script of the site.
+        schema_paths.extend(
+            CONTENT_CONFIGS
+                .iter()
+                .map(|path| path.trim_start_matches("src/"))
+                .chain(ASTRO_CONFIGS)
+                .flat_map(|name| {
+                    [format!("{root}/{name}"), format!("{root}/**/{name}")].map(PathMatcher::glob)
+                }),
+        );
+        schema_paths.extend(script_paths(root));
         let mut rules = vec![
             InvalidationRule {
-                paths: vec![
-                    PathMatcher::prefix(format!("{root}/.astro/collections/")),
-                    PathMatcher::exact(format!("{root}/src/content.config.ts")),
-                    PathMatcher::exact(format!("{root}/src/content/config.ts")),
-                ],
+                paths: schema_paths,
                 refresh: InvalidationScope::DerivedConfig,
             },
             InvalidationRule {
@@ -392,17 +399,8 @@ impl ProjectAdapter for AstroAdapter {
                     .component_dirs(root)
                     .into_iter()
                     .map(|dir| PathMatcher::prefix(format!("{dir}/")))
-                    // Where the types of their props may come from. `**/`
-                    // needs at least one folder.
-                    .chain(["src/", "src/**/"].iter().flat_map(|dir| {
-                        ["ts", "tsx", "mts", "js", "jsx", "mjs"].map(|extension| {
-                            PathMatcher::glob(format!("{root}/{dir}*.{extension}"))
-                        })
-                    }))
-                    .chain(
-                        ["tsconfig.json", "jsconfig.json"]
-                            .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
-                    )
+                    // Where the types of their props may come from.
+                    .chain(script_paths(root))
                     .collect(),
                 refresh: InvalidationScope::ComponentSchemas,
             },

@@ -1,0 +1,117 @@
+//! What a site's content config says that Astro's generated schemas don't:
+//! where each collection's files are, what its references point at, and which
+//! of its strings are images.
+//!
+//! [`crate::astro::config_source`] fills it from the config's source. It serializes, so
+//! something that runs the config can fill it instead, and save the result for
+//! a device that can't.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The names of an entry's fields from its root. List items add nothing: the
+/// `alt` of every image in `gallery` is `["gallery", "alt"]`.
+pub type FieldPath = Vec<String>;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContentConfig {
+    /// By exported name, which Astro names the schema files after.
+    pub collections: BTreeMap<String, CollectionSource>,
+    /// `collections` names every collection the site has, so a schema file for
+    /// any other is left over from one that was renamed or removed.
+    pub complete: bool,
+    /// Why it isn't, completing "Posto can't tell where the files of a
+    /// collection are, because …".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Flags of the regular expressions in the config, by their source.
+    /// JSON Schema patterns have none.
+    pub regex_flags: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSource {
+    pub location: Location,
+    /// Whether the collection declares a schema.
+    #[serde(default)]
+    pub has_schema: bool,
+    #[serde(default)]
+    pub references: Vec<ReferenceField>,
+    #[serde(default)]
+    pub images: Vec<ImageField>,
+    /// Entry IDs come from the site's own code, not from file paths.
+    #[serde(default)]
+    pub custom_ids: bool,
+}
+
+impl CollectionSource {
+    pub fn new(location: Location) -> Self {
+        Self {
+            location,
+            has_schema: false,
+            references: Vec::new(),
+            images: Vec::new(),
+            custom_ids: false,
+        }
+    }
+
+    pub fn unresolved(reason: impl Into<String>) -> Self {
+        Self::new(Location::Unresolved {
+            reason: reason.into(),
+        })
+    }
+}
+
+/// Paths are relative to the site, without a leading `./`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Location {
+    /// One file per entry. An empty `base` is the site's own folder.
+    Folder {
+        base: String,
+        /// Globs relative to `base`. Empty means every content file.
+        #[serde(default)]
+        include: Vec<String>,
+        #[serde(default)]
+        exclude: Vec<String>,
+    },
+    /// One file with every entry.
+    File { path: String },
+    /// `reason` completes "Posto can't tell where its files are, because …".
+    Unresolved { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceField {
+    pub path: FieldPath,
+    /// The collection its value names an entry of.
+    pub collection: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageField {
+    pub path: FieldPath,
+    /// Imports can assign this field without having to invent list items.
+    pub writable: bool,
+    /// CDN source named by a `value=posto.media.<name>` schema description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_source: Option<String>,
+}
+
+/// A path the config gives, relative to the site; `None` when it leaves it.
+pub fn site_path(path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}

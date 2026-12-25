@@ -8,6 +8,7 @@ use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
     DataEntryLocator, DocumentFormat,
 };
+use posto_core::schema::missing_value;
 use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 
@@ -85,8 +86,8 @@ pub fn add_data_entry(
             if field.name == "body" || field.name == "id" {
                 continue;
             }
-            if let Some(default) = &field.default {
-                value.insert(field.name.clone(), default.clone());
+            if let Some(missing) = missing_value(field, &value) {
+                value.insert(field.name.clone(), missing);
             }
         }
         let primary = ["title", "name"]

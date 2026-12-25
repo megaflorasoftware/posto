@@ -4,10 +4,13 @@
 use posto_core::document::{EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
 use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::schema::field_applies;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::matching::path_in_collection;
 use posto_core::yaml::js_value;
-use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
+use posto_core::{
+    Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior, UNSUPPORTED,
+};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -26,6 +29,37 @@ pub fn field_at<'a>(fields: &'a [Field], path: &[PathSegment]) -> Option<&'a Fie
         let field = scope.iter().find(|field| field.name == *key)?;
         scope = field.fields.as_deref().unwrap_or_default();
         found = Some(field);
+    }
+    found
+}
+
+/// [`field_at`] for the values a form holds, which decide between the
+/// branches of a union.
+pub fn field_for<'a>(
+    fields: &'a [Field],
+    values: &Map<String, Value>,
+    path: &[PathSegment],
+) -> Option<&'a Field> {
+    let empty = Map::new();
+    let mut scope = fields;
+    let mut value: Option<&Value> = None;
+    let mut found: Option<&Field> = None;
+    for segment in path {
+        match segment {
+            PathSegment::Key(key) => {
+                let record = match found {
+                    None => values,
+                    Some(_) => value.and_then(Value::as_object).unwrap_or(&empty),
+                };
+                let field = scope
+                    .iter()
+                    .find(|field| field.name == *key && field_applies(field, record))?;
+                scope = field.fields.as_deref().unwrap_or_default();
+                found = Some(field);
+                value = record.get(key);
+            }
+            PathSegment::Index(index) => value = value.and_then(|value| value.get(index)),
+        }
     }
     found
 }
@@ -95,8 +129,16 @@ pub fn new_item_value(field: &Field) -> Value {
     if field.kind == "object" {
         let mut item = Map::new();
         for child in field.fields.iter().flatten() {
+            // Keys the build fills in, or nobody can give a value here.
+            if child.options.build_default.is_some()
+                || child.kind == UNSUPPORTED
+                || !field_applies(child, &item)
+            {
+                continue;
+            }
             let value = match present(child.default.as_ref()) {
                 Some(default) => default.clone(),
+                None if child.options.empty_as_null == Some(true) => Value::Null,
                 None if child.kind == "object" => new_item_value(child),
                 None => Value::String(String::new()),
             };
@@ -151,6 +193,24 @@ pub fn select_values(field: &Field) -> Vec<SelectValue> {
             },
         })
         .collect()
+}
+
+/// The value a choice stands for, in its own type: `1` for a number, not
+/// `"1"`.
+pub(crate) fn select_value(field: &Field, choice: &str) -> Option<Value> {
+    let mut values = field
+        .options
+        .values
+        .iter()
+        .flatten()
+        .map(|item| match item {
+            Value::Object(object) => present(object.get("value")).or(object.get("name")),
+            item => Some(item),
+        });
+    values
+        .find(|value| as_string(*value) == choice)
+        .flatten()
+        .cloned()
 }
 
 /// `text.slice(count)` counting UTF-16 units, as JavaScript does.
