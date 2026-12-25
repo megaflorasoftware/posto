@@ -71,7 +71,7 @@ fn locked() -> MediaLibrary {
 fn yaml(source: &str) -> Map<String, Value> {
     posto_core::project::data_document::parse_data_document(
         source,
-        posto_core::project::data_document::DataDocumentFormat::Yaml,
+        posto_core::project::data_document::DocumentFormat::Yaml,
     )
     .current_value()
     .and_then(|value| value.as_object().cloned())
@@ -1361,6 +1361,74 @@ fn renaming_a_public_file_updates_fields_too() {
     )
     .unwrap();
     assert_eq!(site.read(POST), "---\ncover: \"/dock.png\"\n---\n\nText\n");
+}
+
+#[test]
+fn moved_media_is_followed_in_every_frontmatter_format() {
+    let site = Site::new();
+    site.write("public/harbor.png", "x");
+    let files = [
+        (
+            "src/content/posts/toml.md",
+            "+++\ncover = '/harbor.png' # keep\ndate = 2024-02-01\n[[gallery]]\nsrc = '/harbor.png'\n+++\n![](/harbor.png)\n",
+            "+++\ncover = \"/dock.png\" # keep\ndate = 2024-02-01\n[[gallery]]\nsrc = \"/dock.png\"\n+++\n![](/dock.png)\n",
+        ),
+        (
+            "src/content/posts/json.md",
+            "{ \"cover\": \"/harbor.png\", \"n\": 1.0 }\n\nText\n",
+            "{ \"cover\": \"/dock.png\", \"n\": 1.0 }\n\nText\n",
+        ),
+        (
+            "src/content/posts/page.njk",
+            "---\ncover: /harbor.png\n---\n<p>{{ cover }}</p>\n",
+            "---\ncover: \"/dock.png\"\n---\n<p>{{ cover }}</p>\n",
+        ),
+        // Its fields can't be read, but its text can.
+        (
+            "src/content/posts/script.md",
+            "---js\n{ a: 1 }\n---\n![](/harbor.png)\n",
+            "---js\n{ a: 1 }\n---\n![](/dock.png)\n",
+        ),
+        // A template that isn't valid TOML, and says nothing of the image.
+        (
+            "archetypes/default.md",
+            "+++\ndate = {{ .Date }}\n+++\n",
+            "+++\ndate = {{ .Date }}\n+++\n",
+        ),
+    ];
+    for (path, before, _) in &files {
+        site.write(path, before);
+    }
+    let paths: Vec<&str> = files.iter().map(|(path, ..)| *path).collect();
+    rename_file_media_item(
+        &site.root,
+        &site.abs("public"),
+        &referring_config(),
+        &documents(&site, &paths),
+        &site.abs("public/harbor.png"),
+        "dock.png",
+    )
+    .unwrap();
+    for (path, _, after) in &files {
+        assert_eq!(site.read(path), *after, "{path}");
+    }
+}
+
+#[test]
+fn broken_frontmatter_that_names_the_media_stops_the_move() {
+    let site = Site::new();
+    site.write("public/harbor.png", "x");
+    site.write(POST, "+++\ncover = /harbor.png\n+++\n");
+    let renamed = rename_file_media_item(
+        &site.root,
+        &site.abs("public"),
+        &referring_config(),
+        &documents(&site, &[POST]),
+        &site.abs("public/harbor.png"),
+        "dock.png",
+    );
+    assert!(renamed.is_err());
+    assert!(site.exists("public/harbor.png"));
 }
 
 #[test]

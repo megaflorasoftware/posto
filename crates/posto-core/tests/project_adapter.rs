@@ -45,6 +45,14 @@ fn astro_content_routes_use_the_frontmatter_slug() {
         ),
         route("/posts/welcome", false)
     );
+    assert_eq!(
+        ASTRO_ADAPTER.route_for_file(
+            "/site",
+            "/site/src/content/posts/hello.md",
+            "+++\nslug = 'welcome'\n+++\n"
+        ),
+        route("/posts/welcome", false)
+    );
 }
 
 #[test]
@@ -109,8 +117,13 @@ fn invalidations_return_only_affected_refresh_scopes() {
     };
     assert_eq!(
         scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
-        [DerivedConfig]
+        [DerivedConfig, ComponentSchemas]
     );
+    for path in ["src/types.ts", "src/lib/ui/types.ts", "tsconfig.json"] {
+        let path = format!("/site/{path}");
+        assert_eq!(scopes(&ASTRO_ADAPTER, &path), [ComponentSchemas], "{path}");
+    }
+    assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(
         scopes(&GENERIC_ADAPTER, "/site/astro.config.mjs"),
         [ProjectType]
@@ -157,11 +170,13 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         [
             ComponentRef {
                 name: "Callout".into(),
-                path: component_path.into()
+                path: component_path.into(),
+                export: None,
             },
             ComponentRef {
                 name: "Counter".into(),
-                path: island_path.into()
+                path: island_path.into(),
+                export: None,
             },
         ]
     );
@@ -205,7 +220,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx"),
+        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout"),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(
@@ -224,6 +239,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             &ComponentRef {
                 name: "Empty".into(),
                 path: "/site/src/components/empty.astro".into(),
+                export: None,
             },
             &empty,
             None,

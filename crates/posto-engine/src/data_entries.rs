@@ -3,21 +3,21 @@
 //! Ported from `dataEntries.ts`.
 
 use crate::date_values::js_trim;
-use crate::form_model::missing_value;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
-    DataDocumentFormat, DataEntryLocator,
+    DataEntryLocator, DocumentFormat,
 };
+use posto_core::schema::missing_value;
 use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 
 /// The data-document parser's name for a collection's format.
-pub fn document_format(format: DataFormat) -> DataDocumentFormat {
+pub fn document_format(format: DataFormat) -> DocumentFormat {
     match format {
-        DataFormat::Json => DataDocumentFormat::Json,
-        DataFormat::Yaml => DataDocumentFormat::Yaml,
-        DataFormat::Toml => DataDocumentFormat::Toml,
+        DataFormat::Json => DocumentFormat::Json,
+        DataFormat::Yaml => DocumentFormat::Yaml,
+        DataFormat::Toml => DocumentFormat::Toml,
     }
 }
 

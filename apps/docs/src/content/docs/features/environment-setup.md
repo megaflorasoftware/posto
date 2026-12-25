@@ -9,14 +9,34 @@ The desktop app prepares and runs a site without requiring a terminal. That loca
 
 When you open a site, Posto:
 
-1. **Detects the toolchain** required by the selected project, including Node and its package manager.
-2. **Installs missing tools** in Posto's managed environment without changing a system-wide Node installation.
+1. **Detects the toolchain** the selected project needs. A site without npm packages, such as a plain Hugo site, isn't asked to install Node.
+2. **Installs Node and the package manager** if they're needed and missing, in Posto's managed environment, without changing a system-wide Node installation.
 3. **Installs the project's dependencies** with its detected package manager.
 4. **Starts the development server** and connects the preview pane to it.
+
+Posto doesn't install Hugo or Ruby. If one is missing, the preview says where to get it; select **Retry** once it's installed.
 
 Posto shows each setup step as it runs. The first setup takes the longest; later sessions reuse the installed toolchain and dependencies.
 
 If the site changes—for example, after pulling new dependencies—Posto updates the environment the next time it opens the project. **Restart Preview** restarts the development server without repeating the full setup.
+
+## How the development server is started
+
+Posto uses the first of these that the site has:
+
+1. The command in `.posto/index.json`.
+2. The `dev` script in `package.json`, or else its `start` script. Posto adds `--port` with a free port.
+3. The framework's own command, for Astro, Eleventy, Hugo, and Jekyll. Hugo and Jekyll also show drafts and future posts this way. Posto's command for Hugo needs version 0.123 or later.
+
+Set a command if a site needs something else. `{port}` stands for the port to serve on, which is also in the `PORT` environment variable:
+
+```json
+{
+  "dev": { "command": "hugo server --port {port} --environment staging" }
+}
+```
+
+A changed command is used from the next **Restart Preview**.
 
 ## Mobile
 

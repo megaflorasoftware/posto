@@ -1887,7 +1887,7 @@ fn rendered_page(
     if let Some(page) = pages().get(route) {
         return Some(page.clone());
     }
-    let page: Arc<str> = decoded(&server.fetch_page(route.to_string()).ok()?).into();
+    let page: Arc<str> = decoded(&server.fetch_page(route.to_string()).ok()?.html).into();
     pages().insert(route.to_string(), page.clone());
     Some(page)
 }

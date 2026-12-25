@@ -1,16 +1,20 @@
 //! MDX-specific parsing for the rich body editor: ESM import statements, JSX
 //! component blocks, and the raw constructs we preserve verbatim (exports,
-//! block-level expressions, inline JSX). Everything here is plain string
-//! scanning, with no real JS parser, tuned for how components are written in
-//! markdown content rather than for arbitrary code.
+//! block-level expressions, inline JSX). Finding where markup ends in the
+//! markdown is plain string scanning, tuned for how components are written in
+//! content; statements that are found are read by the parser in `js::ast`.
 //!
 //! The TypeScript indexes strings in UTF-16 units; this port indexes bytes.
 //! Every scanner stops only on ASCII delimiters, so each index it returns or
 //! slices at is a character boundary, and the results are the same strings.
 
+use crate::js::ast::ast::Statement;
+use crate::js::ast::{string_value, Arena, Import, Module};
+use crate::js::JsValue;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization as _;
 
 /// The characters JavaScript's `\s` and `String.prototype.trim` treat as
 /// white space. Rust's `char::is_whitespace` differs (it has U+0085 and lacks
@@ -95,9 +99,10 @@ pub struct JsxBlock {
     pub children: Option<String>,
 }
 
-/// Scans `{…}` starting at `i` (which must be `{`), respecting strings.
+/// Scans `{…}` starting at `i` (which must be `{`), respecting strings and
+/// block comments.
 /// Returns the index just past the closing brace.
-pub(crate) fn scan_braces(src: &str, start: usize) -> Option<usize> {
+pub fn scan_braces(src: &str, start: usize) -> Option<usize> {
     let bytes = src.as_bytes();
     let mut depth = 0i64;
     let mut quote: Option<u8> = None;
@@ -115,6 +120,8 @@ pub(crate) fn scan_braces(src: &str, start: usize) -> Option<usize> {
             }
         } else if ch == b'"' || ch == b'\'' || ch == b'`' {
             quote = Some(ch);
+        } else if src[i..].starts_with("/*") {
+            i += 2 + src[i + 2..].find("*/")? + 1;
         } else if ch == b'{' {
             depth += 1;
         } else if ch == b'}' {
@@ -691,11 +698,33 @@ fn prop_name_len(text: &str) -> usize {
         .count()
 }
 
+/// Whether JSX would read part of an attribute's text as an HTML entity.
+fn has_entity(text: &str) -> bool {
+    js_re!(r"&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);").is_match(text)
+}
+
+/// Whether a component's prop can be written as a JSX attribute.
+pub fn is_prop_name(name: &str) -> bool {
+    !name.is_empty() && prop_name_len(name) == name.len()
+}
+
 fn serialize_prop(prop: &MdxProp) -> String {
     match prop.kind {
         MdxPropKind::Spread => format!("{{{}}}", prop.value),
         MdxPropKind::Boolean if prop.value == "true" => prop.name.clone(),
         MdxPropKind::Boolean => format!("{}={{{}}}", prop.name, prop.value),
+        MdxPropKind::String if prop.value.contains('"') && prop.value.contains('\'') => {
+            // Neither quote can be escaped in an attribute. In an expression
+            // an HTML entity would no longer be one, so text with one keeps
+            // its quotes and writes the inner ones as entities too.
+            match has_entity(&prop.value) {
+                true => format!("{}=\"{}\"", prop.name, prop.value.replace('"', "&quot;")),
+                false => {
+                    let text = JsValue::String(prop.value.clone()).stringify();
+                    format!("{}={{{}}}", prop.name, text.unwrap_or_default())
+                }
+            }
+        }
         MdxPropKind::String if prop.value.contains('"') => {
             format!("{}='{}'", prop.name, prop.value)
         }
@@ -732,34 +761,26 @@ pub struct ImportInfo {
     pub spec: Option<String>,
 }
 
+/// What an import statement binds. Empty for one that binds nothing, and for
+/// one that can't be read.
+pub fn import_bindings(statement: &str) -> Vec<Import> {
+    let arena = Arena::default();
+    // MDX has no types, but a file being converted might.
+    Module::parse(&arena, "import.ts", statement).imports()
+}
+
 pub fn import_info(statement: &str) -> ImportInfo {
-    let collapsed = js_re!(r"\s+").replace_all(statement, " ");
-    let re = js_re!(
-        r#"^import\s+(?:([A-Za-z_$][\w$]*)\s*,?\s*)?(?:\{([^}]*)\})?\s*(?:from\s+)?['"]([^'"]+)['"]"#
-    );
-    let Some(caps) = re.captures(&collapsed) else {
-        return ImportInfo::default();
-    };
-    let mut names = Vec::new();
-    if let Some(default) = caps.get(1) {
-        names.push(default.as_str().to_string());
-    }
-    if let Some(named) = caps.get(2) {
-        let alias_re = js_re!(r"\bas\s+([A-Za-z_$][\w$]*)$");
-        for part in named.as_str().split(',') {
-            let binding = js_trim(part);
-            if binding.is_empty() {
-                continue;
-            }
-            match alias_re.captures(binding).and_then(|c| c.get(1)) {
-                Some(alias) => names.push(alias.as_str().to_string()),
-                None => names.push(binding.to_string()),
-            }
-        }
-    }
+    let arena = Arena::default();
+    let module = Module::parse(&arena, "import.ts", statement);
+    let spec = module.program.body.iter().find_map(|statement| {
+        let Statement::ImportDeclaration(import) = statement else {
+            return None;
+        };
+        Some(string_value(&import.source))
+    });
     ImportInfo {
-        names,
-        spec: caps.get(3).map(|m| m.as_str().to_string()),
+        names: module.imports().into_iter().map(|i| i.local).collect(),
+        spec,
     }
 }
 
@@ -774,24 +795,37 @@ fn open_braces(statement: &str) -> bool {
     statement.matches('{').count() > statement.matches('}').count()
 }
 
-/// Collects import statements (including multi-line named imports).
-pub fn extract_imports(markdown: &str) -> Vec<String> {
-    let lines: Vec<&str> = markdown.split('\n').collect();
-    let mut statements = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if starts_import(lines[i]) {
-            let mut statement = lines[i].to_string();
-            while open_braces(&statement) && i + 1 < lines.len() {
-                i += 1;
-                statement.push('\n');
-                statement.push_str(lines[i]);
-            }
-            statements.push(statement);
+/// Whether source is import statements and nothing else but comments.
+fn only_imports(source: &str) -> bool {
+    let arena = Arena::default();
+    let module = Module::parse(&arena, "import.ts", source);
+    let mut statements = module.program.body.iter();
+    module.valid && statements.all(|s| matches!(s, Statement::ImportDeclaration(_)))
+}
+
+/// The line after the import statement that starts at `lines[start]`, and
+/// after the comments below it: MDX only takes those next to a statement.
+fn import_end(lines: &[&str], start: usize) -> usize {
+    let blank = |line: &&str| js_trim(line).is_empty();
+    let block = lines[start..].iter().position(blank);
+    let block = block.map_or(lines.len(), |length| start + length);
+    let mut found = None;
+    for end in start + 1..=block {
+        if end > start + 1 && starts_import(lines[end - 1]) {
+            break;
         }
-        i += 1;
+        if only_imports(&lines[start..end].join("\n")) {
+            found = Some(end);
+        }
     }
-    statements
+    found.unwrap_or_else(|| {
+        // Not valid (yet): up to where the braces balance.
+        let mut end = start + 1;
+        while open_braces(&lines[start..end].join("\n")) && end < lines.len() {
+            end += 1;
+        }
+        end
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -817,15 +851,10 @@ pub fn split_leading_imports(markdown: &str) -> LeadingImports {
         if !starts_import(lines[i]) {
             break;
         }
-        let mut statement = lines[i].to_string();
-        while open_braces(&statement) && i + 1 < lines.len() {
-            i += 1;
-            statement.push('\n');
-            statement.push_str(lines[i]);
-        }
-        imports.push(statement);
-        consumed = i + 1;
-        i += 1;
+        let end = import_end(&lines, i);
+        imports.push(lines[i..end].join("\n"));
+        consumed = end;
+        i = end;
     }
     if imports.is_empty() {
         return LeadingImports {
@@ -838,26 +867,6 @@ pub fn split_leading_imports(markdown: &str) -> LeadingImports {
         imports,
         body: body.trim_start_matches('\n').to_string(),
     }
-}
-
-/// Resolves `./x` / `../x` against the directory of `file_path`; `None` for
-/// bare or aliased specifiers we can't locate.
-pub fn resolve_import_path(file_path: &str, spec: &str) -> Option<String> {
-    if !spec.starts_with("./") && !spec.starts_with("../") {
-        return None;
-    }
-    let mut segments: Vec<&str> = file_path.split('/').collect();
-    segments.pop();
-    for part in spec.split('/') {
-        match part {
-            "." | "" => {}
-            ".." => {
-                segments.pop();
-            }
-            _ => segments.push(part),
-        }
-    }
-    Some(segments.join("/"))
 }
 
 /// Relative module specifier importing `to_file` from `from_file`'s directory.
@@ -879,46 +888,23 @@ pub fn relative_import_path(from_file: &str, to_file: &str) -> String {
 }
 
 /// Component name for a file: `captioned-image.astro` → `CaptionedImage`.
+/// Always a JavaScript identifier in ASCII that starts with a capital, which
+/// is what makes a tag a component: `3d-card.astro` → `Component3dCard`.
 pub fn component_name_from_file(file_name: &str) -> String {
     let base = js_re!(r"\.[^.]+$").replace(file_name, "");
     let mut name = String::new();
-    for part in js_re!(r"[-_. ]+").split(&base) {
-        let mut chars = part.chars();
+    for part in base.split(['-', '_', '.', ' ']) {
+        // Accents come apart from their letters, and are dropped.
+        let mut chars = part.nfkd().filter(char::is_ascii_alphanumeric);
         if let Some(first) = chars.next() {
-            // JavaScript uppercases `part[0]`, one UTF-16 unit, which leaves a
-            // character outside the BMP as it was.
-            if first.len_utf16() == 1 {
-                name.extend(first.to_uppercase());
-            } else {
-                name.push(first);
-            }
-            name.push_str(chars.as_str());
+            name.push(first.to_ascii_uppercase());
+            name.extend(chars);
         }
     }
+    if !name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        name.insert_str(0, "Component");
+    }
     name
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AstroPropDef {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub optional: bool,
-}
-
-/// Prop and slot declarations read from an Astro component's source.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AstroComponentSchema {
-    pub props: Vec<AstroPropDef>,
-    /// A non-object-literal `type Props = …` resolved to canonical Astro type
-    /// names. The editor can expand collection `data` aliases using its schemas.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub props_type: Option<String>,
-    /// Named slots (`<slot name="…">`) declared in the template, in order.
-    pub slots: Vec<String>,
-    /// Whether the template declares a default (unnamed) `<slot>`.
-    pub has_default_slot: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,9 +914,16 @@ pub struct AstroSlots {
     pub has_default: bool,
 }
 
-/// `^---\r?\n[\s\S]*?\r?\n---`, with the script captured.
+/// The frontmatter of an Astro component, with the script captured. Only
+/// white space and comments may come before it.
 fn frontmatter_fence(source: &str) -> Option<regex::Captures<'_>> {
-    js_re!(r"^---\r?\n([\s\S]*?)\r?\n---").captures(source)
+    js_re!(r"^(?:\s|<!--[\s\S]*?-->)*---([\s\S]*?)(?:^|\n)[ \t]*---").captures(source)
+}
+
+/// The frontmatter script of an Astro component.
+pub fn astro_script(source: &str) -> Option<&str> {
+    let script = frontmatter_fence(source)?.get(1)?;
+    Some(script.as_str())
 }
 
 /// Slots declared in an Astro component's template: named slots in source
@@ -959,290 +952,4 @@ pub fn parse_astro_slots(source: &str) -> AstroSlots {
         }
     }
     slots
-}
-
-/// Parses the members of a TypeScript object-type body (the text between the
-/// braces) into prop definitions. Members split on top-level `;`, `,`, or
-/// newline; methods are skipped. Used for the `Props` interface and,
-/// recursively, for inline object types inside prop declarations.
-pub fn parse_type_members(body: &str) -> Vec<AstroPropDef> {
-    let member_re = js_re!(r"^\s*(?:readonly\s+)?([A-Za-z_]\w*)(\?)?\s*:\s*([\s\S]+?)[;,]?\s*$");
-    let mut defs = Vec::new();
-    let flush = |member: &mut String, defs: &mut Vec<AstroPropDef>| {
-        if let Some(caps) = member_re.captures(member) {
-            if let (Some(name), Some(kind)) = (caps.get(1), caps.get(3)) {
-                defs.push(AstroPropDef {
-                    name: name.as_str().to_string(),
-                    optional: caps.get(2).is_some(),
-                    kind: js_trim(kind.as_str()).to_string(),
-                });
-            }
-        }
-        member.clear();
-    };
-    let mut depth = 0i64;
-    let mut quote: Option<char> = None;
-    let mut member = String::new();
-    for ch in body.chars() {
-        if let Some(q) = quote {
-            member.push(ch);
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
-            '{' | '(' | '<' => depth += 1,
-            '}' | ')' | '>' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 && matches!(ch, ';' | '\n' | ',') {
-            flush(&mut member, &mut defs);
-        } else {
-            member.push(ch);
-        }
-    }
-    flush(&mut member, &mut defs);
-    defs
-}
-
-const ASTRO_CONTENT_TYPES: &[&str] = &["CollectionEntry", "CollectionKey", "SchemaContext"];
-
-/// A JavaScript `Map<string, string>`: insertion-ordered, and setting an
-/// existing key keeps its place. The alias fixed point depends on that order.
-#[derive(Default)]
-struct OrderedAliases(Vec<(String, String)>);
-
-impl OrderedAliases {
-    fn set(&mut self, key: &str, value: String) {
-        match self.0.iter_mut().find(|(k, _)| k == key) {
-            Some(entry) => entry.1 = value,
-            None => self.0.push((key.to_string(), value)),
-        }
-    }
-
-    fn get(&self, key: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-    }
-}
-
-/// Canonical names for `astro:content` type imports, including aliases and a
-/// namespace import. This lets the field resolver operate on one spelling.
-fn astro_content_type_aliases(script: &str) -> (OrderedAliases, Vec<String>) {
-    let mut aliases = OrderedAliases::default();
-    let mut namespaces = Vec::new();
-    let named = js_re!(r#"import\s+(?:type\s+)?\{([\s\S]*?)\}\s+from\s+["']astro:content["']"#);
-    let part_re = js_re!(r"^(\w+)(?:\s+as\s+(\w+))?$");
-    let type_prefix = js_re!(r"^type\s+");
-    for statement in named.captures_iter(script) {
-        let list = statement.get(1).map_or("", |m| m.as_str());
-        for raw in list.split(',') {
-            let part = type_prefix.replace(js_trim(raw), "");
-            let Some(caps) = part_re.captures(&part) else {
-                continue;
-            };
-            let Some(original) = caps.get(1).map(|m| m.as_str()) else {
-                continue;
-            };
-            if !ASTRO_CONTENT_TYPES.contains(&original) {
-                continue;
-            }
-            let local = caps.get(2).map_or(original, |m| m.as_str());
-            aliases.set(local, original.to_string());
-        }
-    }
-    let namespace =
-        js_re!(r#"import\s+(?:type\s+)?\*\s+as\s+(\w+)\s+from\s+["']astro:content["']"#);
-    for statement in namespace.captures_iter(script) {
-        if let Some(name) = statement.get(1) {
-            namespaces.push(name.as_str().to_string());
-        }
-    }
-    (aliases, namespaces)
-}
-
-/// `source.replace(new RegExp(`\\b${from}\\b`, "g"), to)`. The replacement is
-/// literal: JavaScript would expand `$` patterns in `to`, but type text with
-/// `$&` or `$1` in it does not occur in Astro props.
-fn replace_type_name(source: &str, from: &str, to: &str) -> String {
-    let pattern = format!(r"(?-u:\b){}(?-u:\b)", regex::escape(from));
-    match Regex::new(&pattern) {
-        Ok(re) => re.replace_all(source, regex::NoExpand(to)).into_owned(),
-        Err(_) => source.to_string(),
-    }
-}
-
-fn canonical_astro_content_type(
-    kind: &str,
-    aliases: &OrderedAliases,
-    namespaces: &[String],
-) -> String {
-    let inline = js_re!(
-        r#"import\s*\(\s*["']astro:content["']\s*\)\s*\.\s*(CollectionEntry|CollectionKey|SchemaContext)"#
-    );
-    let mut resolved = inline.replace_all(kind, "$1").into_owned();
-    for namespace in namespaces {
-        let pattern = format!(
-            r"\b{}\s*\.\s*(CollectionEntry|CollectionKey|SchemaContext)\b",
-            regex::escape(namespace)
-        );
-        if let Ok(re) = Regex::new(&js_pattern(&pattern)) {
-            resolved = re.replace_all(&resolved, "$1").into_owned();
-        }
-    }
-    // Local aliases may point at an imported alias, so repeat to a fixed point.
-    for _ in 0..aliases.0.len() + 1 {
-        let before = resolved.clone();
-        for (from, to) in &aliases.0 {
-            resolved = replace_type_name(&resolved, from, to);
-        }
-        if resolved == before {
-            break;
-        }
-    }
-    resolved
-}
-
-/// Non-generic local aliases such as
-/// `type PostData = CollectionEntry<'posts'>['data']`.
-fn local_type_aliases(script: &str, aliases: &mut OrderedAliases, namespaces: &[String]) {
-    let declaration = js_re!(r"(?:export\s+)?type\s+(\w+)\s*=\s*");
-    let bytes = script.as_bytes();
-    let mut last_index = 0;
-    while last_index <= script.len() {
-        let Some(caps) = declaration.captures_at(script, last_index) else {
-            break;
-        };
-        let (Some(whole), Some(name)) = (caps.get(0), caps.get(1)) else {
-            break;
-        };
-        last_index = whole.end();
-        let mut depth = 0i64;
-        let mut quote: Option<u8> = None;
-        let mut end = whole.end();
-        while end < bytes.len() {
-            let ch = bytes[end];
-            if let Some(q) = quote {
-                if ch == b'\\' {
-                    end += 1;
-                } else if ch == q {
-                    quote = None;
-                }
-            } else if matches!(ch, b'"' | b'\'' | b'`') {
-                quote = Some(ch);
-            } else if matches!(ch, b'<' | b'(' | b'[' | b'{') {
-                depth += 1;
-            } else if matches!(ch, b'>' | b')' | b']' | b'}') {
-                depth -= 1;
-            } else if ch == b';' && depth == 0 {
-                break;
-            }
-            end += 1;
-        }
-        if end >= bytes.len() {
-            continue;
-        }
-        let value = js_trim(&script[whole.end()..end]);
-        if !value.is_empty() {
-            let canonical = canonical_astro_content_type(value, aliases, namespaces);
-            aliases.set(name.as_str(), canonical);
-        }
-        last_index = end + 1;
-    }
-}
-
-/// The frontmatter script of an Astro component, or the whole source.
-fn astro_script(source: &str) -> &str {
-    match frontmatter_fence(source).and_then(|caps| caps.get(1)) {
-        Some(script) => script.as_str(),
-        None => source,
-    }
-}
-
-fn collect_aliases(
-    script: &str,
-    imported_types: &[(String, String)],
-) -> (OrderedAliases, Vec<String>) {
-    let (mut aliases, namespaces) = astro_content_type_aliases(script);
-    for (name, kind) in imported_types {
-        aliases.set(name, kind.clone());
-    }
-    local_type_aliases(script, &mut aliases, &namespaces);
-    (aliases, namespaces)
-}
-
-/// Extracts the `Props` interface (or `type Props = {…}`) from an Astro
-/// component's frontmatter script. Only top-level members are read as
-/// definitions; inline object types stay in the member's type text.
-/// `imported_types` maps imported type names to their resolved text.
-pub fn parse_astro_props(source: &str, imported_types: &[(String, String)]) -> Vec<AstroPropDef> {
-    let script = astro_script(source);
-    let (aliases, namespaces) = collect_aliases(script, imported_types);
-    let head = js_re!(
-        r"(?:export\s+)?(?:interface\s+Props(?:\s+extends\s+[^{]+)?\s*|type\s+Props\s*=\s*)\{"
-    );
-    let Some(head) = head.find(script) else {
-        return Vec::new();
-    };
-    let body_start = head.end();
-    let Some(end) = scan_braces(script, head.end() - 1) else {
-        return Vec::new();
-    };
-    parse_type_members(&script[body_start..end - 1])
-        .into_iter()
-        .map(|def| AstroPropDef {
-            kind: canonical_astro_content_type(&def.kind, &aliases, &namespaces),
-            ..def
-        })
-        .collect()
-}
-
-/// Returns a non-object-literal `type Props = …` expression. This covers the
-/// common `type Props = CollectionEntry<'posts'>['data']` shape, whose members
-/// can only be expanded once generated collection schemas are available.
-pub fn parse_astro_props_type(source: &str, imported_types: &[(String, String)]) -> Option<String> {
-    let script = astro_script(source);
-    let (aliases, namespaces) = collect_aliases(script, imported_types);
-    let alias = aliases.get("Props")?;
-    if js_trim(alias).starts_with('{') {
-        return None;
-    }
-    Some(canonical_astro_content_type(alias, &aliases, &namespaces))
-}
-
-/// Resolves one exported interface/type from an Astro frontmatter script.
-/// Used by component schema loading to follow relative `import type` aliases.
-pub fn parse_astro_exported_type(source: &str, name: &str) -> Option<String> {
-    let script = astro_script(source);
-    let (aliases, namespaces) = collect_aliases(script, &[]);
-
-    let escaped = regex::escape(name);
-    let interface_head = Regex::new(&js_pattern(&format!(
-        r"export\s+interface\s+{escaped}(?:\s+extends\s+[^\{{]+)?\s*\{{"
-    )))
-    .ok()
-    .and_then(|re| re.find(script).map(|m| (m.start(), m.as_str().rfind('{'))));
-    if let Some((start, Some(brace))) = interface_head {
-        let open = start + brace;
-        if let Some(end) = scan_braces(script, open) {
-            return Some(canonical_astro_content_type(
-                &script[open..end],
-                &aliases,
-                &namespaces,
-            ));
-        }
-    }
-
-    let exported_type = Regex::new(&js_pattern(&format!(r"export\s+type\s+{escaped}\s*=")))
-        .is_ok_and(|re| re.is_match(script));
-    if !exported_type {
-        return None;
-    }
-    aliases
-        .get(name)
-        .map(|alias| canonical_astro_content_type(alias, &aliases, &namespaces))
 }

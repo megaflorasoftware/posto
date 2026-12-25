@@ -3,8 +3,10 @@
 //! A document says so in its text. Pages that list images, or have them through
 //! a component, only show it once they're rendered.
 
+use posto_core::frontmatter::{can_have_frontmatter, parse_file};
 use posto_core::project::adapter::{FileRoute, ProjectAdapter};
 use posto_core::FileGroup;
+use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 use super::image_library_references::group_paths;
@@ -103,21 +105,28 @@ fn has_value(document: &str, text: &str, id: &str) -> bool {
         before.is_some_and(|c| "\"'`".contains(c))
             && text[start + id.len()..].chars().next() == before
     });
-    let extension = document.rsplit('.').next().unwrap_or_default();
-    let fields = match extension {
-        "md" | "mdx" | "markdown" => text
-            .strip_prefix("---")
-            .and_then(|rest| rest.split_once("\n---"))
-            .map_or("", |(fields, _)| fields),
-        _ => text,
-    };
-    quoted
-        || fields.lines().any(|line| {
-            let line = line.trim();
-            let item = line.strip_prefix("- ").unwrap_or(line);
-            let value = item.split_once(": ").map_or(item, |(_, value)| value);
-            value.trim() == id
-        })
+    if quoted {
+        return true;
+    }
+    if can_have_frontmatter(document) {
+        return holds(&parse_file(text).doc.to_value(), id);
+    }
+    text.lines().any(|line| {
+        let line = line.trim();
+        let item = line.strip_prefix("- ").unwrap_or(line);
+        let value = item.split_once(": ").map_or(item, |(_, value)| value);
+        value.trim() == id
+    })
+}
+
+/// Whether `text` is one of the strings in `value`.
+fn holds(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(string) => string == text,
+        Value::Array(items) => items.iter().any(|item| holds(item, text)),
+        Value::Object(map) => map.values().any(|item| holds(item, text)),
+        _ => false,
+    }
 }
 
 fn normalized(path: &Path) -> PathBuf {
@@ -248,6 +257,9 @@ mod tests {
         assert!(has("---\ncover: bridge\n---\n"));
         assert!(has("<MediaImage id=\"bridge\" />"));
         assert!(!has("---\ntitle: The bridge\n---\n\nbridge\n"));
+        assert!(has("+++\ncover = 'bridge' # c\n+++\n"));
+        assert!(has("---\ncover: bridge # c\n---\n"));
+        assert!(!has("+++\ntitle = 'The bridge'\n+++\nbridge\n"));
         assert!(!has("<MediaImage id=\"bridges\" />"));
     }
 

@@ -43,7 +43,6 @@ pub use history::Place;
 use panes::{editor_margin, preview_frame, preview_margin, shade_width, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
-use posto_core::project::detect::ProjectType;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
 use posto_engine::media::media_browser::MediaTab;
 use std::path::{Path, PathBuf};
@@ -455,7 +454,8 @@ impl Workspace {
         let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
             files.set_developer_mode(developer_mode, cx);
-            files.set_files(&root, &data.groups, Some(config), cx)
+            files.set_files(&root, &data.groups, Some(config), cx);
+            files.set_notices(data.notices(), cx)
         });
         let seo = SeoSite {
             root,
@@ -734,12 +734,7 @@ impl Workspace {
                     repo_root: choice.repo_root.clone().into(),
                     root: project.dir.clone().into(),
                 };
-                let framework = match project.info.kind {
-                    ProjectType::Generic => None,
-                    ProjectType::Astro => Some("Astro"),
-                    ProjectType::Eleventy => Some("Eleventy"),
-                    ProjectType::Hugo => Some("Hugo"),
-                };
+                let framework = project.info.kind.framework();
                 h_flex()
                     .id(("project", index))
                     .role(Role::Button)

@@ -2,7 +2,9 @@
 //! preview routes, site URLs and optional capabilities. Adapters are
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
+use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
+use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
 use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
@@ -94,21 +96,22 @@ pub struct InvalidationRule {
     pub refresh: InvalidationScope,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A file or folder not to watch, relative to the site, except for some
+/// paths in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoreRule {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub except_prefixes: Option<Vec<String>>,
+    pub path: String,
+    pub except: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentRef {
+    /// A name to use for it: a JavaScript identifier with a leading capital.
     pub name: String,
     pub path: String,
+    /// The name the file exports it by. `None` is the default export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
 }
 
 /// A component's editable props, from its source.
@@ -133,7 +136,16 @@ pub trait ComponentSchemaSource: Send + Sync {
         io: &dyn ProjectIo,
         config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
-    fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
+    /// The statement that imports a component into a document as `local`.
+    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String;
+    /// The component an import in a document binds, or `None` when it binds
+    /// something else or its file can't be found.
+    fn imported_component(
+        &self,
+        document_path: &str,
+        import: &Import,
+        io: &dyn ProjectIo,
+    ) -> Option<ComponentRef>;
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +178,12 @@ pub trait ProjectAdapter: Send + Sync {
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
     fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
+    /// Files and folders that the framework's builds and installs write,
+    /// relative to the site. They aren't source: they're left out when
+    /// listing and watching.
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
+    /// What else not to watch.
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
     fn capabilities(&self) -> Capabilities;
 }

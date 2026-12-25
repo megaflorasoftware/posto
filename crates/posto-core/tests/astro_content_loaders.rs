@@ -6,7 +6,7 @@ mod project_support;
 use posto_core::astro::collections::build_astro_config;
 use posto_core::astro::content_config::{ContentConfig, Location, ReferenceField};
 use posto_core::astro::scan::scan_content_config;
-use posto_core::mdx::{astro_prop_field, AstroPropDef, AstroPropTypeContext};
+use posto_core::mdx::{astro_prop_field, AstroPropTypeContext, ContentType, PropDef, PropType};
 use posto_core::SiteConfig;
 use project_support::{field, read_core_fixture, schemas, strings};
 
@@ -337,10 +337,14 @@ fn schemas_without_a_readable_config_are_unresolved_rather_than_guessed() {
 #[test]
 fn keeps_custom_generated_entry_ids_as_manual_strings() {
     let config = astro_config();
-    let definition = AstroPropDef {
+    let definition = PropDef {
         name: "customId".into(),
-        kind: "CollectionEntry<'customIds'>['id']".into(),
         optional: false,
+        kind: PropType::Content(ContentType::Entry {
+            collection: "customIds".into(),
+            path: vec!["id".into()],
+        }),
+        text: "CollectionEntry<'customIds'>['id']".into(),
     };
     let context = AstroPropTypeContext {
         collections: config.collection_schemas.clone().unwrap_or_default(),

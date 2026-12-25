@@ -15,9 +15,8 @@
 //! ```
 
 use crate::data_entries::document_format;
-use crate::editor_tabs::is_markdown;
+use posto_core::frontmatter::{can_have_frontmatter, scalar_frontmatter};
 use posto_core::js::scalar_string;
-use posto_core::pagescms::frontmatter_scalars::scalar_frontmatter;
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document,
 };
@@ -59,7 +58,7 @@ impl FileGroups {
     /// After a save, the file's title and frontmatter as the sidebar shows
     /// them, without listing the folder again.
     pub fn update_sidebar_title(&mut self, path: &str, content: &str) {
-        let frontmatter: Option<BTreeMap<String, String>> = is_markdown(path)
+        let frontmatter: Option<BTreeMap<String, String>> = can_have_frontmatter(path)
             .then(|| scalar_frontmatter(content))
             .flatten()
             .map(|pairs| pairs.into_iter().collect());

@@ -1,5 +1,6 @@
 //! Fields for files in no collection, from the values they already have.
 
+use crate::document::is_date_text;
 use crate::types::{Field, ListOption};
 use serde_json::{Map, Value};
 
@@ -64,6 +65,7 @@ fn infer_field(name: &str, value: Option<&Value>) -> Field {
         Some(Value::Bool(_)) => field(name, "boolean"),
         Some(Value::Number(_)) => field(name, "number"),
         Some(Value::String(text)) if text.contains('\n') => field(name, "text"),
+        Some(Value::String(text)) if is_date_text(text) => field(name, "date"),
         _ => field(name, "string"),
     }
 }

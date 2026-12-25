@@ -2,7 +2,7 @@
 //! TypeScript form editors) through `Form` and `new_file`, and checks every
 //! write byte for byte.
 
-use posto_core::pagescms::frontmatter::parse_file;
+use posto_core::frontmatter::{parse_file, FrontmatterFormat};
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document,
 };
@@ -170,7 +170,8 @@ fn new_files_match_the_typescript() {
         };
         let values: Map<String, Value> =
             serde_json::from_value(case["values"].clone()).expect("values");
-        let built = build_new_file_from_values("/site", &group, &config, &values);
+        let built =
+            build_new_file_from_values("/site", &group, &config, &values, FrontmatterFormat::Yaml);
         assert_eq!(
             built.path,
             case["result"]["path"].as_str().expect("path"),
