@@ -2,7 +2,7 @@
 //! where each collection's files are, what its references point at, and which
 //! of its strings are images.
 //!
-//! [`crate::astro::scan`] fills it from the config's source. It serializes, so
+//! [`crate::astro::config_source`] fills it from the config's source. It serializes, so
 //! something that runs the config can fill it instead, and save the result for
 //! a device that can't.
 
@@ -21,6 +21,10 @@ pub struct ContentConfig {
     /// `collections` names every collection the site has, so a schema file for
     /// any other is left over from one that was renamed or removed.
     pub complete: bool,
+    /// Why it isn't, completing "Posto can't tell where the files of a
+    /// collection are, because …".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// Flags of the regular expressions in the config, by their source.
     /// JSON Schema patterns have none.
     pub regex_flags: BTreeMap<String, String>,

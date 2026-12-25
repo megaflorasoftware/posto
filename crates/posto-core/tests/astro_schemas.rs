@@ -1,12 +1,14 @@
 //! Schemas as Astro 5, 6 and 7 generate them for the same content config, in
 //! `fixtures/astro-versions`, and shapes that config doesn't have.
 
+mod project_support;
+
 use posto_core::astro::collections::build_astro_config;
 use posto_core::astro::content_config::Location;
 use posto_core::astro::json_schema::schema_fields;
-use posto_core::astro::scan::scan_content_config;
 use posto_core::schema::validate::validate_form;
 use posto_core::{Collection, Field, Pattern, SiteConfig};
+use project_support::content_config;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -15,7 +17,7 @@ const VERSIONS: [&str; 3] = ["5", "6", "7"];
 fn site(version: &str) -> SiteConfig {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/astro-versions");
     let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap();
-    let config = scan_content_config(&read("content.config.ts"));
+    let config = content_config(&read("content.config.ts"));
     let schemas = ["joined", "pages", "people", "teams", "things"]
         .map(|name| {
             let items = matches!(config.collections[name].location, Location::File { .. });
@@ -240,7 +242,8 @@ fn fields(properties: Value) -> Vec<Field> {
 fn a_required_value_nobody_can_edit_does_not_block_saving() {
     let schema = json!({ "type": "object", "properties": { "any": {} }, "required": ["any"] });
     let fields = schema_fields(&schema.to_string(), false).unwrap();
-    assert_eq!(fields[0].required, Some(true));
+    // Astro 6 and 7 want the key, and take null.
+    assert_eq!(fields[0].options.empty_as_null, Some(true));
     assert_eq!(errors(&fields, json!({})), [""; 0]);
 }
 

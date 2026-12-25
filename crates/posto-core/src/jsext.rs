@@ -37,25 +37,6 @@ pub fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_whitespace)
 }
 
-/// The character starting at byte `index`, if one does.
-pub fn char_at(text: &str, index: usize) -> Option<char> {
-    if !text.is_char_boundary(index) {
-        return None;
-    }
-    text[index..].chars().next()
-}
-
-/// Advances past JavaScript whitespace starting at byte `index`.
-pub fn skip_js_whitespace(text: &str, mut index: usize) -> usize {
-    while let Some(c) = char_at(text, index) {
-        if !is_js_whitespace(c) {
-            break;
-        }
-        index += c.len_utf8();
-    }
-    index
-}
-
 /// `JSON.parse`. Objects come back in JavaScript's key order.
 pub fn parse_json(source: &str) -> Result<Value, String> {
     let mut value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;

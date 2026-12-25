@@ -90,6 +90,11 @@ fn literals(schema: &JsonSchema) -> Option<Vec<Value>> {
         .then_some(values)
 }
 
+fn takes_anything(schema: &JsonSchema) -> bool {
+    const NOTES: [&str; 3] = ["$schema", "description", "default"];
+    schema.keys().all(|key| NOTES.contains(&key.as_str()))
+}
+
 /// `z.date()`, which a string in the file doesn't satisfy.
 fn is_date(schema: &JsonSchema, draft7: bool) -> bool {
     match text(schema, "format") {
@@ -460,6 +465,8 @@ impl Converter<'_> {
                 Some(_) => object(name, self.fields(schema, refs)),
                 None => field(name, UNSUPPORTED),
             },
+            // `z.any()`. Zod 4 wants the key to be there, whatever it holds.
+            None if takes_anything(schema) => return (field(name, UNSUPPORTED), true),
             _ => field(name, UNSUPPORTED),
         };
         (shape, false)

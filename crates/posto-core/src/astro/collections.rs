@@ -39,13 +39,43 @@ fn derived_diagnostic(collection: &str, code: &str, message: String) -> Diagnost
     }
 }
 
-/// Extension implied by a glob pattern, when unambiguous (`*.md` → `md`).
-fn pattern_extension(pattern: &str) -> Option<String> {
-    static EXTENSION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\*\.([a-z0-9]+)$").unwrap());
-    EXTENSION
-        .captures(pattern)
-        .map(|captures| captures[1].to_lowercase())
+/// The file extensions a glob ends in: one, or those in its braces. Empty
+/// when it takes any file.
+fn pattern_extensions(pattern: &str) -> Vec<String> {
+    static EXTENSIONS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)*)\})$").unwrap()
+    });
+    let Some(captures) = EXTENSIONS.captures(pattern) else {
+        return Vec::new();
+    };
+    let names = captures.get(1).or_else(|| captures.get(2));
+    names
+        .map_or("", |names| names.as_str())
+        .split(',')
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Every extension the entries of a folder may have, in the order its globs
+/// name them. `None` when any file will do.
+fn entry_extensions(include: &[String]) -> Option<Vec<String>> {
+    let mut found: Vec<String> = Vec::new();
+    for pattern in include {
+        let extensions = pattern_extensions(pattern);
+        if extensions.is_empty() {
+            return None;
+        }
+        for extension in extensions {
+            if !found.contains(&extension) {
+                found.push(extension);
+            }
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+fn is_markdown(extension: &str) -> bool {
+    ["md", "mdx", "markdown"].contains(&extension)
 }
 
 /// Adds what the content config knows about a collection's fields: the target
@@ -145,31 +175,25 @@ fn resolve_image(field: &mut Field, path: &[String], images: &[ImageField]) {
     }
 }
 
-fn metadata_extensions(patterns: &[String]) -> Vec<MetadataExtension> {
-    static BRACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\{([^}]+)\}").unwrap());
-    static SINGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)$").unwrap());
-    let mut found = Vec::new();
-    for pattern in patterns {
-        let extensions: Vec<String> = match SINGLE.captures(pattern) {
-            Some(single) => vec![single[1].to_string()],
-            None => BRACES
-                .captures(pattern)
-                .map(|braces| braces[1].split(',').map(str::to_string).collect())
-                .unwrap_or_default(),
-        };
-        for extension in extensions {
-            let extension = match extension.to_lowercase().as_str() {
-                "yaml" => MetadataExtension::Yaml,
-                "yml" => MetadataExtension::Yml,
-                "json" => MetadataExtension::Json,
-                _ => continue,
-            };
-            if !found.contains(&extension) {
-                found.push(extension);
-            }
-        }
-    }
-    found
+fn metadata_extensions(extensions: &[String]) -> Vec<MetadataExtension> {
+    extensions
+        .iter()
+        .filter_map(|extension| match extension.as_str() {
+            "yaml" => Some(MetadataExtension::Yaml),
+            "yml" => Some(MetadataExtension::Yml),
+            "json" => Some(MetadataExtension::Json),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_field(fields: &[Field], path: &[String]) -> bool {
+    let Some((name, rest)) = path.split_first() else {
+        return true;
+    };
+    fields.iter().any(|field| {
+        field.name == *name && has_field(field.fields.as_deref().unwrap_or_default(), rest)
+    })
 }
 
 fn library_diagnostic(collection: &str, code: &str, message: String) -> Diagnostic {
@@ -192,7 +216,12 @@ fn discover_image_libraries(
         let Some(source) = config.collections.get(name) else {
             continue;
         };
-        let images = &source.images;
+        // The config may declare more than the build's schema kept.
+        let images: Vec<&ImageField> = source
+            .images
+            .iter()
+            .filter(|image| has_field(&collection.fields, &image.path))
+            .collect();
         let Location::Folder {
             base,
             include,
@@ -201,9 +230,13 @@ fn discover_image_libraries(
         else {
             continue;
         };
-        if images.is_empty() {
+        // An image in a Markdown file is a cover, not an entry of a library.
+        let Some(data) = entry_extensions(include)
+            .filter(|_| !images.is_empty())
+            .filter(|extensions| !extensions.iter().any(|extension| is_markdown(extension)))
+        else {
             continue;
-        }
+        };
         if images.len() > 1 {
             diagnostics.push(library_diagnostic(
                 name,
@@ -236,7 +269,7 @@ fn discover_image_libraries(
             ));
             continue;
         }
-        let extensions = metadata_extensions(include);
+        let extensions = metadata_extensions(&data);
         if extensions.is_empty() {
             diagnostics.push(library_diagnostic(
                 name,
@@ -336,15 +369,10 @@ fn collection_entry(
             exclude,
         } => (base, include, exclude),
     };
-    // A single unambiguous extension across all patterns; mixes (md + mdx)
-    // leave it open so any extension is accepted.
-    let mut extensions: Vec<Option<String>> = include
-        .iter()
-        .map(|pattern| pattern_extension(pattern))
-        .collect();
-    extensions.dedup();
+    // One extension is the collection's. A mix (md and mdx) leaves it open.
+    let extensions = entry_extensions(include).unwrap_or_default();
     let extension = match extensions.as_slice() {
-        [only] => only.clone(),
+        [only] => Some(only.clone()),
         _ => None,
     };
     // Forms read Markdown frontmatter. Data and Markdoc collections stay in
@@ -352,10 +380,16 @@ fn collection_entry(
     // or written.
     if extension
         .as_deref()
-        .is_some_and(|extension| !["md", "mdx", "markdown"].contains(&extension))
+        .is_some_and(|extension| !is_markdown(extension))
     {
         return None;
     }
+    // New entries are Markdown where the collection takes it.
+    let new_extension = extensions
+        .iter()
+        .find(|extension| *extension == "md")
+        .or_else(|| extensions.iter().find(|extension| is_markdown(extension)))
+        .or(extensions.first());
     let patterns = |patterns: &[String]| (!patterns.is_empty()).then(|| patterns.to_vec());
     Some(Collection {
         path: base.clone(),
@@ -365,7 +399,7 @@ fn collection_entry(
             .then_some(false),
         filename_fallback: Some(format!(
             "{{primary}}.{}",
-            extension.as_deref().unwrap_or("md")
+            new_extension.map_or("md", String::as_str)
         )),
         extension,
         ..entry
@@ -383,7 +417,10 @@ pub fn build_astro_config(
     let mut collection_schemas = Vec::new();
     let mut diagnostics = Vec::new();
     let unread = CollectionSource::unresolved(
-        "the content config doesn't define it in a way Posto can read",
+        config
+            .problem
+            .as_deref()
+            .unwrap_or("the content config doesn't define it"),
     );
     let mut names: Vec<&String> = schemas
         .keys()

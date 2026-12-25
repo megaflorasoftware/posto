@@ -6,10 +6,12 @@
 //! matching. Each one here is checked against Node by the goldens that
 //! `scripts/golden/js.mjs` records.
 //!
-//! [`ast`] and [`modules`] read JavaScript and TypeScript source.
+//! [`ast`] and [`modules`] read JavaScript and TypeScript source, and [`eval`]
+//! works out what an expression in it stands for.
 
 pub mod ast;
 mod collate;
+pub mod eval;
 mod glob;
 pub mod modules;
 mod number;

@@ -2,6 +2,7 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
+use posto_core::document::{DocumentFormat, EditableDoc};
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
@@ -55,6 +56,16 @@ pub fn new_file_format(root: &str, dir: &str, config: &SiteConfig) -> Frontmatte
     let folder = match_collection_for_dir(config, root, dir)
         .map_or_else(|| dir.to_string(), |entry| format!("{root}/{}", entry.path));
     posto_backend::fs::frontmatter_format(&folder).unwrap_or_else(|| default_format(config))
+}
+
+/// The format of a file that is all data, by its extension.
+fn data_file_format(name: &str) -> Option<DocumentFormat> {
+    match name.rsplit_once('.')?.1.to_lowercase().as_str() {
+        "yml" | "yaml" => Some(DocumentFormat::Yaml),
+        "json" => Some(DocumentFormat::Json),
+        "toml" => Some(DocumentFormat::Toml),
+        _ => None,
+    }
 }
 
 fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
@@ -120,16 +131,27 @@ pub fn build_new_file_from_values(
     let name = dedupe_filename(&name, &taken(group));
     // Written like form edits, so date-typed schemas (Astro's `z.date()`)
     // read a real date.
-    let mut file = ParsedFile::with_format(format, "");
-    if can_have_frontmatter(&name) {
+    let write_fields = |doc: &mut EditableDoc| {
         for field in entry.fields.iter().filter(|field| field.name != "body") {
             if let Some(value) = values.get(&field.name) {
-                file.doc
-                    .set_field(&[field.name.as_str().into()], field, value);
+                doc.set_field(&[field.name.as_str().into()], field, value);
             }
         }
-    }
-    let content = serialize_file(&file);
+    };
+    let content = match data_file_format(&name) {
+        Some(format) => {
+            let mut doc = EditableDoc::empty(format);
+            write_fields(&mut doc);
+            doc.source().to_string()
+        }
+        None => {
+            let mut file = ParsedFile::with_format(format, "");
+            if can_have_frontmatter(&name) {
+                write_fields(&mut file.doc);
+            }
+            serialize_file(&file)
+        }
+    };
     NewFile {
         path: format!("{}/{name}", group.path),
         content,
@@ -197,6 +219,30 @@ mod tests {
                 .collect(),
             ..FileGroup::default()
         }
+    }
+
+    #[test]
+    fn entries_of_a_data_collection_are_data_files() {
+        let file = |pattern: &str| {
+            let config = config(json!({
+                "name": "people", "type": "collection", "path": "people", "filenameFallback": pattern,
+                "fields": [{"name": "title", "type": "string"}, {"name": "note", "type": "string", "options": {"emptyAsNull": true}}]
+            }));
+            build_new_file(
+                "/site",
+                &group("/site/people", &[]),
+                &config,
+                FrontmatterFormat::Yaml,
+            )
+        };
+        let yaml = file("{primary}.yml");
+        assert_eq!(yaml.path, "/site/people/untitled.yml");
+        assert_eq!(yaml.content, "title: \"Untitled\"\nnote: null\n");
+        assert_eq!(
+            serde_json::from_str::<Value>(&file("{primary}.json").content).unwrap(),
+            json!({"title": "Untitled", "note": null})
+        );
+        assert_eq!(file("{primary}.toml").content, "title = \"Untitled\"\n");
     }
 
     #[test]

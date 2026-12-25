@@ -372,6 +372,8 @@ pub struct Collection {
     pub label: Option<String>,
     #[serde(rename = "type")]
     pub kind: EntryType,
+    /// The folder its files are in, relative to the site. Empty is the site's
+    /// own folder, unless the collection is `unresolved`.
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subfolders: Option<bool>,

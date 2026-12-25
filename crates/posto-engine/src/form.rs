@@ -48,8 +48,9 @@ use posto_core::schema::validate::{validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, missing_value, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, Field, FileEntry, FileGroup, IdScheme, Label, ListOption,
-    MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior, UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme, Label,
+    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
+    UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
@@ -434,6 +435,15 @@ pub fn date_input_value(field: &Field, raw: &str, input: &str) -> String {
     }
 }
 
+/// TOML has no null, so a key that may be null but has to be there takes a
+/// value like any other required one.
+fn require_value(field: &mut Field) {
+    if field.options.empty_as_null.take() == Some(true) {
+        field.required = Some(true);
+    }
+    field.fields.iter_mut().flatten().for_each(require_value);
+}
+
 /// A value as the raw file would show it.
 fn yaml_text(value: Option<&Value>) -> String {
     match value {
@@ -768,6 +778,23 @@ impl Form {
 
     /// The fields the form shows, in order.
     pub fn fields(&self) -> Vec<Field> {
+        let mut fields = self.declared_fields();
+        if self.is_toml() {
+            fields.iter_mut().for_each(require_value);
+        }
+        fields
+    }
+
+    fn is_toml(&self) -> bool {
+        match &self.document {
+            Document::Frontmatter { parsed, .. } => parsed.doc.format() == DocumentFormat::Toml,
+            Document::Data { entry, .. } => entry.format == DataFormat::Toml,
+            Document::Draft { doc } => doc.format() == DocumentFormat::Toml,
+            Document::Props { .. } => false,
+        }
+    }
+
+    fn declared_fields(&self) -> Vec<Field> {
         match (&self.document, &self.entry) {
             (Document::Frontmatter { .. }, Some(entry)) => {
                 frontmatter_fields(entry).into_iter().cloned().collect()

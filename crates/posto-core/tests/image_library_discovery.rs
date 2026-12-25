@@ -4,12 +4,11 @@ mod project_support;
 
 use posto_core::astro::collections::build_astro_config;
 use posto_core::astro::content_config::ContentConfig;
-use posto_core::astro::scan::scan_content_config;
 use posto_core::{Field, IdScheme, ListOption, SiteConfig};
-use project_support::{field, schemas};
+use project_support::{content_config, field, schemas};
 
-fn content_config() -> ContentConfig {
-    scan_content_config(
+fn site() -> ContentConfig {
+    content_config(
         r#"
 export const imageSchema = ({ image }) => z.object({
   asset: z.object({ source: image(), alt: z.string() }),
@@ -20,23 +19,23 @@ const images = defineCollection({
 });
 const jsonImages = defineCollection({
   loader: glob({ pattern: "**/*.json", base: "./src/data/json-images" }),
-  schema: z.object({ image: image(), caption: z.string().optional() }),
+  schema: ({ image }) => z.object({ image: image(), caption: z.string().optional() }),
 });
 const gallery = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/gallery" }),
-  schema: z.object({ before: image(), after: image() }),
+  schema: ({ image }) => z.object({ before: image(), after: image() }),
 });
 const imageList = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/image-list" }),
-  schema: z.object({ images: z.array(image()) }),
+  schema: ({ image }) => z.object({ images: z.array(image()) }),
 });
 const generatedImages = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/generated", generateId: ({ data }) => data.key }),
-  schema: z.object({ image: image() }),
+  schema: ({ image }) => z.object({ image: image() }),
 });
 const blog = defineCollection({
   loader: glob({ pattern: "**/*.md", base: "./src/blog" }),
-  schema: z.object({
+  schema: ({ image }) => z.object({
     hero: reference("images"),
     heroImage: z.optional(image()),
     cards: z.array(z.object({ art: reference("images") })),
@@ -49,7 +48,7 @@ export const collections = { images, jsonImages, gallery, imageList, generatedIm
 
 #[test]
 fn parses_image_schema_paths_from_loader_config() {
-    let collections = content_config().collections;
+    let collections = site().collections;
     assert_eq!(
         collections["images"].images[0].path.join("."),
         "asset.source"
@@ -105,7 +104,7 @@ fn config() -> SiteConfig {
                 ],
             ),
         ]),
-        &content_config(),
+        &site(),
     )
 }
 

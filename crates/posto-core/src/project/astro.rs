@@ -2,9 +2,9 @@
 //! component blocks from `.astro` props, and page routes.
 
 use crate::astro::collections::{astro_media, build_astro_config};
-use crate::astro::content_config::{ContentConfig, Location};
+use crate::astro::config_source::{load_content_config, ASTRO_CONFIGS, CONTENT_CONFIGS};
+use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
-use crate::astro::scan::scan_content_config;
 use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
@@ -278,29 +278,6 @@ impl ComponentSchemaSource for AstroComponentBlocks {
     }
 }
 
-/// Where Astro looks for the content config, in its order.
-const CONTENT_CONFIGS: [&str; 8] = [
-    "src/content.config.mjs",
-    "src/content.config.js",
-    "src/content.config.mts",
-    "src/content.config.ts",
-    "src/content/config.mjs",
-    "src/content/config.js",
-    "src/content/config.mts",
-    "src/content/config.ts",
-];
-
-/// What the site's content config says. This is where a source that knows
-/// more than its text, such as running it, comes first.
-fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConfig, String> {
-    for path in CONTENT_CONFIGS {
-        if let Some(source) = io.read_text_file_optional(&format!("{root}/{path}"))? {
-            return Ok(scan_content_config(&source));
-        }
-    }
-    Ok(ContentConfig::default())
-}
-
 /// Reads `.astro/collections/*.schema.json` and the content config.
 /// `None` when Astro hasn't generated anything for the site yet.
 pub fn load_astro_derived_config(
@@ -339,6 +316,22 @@ pub fn load_astro_derived_config(
     }))
 }
 
+/// The site's own scripts, and the settings that say what an import means.
+fn script_paths(root: &str) -> Vec<PathMatcher> {
+    // `**/` needs at least one folder.
+    ["src/", "src/**/"]
+        .iter()
+        .flat_map(|dir| {
+            ["ts", "tsx", "mts", "js", "jsx", "mjs"]
+                .map(|extension| PathMatcher::glob(format!("{root}/{dir}*.{extension}")))
+        })
+        .chain(
+            ["tsconfig.json", "jsconfig.json"]
+                .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
+        )
+        .collect()
+}
+
 const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
 
 fn site_field(source: &str) -> Option<String> {
@@ -374,8 +367,17 @@ impl ProjectAdapter for AstroAdapter {
 
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/.astro/collections/"))];
-        schema_paths
-            .extend(CONTENT_CONFIGS.map(|path| PathMatcher::exact(format!("{root}/{path}"))));
+        // The content config can be in any source folder, and import from any
+        // script of the site.
+        schema_paths.extend(
+            CONTENT_CONFIGS
+                .iter()
+                .chain(&ASTRO_CONFIGS)
+                .flat_map(|name| {
+                    [format!("{root}/{name}"), format!("{root}/**/{name}")].map(PathMatcher::glob)
+                }),
+        );
+        schema_paths.extend(script_paths(root));
         let mut rules = vec![
             InvalidationRule {
                 paths: schema_paths,
@@ -386,17 +388,8 @@ impl ProjectAdapter for AstroAdapter {
                     .component_dirs(root)
                     .into_iter()
                     .map(|dir| PathMatcher::prefix(format!("{dir}/")))
-                    // Where the types of their props may come from. `**/`
-                    // needs at least one folder.
-                    .chain(["src/", "src/**/"].iter().flat_map(|dir| {
-                        ["ts", "tsx", "mts", "js", "jsx", "mjs"].map(|extension| {
-                            PathMatcher::glob(format!("{root}/{dir}*.{extension}"))
-                        })
-                    }))
-                    .chain(
-                        ["tsconfig.json", "jsconfig.json"]
-                            .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
-                    )
+                    // Where the types of their props may come from.
+                    .chain(script_paths(root))
                     .collect(),
                 refresh: InvalidationScope::ComponentSchemas,
             },

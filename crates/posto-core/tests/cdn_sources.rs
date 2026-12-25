@@ -4,11 +4,10 @@ mod project_support;
 
 use posto_core::astro::collections::build_astro_config;
 use posto_core::astro::json_schema::schema_fields;
-use posto_core::astro::scan::scan_content_config;
 use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::{
     cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
-    media_source_annotation, parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
+    parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
 };
 use posto_core::posto::annotations::{field_default_annotation, FieldDefault, FieldDefaultSource};
 use posto_core::posto::config::{
@@ -23,7 +22,7 @@ use posto_core::{
     CdnSource, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
     SiteConfig,
 };
-use project_support::{field, schemas, strings};
+use project_support::{content_config, field, schemas, strings};
 use serde_json::{json, Map, Value};
 
 fn bunny() -> Value {
@@ -48,51 +47,6 @@ fn with(base: Value, change: Value) -> Value {
 
 fn sources(items: Value) -> Option<Vec<CdnSource>> {
     parse_cdn_sources(Some(&items))
-}
-
-#[test]
-fn media_source_annotation_reads_sources() {
-    for (expression, source) in [
-        (r#"image().describe("value=posto.media.cdn")"#, "cdn"),
-        (
-            "image().describe('value=posto.media.photo_cdn-2')",
-            "photo_cdn-2",
-        ),
-        (
-            "image().optional().describe(`Hero art value=posto.media.cdn`)",
-            "cdn",
-        ),
-        (
-            "z.optional(image().describe(\"value=posto.media.cdn\tfor heroes\"))",
-            "cdn",
-        ),
-        (
-            r#"image().describe("initial=schema.image.width value=posto.media.cdn")"#,
-            "cdn",
-        ),
-    ] {
-        assert_eq!(
-            media_source_annotation(expression).as_deref(),
-            Some(source),
-            "{expression}"
-        );
-    }
-}
-
-#[test]
-fn media_source_annotation_ignores_others() {
-    for expression in [
-        "image()",
-        r#"image().describe("Stored locally")"#,
-        r#"image().describe("xvalue=posto.media.cdn")"#,
-        r#"image().describe("value=posto.media.")"#,
-        r#"image().describe("value=posto.media.cdn.extra")"#,
-        r#"image().describe("initial=posto.media.cdn")"#,
-        r#"image().describe("posto:media=cdn")"#,
-        r#"/* .describe("value=posto.media") */ image()"#,
-    ] {
-        assert_eq!(media_source_annotation(expression), None, "{expression}");
-    }
 }
 
 #[test]
@@ -214,7 +168,7 @@ fn collection_order_updates_preserve_sources() {
 }
 
 fn bindings_config() -> SiteConfig {
-    let content_config = scan_content_config(
+    let astro = content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -251,7 +205,7 @@ export const collections = { photos, local, posts };
                 }],
             ),
         ]),
-        &content_config,
+        &astro,
     )
 }
 
@@ -779,7 +733,7 @@ fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
 
 #[test]
 fn only_annotations_naming_the_librarys_image_field_are_used() {
-    let content_config = scan_content_config(
+    let astro = content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -801,7 +755,7 @@ export const collections = { photos };
         false,
     )
     .unwrap();
-    let config = build_astro_config(&schemas([("photos", fields)]), &content_config);
+    let config = build_astro_config(&schemas([("photos", fields)]), &astro);
     let library = &config.media_libraries.as_ref().unwrap()[0];
     assert_eq!(
         image_dimension_fields(library),

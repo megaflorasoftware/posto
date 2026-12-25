@@ -3,9 +3,11 @@
 //! 7 all build a site with the result, `written.md` there.
 
 use posto_core::astro::collections::build_astro_config;
+use posto_core::astro::config_source::load_content_config;
 use posto_core::astro::json_schema::schema_fields;
-use posto_core::astro::scan::scan_content_config;
-use posto_core::{Collection, DataEntryRef, DataFormat, PathSegment, SiteConfig};
+use posto_core::{
+    Collection, DataEntryRef, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
+};
 use posto_engine::form::{Control, FieldRow, Form, FormContext};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -20,9 +22,26 @@ fn fixture(path: &str) -> PathBuf {
         .join(path)
 }
 
+/// A site with only a content config.
+struct Config(String);
+
+impl ProjectIo for Config {
+    fn path_exists(&self, path: &str, _: Option<PathKind>) -> Result<bool, String> {
+        Ok(path == "/site/src/content.config.ts")
+    }
+
+    fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String> {
+        Ok((path == "/site/src/content.config.ts").then(|| self.0.clone()))
+    }
+
+    fn list_dir_files_optional(&self, _: &str, _: &[&str]) -> Result<Option<Vec<DirFile>>, String> {
+        Ok(None)
+    }
+}
+
 fn things(version: &str) -> Collection {
     let read = |path: &str| std::fs::read_to_string(fixture(path)).unwrap();
-    let config = scan_content_config(&read("content.config.ts"));
+    let config = load_content_config("/site", &Config(read("content.config.ts"))).unwrap();
     let source = read(&format!("{version}/things.schema.json"));
     let schemas = [("things".to_string(), schema_fields(&source, false))].into();
     let content = build_astro_config(&schemas, &config).content;
@@ -212,6 +231,63 @@ fn new_entries_have_what_the_schema_requires_to_be_there() {
     );
 }
 
+#[test]
+fn an_empty_value_follows_what_the_format_can_say() {
+    let clear = |source: &str| {
+        let mut form = form("7", source);
+        let change = form.set_number(&path("maybeCount"), None).unwrap();
+        (
+            change.content,
+            change.valid,
+            form.errors().get("maybeCount").map(str::to_string),
+        )
+    };
+    let fields = |rest: &str| {
+        format!(
+            "title: T\nseo: {{title: S}}\nmaybeText: x\n{rest}maybeDay: 2026-08-06\nmaybeTag: a\n"
+        )
+    };
+    let (yaml, valid, _) = clear(&format!("---\n{}---\n", fields("maybeCount: 1\n")));
+    assert_eq!(
+        (yaml, valid),
+        (format!("---\n{}---\n", fields("maybeCount: null\n")), true)
+    );
+    let json = r#"{"title": "T", "seo": {"title": "S"}, "maybeText": "x", "maybeCount": 1, "maybeDay": "2026-08-06", "maybeTag": "a"}"#;
+    let (content, valid, _) = clear(&format!("{json}\n\nBody\n"));
+    assert!(valid);
+    assert!(content.contains(r#""maybeCount": null"#), "{content}");
+    // TOML has no null, and Astro rejects a file without the key.
+    let toml = "+++\ntitle = \"T\"\nmaybeText = \"x\"\nmaybeCount = 1\nmaybeDay = 2026-08-06\nmaybeTag = \"a\"\nseo = { title = \"S\" }\n+++\n";
+    let (content, valid, error) = clear(toml);
+    assert_eq!(content, toml.replace("maybeCount = 1\n", ""));
+    assert!(!valid);
+    assert_eq!(error.as_deref(), Some("maybeCount is required"));
+}
+
+#[test]
+fn unions_and_build_defaults_work_in_every_format() {
+    for source in [
+        "---\ntitle: T\nseo: {title: S}\nmaybeText: x\nmaybeCount: 1\nmaybeDay: 2026-08-06\nmaybeTag: a\nblocks: [{kind: count, value: 1}]\n---\n",
+        "{\"title\": \"T\", \"seo\": {\"title\": \"S\"}, \"maybeText\": \"x\", \"maybeCount\": 1, \"maybeDay\": \"2026-08-06\", \"maybeTag\": \"a\", \"blocks\": [{\"kind\": \"count\", \"value\": 1}]}\n",
+        "+++\ntitle = \"T\"\nmaybeText = \"x\"\nmaybeCount = 1\nmaybeDay = 2026-08-06\nmaybeTag = \"a\"\nseo = { title = \"S\" }\nblocks = [{ kind = \"count\", value = 1 }]\n+++\n",
+    ] {
+        let mut form = form("7", source);
+        assert_eq!(control(&form, "draft"), Control::Boolean { checked: true });
+        let field = form.field(&path("blocks.0.value")).unwrap();
+        assert_eq!(field.kind, "number");
+        assert!(form.list_append_value(&path("tags"), json!("y")).unwrap().valid);
+        assert_eq!(form.value(&path("tags")), Some(json!(["x", "y"])));
+        form.set_choice(&path("blocks.0.kind"), Some("text"));
+        assert_eq!(form.field(&path("blocks.0.value")).unwrap().kind, "string");
+        let change = form.set_text(&path("blocks.0.value"), "v").unwrap();
+        assert!(change.valid, "{}", change.content);
+        // Reading it back gives the same.
+        let reread = self::form("7", &change.content);
+        assert_eq!(reread.values(), form.values());
+        assert!(reread.value(&path("draft")).is_none(), "{}", change.content);
+    }
+}
+
 /// The first entry of a data file whose schema has nullable keys.
 fn data_form(format: DataFormat, content: &str) -> Form {
     let schema = json!({
@@ -253,4 +329,5 @@ fn an_empty_required_key_of_a_data_file_is_null_where_the_format_has_it() {
     let mut toml = data_form(DataFormat::Toml, "[ada]\nname = \"Ada\"\nnote = \"n\"\n");
     let change = toml.set_text(&path("note"), "").unwrap();
     assert_eq!(change.content, "[ada]\nname = \"Ada\"\n");
+    assert!(!change.valid);
 }
