@@ -738,6 +738,9 @@ mod tests {
     struct Templated(&'static str);
 
     impl ProjectAdapter for Templated {
+        fn output_paths(&self, _: &str, _: &dyn ProjectIo) -> Vec<String> {
+            Vec::new()
+        }
         fn starting_content(
             &self,
             entry: &NewEntry,

@@ -12,10 +12,10 @@ import {
 } from "@mantine/core";
 import { NotebookText, NotepadTextDashed, Settings2 } from "lucide-react";
 import type {
-  ContentEntry,
+  Collection,
   FieldTemplateSchema,
   TemplateEditBehavior,
-} from "@posto/core/pagescms/config";
+} from "@posto/core/site/config";
 import { saveFieldTemplate } from "../project";
 import { Dialog } from "./Dialog";
 
@@ -38,7 +38,7 @@ const BEHAVIORS: {
 
 function TemplateDialog(props: {
   root: string;
-  collection: ContentEntry;
+  collection: Collection;
   fieldName: string;
   label: string;
   schema?: FieldTemplateSchema;
@@ -152,7 +152,7 @@ function TemplateDialog(props: {
 
 function RowsDialog(props: {
   root: string;
-  collection: ContentEntry;
+  collection: Collection;
   fieldName: string;
   label: string;
   schema?: FieldTemplateSchema;
@@ -205,7 +205,7 @@ function RowsDialog(props: {
 
 export function FieldRowsAction(props: {
   root: string;
-  collection: ContentEntry;
+  collection: Collection;
   fieldName: string;
   label: string;
   onPostoSaved: () => void;
@@ -243,7 +243,7 @@ export function FieldRowsAction(props: {
 /** Item-level controls for a collection-level template schema. */
 export function FieldTemplateActions(props: {
   root: string;
-  collection: ContentEntry;
+  collection: Collection;
   fieldName: string;
   label: string;
   onPostoSaved: () => void;

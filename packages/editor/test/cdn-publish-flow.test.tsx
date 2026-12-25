@@ -13,7 +13,7 @@ import {
 import { MantineProvider } from "@mantine/core";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CdnSource } from "@posto/core/media/sources";
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import { changedFilesPreview, invoke, publishMedia, type ChangedFile } from "@posto/ipc";
 import { countPendingCdnMedia, planCdnPublish, type CdnPublishPlan } from "../src/cdnPublish/plan";
 import { PublishModal } from "../src/components/PublishModal";
@@ -53,7 +53,7 @@ const source: CdnSource = {
   prefix: "images",
   publicUrl: "https://media.example.com",
 };
-const config: PagesConfig = { media: [], content: [], cdnSources: [source] };
+const config: SiteConfig = { media: [], content: [], cdnSources: [source] };
 const upload = {
   sourceName: "cdn",
   path: "/site/src/data/photos/harbor.jpg",
@@ -76,7 +76,7 @@ const plan = (overrides: Partial<CdnPublishPlan> = {}): CdnPublishPlan => ({
 let credentialSaved = false;
 let changed: ChangedFile[] = [];
 
-function setup(options: { config?: PagesConfig | null } = {}) {
+function setup(options: { config?: SiteConfig | null } = {}) {
   const afterPull = vi.fn();
   const onStatus = vi.fn();
   const hook = renderHook(() =>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from "@testing-library/react";
-import type { ContentEntry, Field } from "@posto/core/pagescms/config";
+import type { Collection, Field } from "@posto/core/site/config";
 import { invoke } from "@posto/ipc";
 import { beforeEach, expect, test, vi } from "vitest";
 import { FrontmatterForm } from "../src/forms";
@@ -31,9 +31,9 @@ const two = "---\ntitle: Two\n---\n";
 
 function open(content: string) {
   const changes: string[] = [];
-  const entry: ContentEntry = { name: "posts", type: "collection", path: "posts", fields: [title] };
+  const entry: Collection = { name: "posts", type: "collection", path: "posts", fields: [title] };
   const hook = renderHook(
-    (props: { content: string; entry: ContentEntry }) =>
+    (props: { content: string; entry: Collection }) =>
       useFileForm({
         root: "/site",
         path: "/site/posts/a.md",

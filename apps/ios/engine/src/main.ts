@@ -5,7 +5,7 @@
  * `__postoNative.reply(callId, {"ok": …} | {"error": "…"})`.
  */
 import { fireTimer, installRuntime } from "./runtime";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 import type { ChangedFile, MediaCredential } from "@posto/ipc";
 import type { EditorTab } from "../../../../packages/editor/src/editorTabs";
 import {
@@ -26,7 +26,7 @@ import {
   saveFieldTemplate,
   type SlotText,
 } from "./extras";
-import type { FieldTemplateSchema } from "@posto/core/pagescms/config";
+import type { FieldTemplateSchema } from "@posto/core/site/config";
 import type { CdnSource } from "@posto/core/media/sources";
 import type { FormStore } from "../../../../packages/editor/src/forms";
 import {
@@ -38,7 +38,7 @@ import {
   setNotifier,
   setTransport,
 } from "./host";
-import { expandFieldTemplate } from "@posto/core/pagescms/config";
+import { expandFieldTemplate } from "@posto/core/site/config";
 import { dateControls, dateFromControl } from "./dates";
 import { rememberConvertedSource } from "./ipc";
 import {
@@ -49,7 +49,7 @@ import {
   startReferenceDraft,
 } from "./references";
 import { fieldFor, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
-import type { Field } from "@posto/core/pagescms/config";
+import type { Field } from "@posto/core/site/config";
 import type { DocumentSession, FieldScope } from "./document";
 import { inheritedNotes, shownValues } from "./fieldViews";
 import { MediaSession } from "./media";

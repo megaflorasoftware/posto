@@ -1,9 +1,5 @@
-import type {
-  MediaLibrary,
-  Field,
-  MediaLibraryMetadataExtension,
-} from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { MediaLibrary, Field, MediaLibraryMetadataExtension } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 
 export function imageLibraryMetadataFields(library: MediaLibrary): Field[] {
   const managed = [library.imageFieldPath];

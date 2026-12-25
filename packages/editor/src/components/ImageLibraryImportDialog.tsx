@@ -3,9 +3,9 @@ import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react"
 import { Alert, Button, Group, Loader, Text, TextInput } from "@mantine/core";
 import { Dropzone, IMAGE_MIME_TYPE } from "@mantine/dropzone";
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Upload } from "lucide-react";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
-import { validateForm } from "@posto/core/pagescms/validate";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
+import { validateForm } from "@posto/core/site/validate";
 import {
   importPublicMediaFile,
   onFileDrop,
@@ -69,7 +69,7 @@ export function ImageLibraryImportDialog(props: {
   /** When supplied, the destination step can switch between every configured
    * library and public without opening a separate library chooser. */
   libraries?: MediaLibrary[];
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   sourcePath?: string;
   sourcePaths?: string[];

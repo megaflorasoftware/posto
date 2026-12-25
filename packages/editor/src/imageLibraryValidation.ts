@@ -1,4 +1,4 @@
-import { plainDateField, type MediaLibrary } from "@posto/core/pagescms/config";
+import { plainDateField, type MediaLibrary } from "@posto/core/site/config";
 import { imageFields } from "@posto/core/posto/annotations";
 import {
   dataDocumentFormat,

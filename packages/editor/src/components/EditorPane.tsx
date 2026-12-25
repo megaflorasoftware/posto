@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Alert, TextInput } from "@mantine/core";
 import { Code2, Maximize2, RefreshCw, X } from "lucide-react";
 import type { FileEntry, FileGroup } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import type { KnownEntry } from "@posto/core/project/project";
 import { FormEditor } from "./FormEditor";
 import { DataFormEditor } from "./DataFormEditor";
@@ -32,7 +32,7 @@ export function EditorPane(props: {
   session?: number;
   fileContent: string;
   saveState: SaveState;
-  entry: ContentEntry | null;
+  entry: Collection | null;
   dataEntry?: FileEntry["dataEntry"];
   /** Where that is in `fileContent`, and why it can't be found any more. */
   knownEntry?: KnownEntry | null;

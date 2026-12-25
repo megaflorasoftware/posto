@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Popover, Stack, Text } from "@mantine/core";
 import { SlidersHorizontal, TriangleAlert } from "lucide-react";
 import type { FileEntry, FileGroup } from "@posto/ipc";
-import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, SiteConfig } from "@posto/core/site/config";
 import { orderableCollections, sidebarDisplayTree } from "../sidebarTree";
 import { CollectionOrderDialog } from "./CollectionOrderDialog";
 import { CollectionSettingsDialog } from "./CollectionSettingsDialog";
@@ -17,7 +17,7 @@ export {
   type DisplayGroupNode,
 } from "../sidebarTree";
 
-export function SchemaDiagnostics({ config }: { config: PagesConfig | null }) {
+export function SchemaDiagnostics({ config }: { config: SiteConfig | null }) {
   const diagnostics = config?.diagnostics ?? [];
   if (diagnostics.length === 0) return null;
   const label = `${diagnostics.length} schema ${diagnostics.length === 1 ? "notice" : "notices"}`;
@@ -48,7 +48,7 @@ export function SchemaDiagnostics({ config }: { config: PagesConfig | null }) {
 type SidebarProps = {
   root: string;
   groups: FileGroup[];
-  config: PagesConfig | null;
+  config: SiteConfig | null;
   activeKey: string | null;
   onOpen: (file: FileEntry) => void;
   onDelete: (file: FileEntry) => void;
@@ -70,7 +70,7 @@ function SidebarContent(props: SidebarProps) {
   // Collection whose settings dialog is open, with its group's files for
   // pinning suggestions.
   const [settingsFor, setSettingsFor] = useState<{
-    collection: ContentEntry;
+    collection: Collection;
     files: FileEntry[];
   } | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);

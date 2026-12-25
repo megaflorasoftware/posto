@@ -4,7 +4,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import { deleteFileMediaItem, invoke, recordMediaDelete, thumbnailUrl } from "@posto/ipc";
 import { CachedImage } from "../src/components/CachedImage";
@@ -112,7 +112,7 @@ test("the edit dialog shows the CDN URL and can't rename the object", async () =
     <ImageLibraryEditDialog
       root="/repo"
       library={library}
-      config={{ media: [], content: [] } as PagesConfig}
+      config={{ media: [], content: [] } as SiteConfig}
       groups={[]}
       asset={published}
       onBeforeChange={vi.fn().mockResolvedValue(undefined)}
@@ -197,7 +197,7 @@ test("locked fields are shown but can't be edited", async () => {
     options: { defaultFrom: { field: ["src"], value: "width", locked } },
   });
   const ctx = {
-    config: { media: [], content: [] } as PagesConfig,
+    config: { media: [], content: [] } as SiteConfig,
     root: "/repo",
     entry: null,
     groups: [],

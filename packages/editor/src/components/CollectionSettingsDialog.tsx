@@ -4,7 +4,7 @@ import { Dialog } from "./Dialog";
 import { AdaptiveSelect, AdaptiveTagsInput } from "./AdaptiveSelect";
 
 import type { FileEntry } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import { LABEL_SORT } from "@posto/core/posto/config";
 import {
   loadCollectionPreferences,
@@ -28,7 +28,7 @@ function sortToken(token: string): string {
  */
 export function CollectionSettingsDialog(props: {
   root: string;
-  collection: ContentEntry;
+  collection: Collection;
   /** The collection's current files; suggestions for pinning. */
   files: FileEntry[];
   onClose: () => void;

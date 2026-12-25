@@ -6,14 +6,14 @@ import {
   resolveRelativeMediaPath,
   resolveMediaForValue,
   type Field,
-  type PagesConfig,
-} from "../src/pagescms/config";
+  type SiteConfig,
+} from "../src/site/config";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-const config: PagesConfig = {
+const config: SiteConfig = {
   media: [
     { name: "default", input: "public", output: "/" },
     { name: "projects", input: "src/assets/projects", output: "/projects" },
@@ -70,7 +70,7 @@ test("round-trips Astro image paths relative to the content document", () => {
 });
 
 test("expands templates in media sources", () => {
-  const site: PagesConfig = {
+  const site: SiteConfig = {
     media: [
       ...config.media,
       { name: "post", input: "src/blog/{slug}/images", output: "/blog/{slug}/images" },

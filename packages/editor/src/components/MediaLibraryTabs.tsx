@@ -1,5 +1,5 @@
 import { sourceFolder, type SiteLayout } from "@posto/core/media/layout";
-import type { MediaLibrary } from "@posto/core/pagescms/config";
+import type { MediaLibrary } from "@posto/core/site/config";
 
 export const PUBLIC_MEDIA_TAB = "__posto_public__";
 export const SOURCE_MEDIA_TAB = "__posto_src__";

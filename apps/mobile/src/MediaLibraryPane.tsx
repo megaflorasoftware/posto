@@ -2,7 +2,7 @@ import { layoutOf, sourceFolder, type SiteLayout } from "@posto/core/media/layou
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Text } from "@mantine/core";
 import { FolderPlus, MousePointer2, Upload } from "lucide-react";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import {
@@ -56,7 +56,7 @@ function SourceMediaPane(props: { root: string; folder: string; tabs: ReactNode 
 /** Mobile image-library browser with the shared grid and sticky actions. */
 function LibraryMediaPane(props: {
   root: string;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   library: MediaLibrary;
   tabs: ReactNode;
@@ -490,7 +490,7 @@ function PublicMediaPane(props: {
 
 export function MediaLibraryPane(props: {
   root: string;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   libraries: MediaLibrary[];
   onImport: (library: MediaLibrary) => void;

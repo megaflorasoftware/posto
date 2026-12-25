@@ -1,5 +1,5 @@
 import type { SiteLayout } from "@posto/core/media/layout";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import {
@@ -199,7 +199,7 @@ export async function moveFileMediaItems(input: {
 export async function moveImageLibraryItems(input: {
   root: string;
   library: MediaLibrary;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   libraryRoot: string;
   directories: string[];

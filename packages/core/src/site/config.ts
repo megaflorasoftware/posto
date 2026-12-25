@@ -61,7 +61,7 @@ export interface MediaEntry {
   relative?: boolean;
 }
 
-export interface ContentEntry {
+export interface Collection {
   name: string;
   label?: string;
   type: "collection" | "file";
@@ -112,12 +112,12 @@ export interface CollectionSchema {
   fields: Field[];
 }
 
-export interface PagesConfig {
+export interface SiteConfig {
   /** Where the site keeps its static files and images, unless it's as usual:
    * see `layoutOf`. */
   layout?: SiteLayout;
   media: MediaEntry[];
-  content: ContentEntry[];
+  content: Collection[];
   collectionSchemas?: CollectionSchema[];
   mediaLibraries?: MediaLibrary[];
   /** Connection details from `.posto/index.json` for schema-bound CDN media. */
@@ -148,15 +148,15 @@ export function fieldApplies(field: Field, record: Record<string, unknown>): boo
 }
 
 /** Fields that render in the form: everything except the special `body` key. */
-export function frontmatterFields(entry: ContentEntry): Field[] {
+export function frontmatterFields(entry: Collection): Field[] {
   return entry.fields.filter((f) => f.name !== "body");
 }
 
-export const EMPTY_CONFIG: PagesConfig = { media: [], content: [] };
+export const EMPTY_CONFIG: SiteConfig = { media: [], content: [] };
 
 /** The field new-entry filenames derive from: one named `title`, else the
  * first that isn't an object. */
-export function primaryField(entry: ContentEntry): Field | null {
+export function primaryField(entry: Collection): Field | null {
   return (
     entry.fields.find((f) => f.name === "title") ??
     entry.fields.find((f) => f.type !== "object") ??
@@ -164,7 +164,7 @@ export function primaryField(entry: ContentEntry): Field | null {
   );
 }
 
-/** Pages CMS slugification: lowercase, non-alphanumerics collapsed to `-`. */
+/** Slugs: lowercase, non-alphanumerics collapsed to `-`. */
 export function slugify(value: string): string {
   return value
     .toLowerCase()
@@ -194,10 +194,10 @@ function currentDateTokens(): Record<string, string> {
 
 /**
  * Filename template for the entry's new files: the entry's `filename`
- * setting, else an adapter-provided fallback, else the Pages CMS
+ * setting, else an adapter-provided fallback, else the usual
  * date-prefixed default.
  */
-export function entryFilenamePattern(entry: ContentEntry): string {
+export function entryFilenamePattern(entry: Collection): string {
   return entry.filename ?? entry.filenameFallback ?? DEFAULT_FILENAME_PATTERN;
 }
 
@@ -206,11 +206,7 @@ export function entryFilenamePattern(entry: ContentEntry): string {
  * `{slug}` alias resolve to the entry's primary field. Null when either alias
  * can't resolve because the entry has no primary field.
  */
-function filenameFieldName(
-  entry: ContentEntry,
-  token: string,
-  explicitField = false,
-): string | null {
+function filenameFieldName(entry: Collection, token: string, explicitField = false): string | null {
   const primary = primaryField(entry)?.name ?? null;
   if (!explicitField && (token === "primary" || token === "slug")) return primary;
   return token;
@@ -256,7 +252,7 @@ interface FilenameFieldToken {
 /** Field dependencies in a filename pattern. Primary/slug aliases retain
  * their legacy slugified behavior; explicit fields are raw unless `|slug`
  * is present. */
-function filenameFieldTokens(pattern: string, entry: ContentEntry): FilenameFieldToken[] {
+function filenameFieldTokens(pattern: string, entry: Collection): FilenameFieldToken[] {
   const tokens: FilenameFieldToken[] = [];
   for (const match of pattern.matchAll(FIELD_TEMPLATE_TOKEN)) {
     const token = match[1];
@@ -270,7 +266,7 @@ function filenameFieldTokens(pattern: string, entry: ContentEntry): FilenameFiel
 }
 
 /**
- * Expands a Pages CMS filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
+ * Expands a filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
  * `{minute}`/`{second}` from the current time (or `dates` overrides), and
  * `{primary}`/`{slug}`/`{fields.x}`/`{x}` from `values` (resolved via
  * {@link filenameFieldName}). Explicit fields are inserted raw; adding
@@ -279,7 +275,7 @@ function filenameFieldTokens(pattern: string, entry: ContentEntry): FilenameFiel
  */
 export function generateFilename(
   pattern: string,
-  entry: ContentEntry,
+  entry: Collection,
   values: Record<string, unknown>,
   dates?: Record<string, string>,
 ): string {
@@ -303,7 +299,7 @@ export function generateFilename(
  * {@link filenameFieldName}). Date tokens are excluded — they come from the
  * clock, not from content.
  */
-export function patternFields(pattern: string, entry: ContentEntry): string[] {
+export function patternFields(pattern: string, entry: Collection): string[] {
   const names: string[] = [];
   for (const token of filenameFieldTokens(pattern, entry)) {
     if (!names.includes(token.name)) names.push(token.name);
@@ -316,7 +312,7 @@ export function patternFields(pattern: string, entry: ContentEntry): string[] {
  * the filename pattern needs, and "Untitled" for the primary field — so a
  * new file always has enough to derive a filename from.
  */
-export function newEntryValues(pattern: string, entry: ContentEntry): Record<string, unknown> {
+export function newEntryValues(pattern: string, entry: Collection): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const field of entry.fields) {
     if (field.name === "body" || !fieldApplies(field, values)) continue;
@@ -361,7 +357,7 @@ function escapeRegExp(literal: string): string {
  */
 export function renamedFilename(
   pattern: string,
-  entry: ContentEntry,
+  entry: Collection,
   values: Record<string, unknown>,
   currentName: string,
 ): string | null {
@@ -407,7 +403,7 @@ export function renamedFilename(
 /** Media source for an image field: `options.media` by name, else the site's
  * first. */
 export function resolveMedia(
-  config: PagesConfig,
+  config: SiteConfig,
   field: Field,
   values?: Record<string, unknown>,
 ): MediaEntry | null {
@@ -423,7 +419,7 @@ export function resolveMedia(
  * `options.media` remains authoritative; otherwise the most specific output
  * prefix wins (`/projects` before `/`). */
 export function resolveMediaForValue(
-  config: PagesConfig,
+  config: SiteConfig,
   field: Field,
   outputPath: string,
   values: Record<string, unknown> = {},
@@ -456,8 +452,8 @@ export function expandMediaEntry(
  */
 /**
  * Output prefixes are compared with a leading slash and no trailing slash
- * ("src/media" ≡ "/src/media"; "/" ≡ ""), matching how Pages CMS writes
- * values regardless of how the config spells the output path.
+ * ("src/media" ≡ "/src/media"; "/" ≡ ""), however
+ * the config spells them.
  */
 function normalizedOutput(media: MediaEntry): string {
   const trimmed = media.output.replace(/\/+$/, "");

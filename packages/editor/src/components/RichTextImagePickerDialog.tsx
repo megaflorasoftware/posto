@@ -10,8 +10,8 @@ import {
   mediaOutputPath,
   type MediaLibrary,
   type MediaEntry,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { openPath, type FileGroup } from "@posto/ipc";
 import { refreshImageLibraryAssets, useImageLibraryAssets } from "../hooks/useImageLibraryAssets";
 import {
@@ -37,7 +37,7 @@ function LibraryGrid(props: {
   libraries: MediaLibrary[];
   subset: string;
   media: MediaEntry;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   toolbar: ReactNode;
   importSourcePaths?: string[];
@@ -232,7 +232,7 @@ function SourceGrid(props: {
 export function RichTextImagePickerDialog(props: {
   root: string;
   documentPath: string;
-  config: PagesConfig;
+  config: SiteConfig;
   configuredMedia: MediaEntry | null;
   templateValues: Record<string, unknown>;
   groups: FileGroup[];

@@ -5,7 +5,7 @@
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import { layoutOf, sourceFolder } from "@posto/core/media/layout";
-import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, SiteConfig } from "@posto/core/site/config";
 import {
   EMPTY_PROJECT,
   type EntryDeletion,
@@ -120,7 +120,7 @@ function relativeLabel(repoRoot: string, dir: string): string {
   return dir === repoRoot ? "Repository root" : dir.slice(repoRoot.length + 1);
 }
 
-function fileView(file: FileEntry, collection: ContentEntry | null): TreeFileView {
+function fileView(file: FileEntry, collection: Collection | null): TreeFileView {
   return {
     key: file.key ?? file.path,
     path: file.path,
@@ -217,7 +217,7 @@ export class RepoSession {
     return this.loaded ?? EMPTY_PROJECT;
   }
 
-  get config(): PagesConfig {
+  get config(): SiteConfig {
     return this.project.config;
   }
 

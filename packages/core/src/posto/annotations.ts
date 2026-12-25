@@ -1,4 +1,4 @@
-import type { Field } from "../pagescms/config";
+import type { Field } from "../site/config";
 
 // Fields that take their value from an entry's image. Rust reads which ones do
 // from the schema's descriptions and puts it in `options.defaultFrom`.

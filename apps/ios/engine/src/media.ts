@@ -13,8 +13,8 @@ import {
   mediaOutputPath,
   type MediaLibrary,
   type MediaLibraryMetadataExtension,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import {
   discoverImageLibraryAssets,
@@ -226,7 +226,7 @@ export class MediaSession {
     return this.repo.root;
   }
 
-  private get config(): PagesConfig {
+  private get config(): SiteConfig {
     return this.repo.config;
   }
 

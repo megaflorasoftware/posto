@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Alert } from "@mantine/core";
 
-import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, SiteConfig } from "@posto/core/site/config";
 import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
@@ -20,8 +20,8 @@ export function FormEditor(props: {
   path: string;
   /** null for markdown files without a schema — fields are inferred from the
    * frontmatter's shape instead, with no validation. */
-  entry: ContentEntry | null;
-  config: PagesConfig;
+  entry: Collection | null;
+  config: SiteConfig;
   root: string;
   groups: FileGroup[];
   project: LoadedProject;

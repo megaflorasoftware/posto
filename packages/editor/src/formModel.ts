@@ -1,6 +1,6 @@
-import { fieldApplies, UNSUPPORTED, type Field } from "@posto/core/pagescms/config";
-import type { ParsedFile, ValuePath } from "@posto/core/pagescms/frontmatter";
-import { valueError } from "@posto/core/pagescms/validate";
+import { fieldApplies, UNSUPPORTED, type Field } from "@posto/core/site/config";
+import type { ParsedFile, ValuePath } from "@posto/core/site/frontmatter";
+import { valueError } from "@posto/core/site/validate";
 import type { FileEntry } from "@posto/ipc";
 import { basename } from "./entryNames";
 import type { ReferenceEntry } from "./project";

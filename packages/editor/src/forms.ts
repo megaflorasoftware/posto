@@ -14,9 +14,9 @@ import {
   frontmatterFields,
   plainDateField,
   UNSUPPORTED,
-  type ContentEntry,
+  type Collection,
   type Field,
-} from "@posto/core/pagescms/config";
+} from "@posto/core/site/config";
 import {
   appendListItem,
   deleteValue,
@@ -28,8 +28,8 @@ import {
   withLineEndings,
   type ParsedFile,
   type ValuePath,
-} from "@posto/core/pagescms/frontmatter";
-import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/pagescms/validate";
+} from "@posto/core/site/frontmatter";
+import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/site/validate";
 import {
   appendDataListItem,
   dataEntryValues,
@@ -122,7 +122,7 @@ abstract class DocumentForm implements FormStore {
    * the next edit on. */
   protected constructor(
     private readonly given: FormFields,
-    private readonly currentEntry: () => ContentEntry | null,
+    private readonly currentEntry: () => Collection | null,
   ) {
     this.fields = given.fields;
     this.hasSchema = this.declared().length > 0;
@@ -372,7 +372,7 @@ export class FrontmatterForm extends DocumentForm {
   constructor(
     private readonly content: string,
     given: FormFields,
-    currentEntry: () => ContentEntry | null,
+    currentEntry: () => Collection | null,
   ) {
     super(given, currentEntry);
     this.parsed = parseFile(content);
@@ -445,7 +445,7 @@ export class DataEntryForm extends DocumentForm {
     content: string,
     given: FormFields,
     format: DataDocumentFormat,
-    currentEntry: () => ContentEntry | null,
+    currentEntry: () => Collection | null,
   ) {
     super(given, currentEntry);
     this.parsed = parseDataDocument(content, format);

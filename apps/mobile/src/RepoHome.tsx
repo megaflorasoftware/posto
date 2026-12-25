@@ -47,7 +47,7 @@ import {
   FileTree,
   type EditorTab,
 } from "@posto/editor";
-import type { ContentEntry, MediaLibrary } from "@posto/core/pagescms/config";
+import type { Collection, MediaLibrary } from "@posto/core/site/config";
 import type {
   EntryDeletion,
   EntryPlace,
@@ -144,7 +144,7 @@ export default function RepoHome({
   const [checkingChanges, setCheckingChanges] = useState(false);
   // `.posto` settings dialogs: one per collection, one for workspace order.
   const [settingsFor, setSettingsFor] = useState<{
-    collection: ContentEntry;
+    collection: Collection;
     files: FileEntry[];
   } | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);

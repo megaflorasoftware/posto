@@ -71,6 +71,11 @@ impl ProjectAdapter for GenericAdapter {
         generic_layout(root, io)
     }
 
+    /// Only the folders that any tool may build into, which are left out as it is.
+    fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
+        Vec::new()
+    }
+
     fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
         // Whatever it's built with, templates are more than text.
         BodySyntax::for_markdown(path, TemplateSyntax::ANY, Some(shortcodes))

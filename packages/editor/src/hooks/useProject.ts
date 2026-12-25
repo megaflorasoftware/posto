@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { FileGroup } from "@posto/ipc";
-import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 import { EMPTY_PROJECT, listSite, loadProject, type LoadedProject } from "../project";
 
 /** The open site: what it is, its schemas and its files. */

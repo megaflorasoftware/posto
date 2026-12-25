@@ -33,9 +33,9 @@ differs, the code is what's left to change.
 
 ## The model
 
-`SiteConfig` (formerly `PagesConfig`) holds `Collection`s (formerly
-`ContentEntry`). Mobile reads their JSON, so a renamed key has to change in
-`packages/core/src/pagescms/config.ts` too.
+`SiteConfig` (formerly `SiteConfig`) holds `Collection`s (formerly
+`Collection`). Mobile reads their JSON, so a renamed key has to change in
+`packages/core/src/site/config.ts` too.
 
 **Membership.** A collection is a base folder plus rules, not only a folder:
 

@@ -10,11 +10,11 @@ import { markdownMediaKind } from "../../../../packages/editor/src/markdownMedia
 import { listMediaObjects, saveMediaCredential } from "./ipc";
 import {
   expandFieldTemplate,
-  type ContentEntry,
+  type Collection,
   type Field,
   type FieldTemplateSchema,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import {
   assembleSlotChildren,
   dedent,
@@ -103,7 +103,7 @@ export function deploymentRing(
 
 // --- Collection settings ---------------------------------------------------
 
-function collection(repo: RepoSession, name: string): ContentEntry {
+function collection(repo: RepoSession, name: string): Collection {
   const entry = repo.config.content.find((candidate) => candidate.name === name);
   if (!entry) throw new Error(`Unknown collection ${name}`);
   return entry;
@@ -260,7 +260,7 @@ let componentForm: {
   /** What the props' fields resolve against: the site's config (image
    * libraries, collections) and whether entry ids exist, so a
    * `CollectionEntry<'media'>['id']` prop is an image-library picker. */
-  context: { config: PagesConfig; hasEntryIds: boolean };
+  context: { config: SiteConfig; hasEntryIds: boolean };
   /** The component declares its props (a type definition Posto read), so
    * the form covers every option, as the desktop card's typed indicator. */
   typed: boolean;

@@ -4,12 +4,7 @@
  * "choose image" affordance) so SwiftUI can render without re-deriving them.
  */
 import { stringify } from "yaml";
-import {
-  UNSUPPORTED,
-  type ContentEntry,
-  type Field,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+import { UNSUPPORTED, type Collection, type Field, type SiteConfig } from "@posto/core/site/config";
 import { isLockedField } from "@posto/core/posto/annotations";
 import {
   controlValue,
@@ -114,8 +109,8 @@ function selectCount(field: Field): number {
 
 export function fieldViews(
   fields: Field[],
-  entry: ContentEntry | null,
-  config: PagesConfig,
+  entry: Collection | null,
+  config: SiteConfig,
   hasEntryIds: boolean,
   base: string[] = [],
 ): FieldView[] {

@@ -4,7 +4,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { MediaLibrary } from "@posto/core/pagescms/config";
+import type { MediaLibrary } from "@posto/core/site/config";
 import { MediaLibraryTabs, PUBLIC_MEDIA_TAB } from "../src/components/MediaLibraryTabs";
 import { FileMediaBrowser } from "../src/components/PublicMediaBrowser";
 import { DEFAULT_LAYOUT } from "@posto/core/media/layout";

@@ -12,13 +12,13 @@ import {
   newEntryValues,
   plainDateField,
   renamedFilename,
-  type ContentEntry,
+  type Collection,
   type Field,
   type FieldTemplateSchema,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { importInfo, resolveImportPath } from "@posto/core/mdx/mdx";
-import { parseFile, serializeFile, setValue } from "@posto/core/pagescms/frontmatter";
+import { parseFile, serializeFile, setValue } from "@posto/core/site/frontmatter";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import {
   appendDataEntry,
@@ -82,7 +82,7 @@ function json(source: string | null): Json {
   }
 }
 
-function withSettings(entry: ContentEntry, files: MockFiles): ContentEntry {
+function withSettings(entry: Collection, files: MockFiles): Collection {
   const settings = json(files.read(`${ROOT}/.posto/collections/${entry.name}.json`));
   const next = { ...entry };
   if (typeof settings.displayName === "string") next.label = settings.displayName;
@@ -119,7 +119,7 @@ function loadProject(root: string, files: MockFiles): LoadedProject {
   return structuredClone({ ...project, config: { ...project.config, content } });
 }
 
-function owner(root: string, config: PagesConfig, path: string): string | null {
+function owner(root: string, config: SiteConfig, path: string): string | null {
   const relative = path.slice(root.length + 1);
   const found = config.content.find((entry) => {
     if (entry.dataFile) return relative === entry.dataFile.path;
@@ -129,11 +129,11 @@ function owner(root: string, config: PagesConfig, path: string): string | null {
 }
 
 /** No entry of the demo site is a folder. */
-function placeOf(root: string, config: PagesConfig, path: string): EntryPlace {
+function placeOf(root: string, config: SiteConfig, path: string): EntryPlace {
   return { collection: owner(root, config, path), folder: null };
 }
 
-function dataGroup(root: string, entry: ContentEntry, files: MockFiles): FileGroup[] {
+function dataGroup(root: string, entry: Collection, files: MockFiles): FileGroup[] {
   if (!entry.dataFile) return [];
   const { format } = entry.dataFile;
   const path = `${root}/${entry.dataFile.path}`;
@@ -156,7 +156,7 @@ function dataGroup(root: string, entry: ContentEntry, files: MockFiles): FileGro
   return [{ label, path, kind: "data", dataCollection: entry.name, files: entries }];
 }
 
-function listSite(root: string, config: PagesConfig, files: MockFiles): FileGroup[] {
+function listSite(root: string, config: SiteConfig, files: MockFiles): FileGroup[] {
   const groups = files.groups().map((group) => ({
     ...group,
     collection: owner(root, config, `${group.path}/new.md`),
@@ -220,7 +220,7 @@ function inferField(name: string, value: unknown): Field {
 
 /** A collection's fields are what they are here: none is a guess. */
 function formFields(
-  entry: ContentEntry | null,
+  entry: Collection | null,
   content: string,
   known: KnownEntry | null,
 ): FormFields {
@@ -254,7 +254,7 @@ function saveDataEntry(args: Json, files: MockFiles): SavedDataFile {
 
 function createEntry(
   folder: string,
-  entry: ContentEntry | null,
+  entry: Collection | null,
   given: Json | null,
   files: MockFiles,
 ): CreatedEntry {
@@ -277,7 +277,7 @@ function createEntry(
 
 function createDataEntry(
   root: string,
-  entry: ContentEntry,
+  entry: Collection,
   given: Json | null,
   files: MockFiles,
 ): CreatedEntry {
@@ -312,7 +312,7 @@ function deleteEntry({ path, dataEntry }: FileEntry, files: MockFiles): void {
 /** Gives the file at `from` another name, or says why not. */
 function rename(
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   from: string,
   filename: string | null,
   files: MockFiles,
@@ -335,7 +335,7 @@ function rename(
 /** The name that a template makes of a file's fields. */
 function templatedName(
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   path: string,
   content: string,
   template?: string,
@@ -363,7 +363,7 @@ function componentSchema(path: string, files: MockFiles): ComponentFields | null
 /** The answer to a command about the site, or undefined for other commands. */
 export function mockProjectCommand(command: string, args: Json, files: MockFiles): unknown {
   const root = args.root as string;
-  const config = args.config as PagesConfig;
+  const config = args.config as SiteConfig;
   const source = args.source as string | null;
   switch (command) {
     case "repository_projects": {
@@ -402,7 +402,7 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "site_url":
       return files.read(`${root}/astro.config.mjs`) === null ? null : "https://example.com/";
     case "reference_entries": {
-      const { path: base } = args.collection as ContentEntry;
+      const { path: base } = args.collection as Collection;
       return (args.files as Array<{ path: string; slug: string | null }>).map((file) => ({
         path: file.path,
         id: pathEntryId(file.path.slice(`${root}/${base}/`.length), file.slug),
@@ -436,7 +436,7 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
       );
     case "form_fields":
       return formFields(
-        args.collection as ContentEntry | null,
+        args.collection as Collection | null,
         args.content as string,
         args.dataEntry as KnownEntry | null,
       );

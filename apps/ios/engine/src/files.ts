@@ -5,8 +5,8 @@
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import type { CreatedEntry } from "@posto/core/project/project";
-import type { PagesConfig } from "@posto/core/pagescms/config";
-import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import type { SiteConfig } from "@posto/core/site/config";
+import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 import { isMade } from "../../../../packages/editor/src/openEntry";
 import { listSite } from "../../../../packages/editor/src/project";
 
@@ -17,7 +17,7 @@ export class FileGroups {
     return this.groups.reduce((total, group) => total + group.files.length, 0);
   }
 
-  async refresh(dir: string, config: PagesConfig): Promise<void> {
+  async refresh(dir: string, config: SiteConfig): Promise<void> {
     try {
       this.groups = await listSite(dir, config);
     } catch (error) {

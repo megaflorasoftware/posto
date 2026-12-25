@@ -1,4 +1,4 @@
-import type { Field } from "../pagescms/config";
+import type { Field } from "../site/config";
 import type { MdxProp } from "./mdx";
 
 // Bridges MDX prop attributes to form values. The fields themselves come from

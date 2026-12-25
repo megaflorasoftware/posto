@@ -7,7 +7,7 @@ import { Document, stringify } from "yaml";
 
 import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl } from "@posto/core/media/sources";
-import type { ContentEntry, Field, MediaEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, Field, MediaEntry, SiteConfig } from "@posto/core/site/config";
 import {
   entryFilenamePattern,
   expandFieldTemplate,
@@ -18,7 +18,7 @@ import {
   resolveMedia,
   resolveMediaForValue,
   UNSUPPORTED,
-} from "@posto/core/pagescms/config";
+} from "@posto/core/site/config";
 import { expandEntryName } from "@posto/core/posto/config";
 import { isLockedField } from "@posto/core/posto/annotations";
 import {
@@ -28,8 +28,8 @@ import {
   dateValueFromControl,
   hasTimeOfDay,
 } from "../dateValues";
-import { serializeFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
-import type { Errors } from "@posto/core/pagescms/validate";
+import { serializeFile, type ValuePath } from "@posto/core/site/frontmatter";
+import type { Errors } from "@posto/core/site/validate";
 import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm, type FormStore } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
@@ -59,10 +59,10 @@ import {
 } from "../formModel";
 
 export interface FieldContext {
-  config: PagesConfig;
+  config: SiteConfig;
   root: string;
   /** Collection entry the edited file belongs to; scopes media resolution. */
-  entry: ContentEntry | null;
+  entry: Collection | null;
   /** Absolute path of the document that owns relative Astro image values. */
   documentPath?: string;
   groups: FileGroup[];
@@ -80,7 +80,7 @@ export interface FieldContext {
   /** Reloads the effective collection config after an item-level template edit. */
   onPostoSaved?: () => void;
   /** Refreshes collection data after creating an item from a reference field. */
-  onReferenceCreated?: (collection: ContentEntry, notices: string[]) => Promise<void> | void;
+  onReferenceCreated?: (collection: Collection, notices: string[]) => Promise<void> | void;
 }
 
 /** A form's fields. When its file can't be edited here they're only shown. */
@@ -104,7 +104,7 @@ export function FieldList(props: { form: FormStore; ctx: FieldContext; header?: 
 /** The same field tree used by ordinary frontmatter forms, over a new entry
  * that isn't a file until the dialog's single Save action is used. */
 function ReferenceEntryDraft(props: {
-  collection: ContentEntry;
+  collection: Collection;
   field: Field;
   path: ValuePath;
   ctx: FieldContext;
@@ -241,7 +241,7 @@ function imagePickable(field: Field): boolean {
 
 /** The CDN source an image field's picks belong to, from its schema annotation
  * or a media source named after one. */
-function fieldCdnSource(config: PagesConfig, field: Field, media: MediaEntry) {
+function fieldCdnSource(config: SiteConfig, field: Field, media: MediaEntry) {
   const name =
     typeof field.options?.mediaSource === "string" ? field.options.mediaSource : media.name;
   return config.cdnSources?.find((source) => source.name === name);

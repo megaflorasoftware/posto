@@ -45,8 +45,8 @@ import {
   splitSlots,
 } from "@posto/core/mdx/mdx";
 import { UNPARSED, jsValueProp, propJsValue, valueFits } from "@posto/core/mdx/propFields";
-import type { ContentEntry, Field, PagesConfig } from "@posto/core/pagescms/config";
-import { validateForm } from "@posto/core/pagescms/validate";
+import type { Collection, Field, SiteConfig } from "@posto/core/site/config";
+import { validateForm } from "@posto/core/site/validate";
 import type { FileGroup } from "@posto/ipc";
 import { EMPTY_PROJECT, type LoadedProject } from "../project";
 import { FieldEditor, type FieldContext } from "./FieldEditor";
@@ -64,12 +64,12 @@ export const MdxSchemaContext = createContext<Record<string, ComponentBlockSchem
 /** Environment FieldEditor controls need (media resolution, references). */
 export interface MdxFieldEnv {
   editorId: string;
-  config: PagesConfig;
+  config: SiteConfig;
   root: string;
   groups: FileGroup[];
   project: LoadedProject;
   /** Collection entry of the file being edited; scopes media resolution. */
-  entry: ContentEntry | null;
+  entry: Collection | null;
   /** Top-level frontmatter for per-entry media-folder templates. */
   templateValues: Record<string, unknown>;
 }

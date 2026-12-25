@@ -3,7 +3,7 @@
 //! that the framework can build the result:
 //!
 //! ```sh
-//! POSTO_SITES=/tmp/a:/tmp/b cargo test -p posto-engine --test real_folder_sites -- --nocapture
+//! POSTO_SITES=/tmp/a:/tmp/b cargo test -p posto-engine --test real_folder_sites -- --ignored --nocapture
 //! ```
 //!
 //! With `POSTO_BUILT`, a folder with what each site was built into, it compares
@@ -180,6 +180,7 @@ fn edit_data(entry: &Collection, root: &str, groups: &[FileGroup]) {
 }
 
 #[test]
+#[ignore = "needs sites in POSTO_SITES"]
 fn real_sites_have_collections() {
     let sites = std::env::var("POSTO_SITES").unwrap_or_default();
     let edits = std::env::var("POSTO_EDIT").is_ok();

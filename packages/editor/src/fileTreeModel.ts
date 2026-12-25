@@ -1,5 +1,5 @@
 import type { SiteLayout } from "@posto/core/media/layout";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import { expandEntryName } from "@posto/core/posto/config";
 import type { FileEntry, FileGroup } from "@posto/ipc";
 
@@ -16,7 +16,7 @@ export function canCreateFileInGroup(root: string, layout: SiteLayout, group: Fi
 
 /** A custom collection entry-label template wins; otherwise show the filename.
  * A collection that is one file goes by its own label. */
-export function sidebarFileLabel(file: FileEntry, collection: ContentEntry | null): string {
+export function sidebarFileLabel(file: FileEntry, collection: Collection | null): string {
   if (collection?.type === "file") return collection.label ?? collection.name;
   // An entry that only has a place in a list goes by what its values call it.
   const name = file.dataEntry?.identity?.positional ? (file.title ?? file.name) : file.name;

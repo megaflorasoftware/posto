@@ -4,12 +4,7 @@
  * without waiting: ask when the answer can change, and keep it.
  */
 import { invoke, type FileEntry, type FileGroup } from "@posto/ipc";
-import type {
-  ContentEntry,
-  Field,
-  FieldTemplateSchema,
-  PagesConfig,
-} from "@posto/core/pagescms/config";
+import type { Collection, Field, FieldTemplateSchema, SiteConfig } from "@posto/core/site/config";
 import { applyCollectionPrefs } from "./collectionPrefs";
 import {
   namesByTitle,
@@ -57,24 +52,20 @@ export async function loadProject(root: string, previous?: LoadedProject): Promi
 
 /** The site's files and the entries of its data files, each with the
  * collection it belongs to. */
-export function listSite(root: string, config: PagesConfig): Promise<FileGroup[]> {
+export function listSite(root: string, config: SiteConfig): Promise<FileGroup[]> {
   return invoke("list_site", { root, config });
 }
 
 /** Where a file belongs: one of the listed ones, or one that isn't. */
-export async function placeOf(
-  root: string,
-  config: PagesConfig,
-  path: string,
-): Promise<EntryPlace> {
+export async function placeOf(root: string, config: SiteConfig, path: string): Promise<EntryPlace> {
   const [place] = await invoke<EntryPlace[]>("match_files", { root, config, paths: [path] });
   return place;
 }
 
 export function collectionNamed(
-  config: PagesConfig | null,
+  config: SiteConfig | null,
   name: string | null | undefined,
-): ContentEntry | null {
+): Collection | null {
   return (name && config?.content.find((entry) => entry.name === name)) || null;
 }
 
@@ -98,7 +89,7 @@ export async function affectedBy(
  * collection changes from outside. */
 export function formFields(input: {
   root: string;
-  collection: ContentEntry | null;
+  collection: Collection | null;
   path: string;
   content: string;
   dataEntry?: KnownEntry | null;
@@ -154,7 +145,7 @@ export interface ReferenceEntry {
 export function referenceEntries(
   root: string,
   project: ProjectType,
-  collection: ContentEntry,
+  collection: Collection,
   files: FileEntry[],
 ): Promise<ReferenceEntry[]> {
   return invoke("reference_entries", {
@@ -166,7 +157,7 @@ export function referenceEntries(
 }
 
 /** The files of the site that could be a collection's, before Rust says. */
-function filesNear(root: string, collection: ContentEntry, groups: FileGroup[]): FileEntry[] {
+function filesNear(root: string, collection: Collection, groups: FileGroup[]): FileEntry[] {
   if (collection.dataFile) {
     return groups.find((group) => group.dataCollection === collection.name)?.files ?? [];
   }
@@ -182,7 +173,7 @@ export async function referenceChoices(input: {
   root: string;
   project: LoadedProject;
   groups: FileGroup[];
-  collection: ContentEntry;
+  collection: Collection;
   field: Field;
 }): Promise<SelectValue[]> {
   const { root, project, collection, field } = input;
@@ -199,7 +190,7 @@ export async function referenceChoices(input: {
 export async function createReferencedEntry(input: {
   root: string;
   project: LoadedProject;
-  collection: ContentEntry;
+  collection: Collection;
   field: Field | null;
   values: Record<string, unknown>;
 }): Promise<{ value: string; notices: string[] }> {
@@ -292,7 +283,7 @@ function createEntry(
 /** Has a saved entry's name follow its fields, where a template says so. */
 export function followFilenameTemplate(
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   path: string,
   content: string,
 ): Promise<RenamedEntry> {
@@ -324,7 +315,7 @@ export function regenerateFilename(
 /** What deleting a file takes with it. */
 export function entryDeletion(
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   file: FileEntry,
 ): Promise<EntryDeletion> {
   return invoke("entry_deletion", { root, config, file });

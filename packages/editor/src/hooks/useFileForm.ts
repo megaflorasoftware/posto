@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef } from "react";
-import type { ContentEntry, Field } from "@posto/core/pagescms/config";
+import type { Collection, Field } from "@posto/core/site/config";
 import type { FormFields } from "@posto/core/project/project";
 import type { FormEmit, FormStore } from "../forms";
 import type { FieldContext } from "../components/FieldEditor";
@@ -21,8 +21,8 @@ export function useFileForm<Form extends EditableForm>(input: {
   /** Why that can't be found. The form stays, but nothing in it changes. */
   missing?: string | null;
   content: string;
-  entry: ContentEntry | null;
-  create: (content: string, fields: FormFields, currentEntry: () => ContentEntry | null) => Form;
+  entry: Collection | null;
+  create: (content: string, fields: FormFields, currentEntry: () => Collection | null) => Form;
   onChange: (content: string, valid: boolean) => void;
 }) {
   const [, redraw] = useReducer((count: number) => count + 1, 0);
@@ -30,7 +30,7 @@ export function useFileForm<Form extends EditableForm>(input: {
   const latest = useRef(input);
   latest.current = input;
   const { content } = input;
-  const { fields, inherited } = (input.entry ?? {}) as ContentEntry & { inherited?: unknown };
+  const { fields, inherited } = (input.entry ?? {}) as Collection & { inherited?: unknown };
   const schema = JSON.stringify([fields, inherited]);
   const kept = useRef<{ form: Form; schema: string; given: string; emitted: string } | null>(null);
   const isShown = (text: string) =>

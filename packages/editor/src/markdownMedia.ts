@@ -1,4 +1,4 @@
-import { relativeMediaPath } from "@posto/core/pagescms/config";
+import { relativeMediaPath } from "@posto/core/site/config";
 import { addressInDocument, staticAddress, type SiteLayout } from "@posto/core/media/layout";
 import { normalizeFilePath } from "./filePaths";
 

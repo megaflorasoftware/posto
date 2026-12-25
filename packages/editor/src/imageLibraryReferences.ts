@@ -1,24 +1,24 @@
 import { layoutOf, type SiteLayout } from "@posto/core/media/layout";
 import type {
-  ContentEntry,
+  Collection,
   Field,
   MediaEntry,
   MediaLibrary,
-  PagesConfig,
-} from "@posto/core/pagescms/config";
+  SiteConfig,
+} from "@posto/core/site/config";
 import {
   expandMediaEntry,
   mediaInputPath,
   mediaOutputPath,
   resolveMediaForValue,
-} from "@posto/core/pagescms/config";
+} from "@posto/core/site/config";
 import {
   parseFile,
   requireEditable,
   serializeFile,
   setValue,
   type ValuePath,
-} from "@posto/core/pagescms/frontmatter";
+} from "@posto/core/site/frontmatter";
 import {
   dataDocumentEntries,
   dataEntryValues,
@@ -88,9 +88,9 @@ export function isImageValueField(field: Field): boolean {
 
 /** The site's content files with the collection each belongs to, once each. */
 export function filesWithEntries(
-  config: PagesConfig,
+  config: SiteConfig,
   groups: FileGroup[],
-): Array<{ path: string; entry: ContentEntry }> {
+): Array<{ path: string; entry: Collection }> {
   const names = new Map<string, string>();
   for (const group of groups) {
     for (const file of group.files) {
@@ -113,7 +113,7 @@ function outputReplacement(
   field: Field,
   values: Record<string, unknown>,
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   library: MediaLibrary,
   relocations: ImageLibraryRelocation[],
 ): string | null {
@@ -130,7 +130,7 @@ function fieldUpdates(
   values: Record<string, unknown>,
   basePath: ValuePath,
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   library: MediaLibrary,
   relocations: ImageLibraryRelocation[],
 ): Array<{ path: ValuePath; value: string }> {
@@ -179,7 +179,7 @@ function markdownOutputMap(
   documentPath: string,
   values: Record<string, unknown>,
   root: string,
-  config: PagesConfig,
+  config: SiteConfig,
   library: MediaLibrary,
   relocations: ImageLibraryRelocation[],
   includeAlt: boolean,
@@ -402,7 +402,7 @@ export async function planMarkdownMediaReferenceUpdates(input: {
  * abort the operation rather than allowing an untracked broken reference. */
 export async function planImageLibraryReferenceUpdates(input: {
   root: string;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   library: MediaLibrary;
   relocations: ImageLibraryRelocation[];

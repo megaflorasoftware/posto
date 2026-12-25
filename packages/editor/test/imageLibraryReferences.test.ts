@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { FileGroup } from "@posto/ipc";
 
 const { files, invoke, readStats } = vi.hoisted(() => {
@@ -63,7 +63,7 @@ describe("image library reference updates", () => {
       imageFieldPath: ["src"],
       fields: [],
     };
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [{ name: "default", input: "public", output: "/" }],
       mediaLibraries: [library],
       content: [{ name: "posts", type: "collection", path: "src/content/posts", fields: [] }],
@@ -105,7 +105,7 @@ describe("image library reference updates", () => {
       imageFieldPath: ["image"],
       fields: [],
     };
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [{ name: "images", input: "public/images", output: "/images" }],
       mediaLibraries: [library],
       content: [
@@ -163,7 +163,7 @@ describe("image library reference updates", () => {
       imageFieldPath: ["image"],
       fields: [],
     };
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [],
       mediaLibraries: [library],
       content: [
@@ -346,7 +346,7 @@ describe("image library reference updates", () => {
       imageFieldPath: ["image"],
       fields: [],
     };
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [{ name: "images", input: "public/images", output: "/images" }],
       mediaLibraries: [library],
       content: [
@@ -426,7 +426,7 @@ describe("image library reference updates", () => {
       imageFieldPath: ["image"],
       fields: [],
     };
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [{ name: "images", input: "public/images", output: "/images" }],
       mediaLibraries: [library],
       content: [

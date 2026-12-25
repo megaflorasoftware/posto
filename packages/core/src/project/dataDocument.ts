@@ -10,7 +10,7 @@ import {
   withLineEndings,
   yamlText,
   type ValuePath,
-} from "../pagescms/frontmatter";
+} from "../site/frontmatter";
 
 export type DataDocumentFormat = "json" | "yaml" | "toml";
 

@@ -1,6 +1,6 @@
 import YAML from "yaml";
 import picomatch from "picomatch";
-import type { MediaLibrary, Field, MediaLibraryMetadataExtension } from "../pagescms/config";
+import type { MediaLibrary, Field, MediaLibraryMetadataExtension } from "../site/config";
 import { isRemoteMediaUrl } from "../media/sources";
 import {
   fieldsWithDefault,
@@ -8,7 +8,7 @@ import {
   type AnnotatedField,
   type FieldDefaultSource,
 } from "../posto/annotations";
-import { validateForm } from "../pagescms/validate";
+import { validateForm } from "../site/validate";
 import { pathEntryId } from "./entryIds";
 
 export const IMAGE_LIBRARY_EXTENSIONS = [

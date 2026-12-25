@@ -204,7 +204,7 @@ vi.mock("@posto/ipc", () => ({
   },
 }));
 
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import {
   discoverImageLibraryAssets,
   serializeImageLibraryMetadata,
@@ -315,7 +315,7 @@ async function record(
   name: string,
   kind: string,
   site: Site,
-  config: PagesConfig,
+  config: SiteConfig,
   documents: string[],
   input: Record<string, unknown>,
   run: (groups: FileGroup[]) => Promise<unknown>,
@@ -398,7 +398,7 @@ const publicConfig = {
   media: [{ name: "images", input: "public/images", output: "/images" }],
   mediaLibraries: [publicLibrary],
   content: [postsEntry, ...dataEntries],
-} as unknown as PagesConfig;
+} as unknown as SiteConfig;
 
 const publicSite: Site = {
   files: {
@@ -515,7 +515,7 @@ const srcConfig = {
       ],
     },
   ],
-} as unknown as PagesConfig;
+} as unknown as SiteConfig;
 
 const srcSite: Site = {
   files: {
@@ -543,7 +543,7 @@ const srcDocuments = [
 async function referenceCase(
   name: string,
   site: Site,
-  config: PagesConfig,
+  config: SiteConfig,
   documents: string[],
   library: MediaLibrary,
   relocations: Array<Record<string, unknown>>,
@@ -581,7 +581,7 @@ async function markdownReferenceCase(
     name,
     "markdownReferences",
     site,
-    { media: [], content: [] } as unknown as PagesConfig,
+    { media: [], content: [] } as unknown as SiteConfig,
     documents,
     { replacements, relocations, withRoot },
     async (groups) => {
@@ -644,7 +644,7 @@ async function moveFilesCase(
 async function moveLibraryCase(
   name: string,
   site: Site,
-  config: PagesConfig,
+  config: SiteConfig,
   documents: string[],
   library: MediaLibrary,
   moving: string[],
@@ -729,7 +729,7 @@ async function renameFileCase(
 async function editLibraryCase(
   name: string,
   site: Site,
-  config: PagesConfig,
+  config: SiteConfig,
   documents: string[],
   library: MediaLibrary,
   metadataPath: string,
@@ -866,7 +866,7 @@ const cdnPosts = (fields: unknown[] = [], path = "src/content/posts") => ({
 
 const ASTRO_LAYOUT = { ...DEFAULT_LAYOUT, sourceFolders: [{ path: "src" }] };
 
-async function cdnCase(name: string, site: Site, config: PagesConfig, documents: string[]) {
+async function cdnCase(name: string, site: Site, config: SiteConfig, documents: string[]) {
   await record(name, "cdnPlan", site, config, documents, {}, async (groups) => {
     const plan = await planCdnPublish({
       root: ROOT,
@@ -1354,7 +1354,7 @@ test("records media and publish writes", async () => {
       mediaLibraries: [cdnLibrary],
       cdnSources: [sizedCdn],
       ...overrides,
-    }) as unknown as PagesConfig;
+    }) as unknown as SiteConfig;
   const cdnDocs = [
     "src/content/posts/hello.md",
     "src/content/posts/crlf.md",

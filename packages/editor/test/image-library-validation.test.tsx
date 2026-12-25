@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MantineProvider } from "@mantine/core";
 import YAML from "yaml";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Field, MediaLibrary } from "@posto/core/pagescms/config";
+import type { Field, MediaLibrary } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import type { CdnSource } from "@posto/core/media/sources";
 import {

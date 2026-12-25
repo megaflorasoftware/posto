@@ -4,14 +4,14 @@ import {
   entryFilenamePattern,
   generateFilename,
   renamedFilename,
-  type ContentEntry,
-} from "../src/pagescms/config";
+  type Collection,
+} from "../src/site/config";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-const blog: ContentEntry = {
+const blog: Collection = {
   name: "blog",
   type: "collection",
   path: "src/blog",

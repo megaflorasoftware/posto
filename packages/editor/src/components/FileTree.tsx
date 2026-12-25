@@ -9,7 +9,7 @@ import {
   type TreeNodeData,
 } from "@mantine/core";
 import { FileText, Folder, FolderOpen, Pin, Plus, SlidersHorizontal } from "lucide-react";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import { canCreateFileInGroup, sidebarFileLabel } from "../fileTreeModel";
 import type { FileEntry, FileGroup } from "@posto/ipc";
 import type { DisplayGroupNode } from "./Sidebar";
@@ -25,7 +25,7 @@ type DirectoryNodeProps = {
 type FileNodeProps = {
   type: "file";
   file: FileEntry;
-  collection: ContentEntry | null;
+  collection: Collection | null;
 };
 
 type FileTreeNodeProps = DirectoryNodeProps | FileNodeProps;
@@ -38,7 +38,7 @@ function directoryValue(node: DisplayGroupNode): string {
   return `directory:${node.group.kind ?? ""}:${node.group.path}`;
 }
 
-function fileData(file: FileEntry, collection: ContentEntry | null): TreeNodeData {
+function fileData(file: FileEntry, collection: Collection | null): TreeNodeData {
   return {
     value: fileValue(file),
     label: sidebarFileLabel(file, collection),
@@ -81,7 +81,7 @@ export function FileTree(props: {
   onOpen: (file: FileEntry) => void;
   onDelete?: (file: FileEntry) => void;
   onNewFile: (group: FileGroup) => void;
-  onSettings: (collection: ContentEntry, files: FileEntry[]) => void;
+  onSettings: (collection: Collection, files: FileEntry[]) => void;
 }) {
   const data = useMemo(() => fileTreeData(props.nodes), [props.nodes]);
   const rootDirectories = useMemo(

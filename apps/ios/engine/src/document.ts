@@ -14,13 +14,13 @@ import {
   resolveMediaForValue,
   relativeMediaPath,
   resolveRelativeMediaPath,
-  type ContentEntry,
+  type Collection,
   type Field,
   type MediaEntry,
   type MediaLibrary,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+  type SiteConfig,
+} from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
 import type {
   DataEntryRef,
@@ -70,7 +70,7 @@ export type SaveState = "saved" | "saving" | "error" | "invalid";
  * from. The open document is one; a referenced entry being created is
  * another (its collection, at a provisional path). */
 export interface FieldScope {
-  readonly entry: ContentEntry | null;
+  readonly entry: Collection | null;
   readonly documentPath: string | undefined;
   templateValues(): Record<string, unknown>;
 }
@@ -221,11 +221,11 @@ export class DocumentSession {
     if (openEntry) this.key = openEntry.missing === null ? openEntry.key(path) : `${path}#`;
   }
 
-  private get config(): PagesConfig {
+  private get config(): SiteConfig {
     return this.host.project().config;
   }
 
-  get entry(): ContentEntry | null {
+  get entry(): Collection | null {
     return collectionNamed(this.config, this.collection);
   }
 
@@ -249,7 +249,7 @@ export class DocumentSession {
 
   /** What the fields of the form come from, apart from the file. */
   private currentSchema(): string {
-    const entry = this.entry as (ContentEntry & { inherited?: unknown }) | null;
+    const entry = this.entry as (Collection & { inherited?: unknown }) | null;
     return JSON.stringify([entry?.fields, entry?.inherited]);
   }
 

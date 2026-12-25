@@ -15,19 +15,19 @@ import {
   resolveMedia,
   resolveMediaForValue,
   resolveRelativeMediaPath,
-  type ContentEntry,
+  type Collection,
   type Field,
   type MediaEntry,
   type MediaLibrary,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import {
   parseFile,
   requireEditable,
   serializeFile,
   setValue,
   type ValuePath,
-} from "@posto/core/pagescms/frontmatter";
+} from "@posto/core/site/frontmatter";
 import {
   dataDocumentEntries,
   dataDocumentFormat,
@@ -165,7 +165,7 @@ interface LibraryImage {
 
 interface ContentDocument {
   path: string;
-  entry: ContentEntry;
+  entry: Collection;
   previous: string;
 }
 
@@ -185,7 +185,7 @@ interface OpenDocument {
 
 interface PlanContext {
   root: string;
-  config: PagesConfig;
+  config: SiteConfig;
   sources: Map<string, CdnSource>;
   /** CDN URLs still used by a library entry, which must never be deleted. */
   liveUrls: Set<string>;
@@ -446,7 +446,7 @@ function localCandidates(
 }
 
 /** A file's path within the static or source folder it's in. */
-function withoutMediaFolder(config: PagesConfig, path: string): string {
+function withoutMediaFolder(config: SiteConfig, path: string): string {
   const layout = layoutOf(config);
   const folders = [...layout.staticFolders, ...(layout.sourceFolders ?? [])];
   const [inner] = folders
@@ -662,7 +662,7 @@ async function stillReferenced(
  */
 export async function planCdnPublish(input: {
   root: string;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
 }): Promise<CdnPublishPlan> {
   const context = planContext(input.root, input.config);
@@ -805,7 +805,7 @@ export async function planCdnPublish(input: {
   };
 }
 
-function planContext(root: string, config: PagesConfig): PlanContext {
+function planContext(root: string, config: SiteConfig): PlanContext {
   return {
     root,
     config,
@@ -818,7 +818,7 @@ function planContext(root: string, config: PagesConfig): PlanContext {
  * Publish can be offered when only a migration or a retried delete is pending.
  * Images used only by CDN-bound content fields are found when that content is
  * next published. */
-export async function countPendingCdnMedia(root: string, config: PagesConfig): Promise<number> {
+export async function countPendingCdnMedia(root: string, config: SiteConfig): Promise<number> {
   const context = planContext(root, config);
   if (context.sources.size === 0) return 0;
   const pending = new Map<string, PendingImage>();

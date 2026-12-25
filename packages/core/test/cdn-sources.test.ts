@@ -7,7 +7,7 @@ import {
   srcsetFor,
   type CdnSource,
 } from "../src/media/sources";
-import { mediaInputPath, type MediaLibrary } from "../src/pagescms/config";
+import { mediaInputPath, type MediaLibrary } from "../src/site/config";
 import {
   discoverImageLibraryAssets,
   imageDetailUpdates,

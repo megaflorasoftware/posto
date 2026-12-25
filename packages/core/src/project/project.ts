@@ -1,4 +1,4 @@
-import type { Diagnostic, Field, PagesConfig } from "../pagescms/config";
+import type { Diagnostic, Field, SiteConfig } from "../site/config";
 
 // What Rust says about a site (crates/posto-engine/src/mobile.rs). Detection,
 // schemas and each framework's rules live there; nothing here derives them.
@@ -29,7 +29,7 @@ export interface CollectionFolder {
 
 export interface LoadedProject {
   project: ProjectInfo;
-  config: PagesConfig;
+  config: SiteConfig;
   /** Per collection with a folder, by name. */
   folders: Record<string, CollectionFolder>;
   /** What couldn't be read. The config lacks it then. */

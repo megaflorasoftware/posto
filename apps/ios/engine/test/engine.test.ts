@@ -1,7 +1,7 @@
 // End-to-end engine flows against the in-memory demo backend: the same
 // methods Swift calls, with the same JSON envelopes.
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { ContentEntry, Field, MediaEntry } from "@posto/core/pagescms/config";
+import type { Collection, Field, MediaEntry } from "@posto/core/site/config";
 import { changeDemoProject, defineDemoComponent } from "../../../../packages/ipc/src/mockProject";
 import { scanBodyEmbeds } from "../src/bodyEmbeds";
 
@@ -22,7 +22,7 @@ async function settledPath(): Promise<string> {
 
 /** Adds to what Rust would say of the demo site: collections (or more fields
  * for one that's there), and media folders. */
-function defineInDemo(content: ContentEntry[], media: MediaEntry[] = []) {
+function defineInDemo(content: Collection[], media: MediaEntry[] = []) {
   changeDemoProject((project) => {
     const { config } = project;
     for (const entry of content) {
@@ -45,7 +45,7 @@ function forgetInDemo(collection: string) {
   }));
 }
 
-function teamCollection(fields: Field[]): ContentEntry {
+function teamCollection(fields: Field[]): Collection {
   const path = "src/data/team.json";
   return {
     name: "team",

@@ -11,7 +11,7 @@ import {
 } from "./index";
 import demoSite from "./demo-site.json";
 import { mockProjectCommand, type MockFiles } from "./mockProject";
-import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 
 /**
  * Browser development backend.

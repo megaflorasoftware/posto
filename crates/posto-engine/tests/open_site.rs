@@ -2,7 +2,7 @@
 //! after a save. Runs on the sites `POSTO_SITES` names:
 //!
 //! ```sh
-//! POSTO_SITES=/tmp/a:/tmp/b cargo test --release -p posto-engine --test open_site -- --nocapture
+//! POSTO_SITES=/tmp/a:/tmp/b cargo test --release -p posto-engine --test open_site -- --ignored --nocapture
 //! ```
 
 use posto_backend::NativeIo;
@@ -52,6 +52,7 @@ fn show(config: &SiteConfig) {
 }
 
 #[test]
+#[ignore = "needs sites in POSTO_SITES"]
 fn reads_real_sites() {
     let sites = std::env::var("POSTO_SITES").unwrap_or_default();
     for root in sites.split(':').filter(|root| !root.is_empty()) {

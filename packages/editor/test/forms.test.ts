@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
-import type { ContentEntry, Field } from "@posto/core/pagescms/config";
+import type { Collection, Field } from "@posto/core/site/config";
 import { DataEntryForm, FrontmatterForm } from "../src/forms";
 import { controlValue, inheritedNote, newItemValue, placeholderOf } from "../src/formModel";
 
-const entry = (fields: Field[]): ContentEntry => ({
+const entry = (fields: Field[]): Collection => ({
   name: "posts",
   type: "collection",
   path: "posts",

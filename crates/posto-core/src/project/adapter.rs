@@ -292,9 +292,7 @@ pub trait ProjectAdapter: Send + Sync {
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when
     /// listing, watching and, unless the site commits them, publishing.
-    fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
-        Vec::new()
-    }
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
     /// Whether files in the folder `name` at the top of the site can be pages.
     /// It's asked about folders with names that are mostly for build output.
     fn has_pages_in(&self, _root: &str, _name: &str, _io: &dyn ProjectIo) -> bool {

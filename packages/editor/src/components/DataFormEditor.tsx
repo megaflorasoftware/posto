@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Alert } from "@mantine/core";
-import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, SiteConfig } from "@posto/core/site/config";
 import type { KnownEntry } from "@posto/core/project/project";
 import type { FileGroup } from "@posto/ipc";
 import { DataEntryForm } from "../forms";
@@ -13,11 +13,11 @@ export function DataFormEditor(props: {
   content: string;
   /** Absolute path of the data file. */
   path: string;
-  entry: ContentEntry;
+  entry: Collection;
   dataEntry: KnownEntry;
   /** Why the entry can't be found any more. */
   missing: string | null;
-  config: PagesConfig;
+  config: SiteConfig;
   root: string;
   groups: FileGroup[];
   project: LoadedProject;

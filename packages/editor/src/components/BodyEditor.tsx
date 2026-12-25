@@ -25,10 +25,10 @@ import {
   mediaOutputPath,
   resolveRelativeMediaPath,
   type MediaLibrary,
-  type ContentEntry,
+  type Collection,
   type MediaEntry,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
 import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import type { InsertableComponent } from "@posto/core/project/project";
@@ -389,7 +389,7 @@ function LibraryImageEditDialog(props: {
   library: MediaLibrary;
   media: MediaEntry;
   request: EditableImageRequest;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   onBeforeChange: () => Promise<void>;
   onChanged: (options?: { silent?: boolean }) => void;
@@ -489,11 +489,11 @@ export function BodyEditor(props: {
   configuredMedia: MediaEntry | null;
   /** Collection entry of the edited file; scopes media resolution for image
    * props inside component cards. */
-  entry?: ContentEntry | null;
+  entry?: Collection | null;
   /** Top-level frontmatter for per-entry media-folder templates. */
   templateValues: Record<string, unknown>;
   /** Full config + sidebar groups, for field controls inside component cards. */
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   project: LoadedProject;
   componentSchemaVersion?: number;

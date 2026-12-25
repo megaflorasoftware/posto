@@ -4,7 +4,7 @@
  * prompts), and branches. Headless ports of useGitSync and useBranches.
  */
 import type { CdnSource } from "@posto/core/media/sources";
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import type {
   BranchInfo,
   ChangedFile,
@@ -33,7 +33,7 @@ const FETCH_INTERVAL_MS = 30_000;
 
 export interface GitHost {
   root(): string;
-  config(): PagesConfig | null;
+  config(): SiteConfig | null;
   groups(): FileGroup[];
   /** Flushes pending edits so git sees them. */
   beforeSync(): Promise<void>;
@@ -100,7 +100,7 @@ export class GitSync {
     this.timer = undefined;
   }
 
-  private mediaConfig(): PagesConfig | null {
+  private mediaConfig(): SiteConfig | null {
     const config = this.host.config();
     return config?.cdnSources?.length ? config : null;
   }

@@ -513,6 +513,7 @@ fn mdx_mode() {
 /// holds a real site's content): `POSTO_SITE_GOLDEN=/path/site-golden.json`.
 /// Also prints how many bodies save unchanged and how many lose content.
 #[test]
+#[ignore = "needs a file in POSTO_SITE_GOLDEN"]
 fn site_copy() {
     let Ok(path) = std::env::var("POSTO_SITE_GOLDEN") else {
         return;

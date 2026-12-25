@@ -1,5 +1,5 @@
 import type { FileEntry } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import {
   LABEL_SORT,
   compareBySort,
@@ -14,7 +14,7 @@ import {
  * (stable sorts keep the frontmatter order among unpinned files). Shared by
  * the sidebar and by dropdowns offering the collection's entries, so every
  * list of a collection shows the same labels in the same order. */
-export function applyCollectionPrefs(files: FileEntry[], collection: ContentEntry): FileEntry[] {
+export function applyCollectionPrefs(files: FileEntry[], collection: Collection): FileEntry[] {
   const { entryName, sort, pinned } = collection;
   if (!entryName && !sort && !pinned?.length) return files;
   let result = files;

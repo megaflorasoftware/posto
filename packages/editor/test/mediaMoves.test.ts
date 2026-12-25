@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import { moveFileMediaDirectory, moveFileMediaItem, invoke, type FileEntry } from "@posto/ipc";
 import {
@@ -51,7 +51,7 @@ test("refuses to move published CDN images directly or inside a folder", async (
     moveImageLibraryItems({
       root: "/repo",
       library,
-      config: { media: [], content: [] } as PagesConfig,
+      config: { media: [], content: [] } as SiteConfig,
       groups: [],
       libraryRoot: "/repo/src/data/photos",
       directories: ["/repo/src/data/photos/trips", "/repo/src/data/photos/archive"],
@@ -157,7 +157,7 @@ test("moves a selected image-library batch and plans entry and image relocations
   await moveImageLibraryItems({
     root: "/repo",
     library,
-    config: { media: [], content: [], mediaLibraries: [library] } as PagesConfig,
+    config: { media: [], content: [], mediaLibraries: [library] } as SiteConfig,
     groups: [],
     libraryRoot: "/repo/src/content/photos",
     directories: ["/repo/src/content/photos/albums"],
@@ -221,7 +221,7 @@ test("moves mixed image-library assets and directories as one batch", async () =
   await moveImageLibraryItems({
     root: "/repo",
     library,
-    config: { media: [], content: [], mediaLibraries: [library] } as PagesConfig,
+    config: { media: [], content: [], mediaLibraries: [library] } as SiteConfig,
     groups: [],
     libraryRoot: "/repo/src/content/photos",
     directories: ["/repo/src/content/photos/albums", "/repo/src/content/photos/archive"],

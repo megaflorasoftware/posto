@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CdnSource } from "@posto/core/media/sources";
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import { changedFilesPreview, invoke, publishMedia } from "@posto/ipc";
 import type {
   ChangedFile,
@@ -31,7 +31,7 @@ type Callbacks = {
   onPublishError?: (message: string) => void;
   /** The site's schemas and content, which CDN-bound media publishing reads. */
   media?: {
-    config: () => PagesConfig | null;
+    config: () => SiteConfig | null;
     groups: () => FileGroup[];
   };
 };
@@ -115,7 +115,7 @@ export function useGitSync(root: string | null, callbacks: Callbacks) {
       });
   }
 
-  function mediaConfig(): PagesConfig | null {
+  function mediaConfig(): SiteConfig | null {
     const config = cb.current.media?.config() ?? null;
     return config?.cdnSources?.length ? config : null;
   }

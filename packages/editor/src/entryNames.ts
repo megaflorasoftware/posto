@@ -1,5 +1,5 @@
 import type { FileEntry } from "@posto/ipc";
-import type { ContentEntry, FieldTemplateSchema } from "@posto/core/pagescms/config";
+import type { Collection, FieldTemplateSchema } from "@posto/core/site/config";
 
 /** The last part of a path. */
 export function basename(path: string): string {
@@ -18,7 +18,7 @@ export function entryFilename(file: {
 
 /** Whether the user can change an open file's name, and what gives it one. */
 export function filenameRules(
-  entry: ContentEntry | null,
+  entry: Collection | null,
   dataEntry: FileEntry["dataEntry"],
   name: string,
 ): { schema: FieldTemplateSchema | undefined; readOnly: boolean; regenerate: string | null } {

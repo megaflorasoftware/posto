@@ -1,12 +1,12 @@
 import type { FileGroup } from "@posto/ipc";
-import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, SiteConfig } from "@posto/core/site/config";
 import type { CollectionFolder } from "@posto/core/project/project";
 import { applyCollectionPrefs } from "./collectionPrefs";
 
 export interface DisplayGroup {
   group: FileGroup;
   /** Collection the group's directory belongs to, when one is defined. */
-  collection: ContentEntry | null;
+  collection: Collection | null;
   /** True when the group is the collection's own folder (not a subfolder);
    * only these carry the collection's label and settings button. */
   exact: boolean;
@@ -38,7 +38,7 @@ function relativePath(parent: string, child: string): string | null {
 
 /** The folder all of a collection's entries are in. It isn't always its base:
  * several collections can share one and tell their files apart by globs. */
-function collectionPath(root: string, collection: ContentEntry, folders: Folders): string {
+function collectionPath(root: string, collection: Collection, folders: Folders): string {
   return joinedPath(root, folders[collection.name]?.folder ?? collection.path);
 }
 
@@ -61,7 +61,7 @@ function displayNode(
 function inferredDirectory(
   path: string,
   label: string,
-  collection: ContentEntry | null,
+  collection: Collection | null,
   exact: boolean,
   depth: number,
 ): DisplayGroupNode {
@@ -85,7 +85,7 @@ function inferredDirectory(
  */
 export function sidebarDisplayGroups(
   groups: FileGroup[],
-  config: PagesConfig | null,
+  config: SiteConfig | null,
   root: string,
   folders: Folders = {},
 ): DisplayGroup[] {
@@ -158,7 +158,7 @@ export function sidebarDisplayGroups(
  */
 export function sidebarDisplayTree(
   groups: FileGroup[],
-  config: PagesConfig | null,
+  config: SiteConfig | null,
   root: string,
   folders: Folders = {},
 ): DisplayGroupNode[] {
@@ -246,7 +246,7 @@ export function sidebarDisplayTree(
  * display order. Derived from the config (not the visible groups) so
  * collections whose folder is currently empty still appear.
  */
-export function orderableCollections(config: PagesConfig | null): ContentEntry[] {
+export function orderableCollections(config: SiteConfig | null): Collection[] {
   if (!config) return [];
   const seen = new Set<string>();
   return config.content

@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { FileText } from "lucide-react";
 import type { FileEntry, FileGroup } from "@posto/ipc";
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import { sidebarDisplayGroups } from "./Sidebar";
 
 /**
@@ -12,7 +12,7 @@ import { sidebarDisplayGroups } from "./Sidebar";
 export function OpenFileSpotlight(props: {
   root: string;
   groups: FileGroup[];
-  config: PagesConfig | null;
+  config: SiteConfig | null;
   onClose: () => void;
   onOpen: (file: FileEntry) => void;
 }) {

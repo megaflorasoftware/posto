@@ -4,7 +4,7 @@ import {
   matchesImageLibraryPath,
   type ImageLibraryAsset,
 } from "@posto/core/project/mediaLibrary";
-import type { MediaLibrary, MediaLibraryMetadataExtension } from "@posto/core/pagescms/config";
+import type { MediaLibrary, MediaLibraryMetadataExtension } from "@posto/core/site/config";
 import { invoke, onFsChanged, type FileEntry } from "@posto/ipc";
 
 interface LibrarySnapshot {

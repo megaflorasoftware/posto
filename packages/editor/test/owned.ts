@@ -1,9 +1,9 @@
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import type { FileGroup } from "@posto/ipc";
 
 /** File groups as Rust lists them for these tests' collections, which are
  * whole folders or data files: each file with its collection. */
-export function owned(config: PagesConfig, root: string, groups: FileGroup[]): FileGroup[] {
+export function owned(config: SiteConfig, root: string, groups: FileGroup[]): FileGroup[] {
   const owner = (path: string) =>
     config.content.find((entry) =>
       entry.dataFile

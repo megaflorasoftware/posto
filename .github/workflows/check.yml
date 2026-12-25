@@ -125,6 +125,9 @@ jobs:
               - 'crates/**'
               # What the mobile demo shows, which posto-engine's tests record.
               - 'packages/ipc/src/demo-*.json'
+              # What posto-core's tests hold their own to.
+              - 'packages/core/src/project/project.ts'
+              - 'packages/core/test/fixtures/**'
               - 'packaging/linux/**'
               - 'Cargo.toml'
               - 'Cargo.lock'

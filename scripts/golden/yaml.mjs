@@ -34,8 +34,8 @@ registerHooks({
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const require = createRequire(join(root, "packages/core/package.json"));
 const YAML = require("yaml");
-const fm = await import(join(root, "packages/core/src/pagescms/frontmatter.ts"));
-const scalars = await import(join(root, "packages/core/src/pagescms/frontmatterScalars.ts"));
+const fm = await import(join(root, "packages/core/src/site/frontmatter.ts"));
+const scalars = await import(join(root, "packages/core/src/site/frontmatterScalars.ts"));
 const data = await import(join(root, "packages/core/src/project/dataDocument.ts"));
 const { edits } = await import(join(root, "scripts/golden/yaml-cases.mjs"));
 

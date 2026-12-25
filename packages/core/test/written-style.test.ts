@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseFile, serializeFile, setValue } from "../src/pagescms/frontmatter";
+import { parseFile, serializeFile, setValue } from "../src/site/frontmatter";
 import {
   parseDataDocument,
   serializeDataDocument,

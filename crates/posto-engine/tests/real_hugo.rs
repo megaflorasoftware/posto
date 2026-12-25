@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! POSTO_HUGO=/tmp/hugo POSTO_HUGO_SITES=/tmp/a:/tmp/b \
-//!     cargo test -p posto-engine --test real_hugo -- --nocapture
+//!     cargo test -p posto-engine --test real_hugo -- --ignored --nocapture
 //! ```
 
 use posto_backend::NativeIo;
@@ -295,6 +295,7 @@ fn check(site: &Site) {
 }
 
 #[test]
+#[ignore = "needs POSTO_HUGO and POSTO_HUGO_SITES"]
 fn real_sites_build_after_edits() {
     let (Ok(hugo), Ok(sites)) = (
         std::env::var("POSTO_HUGO"),

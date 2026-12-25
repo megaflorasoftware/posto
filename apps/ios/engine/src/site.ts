@@ -5,7 +5,7 @@
  * the HTML.
  */
 import type { ChangedFile } from "@posto/ipc";
-import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 import type { Page } from "@posto/core/project/project";
 import { parseSeoHead, truncateSeoText, type SeoData } from "@posto/core/seo/head";
 import { pageOfFile, siteUrl as projectUrl } from "../../../../packages/editor/src/project";

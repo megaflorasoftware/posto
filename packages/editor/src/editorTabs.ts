@@ -1,6 +1,6 @@
 import type { FileEntry } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
-import { parseFile } from "@posto/core/pagescms/frontmatter";
+import type { Collection } from "@posto/core/site/config";
+import { parseFile } from "@posto/core/site/frontmatter";
 
 export type EditorTab = "content" | "raw";
 
@@ -14,7 +14,7 @@ export function defaultEditorTabForFile(
 export function editorTabsForFile(input: {
   filePath: string | null;
   fileContent: string;
-  entry: ContentEntry | null;
+  entry: Collection | null;
   dataEntry?: FileEntry["dataEntry"];
   developerMode?: boolean;
 }): EditorTab[] {

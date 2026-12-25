@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, test } from "vitest";
-import type { PagesConfig } from "@posto/core/pagescms/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import type { FileGroup } from "@posto/ipc";
 import { fileTreeData, sidebarFileLabel } from "../src/components/FileTree";
 import { sidebarDisplayTree } from "../src/components/Sidebar";
@@ -58,7 +58,7 @@ describe("sidebarDisplayTree", () => {
       path: "_config.yml",
       fields: [],
     };
-    const config: PagesConfig = { media: [], content: [settings] };
+    const config: SiteConfig = { media: [], content: [settings] };
     const groups: FileGroup[] = [
       { label: "", path: "/repo", files: [file("/repo/about.md")] },
       {
@@ -103,12 +103,12 @@ describe("sidebarDisplayTree", () => {
         files: [file(`${directory}/frameworks/astro/getting-started.md`)],
       },
       {
-        label: "src/content/docs/frameworks/pages-cms",
-        path: `${directory}/frameworks/pages-cms`,
-        files: [file(`${directory}/frameworks/pages-cms/getting-started.md`)],
+        label: "src/content/docs/frameworks/eleventy",
+        path: `${directory}/frameworks/eleventy`,
+        files: [file(`${directory}/frameworks/eleventy/getting-started.md`)],
       },
     ];
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [],
       content: [
         {
@@ -145,7 +145,7 @@ describe("sidebarDisplayTree", () => {
 
     const frameworks = docs.children[3];
     expect(frameworks.group.files).toEqual([]);
-    expect(frameworks.children.map((child) => child.group.label)).toEqual(["astro", "pages-cms"]);
+    expect(frameworks.children.map((child) => child.group.label)).toEqual(["astro", "eleventy"]);
 
     const [mantineDocs] = fileTreeData([docs]);
     expect(mantineDocs.label).toBe("Docs");
@@ -161,7 +161,7 @@ describe("sidebarDisplayTree", () => {
   });
 
   test("a collection's folder is where its files are, which can be below its base", () => {
-    const config: PagesConfig = {
+    const config: SiteConfig = {
       media: [],
       content: ["blog", "docs"].map((name) => ({
         name,

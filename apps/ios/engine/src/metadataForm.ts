@@ -3,9 +3,9 @@
  * with the same edit/list API as the document forms so SwiftUI renders both
  * through one field renderer.
  */
-import { UNSUPPORTED, type Field } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
-import { validateForm, type Errors } from "@posto/core/pagescms/validate";
+import { UNSUPPORTED, type Field } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
+import { validateForm, type Errors } from "@posto/core/site/validate";
 import { editValueAtPath, valueAtPath } from "../../../../packages/editor/src/imageLibraryMetadata";
 import { fieldFor } from "../../../../packages/editor/src/formModel";
 import type { FormEmit, FormStore } from "../../../../packages/editor/src/forms";

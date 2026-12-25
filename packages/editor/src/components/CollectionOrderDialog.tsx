@@ -3,7 +3,7 @@ import { ActionIcon, Alert, Button } from "@mantine/core";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Dialog } from "./Dialog";
 
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import type { Collection } from "@posto/core/site/config";
 import { saveCollectionOrder } from "../project";
 
 /**
@@ -14,7 +14,7 @@ import { saveCollectionOrder } from "../project";
 export function CollectionOrderDialog(props: {
   root: string;
   /** Collections in current display order (unique by name). */
-  collections: ContentEntry[];
+  collections: Collection[];
   onClose: () => void;
   onSaved: () => void;
 }) {

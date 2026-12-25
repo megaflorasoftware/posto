@@ -8,10 +8,10 @@ import { Document } from "yaml";
 import {
   entryFilenamePattern,
   newEntryValues,
-  type ContentEntry,
+  type Collection,
   type Field,
-} from "@posto/core/pagescms/config";
-import { serializeFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
+} from "@posto/core/site/config";
+import { serializeFile, type ValuePath } from "@posto/core/site/frontmatter";
 import { fieldFor } from "../../../../packages/editor/src/formModel";
 import { FrontmatterForm } from "../../../../packages/editor/src/forms";
 import { createReferencedEntry, formFields } from "../../../../packages/editor/src/project";
@@ -21,7 +21,7 @@ import { fieldViews, inheritedNotes, shownValues } from "./fieldViews";
 import type { RepoSession } from "./repo";
 
 interface Draft {
-  collection: ContentEntry;
+  collection: Collection;
   /** The reference field the new entry fills. */
   path: ValuePath;
   form: FrontmatterForm;
@@ -55,7 +55,7 @@ export async function startReferenceDraft(repo: RepoSession, path: ValuePath) {
 
 /** Where the entry-to-be is taken to be: the data file, or an `untitled` file in
  * the collection's folder. */
-function provisionalPath(repo: RepoSession, collection: ContentEntry): string {
+function provisionalPath(repo: RepoSession, collection: Collection): string {
   if (collection.dataFile) return `${repo.root}/${collection.dataFile.path}`;
   const folder = repo.project.folders[collection.name]?.newEntries ?? collection.path;
   return `${repo.root}/${folder}/untitled.md`;

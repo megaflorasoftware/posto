@@ -5,10 +5,10 @@ import {
   serializeImageLibraryMetadata,
   type ImageLibraryAsset,
 } from "@posto/core/project/mediaLibrary";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 import { pathEntryId } from "@posto/core/project/entryIds";
-import { validateForm } from "@posto/core/pagescms/validate";
+import { validateForm } from "@posto/core/site/validate";
 import { cdnObjectForUrl, type CdnSource } from "@posto/core/media/sources";
 import {
   createFileMediaDirectory,
@@ -241,7 +241,7 @@ export function DeleteImageLibraryAssetsDialog(props: {
 export function MoveImageLibraryAssetsDialog(props: {
   root: string;
   library: MediaLibrary;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   libraryRoot: string;
   directories: string[];
@@ -319,7 +319,7 @@ export function MoveImageLibraryAssetsDialog(props: {
 export function ImageLibraryEditDialog(props: {
   root: string;
   library: MediaLibrary;
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   asset: ImageLibraryAsset;
   onBeforeChange: () => Promise<void>;
