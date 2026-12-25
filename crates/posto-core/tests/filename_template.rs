@@ -197,3 +197,24 @@ fn renames_keep_index_files_and_languages() {
         Some("new.de.md")
     );
 }
+
+/// Only new files get the template's extension.
+#[test]
+fn renaming_keeps_what_kind_of_file_it_is() {
+    let values = values();
+    for (current, expected) in [
+        ("old.mdx", "custom-slug.mdx"),
+        ("old.html", "custom-slug.html"),
+        ("old.njk", "custom-slug.njk"),
+        ("old.md", "custom-slug.md"),
+        ("old.fr.mdx", "custom-slug.fr.mdx"),
+        ("old", "custom-slug"),
+    ] {
+        for pattern in ["{fields.slug}.md", "{fields.slug}"] {
+            let renamed = renamed_filename(pattern, &blog(), &values, current);
+            assert_eq!(renamed.as_deref(), Some(expected), "{pattern} {current}");
+        }
+    }
+    let kept = renamed_filename("{fields.slug}.md", &blog(), &values, "custom-slug.mdx");
+    assert_eq!(kept, None);
+}

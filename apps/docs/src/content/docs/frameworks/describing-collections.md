@@ -140,7 +140,7 @@ Any field also takes:
 - **`template`** and **`editBehavior`** — fill a string from other fields, such as `{fields.title|slug}`. `"controlled"` keeps it in step, and `"manual"` waits for the refresh button.
 - **`rows`** — lines the text box shows.
 
-`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language.
+`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language. The extension is only for new entries: renaming an `.mdx` file leaves it an `.mdx` file.
 
 ## Collections that the framework defines
 
