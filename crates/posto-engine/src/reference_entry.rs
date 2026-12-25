@@ -12,12 +12,14 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
-use crate::file_actions::folder_on_disk;
+use crate::file_actions::{find_data_entry, folder_on_disk};
+use crate::file_groups::data_group;
 use crate::form::FormContext;
-use crate::form_model::{reference_template, root_relative};
+use crate::form_model::{can_name_positional, reference_template, root_relative};
 use crate::new_file::{build_filled_file, collection_format, NewFileSite};
 use posto_backend::NativeIo;
 use posto_core::project::adapter::ProjectAdapter;
+use posto_core::project::data_document::is_positional;
 use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, IdScheme};
 use serde_json::{Map, Value};
@@ -33,9 +35,23 @@ pub fn create_reference_entry(
     adapter: &dyn ProjectAdapter,
 ) -> Result<String, String> {
     if let Some(data_file) = &collection.data_file {
+        let template = field.options.value.as_ref();
+        let template = template.filter(|_| field.options.id_scheme != Some(IdScheme::Framework));
+        if is_positional(collection) && !can_name_positional(template) {
+            let name = collection.label.as_ref().unwrap_or(&collection.name);
+            return Err(format!("Entries of {name} have no ID to refer to."));
+        }
         let path = format!("{}/{}", context.root, data_file.path);
         let created = create_data_document_entry(&path, collection, Some(values))?;
-        return Ok(created.id);
+        let Some(template) = template else {
+            return Ok(created.id);
+        };
+        // The same as the field offers for it.
+        let source = posto_backend::fs::read_text_file(path)?;
+        let group = data_group(context.root, collection, &source);
+        let file = find_data_entry(group.as_slice(), &created);
+        let file = file.ok_or("The new entry changed right away. Choose it from the list.")?;
+        return Ok(reference_template(template, context.root, &file));
     }
     let folder = new_entry_folder(collection)
         .ok_or("Posto doesn't know where this collection's files are.")?;
@@ -168,5 +184,51 @@ mod tests {
         )
         .expect("created");
         assert_eq!(again, "src/content/authors/ada-lovelace-2.md");
+    }
+
+    /// A place in a list is another entry's once the list changes.
+    #[test]
+    fn refers_to_a_data_entry_by_what_names_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_text();
+        std::fs::write(dir.path().join("nav.yml"), "- name: Home\n").expect("data");
+        let config: SiteConfig = serde_json::from_value(serde_json::json!({
+            "content": [{
+                "name": "nav", "path": "nav.yml", "fields": [{"name": "name", "type": "string"}],
+                "dataFile": {"path": "nav.yml", "format": "yaml", "positional": true}
+            }]
+        }))
+        .expect("config");
+        let collection = &config.content[0];
+        let field = |options: serde_json::Value| -> Field {
+            let field =
+                serde_json::json!({"name": "link", "type": "reference", "options": options});
+            serde_json::from_value(field).expect("field")
+        };
+        let by_place = field(serde_json::json!({"collection": "nav"}));
+        let by_name = field(serde_json::json!({"collection": "nav", "value": "{primary}"}));
+        let values = serde_json::json!({"name": "About"});
+        let values = values.as_object().expect("values");
+        let groups = [data_group(&root, collection, "- name: Home\n").expect("group")];
+        let context = FormContext {
+            config: &config,
+            root: &root,
+            groups: &groups,
+            entry_ids: None,
+            developer_mode: false,
+            choices: None,
+        };
+        let create =
+            |field| create_reference_entry(collection, field, values, &context, &GENERIC_ADAPTER);
+        assert!(create(&by_place).is_err());
+        assert_eq!(create(&by_name), Ok("About".into()));
+        let read = std::fs::read_to_string(dir.path().join("nav.yml")).expect("data");
+        assert_eq!(read, "- name: Home\n- name: \"About\"\n");
+        let options = |field| {
+            let files = &groups[0].files;
+            crate::form_model::reference_options(files, field, Some(collection), &root, None)
+        };
+        assert_eq!(options(&by_place), []);
+        assert_eq!(options(&by_name)[0].value, "Home");
     }
 }
