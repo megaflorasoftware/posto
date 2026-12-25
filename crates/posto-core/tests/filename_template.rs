@@ -93,3 +93,41 @@ fn renames_keep_the_dates_in_the_current_name() {
         None
     );
 }
+
+#[test]
+fn renames_keep_index_files_and_languages() {
+    let renamed = |pattern: &str, name: &str, title: &str| {
+        let values = json!({ "title": title, "lang": "de" });
+        renamed_filename(pattern, &blog(), values.as_object().unwrap(), name)
+    };
+    let template = "{fields.title|slug}.md";
+    for name in ["index.md", "index.fr.md", "_index.md", "_index.pt-br.md"] {
+        assert_eq!(renamed(template, name, "New"), None, "{name}");
+    }
+    for (name, expected) in [
+        ("first.fr.md", "new.fr.md"),
+        ("first.free.fr.md", "new.fr.md"),
+        ("first.zh-hans.md", "new.zh-hans.md"),
+        // Not languages.
+        ("indexes.md", "new.md"),
+        ("node.js.md", "new.md"),
+        ("first.old.md", "new.md"),
+    ] {
+        assert_eq!(renamed(template, name, "New").as_deref(), Some(expected));
+    }
+    assert_eq!(renamed(template, "new.fr.md", "New"), None);
+    // A dated name keeps its date, and a template can name the language.
+    assert_eq!(
+        renamed(
+            "{year}-{month}-{day}-{primary}.md",
+            "2020-01-02-old.fr.md",
+            "New"
+        )
+        .as_deref(),
+        Some("2020-01-02-new.fr.md")
+    );
+    assert_eq!(
+        renamed("{fields.title|slug}.{fields.lang}.md", "old.fr.md", "New").as_deref(),
+        Some("new.de.md")
+    );
+}

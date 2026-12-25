@@ -4,7 +4,7 @@
 use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SiteUrlSource,
+    PathMatcher, ProjectAdapter, SchemaSources, SiteUrlSource,
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
@@ -84,6 +84,10 @@ impl ProjectAdapter for GenericAdapter {
         Ok(None)
     }
 
+    fn schema_sources(&self) -> Option<SchemaSources> {
+        None
+    }
+
     fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
         rules.push(InvalidationRule {
@@ -131,7 +135,7 @@ impl ProjectAdapter for GenericAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_documents: false,
+            derives_collections: false,
             component_blocks: None,
             entry_ids: None,
         }

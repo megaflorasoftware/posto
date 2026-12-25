@@ -2,7 +2,6 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
-use posto_core::document::{DocumentFormat, EditableDoc};
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
@@ -10,8 +9,12 @@ use posto_core::schema::filename::{
     collection_extension, entry_filename_pattern, generate_filename, new_entry_values,
     renamed_filename,
 };
-use posto_core::schema::matching::{match_collection_for_dir, match_entry};
-use posto_core::{EntryType, FileGroup, SiteConfig, TemplateEditBehavior};
+use posto_core::schema::frontmatter_fields;
+use posto_core::schema::infer::infer_fields;
+use posto_core::schema::matching::{
+    belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
+};
+use posto_core::{Collection, EntryType, Field, FileGroup, SiteConfig, TemplateEditBehavior};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -43,29 +46,26 @@ fn taken(group: &FileGroup) -> HashSet<&str> {
     group.files.iter().map(|file| file.name.as_str()).collect()
 }
 
-/// The format for frontmatter where no file beside it shows one. The
-/// project's own preference belongs here: `.posto/index.json`'s
-/// `frontmatter`, then its framework's default.
-fn default_format(_config: &SiteConfig) -> FrontmatterFormat {
-    FrontmatterFormat::Yaml
-}
-
-/// The frontmatter format for a new file in `dir`: the one most of its
-/// collection's files use, or its folder's outside one. Blocks.
+/// The frontmatter format for a new file in `dir`: the one the site is set to,
+/// else the one most of its collection's files use, or its folder's outside
+/// one, else YAML. Blocks.
 pub fn new_file_format(root: &str, dir: &str, config: &SiteConfig) -> FrontmatterFormat {
-    let folder = match_collection_for_dir(config, root, dir)
-        .map_or_else(|| dir.to_string(), |entry| format!("{root}/{}", entry.path));
-    posto_backend::fs::frontmatter_format(&folder).unwrap_or_else(|| default_format(config))
+    match match_collection_for_dir(config, root, dir) {
+        Some(entry) => collection_format(root, entry, config),
+        None => config
+            .frontmatter
+            .or_else(|| posto_backend::fs::frontmatter_format(dir, |_| true))
+            .unwrap_or_default(),
+    }
 }
 
-/// The format of a file that is all data, by its extension.
-fn data_file_format(name: &str) -> Option<DocumentFormat> {
-    match name.rsplit_once('.')?.1.to_lowercase().as_str() {
-        "yml" | "yaml" => Some(DocumentFormat::Yaml),
-        "json" => Some(DocumentFormat::Json),
-        "toml" => Some(DocumentFormat::Toml),
-        _ => None,
-    }
+/// [`new_file_format`] for a known collection. Blocks.
+pub fn collection_format(root: &str, entry: &Collection, config: &SiteConfig) -> FrontmatterFormat {
+    let in_files = || {
+        let folder = format!("{root}/{}", collection_folder(entry)?);
+        posto_backend::fs::frontmatter_format(&folder, |path| belongs(entry, root, path))
+    };
+    config.frontmatter.or_else(in_files).unwrap_or_default()
 }
 
 fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
@@ -94,21 +94,34 @@ pub fn build_new_file(
         return untitled(group, format);
     };
     let values = new_entry_values(entry_filename_pattern(entry), entry);
-    build_new_file_from_values(root, group, config, &values, format)
+    new_entry_file(entry, group, &values, format)
 }
 
-/// Like [`build_new_file`], from values the user already entered (the
-/// reference field's "Create" dialog).
-pub fn build_new_file_from_values(
-    root: &str,
+/// The folder a new file asked for in a sidebar folder goes to. A collection's
+/// own row stands for all its folders, which may be the only ones it takes
+/// entries in.
+pub fn new_file_folder(root: &str, dir: &str, config: &SiteConfig) -> String {
+    if match_collection_for_dir(config, root, dir).is_some() {
+        return dir.to_string();
+    }
+    let at = |folder: String| format!("{root}/{folder}").trim_end_matches('/').to_string();
+    config
+        .content
+        .iter()
+        .filter(|entry| collection_folder(entry).map(at).as_deref() == Some(dir))
+        .filter_map(|entry| new_entry_folder(entry).map(at))
+        .find(|folder| match_collection_for_dir(config, root, folder).is_some())
+        .unwrap_or_else(|| dir.to_string())
+}
+
+/// Like [`build_new_file`], for a known collection and values the user already
+/// entered (the reference field's "Create" dialog).
+pub fn new_entry_file(
+    entry: &Collection,
     group: &FileGroup,
-    config: &SiteConfig,
     values: &Map<String, Value>,
     format: FrontmatterFormat,
 ) -> NewFile {
-    let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-        return untitled(group, format);
-    };
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
     let pattern = entry_filename_pattern(entry);
@@ -131,27 +144,21 @@ pub fn build_new_file_from_values(
     let name = dedupe_filename(&name, &taken(group));
     // Written like form edits, so date-typed schemas (Astro's `z.date()`)
     // read a real date.
-    let write_fields = |doc: &mut EditableDoc| {
-        for field in entry.fields.iter().filter(|field| field.name != "body") {
+    let mut file = ParsedFile::with_format(format, "");
+    let mut fields: Vec<Field> = frontmatter_fields(entry).into_iter().cloned().collect();
+    if fields.is_empty() {
+        // Without a schema, whatever there is.
+        fields = infer_fields(values);
+    }
+    if can_have_frontmatter(&name) {
+        for field in &fields {
             if let Some(value) = values.get(&field.name) {
-                doc.set_field(&[field.name.as_str().into()], field, value);
+                file.doc
+                    .set_field(&[field.name.as_str().into()], field, value);
             }
         }
-    };
-    let content = match data_file_format(&name) {
-        Some(format) => {
-            let mut doc = EditableDoc::empty(format);
-            write_fields(&mut doc);
-            doc.source().to_string()
-        }
-        None => {
-            let mut file = ParsedFile::with_format(format, "");
-            if can_have_frontmatter(&name) {
-                write_fields(&mut file.doc);
-            }
-            serialize_file(&file)
-        }
-    };
+    }
+    let content = serialize_file(&file);
     NewFile {
         path: format!("{}/{name}", group.path),
         content,
@@ -173,6 +180,7 @@ pub fn rename_target_for_content(
     if entry.kind != EntryType::Collection {
         return None;
     }
+    let slash = path.rfind('/').map_or(0, |slash| slash + 1);
     let pattern = entry
         .filename
         .as_deref()
@@ -190,7 +198,6 @@ pub fn rename_target_for_content(
     let Value::Object(values) = parsed.doc.to_value() else {
         return None;
     };
-    let slash = path.rfind('/').map_or(0, |slash| slash + 1);
     let next = renamed_filename(pattern, entry, &values, &path[slash..])?;
     Some(format!("{}{next}", &path[..slash]))
 }
@@ -219,30 +226,6 @@ mod tests {
                 .collect(),
             ..FileGroup::default()
         }
-    }
-
-    #[test]
-    fn entries_of_a_data_collection_are_data_files() {
-        let file = |pattern: &str| {
-            let config = config(json!({
-                "name": "people", "type": "collection", "path": "people", "filenameFallback": pattern,
-                "fields": [{"name": "title", "type": "string"}, {"name": "note", "type": "string", "options": {"emptyAsNull": true}}]
-            }));
-            build_new_file(
-                "/site",
-                &group("/site/people", &[]),
-                &config,
-                FrontmatterFormat::Yaml,
-            )
-        };
-        let yaml = file("{primary}.yml");
-        assert_eq!(yaml.path, "/site/people/untitled.yml");
-        assert_eq!(yaml.content, "title: \"Untitled\"\nnote: null\n");
-        assert_eq!(
-            serde_json::from_str::<Value>(&file("{primary}.json").content).unwrap(),
-            json!({"title": "Untitled", "note": null})
-        );
-        assert_eq!(file("{primary}.toml").content, "title = \"Untitled\"\n");
     }
 
     #[test]
@@ -318,13 +301,23 @@ mod tests {
         assert_eq!(format("empty"), FrontmatterFormat::Yaml);
         assert_eq!(format("missing"), FrontmatterFormat::Yaml);
 
+        // Whoever says so for the site means its new files, whatever the
+        // others have.
+        let set = SiteConfig {
+            frontmatter: Some(FrontmatterFormat::Json),
+            ..config.clone()
+        };
+        for dir in ["posts/one", "notes", "empty"] {
+            let format = new_file_format(&root, &format!("{root}/{dir}"), &set);
+            assert_eq!(format, FrontmatterFormat::Json);
+        }
+
         let values =
             json!({ "title": "Hi", "date": "2024-02-01", "seo": { "until": "2025-01-01" } });
         let build = |format| {
-            build_new_file_from_values(
-                &root,
+            new_entry_file(
+                &config.content[0],
                 &group(&format!("{root}/posts"), &[]),
-                &config,
                 values.as_object().expect("values"),
                 format,
             )
@@ -373,10 +366,9 @@ mod tests {
             "fields": [{"name": "slug", "type": "string"}]
         }));
         let values = Map::new();
-        let created = build_new_file_from_values(
-            "/site",
+        let created = new_entry_file(
+            &config.content[0],
             &group("/site/posts", &[]),
-            &config,
             &values,
             FrontmatterFormat::Yaml,
         );
@@ -432,5 +424,39 @@ mod tests {
             rename_target_for_content("/site", "/site/posts/untitled.md", content, &manual),
             None
         );
+    }
+
+    #[test]
+    fn a_collection_without_a_schema_still_names_its_files() {
+        let config = config(json!({
+            "name": "notes", "type": "collection", "path": "notes", "filename": "{fields.title|slug}.md",
+            "fields": []
+        }));
+        let created = build_new_file(
+            "/site",
+            &group("/site/notes", &[]),
+            &config,
+            FrontmatterFormat::Yaml,
+        );
+        assert_eq!(created.path, "/site/notes/untitled.md");
+        assert_eq!(created.content, "---\ntitle: \"Untitled\"\n---\n");
+        let content = "---\ntitle: Hello\n---\n";
+        assert_eq!(
+            rename_target_for_content("/site", "/site/notes/untitled.md", content, &config)
+                .as_deref(),
+            Some("/site/notes/hello.md")
+        );
+    }
+
+    #[test]
+    fn a_collections_row_puts_new_files_where_its_globs_look() {
+        let config = config(json!({
+            "name": "blog", "type": "collection", "path": "content",
+            "include": ["blog/en/*.md", "blog/fr/*.md"], "fields": []
+        }));
+        let folder = |dir: &str| new_file_folder("/site", dir, &config);
+        assert_eq!(folder("/site/content/blog"), "/site/content/blog/en");
+        assert_eq!(folder("/site/content/blog/fr"), "/site/content/blog/fr");
+        assert_eq!(folder("/site/content"), "/site/content");
     }
 }

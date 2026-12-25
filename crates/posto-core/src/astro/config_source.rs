@@ -29,16 +29,17 @@ pub const ASTRO_CONFIGS: [&str; 6] = [
     "astro.config.cts",
 ];
 
-/// The content config in the source folder, in the order Astro looks for it.
-pub const CONTENT_CONFIGS: [&str; 8] = [
-    "content.config.mjs",
-    "content.config.js",
-    "content.config.mts",
-    "content.config.ts",
-    "content/config.mjs",
-    "content/config.js",
-    "content/config.mts",
-    "content/config.ts",
+/// The content config, in the order Astro looks for it. `src` stands for the
+/// site's own source folder.
+pub static CONTENT_CONFIGS: [&str; 8] = [
+    "src/content.config.mjs",
+    "src/content.config.js",
+    "src/content.config.mts",
+    "src/content.config.ts",
+    "src/content/config.mjs",
+    "src/content/config.js",
+    "src/content/config.mts",
+    "src/content/config.ts",
 ];
 
 /// What the site's content config says. This is where a source that knows
@@ -56,7 +57,7 @@ pub fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConf
         src_dir => format!("{root}/{src_dir}"),
     };
     for name in CONTENT_CONFIGS {
-        let path = format!("{folder}/{name}");
+        let path = format!("{folder}/{}", name.trim_start_matches("src/"));
         // An unreadable file is an error, not a site without a config.
         if io.read_text_file_optional(&path)?.is_some() {
             let reader = Reader {

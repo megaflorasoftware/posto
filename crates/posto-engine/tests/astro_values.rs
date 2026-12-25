@@ -8,9 +8,8 @@ use posto_core::astro::json_schema::schema_fields;
 use posto_core::{
     Collection, DataEntryRef, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
 };
-use posto_engine::form::{Control, FieldRow, Form, FormContext};
+use posto_engine::form::{Control, FieldAction, FieldRow, Form, FormContext};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const VERSIONS: [&str; 3] = ["5", "6", "7"];
@@ -71,7 +70,6 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         groups: &[],
         entry_ids: None,
         developer_mode: false,
-        reference_files: &HashMap::new(),
     })
 }
 
@@ -286,6 +284,49 @@ fn unions_and_build_defaults_work_in_every_format() {
         assert_eq!(reread.values(), form.values());
         assert!(reread.value(&path("draft")).is_none(), "{}", change.content);
     }
+}
+
+#[test]
+fn entries_are_created_only_where_the_collection_takes_them() {
+    let fields = ["pages", "people", "far", "list"].map(
+        |name| json!({ "name": name, "type": "reference", "options": { "collection": name } }),
+    );
+    let entry: Collection = serde_json::from_value(
+        json!({ "name": "posts", "type": "collection", "path": "posts", "fields": fields }),
+    )
+    .unwrap();
+    let config: SiteConfig = serde_json::from_value(json!({
+        "media": [],
+        "content": [
+            { "name": "pages", "type": "collection", "path": "", "include": ["*.md"], "fields": [] },
+            { "name": "people", "type": "collection", "path": "people", "include": ["*.{yml,yaml}"], "fields": [] },
+            { "name": "far", "type": "collection", "path": "", "unresolved": true, "fields": [] },
+            { "name": "list", "type": "collection", "path": "list.json", "dataFile": { "format": "json", "path": "list.json" }, "fields": [] },
+        ],
+    }))
+    .unwrap();
+    let form = Form::frontmatter("/site/posts/a.md", "---\n---\n", Some(entry));
+    let rows = form.rows(&FormContext {
+        config: &config,
+        root: "/site",
+        groups: &[],
+        entry_ids: None,
+        developer_mode: false,
+    });
+    let offered: Vec<bool> = rows
+        .iter()
+        .flat_map(|row| &row.actions)
+        .map(|action| {
+            matches!(
+                action,
+                FieldAction::CreateReference {
+                    collection: Some(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(offered, [true, false, false, true]);
 }
 
 /// The first entry of a data file whose schema has nullable keys.

@@ -619,27 +619,55 @@ fn keeps_custom_generated_entry_ids_as_manual_strings() {
 }
 
 #[test]
-fn new_entries_get_an_extension_the_collection_takes() {
-    for (pattern, filename) in [
-        ("**/*.md", "{primary}.md"),
-        ("**/*.{mdx,md}", "{primary}.md"),
-        ("*.{markdown,mdx}", "{primary}.markdown"),
-        ("**/*.{yml,yaml}", "{primary}.yml"),
-        ("**/*", "{primary}.md"),
-    ] {
-        let config = content_config(&format!(
-            "export const collections = {{ all: defineCollection({{ loader: glob({{ pattern: '{pattern}' }}) }}) }};"
-        ));
-        let config = build_astro_config(&schemas([]), &config);
-        let fallback = config.content[0].filename_fallback.as_deref();
-        assert_eq!(fallback, Some(filename), "{pattern}");
-        // The site's own folder isn't an unknown one.
-        assert_eq!(
-            (
-                config.content[0].path.as_str(),
-                config.content[0].unresolved
-            ),
-            ("", None)
-        );
-    }
+fn the_sites_own_folder_is_not_an_unknown_one() {
+    let config = content_config(
+        "export const collections = { all: defineCollection({ loader: glob({ pattern: '*.md' }) }), odd: defineCollection({ loader: other() }) };",
+    );
+    let config = build_astro_config(&schemas([]), &config);
+    let places: Vec<(&str, Option<bool>)> = config
+        .content
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.unresolved))
+        .collect();
+    assert_eq!(places, [("", None), ("", Some(true))]);
+}
+
+#[test]
+fn references_offer_only_entries_that_can_be_listed() {
+    let config = content_config(
+        r#"
+const at = (pattern) => glob({ base: './src/x', pattern });
+const schema = z.object({ name: z.string() });
+export const collections = {
+  posts: defineCollection({ loader: at('*.md'), schema: z.object({
+    page: reference('pages'), person: reference('people'), photo: reference('photos'), far: reference('far'), entry: reference('list'),
+  }) }),
+  pages: defineCollection({ loader: at('*.{md,mdx}'), schema }),
+  people: defineCollection({ loader: at('*.{yml,yaml}'), schema }),
+  photos: defineCollection({ loader: at('*.yaml'), schema: ({ image }) => z.object({ src: image() }) }),
+  far: defineCollection({ loader: remote(), schema }),
+  list: defineCollection({ loader: file('src/list.json'), schema }),
+};
+"#,
+    );
+    let posts = ["page", "person", "photo", "far", "entry"].map(|name| field(name, "reference"));
+    let config = build_astro_config(
+        &schemas([
+            ("posts", posts.to_vec()),
+            ("photos", vec![field("src", "string")]),
+        ]),
+        &config,
+    );
+    let posts = config.content.iter().find(|entry| entry.name == "posts");
+    let kinds: Vec<&str> = posts
+        .unwrap()
+        .fields
+        .iter()
+        .map(|field| field.kind.as_str())
+        .collect();
+    // An ID that can't be picked is typed.
+    assert_eq!(
+        kinds,
+        ["reference", "string", "reference", "string", "reference"]
+    );
 }

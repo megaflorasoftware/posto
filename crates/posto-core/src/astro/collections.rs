@@ -8,12 +8,13 @@
 use crate::astro::content_config::{CollectionSource, ContentConfig, ImageField, Location};
 use crate::media::paths::default_media;
 use crate::posto::annotations::annotated_fields;
+use crate::schema::matching::takes_entries;
 use crate::types::{
     Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, IdScheme,
-    MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig,
+    MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 /// Astro can optimize images anywhere under `src`, and its `image()` schema
@@ -84,6 +85,8 @@ struct FieldResolver<'a> {
     config: &'a ContentConfig,
     source: Option<&'a CollectionSource>,
     collection: &'a str,
+    /// Collections with entries to pick from.
+    listable: &'a BTreeSet<String>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -132,10 +135,7 @@ impl FieldResolver<'_> {
             ));
             return;
         };
-        let listable = self.config.collections.get(&target).is_some_and(|target| {
-            !target.custom_ids && !matches!(target.location, Location::Unresolved { .. })
-        });
-        if listable {
+        if self.listable.contains(&target) {
             field.options.collection = Some(target);
             field.options.id_scheme = Some(IdScheme::Framework);
         } else {
@@ -384,12 +384,6 @@ fn collection_entry(
     {
         return None;
     }
-    // New entries are Markdown where the collection takes it.
-    let new_extension = extensions
-        .iter()
-        .find(|extension| *extension == "md")
-        .or_else(|| extensions.iter().find(|extension| is_markdown(extension)))
-        .or(extensions.first());
     let patterns = |patterns: &[String]| (!patterns.is_empty()).then(|| patterns.to_vec());
     Some(Collection {
         path: base.clone(),
@@ -397,13 +391,36 @@ fn collection_entry(
         exclude: patterns(exclude),
         subfolders: (!include.is_empty() && include.iter().all(|pattern| !pattern.contains('/')))
             .then_some(false),
-        filename_fallback: Some(format!(
-            "{{primary}}.{}",
-            new_extension.map_or("md", String::as_str)
-        )),
+        // Files that are all data aren't created one by one.
+        filename_fallback: (extensions.is_empty()
+            || extensions.iter().any(|extension| is_markdown(extension)))
+        .then(|| format!("{{primary}}.{}", extension.as_deref().unwrap_or("md"))),
         extension,
         ..entry
     })
+}
+
+/// The collections a reference can offer entries of: those Posto lists files
+/// of, and image libraries. The site's own IDs can't be worked out.
+fn listable_collections(
+    schemas: &BTreeMap<String, Option<Vec<Field>>>,
+    config: &ContentConfig,
+) -> BTreeSet<String> {
+    let known = schemas.iter().filter_map(|(name, fields)| {
+        Some(CollectionSchema {
+            name: name.clone(),
+            fields: fields.clone()?,
+        })
+    });
+    let (libraries, _) = discover_image_libraries(&known.collect::<Vec<_>>(), config);
+    let listed = config.collections.iter().filter(|(name, source)| {
+        !source.custom_ids
+            && collection_entry(name, source, Vec::new()).is_some_and(|entry| takes_entries(&entry))
+    });
+    listed
+        .map(|(name, _)| name.clone())
+        .chain(libraries.into_iter().map(|library| library.collection))
+        .collect()
 }
 
 /// Assembles the config. `schemas` has the fields of each generated schema,
@@ -432,12 +449,14 @@ pub fn build_astro_config(
             .keys()
             .filter(|name| !schemas.contains_key(*name)),
     );
+    let listable = listable_collections(schemas, config);
     for name in names {
         let source = config.collections.get(name);
         let mut resolver = FieldResolver {
             config,
             source,
             collection: name,
+            listable: &listable,
             diagnostics: Vec::new(),
         };
         let fields = match schemas.get(name) {
@@ -472,7 +491,7 @@ pub fn build_astro_config(
         if let Location::Unresolved { reason } = &source.location {
             diagnostics.push(derived_diagnostic(
                 name,
-                "unresolved-collection",
+                UNRESOLVED_COLLECTION,
                 format!("Posto can't tell where the files of {name} are, because {reason}."),
             ));
         }
@@ -486,7 +505,7 @@ pub fn build_astro_config(
         content,
         collection_schemas: Some(collection_schemas),
         media_libraries: Some(libraries),
-        cdn_sources: None,
         diagnostics: Some(diagnostics),
+        ..SiteConfig::default()
     }
 }

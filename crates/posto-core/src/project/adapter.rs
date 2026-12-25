@@ -96,8 +96,8 @@ pub struct InvalidationRule {
     pub refresh: InvalidationScope,
 }
 
-/// A file or folder not to watch, relative to the site, except for some
-/// paths in it.
+/// A file or folder to leave alone, relative to the site, except for some
+/// paths directly in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoreRule {
     pub path: String,
@@ -150,7 +150,9 @@ pub trait ComponentSchemaSource: Send + Sync {
 
 #[derive(Clone, Copy)]
 pub struct Capabilities {
-    pub data_documents: bool,
+    /// Whether the framework's own collections become the site's schemas, once
+    /// it has generated or declared them.
+    pub derives_collections: bool,
     pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
     pub entry_ids: Option<&'static dyn EntryIdSource>,
 }
@@ -159,11 +161,20 @@ impl std::fmt::Debug for Capabilities {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Capabilities")
-            .field("data_documents", &self.data_documents)
+            .field("derives_collections", &self.derives_collections)
             .field("component_blocks", &self.component_blocks.is_some())
             .field("entry_ids", &self.entry_ids.is_some())
             .finish()
     }
+}
+
+/// Where a framework keeps a site's collection schemas, relative to the site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemaSources {
+    /// The files that can define them.
+    pub definitions: &'static [&'static str],
+    /// The folder it generates them in, for a device that can't run it.
+    pub generated: &'static str,
 }
 
 pub trait ProjectAdapter: Send + Sync {
@@ -175,15 +186,18 @@ pub trait ProjectAdapter: Send + Sync {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
+    /// `None` when the framework has no schemas.
+    fn schema_sources(&self) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
     fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when
-    /// listing and watching.
+    /// listing, watching and, unless the site commits them, publishing.
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
-    /// What else not to watch.
+    /// What else the framework writes by itself, such as its state. It's
+    /// neither watched nor published.
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
     fn capabilities(&self) -> Capabilities;
 }

@@ -5,7 +5,7 @@ mod project_support;
 use posto_core::project::adapter::IgnoreRule;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::dev_server::{dev_server, DevServer};
-use posto_core::project::folders::{is_unwatched, watch_ignores};
+use posto_core::project::folders::{is_unwatched, unpublished, watch_ignores};
 use posto_core::project::registry::project_adapter;
 use project_support::MemoryIo;
 
@@ -198,4 +198,22 @@ fn only_its_own_frameworks_output_is_not_watched() {
         assert!(ignored("node_modules/a/index.js", rules) && ignored("dist/index.html", rules));
         assert!(!ignored("content/post.md", rules));
     }
+}
+
+#[test]
+fn a_site_does_not_publish_what_its_tools_write() {
+    let paths = |files| {
+        let (kind, io) = site(files);
+        unpublished(project_adapter(kind), "/site", &io)
+    };
+    let has = |rules: &[IgnoreRule], path: &str| rules.iter().any(|rule| rule.path == path);
+    let hugo = paths(&[("hugo.toml", "publishDir = 'docs'")]);
+    assert!(has(&hugo, "docs") && has(&hugo, "resources") && has(&hugo, ".hugo_build.lock"));
+    assert!(has(&hugo, "node_modules") && !has(&hugo, "public"));
+    let astro = paths(&[("astro.config.mjs", "")]);
+    let state = astro.iter().find(|rule| rule.path == ".astro").unwrap();
+    assert_eq!(state.except, [".astro/collections"]);
+    assert!(!has(&astro, "public"));
+    let dist = astro.iter().filter(|rule| rule.path == "dist");
+    assert_eq!(dist.count(), 1);
 }

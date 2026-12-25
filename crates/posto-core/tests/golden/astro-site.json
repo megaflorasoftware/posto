@@ -23,7 +23,6 @@
           "include": [
             "**/*.{yml,yaml}"
           ],
-          "filenameFallback": "{primary}.yml",
           "fields": [
             {
               "name": "video",
@@ -68,7 +67,6 @@
             "clips/**/*.{yml,yaml}",
             "photos/**/*.{yml,yaml}"
           ],
-          "filenameFallback": "{primary}.yml",
           "fields": [
             {
               "name": "image",
@@ -158,7 +156,6 @@
           "include": [
             "**/*.{yml,yaml}"
           ],
-          "filenameFallback": "{primary}.yml",
           "fields": [
             {
               "name": "image",
@@ -1036,7 +1033,6 @@
         "include": [
           "**/*.{yml,yaml}"
         ],
-        "filenameFallback": "{primary}.yml",
         "fields": [
           {
             "name": "video",
@@ -1082,7 +1078,6 @@
           "photos/**/*.{yml,yaml}"
         ],
         "filename": "{fields.alt|slug}.yaml",
-        "filenameFallback": "{primary}.yml",
         "fields": [
           {
             "name": "image",
@@ -1187,7 +1182,6 @@
         "include": [
           "**/*.{yml,yaml}"
         ],
-        "filenameFallback": "{primary}.yml",
         "fields": [
           {
             "name": "image",

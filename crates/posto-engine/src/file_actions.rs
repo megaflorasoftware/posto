@@ -19,7 +19,9 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
-use crate::new_file::{build_new_file, new_file_format, rename_target_for_content};
+use crate::new_file::{
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content,
+};
 use posto_core::frontmatter::parse_file;
 use posto_core::schema::filename::renamed_filename;
 use posto_core::schema::matching::match_entry;
@@ -59,8 +61,21 @@ pub fn create_new_file(
             id,
         }));
     }
-    let format = new_file_format(root, &group.path, config);
-    let created = build_new_file(root, group, config, format);
+    let path = new_file_folder(root, &group.path, config);
+    // The sidebar shows a folder's files by collection, so ask the disk which
+    // names are taken.
+    let files = posto_backend::fs::list_dir_files_optional(path.clone(), Vec::new())?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|file| file.path.rsplit_once('/').map(|(dir, _)| dir) == Some(&path))
+        .collect();
+    let folder = FileGroup {
+        path,
+        files,
+        ..FileGroup::default()
+    };
+    let format = new_file_format(root, &folder.path, config);
+    let created = build_new_file(root, &folder, config, format);
     posto_backend::fs::create_text_file(created.path.clone(), created.content)?;
     let lower = created.path.to_ascii_lowercase();
     let content_tab = (lower.ends_with(".md") || lower.ends_with(".mdx"))
@@ -295,6 +310,27 @@ mod tests {
                 to: "/site/posts/b.md".into()
             }
         );
+    }
+
+    /// Finding F2: a template renamed bundles, sections and translations.
+    #[test]
+    fn templates_leave_index_files_and_languages_alone() {
+        let content = "---\ntitle: Taken\n---\n";
+        let config = config();
+        let (entry, template) = (&config.content[0], "{fields.title|slug}.md");
+        for (name, expected) in [
+            ("trip/index.md", None),
+            ("trip/index.fr.md", None),
+            ("_index.md", None),
+            ("first.fr.md", Some("taken.fr.md")),
+        ] {
+            let path = format!("/site/posts/{name}");
+            let automatic = rename_target_for_content("/site", &path, content, &config);
+            let expected_path = expected.map(|name| format!("/site/posts/{name}"));
+            assert_eq!(automatic, expected_path);
+            let regenerated = refresh_filename_template(&path, content, entry, template);
+            assert_eq!(regenerated, Ok(expected.map(str::to_string)));
+        }
     }
 
     #[test]

@@ -18,7 +18,8 @@ use posto_engine::publish::git_sync::{
     PublishStage, PublishStep, Severity, StatusMessage,
 };
 use posto_engine::publish::publish_modal::{
-    close_action, publish_dialog, status_badge, CloseAction, PublishBody, DEFAULT_COMMIT_MESSAGE,
+    close_action, left_out_note, publish_dialog, status_badge, CloseAction, PublishBody,
+    DEFAULT_COMMIT_MESSAGE,
 };
 use posto_engine::publish::publish_notes::{kept_copy_notes, publish_stage_label, upload_notes};
 use serde_json::json;
@@ -201,6 +202,7 @@ fn cancelling_the_password_prompt_uploads_and_commits_nothing() {
 #[test]
 fn blocking_problems_stop_publishing_before_any_upload() {
     let (site, remote, media) = cdn_site();
+    site.write("astro.config.mjs", "");
     site.write(
         "src/content.config.ts",
         "image().describe(\"value=posto.media.cdn\")",
@@ -212,6 +214,68 @@ fn blocking_problems_stop_publishing_before_any_upload() {
     ));
     assert!(media.published.lock().expect("lock").is_empty());
     assert_eq!(remote_commits(&remote), 1);
+}
+
+#[test]
+fn a_build_that_names_an_image_does_not_keep_its_local_copy() {
+    let (site, _remote, media) = cdn_site();
+    site.write("hugo.toml", "");
+    let page = "<img src=\"/photos/harbor.jpg\">";
+    site.write("public/index.html", page);
+    let plan = |site: &Site| {
+        let preview = preview_media_plan(&site.root, Some(&config(true)), &[], &media);
+        preview.plan.expect("plan")
+    };
+    let harbor = site.abs("src/data/photos/harbor.jpg");
+    assert_eq!(plan(&site).removals, std::slice::from_ref(&harbor));
+
+    // The same page in the site itself, or in a build it commits, does.
+    site.write("layouts/index.html", page);
+    let kept = plan(&site);
+    assert!(kept.removals.is_empty());
+    let by = "layouts/index.html".to_string();
+    assert_eq!(
+        kept.warnings,
+        [CdnPlanWarning::Referenced { path: harbor, by }]
+    );
+    std::fs::remove_file(site.path("layouts/index.html")).expect("remove");
+    let repo = git2::Repository::open(&site.root).expect("repo");
+    commit_all(&repo, "Commit the build");
+    assert!(plan(&site).removals.is_empty());
+}
+
+#[test]
+fn a_build_is_left_out_of_the_changes_and_can_be_ignored() {
+    let (site, remote, _media) = cdn_site();
+    site.write("hugo.toml", "");
+    commit_all(&git2::Repository::open(&site.root).expect("repo"), "Hugo");
+    site.write("public/index.html", "http://localhost:1313/");
+    site.write("public/tags/index.html", "http://localhost:1313/");
+    let mut sync = GitSync::default();
+    sync.set_root(Some(&site.root), None);
+    sync.local_changes_loaded(&site.root, local_changes(&site.root, None));
+    assert!(!sync.can_publish());
+    let note = left_out_note(&sync.left_out).expect("note");
+    assert_eq!(note.toggle, "public/ is left out");
+    assert_eq!(note.paths, ["public/"]);
+
+    site.write("resources/_gen/a.css", "");
+    let local = local_changes(&site.root, None);
+    let note = left_out_note(&local.left_out).expect("note");
+    assert_eq!(note.toggle, "2 generated items are left out");
+
+    posto_backend::git::ignore_left_out(site.root.clone()).expect("ignore");
+    sync.local_changes_loaded(&site.root, local_changes(&site.root, None));
+    assert_eq!(left_out_note(&sync.left_out), None);
+    assert!(sync.can_publish(), "the .gitignore itself is a change");
+    assert!(finished(run(&site, None).start(&FakeMedia::default())).published);
+    let repo = git2::Repository::open_bare(remote.path()).expect("remote");
+    let branch = current_branch(&site.root).expect("branch");
+    let head = repo
+        .find_reference(&format!("refs/heads/{branch}"))
+        .and_then(|head| head.peel_to_tree())
+        .expect("head");
+    assert!(head.get_name(".gitignore").is_some() && head.get_name("public").is_none());
 }
 
 #[test]
@@ -459,7 +523,7 @@ fn reverting_a_change_drops_it_from_the_list() {
     assert!(sync.begin_load_changes(&site.root));
     sync.changes_loaded(
         &site.root,
-        posto_backend::git::changed_files(site.root.clone()),
+        posto_backend::git::working_changes(site.root.clone()),
     );
     assert_eq!(sync.changes.as_ref().map(Vec::len), Some(2));
     let file = changed("M", "index.md");

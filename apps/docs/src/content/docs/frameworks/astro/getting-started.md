@@ -14,7 +14,7 @@ Use this checklist to enable the parts of Posto your site needs. The collection 
 2. **Commit the generated schemas** so typed forms work where no development server is running, including mobile and fresh clones. See [Recommended `.gitignore`](#recommended-gitignore).
 3. **Shape image collections as media libraries** — a collection pairing each image with its alt text and other metadata, entered once and reused everywhere the image appears. The rules are in [Media libraries](/frameworks/astro/media-libraries/).
 4. **Keep content components in `src/components`** so they appear in the MDX component palette with recognized props as form fields. See [Components and MDX](/frameworks/astro/components-and-mdx/).
-5. **Optionally commit Posto presentation settings.** Developer mode can create a `.posto/` overlay for collection order, entry labels, sorting, pinned entries, and field templates. It changes how Posto presents the derived collections without replacing the Astro schemas.
+5. **Optionally commit Posto presentation settings.** Developer mode can create a `.posto/` overlay for collection order, entry labels, sorting, pinned entries, and field templates. It changes how Posto presents the derived collections without replacing the Astro schemas. See [Describing collections](/frameworks/describing-collections/) for what the files can say.
 6. **Deploy through GitHub Actions** if you want the in-app [deployment indicator](/deployment/github/tracking-deployment-status/) to show when a publish is live.
 
 ## How Posto reads the project

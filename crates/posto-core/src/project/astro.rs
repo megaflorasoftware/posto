@@ -17,7 +17,8 @@ use crate::mdx::{
 };
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
-    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
+    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SchemaSources,
+    SiteUrlSource,
 };
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
@@ -286,7 +287,7 @@ pub fn load_astro_derived_config(
 ) -> Result<Option<DerivedConfig>, String> {
     const SUFFIX: &str = ".schema.json";
     let Some(listed) =
-        io.list_dir_files_optional(&format!("{root}/.astro/collections"), &["json"])?
+        io.list_dir_files_optional(&format!("{root}/{GENERATED_SCHEMAS}"), &["json"])?
     else {
         return Ok(None);
     };
@@ -315,6 +316,8 @@ pub fn load_astro_derived_config(
         diagnostics,
     }))
 }
+
+const GENERATED_SCHEMAS: &str = ".astro/collections";
 
 /// The site's own scripts, and the settings that say what an import means.
 fn script_paths(root: &str) -> Vec<PathMatcher> {
@@ -365,14 +368,22 @@ impl ProjectAdapter for AstroAdapter {
         load_astro_derived_config(root, io)
     }
 
+    fn schema_sources(&self) -> Option<SchemaSources> {
+        Some(SchemaSources {
+            definitions: &CONTENT_CONFIGS,
+            generated: GENERATED_SCHEMAS,
+        })
+    }
+
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/.astro/collections/"))];
+        let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/{GENERATED_SCHEMAS}/"))];
         // The content config can be in any source folder, and import from any
         // script of the site.
         schema_paths.extend(
             CONTENT_CONFIGS
                 .iter()
-                .chain(&ASTRO_CONFIGS)
+                .map(|path| path.trim_start_matches("src/"))
+                .chain(ASTRO_CONFIGS)
                 .flat_map(|name| {
                     [format!("{root}/{name}"), format!("{root}/**/{name}")].map(PathMatcher::glob)
                 }),
@@ -495,16 +506,17 @@ impl ProjectAdapter for AstroAdapter {
     }
 
     fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        // The dev server rewrites most of it all the time.
+        // The dev server rewrites most of it all the time. The schemas are
+        // committed for the mobile app, which can't generate them.
         vec![IgnoreRule {
             path: ".astro".into(),
-            except: vec![".astro/collections".into()],
+            except: vec![GENERATED_SCHEMAS.into()],
         }]
     }
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_documents: true,
+            derives_collections: true,
             component_blocks: Some(&ASTRO_COMPONENT_BLOCKS),
             entry_ids: Some(&PATH_ENTRY_IDS),
         }

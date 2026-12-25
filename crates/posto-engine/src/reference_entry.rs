@@ -13,8 +13,9 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::form::FormContext;
-use crate::form_model::{js_slice_from, reference_template, root_relative, utf16_len};
-use crate::new_file::{build_new_file_from_values, new_file_format};
+use crate::form_model::{reference_template, root_relative};
+use crate::new_file::{collection_format, new_entry_file};
+use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, FileGroup, IdScheme};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -44,19 +45,22 @@ pub fn create_reference_entry(
             });
         return create_data_document_entry(&group, collection, Some(values));
     }
-    let dir = format!("{}/{}", context.root, collection.path);
-    let existing = posto_backend::fs::list_dir_files(dir.clone(), Vec::new())?;
+    let folder = new_entry_folder(collection)
+        .ok_or("Posto doesn't know where this collection's files are.")?;
+    let dir = format!("{}/{folder}", context.root);
+    let dir = dir.trim_end_matches('/').to_string();
+    let existing = posto_backend::fs::list_dir_files_optional(dir.clone(), Vec::new())?;
     let group = FileGroup {
         label: collection
             .label
             .clone()
             .unwrap_or_else(|| collection.name.clone()),
         path: dir,
-        files: existing,
+        files: existing.unwrap_or_default(),
         ..FileGroup::default()
     };
-    let format = new_file_format(context.root, &group.path, context.config);
-    let created = build_new_file_from_values(context.root, &group, context.config, values, format);
+    let format = collection_format(context.root, collection, context.config);
+    let created = new_entry_file(collection, &group, values, format);
     posto_backend::fs::create_text_file(created.path.clone(), created.content.clone())?;
     Ok(reference_value(
         collection,
@@ -97,13 +101,13 @@ pub fn reference_value(
     };
     match (field.options.id_scheme, context.entry_ids) {
         (Some(IdScheme::Framework), Some(ids)) => {
-            let base = format!("{}/{}/", context.root, collection.path);
+            let relative = path_in_collection(collection, context.root, path);
             let slug = created
                 .frontmatter
                 .as_ref()
                 .and_then(|frontmatter| frontmatter.get("slug"))
                 .map(String::as_str);
-            ids.derive(&js_slice_from(path, utf16_len(&base)), slug)
+            ids.derive(relative.unwrap_or(path), slug)
         }
         _ => match &field.options.value {
             Some(template) => reference_template(template, context.root, &created),
@@ -118,7 +122,6 @@ mod tests {
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
     use posto_core::{PathSegment, SiteConfig};
-    use std::collections::HashMap;
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
     /// "Untitled", renamed, saved as a new file named from the collection's
@@ -146,14 +149,12 @@ mod tests {
         assert_eq!(draft.value(&title), Some(Value::String("Untitled".into())));
         draft.set_text(&title, "Ada Lovelace").expect("editable");
 
-        let listed = HashMap::new();
         let context = FormContext {
             config: &config,
             root: &root,
             groups: &[],
             entry_ids: None,
             developer_mode: false,
-            reference_files: &listed,
         };
         let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
             .expect("created");
