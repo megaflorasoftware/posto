@@ -19,7 +19,7 @@ use crate::new_file::{build_filled_file, collection_format, NewFileSite};
 use posto_backend::NativeIo;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::schema::matching::{new_entry_folder, path_in_collection};
-use posto_core::{Collection, Field, FileEntry, FileGroup, IdScheme};
+use posto_core::{Collection, Field, FileEntry, IdScheme};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -33,21 +33,9 @@ pub fn create_reference_entry(
     adapter: &dyn ProjectAdapter,
 ) -> Result<String, String> {
     if let Some(data_file) = &collection.data_file {
-        let group = context
-            .groups
-            .iter()
-            .find(|group| group.data_collection.as_deref() == Some(collection.name.as_str()))
-            .cloned()
-            .unwrap_or_else(|| FileGroup {
-                label: collection
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| collection.name.clone()),
-                path: format!("{}/{}", context.root, data_file.path),
-                data_collection: Some(collection.name.clone()),
-                ..FileGroup::default()
-            });
-        return create_data_document_entry(&group, collection, Some(values));
+        let path = format!("{}/{}", context.root, data_file.path);
+        let created = create_data_document_entry(&path, collection, Some(values))?;
+        return Ok(created.id);
     }
     let folder = new_entry_folder(collection)
         .ok_or("Posto doesn't know where this collection's files are.")?;

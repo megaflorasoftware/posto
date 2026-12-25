@@ -36,7 +36,7 @@ fn is_record(value: &Value) -> bool {
 }
 
 /// Entry id/slug, coerced from a primitive. Objects/arrays aren't valid ids.
-fn entry_id(item: &Map<String, Value>) -> Option<String> {
+pub(super) fn entry_id(item: &Map<String, Value>) -> Option<String> {
     let id = match item.get("id") {
         Some(Value::Null) | None => item.get("slug"),
         some => some,

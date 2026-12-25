@@ -4,6 +4,7 @@
 
 use crate::frontmatter::{FrontMatter, FrontmatterFormat};
 use crate::posto::annotations::FieldDefaultSource;
+use crate::project::entry_identity::EntryIdentity;
 use crate::project::layout::SiteLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -613,13 +614,34 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// A logical entry inside an Astro file-loader data document.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A logical entry inside a data document. The file can change behind it, so
+/// before writing, look up where it is with
+/// [`find_entry`](crate::project::entry_identity::find_entry).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataEntryRef {
     pub collection: String,
     pub id: String,
+    /// Where it was when it was last seen.
     pub path: ValuePath,
     pub format: DataFormat,
+    /// What tells it from the file's other entries.
+    #[serde(default)]
+    pub identity: EntryIdentity,
+}
+
+impl DataEntryRef {
+    /// [`FileEntry::key`] of the entry, in the file at `path`.
+    pub fn key(&self, path: &str) -> String {
+        let place: Vec<String> = self
+            .path
+            .iter()
+            .map(|segment| match segment {
+                PathSegment::Key(key) => key.clone(),
+                PathSegment::Index(index) => index.to_string(),
+            })
+            .collect();
+        format!("{path}#{}:{}", self.collection, place.join("."))
+    }
 }
 
 /// A file in the sidebar. The backend returns these; `.posto` settings and
@@ -646,6 +668,20 @@ pub struct FileEntry {
 impl FileEntry {
     pub fn key(&self) -> &str {
         self.key.as_deref().unwrap_or(&self.path)
+    }
+
+    /// Whether both are the same file, or the same entry of one. The key of an
+    /// entry says where it was, so another can have it later.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (&self.data_entry, &other.data_entry) {
+            (Some(one), Some(two)) => {
+                self.path == other.path
+                    && one.collection == two.collection
+                    && one.identity.is_same(&two.identity)
+            }
+            (None, None) => self.key() == other.key(),
+            _ => false,
+        }
     }
 }
 

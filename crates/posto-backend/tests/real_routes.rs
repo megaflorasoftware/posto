@@ -44,6 +44,7 @@ fn data_groups(root: &str, config: &SiteConfig) -> Vec<FileGroup> {
                     id: entry.id,
                     path: entry.path,
                     format: file.format,
+                    identity: Default::default(),
                 }),
                 ..FileEntry::default()
             });

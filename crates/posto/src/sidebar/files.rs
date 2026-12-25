@@ -37,8 +37,8 @@ pub struct FilesSidebar {
     rows: Rc<Vec<TreeRow>>,
     /// Key of the file being edited.
     active: Option<String>,
-    /// Key of the row whose delete button was pressed once.
-    confirming_delete: Option<String>,
+    /// The row whose delete button was pressed once.
+    confirming_delete: Option<Arc<FileEntry>>,
     developer_mode: bool,
     /// How many collections the order dialog would list.
     orderable: usize,
@@ -314,7 +314,9 @@ impl FilesSidebar {
     ) -> impl IntoElement {
         let row = line.row;
         let active = self.active.as_deref() == Some(file.key());
-        let confirming = self.confirming_delete.as_ref() == Some(&row.key);
+        // Another entry can have the row since.
+        let confirming = self.confirming_delete.as_ref();
+        let confirming = confirming.is_some_and(|asked| asked.is_same(file));
         let theme = cx.theme();
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         let delete = if confirming {
@@ -359,10 +361,10 @@ impl FilesSidebar {
                         .group_hover("row", |style| style.visible())
                 })
                 .on_click(cx.listener({
-                    let key = row.key.clone();
+                    let file = file.clone();
                     move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.confirming_delete = Some(key.clone());
+                        this.confirming_delete = Some(file.clone());
                         // A keyboard user lands on it, to press it again.
                         if window.last_input_was_keyboard() {
                             this.confirm_focus.focus(window, cx);

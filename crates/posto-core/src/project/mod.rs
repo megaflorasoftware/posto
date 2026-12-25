@@ -8,6 +8,7 @@ pub mod data_files;
 pub mod detect;
 pub mod dev_server;
 pub mod eleventy;
+pub mod entry_identity;
 pub mod entry_ids;
 pub mod folders;
 pub mod generic;

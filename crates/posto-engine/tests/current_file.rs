@@ -2,11 +2,12 @@
 //! interleavings, and a randomized run against an in-memory disk.
 
 use posto_backend::save::merge;
-use posto_core::{DataEntryRef, DataFormat, FileEntry};
+use posto_core::FileEntry;
 use posto_engine::current_file::{
     CloseOutcome, CurrentFile, FileEvent, RequestId, SaveState, Step, StepKind, StepOutput,
     StepResult,
 };
+use posto_engine::file_groups::data_group;
 use std::collections::BTreeMap;
 
 /// Files in memory, with every step the machine ran.
@@ -37,6 +38,7 @@ impl Disk {
                 path,
                 content,
                 base,
+                ..
             } => {
                 match (self.files.get(path), base) {
                     (None, _) => self.resurrections.push(path.clone()),
@@ -171,7 +173,8 @@ fn queues_a_rename_behind_an_in_flight_save() {
         StepKind::Write {
             path: "/site/old.md".into(),
             content: "changed".into(),
-            base: Some("disk:old".into())
+            base: Some("disk:old".into()),
+            entry: None,
         }
     );
 
@@ -206,7 +209,8 @@ fn flushes_pending_edits_to_the_old_file_before_opening_another() {
             StepKind::Write {
                 path: "/site/old.md".into(),
                 content: "changed".into(),
-                base: Some("disk:old".into())
+                base: Some("disk:old".into()),
+                entry: None,
             },
             StepKind::Read {
                 path: "/site/next.md".into()
@@ -567,39 +571,38 @@ fn a_failed_open_keeps_the_previous_file() {
     assert!(!file.is_opening());
 }
 
-fn data_entry(id: &str, index: usize) -> FileEntry {
-    FileEntry {
-        name: id.into(),
-        path: "/site/data/authors.json".into(),
-        key: Some(format!("/site/data/authors.json#authors:{index}")),
-        data_entry: Some(DataEntryRef {
-            collection: "authors".into(),
-            id: id.into(),
-            path: vec![index.into()],
-            format: DataFormat::Json,
-        }),
-        ..FileEntry::default()
-    }
+const AUTHORS: &str = r#"[{"id": "ada"}, {"id": "bob"}]"#;
+
+fn data_entry(content: &str, id: &str) -> FileEntry {
+    let collection = serde_json::from_value(serde_json::json!({
+        "name": "authors", "type": "collection", "path": "data",
+        "dataFile": {"format": "json", "path": "data/authors.json"}, "fields": []
+    }))
+    .expect("collection");
+    let group = data_group("/site", &collection, content).expect("group");
+    let mut files = group.files.into_iter();
+    files.find(|file| file.name == id).expect("an entry")
 }
 
 #[test]
 fn switching_between_entries_of_one_document_saves_without_rereading() {
-    let mut disk = Disk::with(&[("/site/data/authors.json", "[]")]);
+    let mut disk = Disk::with(&[("/site/data/authors.json", AUTHORS)]);
     let mut file = CurrentFile::new();
-    file.open_file(data_entry("ada", 0));
+    file.open_file(data_entry(AUTHORS, "ada"));
     settle(&mut file, &mut disk);
-    file.on_edit("[1]".into());
+    let edited = AUTHORS.replace("\"ada\"", "\"ada\", \"n\": 1");
+    file.on_edit(edited.clone());
 
-    file.open_file(data_entry("bob", 1));
+    file.open_file(data_entry(AUTHORS, "bob"));
     let events = settle(&mut file, &mut disk);
 
     assert_eq!(disk.count(|kind| matches!(kind, StepKind::Read { .. })), 1);
-    assert_eq!(disk.files["/site/data/authors.json"], "[1]");
+    assert_eq!(disk.files["/site/data/authors.json"], edited);
     assert_eq!(
         file.data_entry().map(|entry| entry.id.as_str()),
         Some("bob")
     );
-    assert!(matches!(&events[..], [.., FileEvent::Opened { content, .. }] if content == "[1]"));
+    assert!(matches!(&events[..], [.., FileEvent::Opened { content, .. }] if *content == edited));
 }
 
 #[test]
@@ -648,21 +651,20 @@ fn a_failed_delete_saves_the_edit_it_dropped() {
 
 #[test]
 fn deleting_another_entry_of_the_open_document_reloads_it() {
-    let mut disk = Disk::with(&[("/site/data/authors.json", "[ada, bob]")]);
+    let mut disk = Disk::with(&[("/site/data/authors.json", AUTHORS)]);
     let mut file = CurrentFile::new();
-    file.open_file(data_entry("bob", 1));
+    file.open_file(data_entry(AUTHORS, "bob"));
     settle(&mut file, &mut disk);
-    file.delete_file(data_entry("ada", 0));
+    assert_eq!(file.active_key(), Some("/site/data/authors.json#authors:1"));
+    file.delete_file(data_entry(AUTHORS, "ada"));
     let delete = hold(&mut file);
+    let left = r#"[{"id": "bob"}]"#;
     disk.files
-        .insert("/site/data/authors.json".into(), "[bob]".into());
+        .insert("/site/data/authors.json".into(), left.into());
     file.finish(delete.id, Ok(StepOutput::Done));
     settle(&mut file, &mut disk);
-    assert_eq!(file.content(), "[bob]");
-    assert_eq!(
-        file.data_entry().map(|entry| entry.id.as_str()),
-        Some("bob")
-    );
+    assert_eq!(file.content(), left);
+    assert_eq!(file.active_key(), Some("/site/data/authors.json#authors:0"));
 }
 
 #[test]

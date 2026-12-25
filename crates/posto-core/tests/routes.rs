@@ -339,6 +339,7 @@ fn astro_entries_in_a_data_file_have_pages_of_their_own() {
             id: id.into(),
             path: Vec::new(),
             format: DataFormat::Json,
+            identity: Default::default(),
         }),
         ..FileEntry::default()
     };

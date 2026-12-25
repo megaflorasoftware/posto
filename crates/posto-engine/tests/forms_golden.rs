@@ -4,7 +4,8 @@
 
 use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::schema::matching::match_collection_for_dir;
-use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
+use posto_core::{Collection, FileEntry, FileGroup, PathSegment, SiteConfig};
+use posto_engine::file_groups::data_group;
 use posto_engine::form::{Form, FormChange};
 use posto_engine::new_file::{
     build_new_file, new_entry_file, rename_target_for_content, NewFileSite,
@@ -76,13 +77,11 @@ fn form_edits_write_what_was_recorded() {
         let mut form = match case.get("entryId") {
             Some(id) => {
                 let entry = entry.expect("data collection");
-                let data_file = entry.data_file.clone().expect("data file");
-                let data_entry = DataEntryRef {
-                    collection: entry.name.clone(),
-                    id: id.as_str().expect("id").to_string(),
-                    path: path(&case["entryPath"]),
-                    format: data_file.format,
-                };
+                let group = data_group("/site", &entry, content).expect("group");
+                let mut files = group.files.into_iter();
+                let file = files.find(|file| *id == json!(file.name));
+                let data_entry = file.and_then(|file| file.data_entry).expect("entry");
+                assert_eq!(data_entry.path, path(&case["entryPath"]));
                 Form::data(file_path, content, entry, data_entry)
             }
             None => Form::frontmatter(file_path, content, entry),

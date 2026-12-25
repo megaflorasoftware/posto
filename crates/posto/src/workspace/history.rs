@@ -9,6 +9,8 @@ const PASSING: Duration = Duration::from_secs(1);
 
 /// Something the pane can show.
 #[derive(Clone, Debug)]
+// There are only as many as the user went to.
+#[allow(clippy::large_enum_variant)]
 pub enum Place {
     File(FileEntry),
     Library {
@@ -23,7 +25,7 @@ impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             // The rest of a file's entry changes with what's in it.
-            (Self::File(one), Self::File(two)) => one.key() == two.key(),
+            (Self::File(one), Self::File(two)) => one.is_same(two),
             (
                 Self::Library { library, file },
                 Self::Library {
@@ -102,6 +104,15 @@ impl History {
         self.forward.retain(|place| place != gone);
         self.now.take_if(|place| place == gone);
         self.tidy();
+    }
+
+    /// The entry shown now was edited, or is elsewhere in its file.
+    pub fn entry_changed(&mut self, entry: &FileEntry) {
+        if let Some(Place::File(file)) = &mut self.now {
+            if file.path == entry.path && file.data_entry.is_some() {
+                *file = entry.clone();
+            }
+        }
     }
 
     /// Notes what the pane still shows, as it couldn't go elsewhere.
@@ -262,6 +273,28 @@ mod tests {
         history.media_renamed("/a", "/c/a");
         assert_eq!(history.go_back(), Some(image("/ab/x")));
         assert_eq!(history.go_back(), Some(image("/c/a/x")));
+    }
+
+    #[test]
+    fn keeps_to_an_entry_that_moves_in_its_file() {
+        let entry = |id: &str, index: usize| {
+            FileEntry {
+            path: "/site/people.json".into(),
+            key: Some(format!("/site/people.json#people:{index}")),
+            data_entry: serde_json::from_value(serde_json::json!({
+                "collection": "people", "id": id, "path": [index], "format": "json",
+                "identity": {"positional": false, "id": id, "content": 0, "shared": false, "list": 0}
+            }))
+            .expect("an entry"),
+            ..FileEntry::default()
+        }
+        };
+        let (mut history, now) = history(&[file("a"), Place::File(entry("bob", 1))]);
+        // Its place is another's now.
+        history.entry_changed(&entry("bob", 0));
+        history.visit(Place::File(entry("cy", 1)), now);
+        assert_eq!(history.go_back(), Some(Place::File(entry("bob", 0))));
+        assert_eq!(history.go_back(), Some(file("a")));
     }
 
     #[test]

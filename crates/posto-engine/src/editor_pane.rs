@@ -337,6 +337,7 @@ mod tests {
             id: "ada".into(),
             path: vec![0.into()],
             format: DataFormat::Json,
+            identity: Default::default(),
         };
         let header = editor_header(
             "/site",
