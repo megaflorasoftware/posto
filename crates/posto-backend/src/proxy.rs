@@ -158,18 +158,30 @@ impl Drop for ProxyListener {
     }
 }
 
-fn is_page_route(path: &str) -> bool {
+/// Whether a script that fetches `path` may be after a page. When the browser
+/// itself goes there, the answer's content type tells.
+fn looks_like_page(path: &str) -> bool {
     if !path.starts_with('/') || path.starts_with("/_") || path.starts_with("/@") {
         return false;
     }
-    !path.rsplit('/').next().unwrap_or("").contains('.')
+    let name = path.rsplit('/').next().unwrap_or("");
+    !name.contains('.') || name.ends_with(".html") || name.ends_with(".htm")
+}
+
+/// A header's value, from a request's or a response's head.
+pub(crate) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
 }
 
 struct RequestInfo {
     path: String,
     is_get: bool,
     /// Browser-marked navigation: `Sec-Fetch-Mode: navigate` (or, on engines
-    /// without Sec-Fetch headers, an `Accept: text/html` heuristic).
+    /// without Sec-Fetch headers, an `Accept: text/html` heuristic). Not of a
+    /// frame inside the page.
     navigate: bool,
     /// Prefetch/preload: `(Sec-)Purpose: prefetch`.
     prefetch: bool,
@@ -179,12 +191,16 @@ fn parse_request_head(head: &str) -> Option<RequestInfo> {
     let mut first = head.lines().next()?.split_whitespace();
     let method = first.next()?;
     let path = first.next()?.split('?').next()?.to_string();
-    let lower = head.to_lowercase();
-    let prefetch = lower.contains("purpose: prefetch");
-    let navigate = if lower.contains("sec-fetch-mode:") {
-        lower.contains("sec-fetch-mode: navigate")
-    } else {
-        lower.contains("accept: text/html") || lower.contains("accept:text/html")
+    let says = |name, value: &str| {
+        header(head, name).is_some_and(|said| said.to_ascii_lowercase().starts_with(value))
+    };
+    let prefetch = says("sec-purpose", "prefetch") || says("purpose", "prefetch");
+    let framed = ["iframe", "frame", "embed", "object"]
+        .iter()
+        .any(|kind| says("sec-fetch-dest", kind));
+    let navigate = match header(head, "sec-fetch-mode") {
+        Some(mode) => mode.eq_ignore_ascii_case("navigate") && !framed,
+        None => says("accept", "text/html"),
     };
     Some(RequestInfo {
         path,
@@ -211,6 +227,8 @@ const REPORT_PATH: &str = "/__posto_route";
 ///    page) and restore it after reload when the path is unchanged.
 const REPORTER: &str = concat!(
     "<script>(()=>{",
+    // Of a page inside the page, the address says nothing.
+    "if(self!==top)return;",
     "const s=(k,p)=>{fetch('/__posto_route?'+k+'='+encodeURIComponent(p)+'&t='+Date.now())",
     ".catch(()=>{})};",
     "const r=()=>s('p',location.pathname);",
@@ -254,25 +272,23 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Insert the reporter right after the opening <head> tag (start of document
-/// when there is none, so it still runs before any other script).
+/// Where the first `tag` (`<head`) in lowercase HTML ends.
+fn end_of_tag(lower: &[u8], tag: &[u8]) -> Option<usize> {
+    let start = lower.windows(tag.len()).position(|w| w == tag)?;
+    let rest = &lower[start + tag.len()..];
+    rest.first()
+        .is_some_and(|&b| b == b'>' || b.is_ascii_whitespace())
+        .then(|| rest.iter().position(|&b| b == b'>'))?
+        .map(|end| start + tag.len() + end + 1)
+}
+
+/// Insert the reporter right after the opening <head> tag, so it runs before
+/// any other script. The tag is optional, and minifiers leave it out; then it
+/// goes after the doctype, which the browser ignores further down.
 fn inject_reporter(body: &[u8]) -> Vec<u8> {
     let lower = body.to_ascii_lowercase();
-    let insert_at = lower
-        .windows(5)
-        .position(|w| w == b"<head")
-        .filter(|&p| {
-            matches!(
-                lower.get(p + 5),
-                Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
-            )
-        })
-        .and_then(|p| {
-            lower[p..]
-                .iter()
-                .position(|&b| b == b'>')
-                .map(|q| p + q + 1)
-        })
+    let insert_at = end_of_tag(&lower, b"<head")
+        .or_else(|| end_of_tag(&lower, b"<!doctype"))
         .unwrap_or(0);
     let mut out = Vec::with_capacity(body.len() + REPORTER.len());
     out.extend_from_slice(&body[..insert_at]);
@@ -281,10 +297,32 @@ fn inject_reporter(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Makes addresses on the dev server's own port (Hugo's and Jekyll's absolute
+/// links) lead back to the proxy. Otherwise a click would leave it.
+fn on_proxy(bytes: &[u8], upstream_port: u16, proxy_port: u16) -> Vec<u8> {
+    let own = ["localhost", "127.0.0.1"].map(|host| format!("{host}:{upstream_port}"));
+    let proxied = format!("localhost:{proxy_port}");
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(&byte) = rest.first() {
+        match own.iter().find(|own| rest.starts_with(own.as_bytes())) {
+            Some(own) => {
+                out.extend_from_slice(proxied.as_bytes());
+                rest = &rest[own.len()..];
+            }
+            None => {
+                out.push(byte);
+                rest = &rest[1..];
+            }
+        }
+    }
+    out
+}
+
 /// Relay the upstream response; when it is an uncompressed 200 text/html
-/// page, buffer the body (the upstream was told Connection: close), splice in
-/// the reporter script, and fix Content-Length. Anything else streams through
-/// untouched.
+/// page, buffer the body (the upstream was told Connection: close), point its
+/// links at the proxy, splice in the reporter script, and fix Content-Length.
+/// Anything else streams through, except that a redirect stays on the proxy.
 fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io::Result<Relayed> {
     use std::io::{Read, Write};
     let mut buf: Vec<u8> = Vec::new();
@@ -305,26 +343,35 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
             return Ok(Relayed::Answer);
         }
     };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let lower = head.to_lowercase();
-    let is_html_page = lower.lines().next().is_some_and(|l| l.contains(" 200"))
-        && lower.contains("text/html")
-        && !lower.contains("content-encoding:");
+    let ports = (upstream.peer_addr()?.port(), client.local_addr()?.port());
+    let head = on_proxy(&buf[..header_end], ports.0, ports.1);
+    let head = String::from_utf8_lossy(&head).to_string();
+    let status = head.split_whitespace().nth(1).unwrap_or("");
+    // A server that doesn't say is taken to send pages.
+    let is_html =
+        header(&head, "content-type").is_none_or(|kind| kind.to_ascii_lowercase().contains("html"));
+    let is_html_page = status == "200"
+        && header(&head, "content-type")
+            .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"))
+        && header(&head, "content-encoding").is_none();
     if !is_html_page {
-        client.write_all(&buf)?;
+        client.write_all(head.as_bytes())?;
+        client.write_all(&buf[header_end..])?;
         std::io::copy(upstream, client)?;
-        let redirect =
-            lower.contains("\nlocation:") && lower.lines().next().is_some_and(|l| l.contains(" 3"));
-        return Ok(match redirect {
-            true => Relayed::Redirect,
-            false => Relayed::Answer,
-        });
+        return Ok(
+            if status.starts_with('3') && header(&head, "location").is_some() {
+                Relayed::Redirect
+            } else if is_html {
+                Relayed::Answer
+            } else {
+                // A feed or a download isn't one of the site's pages.
+                Relayed::Nothing
+            },
+        );
     }
     let mut body = buf[header_end..].to_vec();
-    let content_length = lower
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok());
+    let content_length =
+        header(&head, "content-length").and_then(|length| length.parse::<usize>().ok());
     if let Some(len) = content_length {
         while body.len() < len {
             let n = upstream.read(&mut chunk)?;
@@ -342,10 +389,10 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
             body.extend_from_slice(&chunk[..n]);
         }
     }
-    if lower.contains("transfer-encoding: chunked") {
+    if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         body = dechunk(&body);
     }
-    let body = inject_reporter(&body);
+    let body = inject_reporter(&on_proxy(&body, ports.0, ports.1));
     let mut new_head = head
         .lines()
         .filter(|l| {
@@ -418,15 +465,15 @@ fn handle_proxy_conn(
         client.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
         return Ok(());
     }
-    // Page-shaped GETs are candidates for script injection; real navigations
-    // (marked by the browser) also record the route directly. Client-router
+    // Navigations (marked by the browser) and page-shaped GETs are candidates
+    // for script injection; navigations also record the route. Client-router
     // page loads and prefetches look identical on the wire — only the
     // reporter script, which prefetched documents never execute, can tell
     // where the iframe actually went.
     let mut inject = false;
     let mut load = None;
     if let Some(req) = parse_request_head(&head) {
-        if req.is_get && is_page_route(&req.path) {
+        if req.is_get && (req.navigate || looks_like_page(&req.path)) {
             if req.navigate && !req.prefetch {
                 load = Some(routes.start(req.path));
             }
@@ -436,7 +483,7 @@ fn handle_proxy_conn(
     // Only the first request per connection is parsed, so ask the server to
     // close after responding — unless this is a WebSocket upgrade (HMR),
     // which must be tunneled untouched.
-    let is_upgrade = head.to_lowercase().contains("upgrade:");
+    let is_upgrade = header(&head, "upgrade").is_some();
     if is_upgrade {
         inject = false;
     }
@@ -583,8 +630,10 @@ mod tests {
                 req.is_get && req.navigate && !req.prefetch,
             )
         };
-        let nav = "GET /blog/my-post HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n\r\n";
+        let nav = "GET /blog/my-post HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n";
         assert_eq!(parse(nav), ("/blog/my-post".to_string(), true));
+        let frame = "GET /demo.html HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n\r\n";
+        assert_eq!(parse(frame), ("/demo.html".to_string(), false));
         let fetch = "GET /about HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: cors\r\n\r\n";
         assert_eq!(parse(fetch), ("/about".to_string(), false));
         let prefetch_link = "GET /about HTTP/1.1\r\nHost: x\r\nSec-Fetch-Mode: navigate\r\nSec-Purpose: prefetch\r\n\r\n";
@@ -595,11 +644,81 @@ mod tests {
         let query = "GET /about?x=1 HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\n\r\n";
         assert_eq!(parse(query), ("/about".to_string(), true));
 
-        assert!(is_page_route("/blog/my-post"));
-        assert!(is_page_route("/"));
-        assert!(!is_page_route("/_astro/x.css"));
-        assert!(!is_page_route("/@vite/client"));
-        assert!(!is_page_route("/favicon.ico"));
+        assert!(looks_like_page("/blog/my-post"));
+        assert!(looks_like_page("/"));
+        assert!(!looks_like_page("/_astro/x.css"));
+        assert!(!looks_like_page("/@vite/client"));
+        assert!(!looks_like_page("/favicon.ico"));
+        assert!(looks_like_page("/2026/12/25/welcome.html"));
+    }
+
+    #[test]
+    fn the_reporter_leaves_a_page_without_a_head_in_standards_mode() {
+        let injected = |html: &str| {
+            let page = inject_reporter(html.as_bytes());
+            String::from_utf8(page).unwrap().replace(REPORTER, "|")
+        };
+        assert_eq!(
+            injected("<!doctype html><title>A</title>"),
+            "<!doctype html>|<title>A</title>"
+        );
+        assert_eq!(
+            injected("<!DOCTYPE html>\n<html><head lang=\"en\"><title>A</title>"),
+            "<!DOCTYPE html>\n<html><head lang=\"en\">|<title>A</title>"
+        );
+        assert_eq!(injected("<header>A</header>"), "|<header>A</header>");
+    }
+
+    /// The proxy in front of a server that gives one answer, with its own
+    /// port for `PORT`, and what the browser gets for `path`.
+    fn answered(path: &str, answer: &'static str) -> (String, PreviewProxy) {
+        use std::io::{Read, Write};
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = upstream.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut conn in upstream.incoming().flatten() {
+                let _ = conn.read(&mut [0u8; 4096]);
+                let answer = answer.replace("PORT", &port.to_string());
+                let _ = conn.write_all(answer.as_bytes());
+            }
+        });
+        let proxy = PreviewProxy::default();
+        *lock(&proxy.upstream_port) = port;
+        let mut browser = TcpStream::connect(("127.0.0.1", proxy.ensure().unwrap())).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\n\r\n");
+        browser.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        browser.read_to_string(&mut response).unwrap();
+        (response, proxy)
+    }
+
+    #[test]
+    fn absolute_links_stay_on_the_proxy() {
+        let page = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\r\n\
+            <a href=\"http://localhost:PORT/a/\">a</a><a href=\"//127.0.0.1:PORT/b/\">b</a>\
+            <script src=\"/livereload.js?port=PORT\"></script>";
+        let (response, proxy) = answered("/", page);
+        let port = proxy.ensure().unwrap();
+        assert!(response.contains(&format!("\"http://localhost:{port}/a/\"")));
+        assert!(response.contains(&format!("\"//localhost:{port}/b/\"")));
+        // The live reload connects to the server itself.
+        assert!(!response.contains(&format!("?port={port}")));
+
+        let redirect = "HTTP/1.1 301 Moved\r\nLocation: http://localhost:PORT/a/\r\n\r\n";
+        let (response, proxy) = answered("/a", redirect);
+        let port = proxy.ensure().unwrap();
+        assert!(response.contains(&format!("Location: http://localhost:{port}/a/\r\n")));
+    }
+
+    #[test]
+    fn the_content_type_tells_a_page_from_a_file() {
+        let shown = |path, answer| answered(path, answer).1.routes.get().shown;
+        let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>Hi</p>";
+        for path in ["/2026/welcome.html", "/v1.2", "/_drafts/a"] {
+            assert_eq!(shown(path, page).as_deref(), Some(path));
+        }
+        let feed = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\r\n<rss/>";
+        assert_eq!(shown("/feed", feed), None);
     }
 
     #[test]
