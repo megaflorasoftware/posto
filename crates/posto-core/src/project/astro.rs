@@ -17,8 +17,10 @@ use crate::project::adapter::{
     IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
 };
 use crate::project::detect::ProjectType;
+use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
+use crate::project::serving::{astro_output, astro_server, js_string_field};
 use crate::types::{CollectionSchema, Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -281,19 +283,8 @@ pub fn load_astro_derived_config(
 
 const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
 
-/// `(?:^|[\s,{(])site\s*:\s*(['"`])([^'"`]+)\1` with the `m` flag, the
-/// backreference spelled out per quote.
 fn site_field(source: &str) -> Option<String> {
-    static SITE_FIELD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&js_pattern(
-            r#"(?m)(?:^|[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF},{(])site{s}*:{s}*(?:'([^'"`]+)'|"([^'"`]+)"|`([^'"`]+)`)"#,
-        ))
-        .unwrap()
-    });
-    let captures = SITE_FIELD.captures(source)?;
-    (1..=3)
-        .find_map(|group| captures.get(group))
-        .map(|site| site.as_str().to_string())
+    js_string_field(source, "site")
 }
 
 fn frontmatter_slug(content: &str) -> Option<String> {
@@ -434,11 +425,19 @@ impl ProjectAdapter for AstroAdapter {
             .collect()
     }
 
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+        Ok(astro_server(root, io))
+    }
+
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        astro_output(root, io)
+    }
+
     fn watch_ignores(&self) -> Vec<IgnoreRule> {
+        // The dev server rewrites most of it all the time.
         vec![IgnoreRule {
-            prefix: Some(".astro/".into()),
-            glob: None,
-            except_prefixes: Some(vec![".astro/collections/".into()]),
+            path: ".astro".into(),
+            except: vec![".astro/collections".into()],
         }]
     }
 

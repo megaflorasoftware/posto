@@ -4,16 +4,17 @@ use crate::file_session::FileSession;
 use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
 use posto_backend::paths::PathExt as _;
-use posto_backend::watch::{self, WatchSession};
+use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
 use posto_core::project::adapter::{
     invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo};
+use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
 use posto_core::project::workspace::{
-    decide_workspace, scan_workspace, workspace_layout_changed, ProjectInventory,
-    WorkspaceDecision, WorkspaceScan,
+    decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
+    WorkspaceScan,
 };
 use posto_core::{FileGroup, ProjectIo as _};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
@@ -52,14 +53,7 @@ impl Site {
 
 /// The projects in a repository. Blocks.
 pub fn scan_repository(repo_root: &str) -> Result<WorkspaceScan, String> {
-    let inventory: Vec<_> = posto_backend::workspace::scan_projects(repo_root.to_string())?
-        .into_iter()
-        .map(|project| ProjectInventory {
-            dir: project.dir,
-            markers: project.markers,
-            posto_index: project.posto_index,
-        })
-        .collect();
+    let inventory = posto_backend::workspace::scan_projects(repo_root.to_string())?;
     Ok(scan_workspace(repo_root, &inventory))
 }
 
@@ -337,31 +331,16 @@ fn start_watching(
     adapter: &dyn ProjectAdapter,
     changes: async_channel::Sender<Vec<String>>,
 ) -> Result<(), String> {
-    let ignores = adapter
-        .watch_ignores()
-        .into_iter()
-        .map(|rule| watch::IgnoreRule {
-            prefix: rule.prefix,
-            glob: rule.glob,
-            except_prefixes: rule.except_prefixes.unwrap_or_default(),
-        })
-        .collect();
-    // Files at the top of the repository that decide which projects it has.
-    let markers = [
-        "package.json",
-        "pnpm-workspace.yaml",
-        "lerna.json",
-        "turbo.json",
-    ];
+    let ignores = watch_ignores(adapter, &site.root_str(), &NativeIo);
     let extra_paths = (site.repo_root != site.root).then(|| {
-        markers
+        workspace_files()
             .iter()
             .map(|name| site.repo_root.join(name).to_text())
             .collect()
     });
     watch.watch_root(
         site.root_str(),
-        Some(ignores),
+        ignores,
         extra_paths,
         Some(site.repo_root_str()),
         move |changed| {

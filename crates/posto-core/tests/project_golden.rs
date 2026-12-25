@@ -72,6 +72,7 @@ fn posto_config(io: &SiteIo) -> PostoConfig {
     let PostoIndex {
         collection_order,
         project,
+        dev_command: _,
         media_sources,
     } = index.as_deref().map(parse_posto_index).unwrap_or_default();
     let mut config = PostoConfig {

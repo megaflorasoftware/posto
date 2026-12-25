@@ -1,0 +1,201 @@
+//! How a site is served, and what its builds write.
+
+mod project_support;
+
+use posto_core::project::adapter::IgnoreRule;
+use posto_core::project::detect::{detect_project, ProjectType};
+use posto_core::project::dev_server::{dev_server, DevServer};
+use posto_core::project::folders::{is_unwatched, watch_ignores};
+use posto_core::project::registry::project_adapter;
+use project_support::MemoryIo;
+
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+fn site(files: Files) -> (ProjectType, MemoryIo) {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, source)| (format!("/site/{path}"), *source))
+        .collect();
+    let io = MemoryIo::new(files.iter().map(|(path, source)| (&**path, *source)));
+    (detect_project("/site", &io).unwrap().kind, io)
+}
+
+fn serve(files: Files) -> Result<DevServer, String> {
+    let (kind, io) = site(files);
+    dev_server("/site", project_adapter(kind), &io)
+}
+
+/// The command, whether it needs Node, and the program it needs.
+fn needs(files: Files) -> (String, bool, Option<&'static str>) {
+    let server = serve(files).unwrap();
+    let tool = server.tool.map(|tool| tool.program);
+    (server.command(4000, 4001), server.needs_node, tool)
+}
+
+const HUGO: &str = "hugo server --port 4000 --renderToMemory --buildDrafts --buildFuture";
+
+#[test]
+fn each_framework_has_its_own_command() {
+    let astro = needs(&[("astro.config.mjs", ""), ("package.json", "{}")]);
+    assert_eq!(astro, ("npx astro dev --port 4000".into(), true, None));
+    let eleventy = needs(&[("eleventy.config.js", "")]);
+    let command = "npx @11ty/eleventy --serve --port 4000";
+    assert_eq!(eleventy, (command.into(), true, None));
+    // Nothing to do with Node.
+    assert_eq!(
+        needs(&[("hugo.toml", "")]),
+        (HUGO.into(), false, Some("hugo"))
+    );
+    let jekyll = "jekyll serve --port 4000 --livereload --livereload-port 4001 --drafts --future";
+    assert_eq!(
+        needs(&[("_config.yml", "")]),
+        (jekyll.into(), false, Some("jekyll"))
+    );
+    assert_eq!(
+        needs(&[("_config.yml", ""), ("Gemfile", "")]),
+        (format!("bundle exec {jekyll}"), false, Some("bundle"))
+    );
+}
+
+#[test]
+fn a_sites_own_script_wins_over_its_framework() {
+    let script = |package| needs(&[("hugo.toml", ""), ("package.json", package)]);
+    assert_eq!(
+        script(r#"{"scripts":{"start":"vite","dev":"HUGO_ENV=dev hugo server -D"}}"#),
+        (
+            "HUGO_ENV=dev hugo server -D --port 4000".into(),
+            true,
+            Some("hugo")
+        )
+    );
+    // Comes with the site's packages.
+    let packaged = r#"{"scripts":{"start":"hugo server"},"devDependencies":{"hugo-bin":"1"}}"#;
+    assert_eq!(
+        script(packaged),
+        ("hugo server --port 4000".into(), true, None)
+    );
+    // No script, but Hugo runs PostCSS from the site's packages.
+    let postcss = r#"{"scripts":{"build":"hugo"},"devDependencies":{"postcss":"8"}}"#;
+    assert_eq!(script(postcss), (HUGO.into(), true, Some("hugo")));
+    assert_eq!(script("{}"), (HUGO.into(), false, Some("hugo")));
+}
+
+#[test]
+fn a_configured_command_wins_over_everything() {
+    let index = r#"{"dev":{"command":"make preview PORT={port}"}}"#;
+    let command = "make preview PORT=4000".to_string();
+    let files = [
+        (".posto/index.json", index),
+        ("package.json", r#"{"scripts":{"dev":"vite"}}"#),
+        ("hugo.toml", ""),
+    ];
+    assert_eq!(needs(&files), (command.clone(), false, None));
+    assert_eq!(needs(&files[..1]), (command, false, None));
+}
+
+#[test]
+fn an_unknown_site_says_what_to_add() {
+    let error = serve(&[("index.html", "")]).unwrap_err();
+    assert!(error.contains(".posto/index.json"), "{error}");
+    let error = serve(&[("package.json", "{"), ("astro.config.mjs", "")]).unwrap_err();
+    assert!(error.starts_with("Invalid package.json"), "{error}");
+}
+
+#[test]
+fn pages_can_be_under_a_path() {
+    let base = |path, source| serve(&[(path, source)]).unwrap().base_path;
+    for (path, source, expected) in [
+        (
+            "astro.config.mjs",
+            "export default { base: '/docs/' }",
+            "/docs",
+        ),
+        (
+            "astro.config.ts",
+            "defineConfig({\n  base: \"docs\",\n})",
+            "/docs",
+        ),
+        (
+            "astro.config.mjs",
+            "defineConfig({\n  // base: '/docs',\n})",
+            "",
+        ),
+        (
+            "astro.config.mjs",
+            "defineConfig({ base: process.env.BASE })",
+            "",
+        ),
+        (
+            "astro.config.mjs",
+            "defineConfig({ database: '/docs' })",
+            "",
+        ),
+        (
+            "eleventy.config.js",
+            "return { pathPrefix: \"/repo/\" }",
+            "/repo",
+        ),
+        (
+            "hugo.toml",
+            "baseURL = 'https://example.org/blog/'",
+            "/blog",
+        ),
+        ("hugo.yaml", "baseurl: https://example.org/", ""),
+        ("hugo.yml", "baseURL: //example.org/a/b", "/a/b"),
+        ("config/_default/hugo.toml", "baseURL = '/blog'", "/blog"),
+        ("_config.yml", "baseurl: /docs", "/docs"),
+        ("_config.yml", "baseurl: \"\"", ""),
+        ("_config.yml", "baseurl: [", ""),
+    ] {
+        assert_eq!(base(path, source), expected, "{path}: {source}");
+    }
+}
+
+#[test]
+fn builds_write_where_the_config_says() {
+    let first = |path, source| {
+        let (kind, io) = site(&[(path, source)]);
+        project_adapter(kind).output_paths("/site", &io)[0].clone()
+    };
+    let folders = "return { dir: { input: 'src', output: 'public' } }";
+    for (path, source, expected) in [
+        ("astro.config.mjs", "", "dist"),
+        ("astro.config.mjs", "{ outDir: './www/' }", "www"),
+        ("eleventy.config.js", "", "_site"),
+        ("eleventy.config.js", folders, "public"),
+        ("eleventy.config.js", "c.setOutputDirectory('www')", "www"),
+        ("eleventy.config.js", "plugin({ output: 'src' })", "_site"),
+        ("hugo.toml", "", "public"),
+        ("hugo.toml", "publishDir = 'docs'", "docs"),
+        ("_config.yml", "destination: ../elsewhere", "_site"),
+        ("_config.yml", "destination: ./", "_site"),
+        ("_config.yml", "destination: /var/www", "_site"),
+    ] {
+        assert_eq!(first(path, source), expected, "{path}: {source}");
+    }
+}
+
+#[test]
+fn only_its_own_frameworks_output_is_not_watched() {
+    let rules = |files| {
+        let (kind, io) = site(files);
+        watch_ignores(project_adapter(kind), "/site", &io)
+    };
+    let (astro, hugo) = (
+        rules(&[("astro.config.mjs", "")]),
+        rules(&[("hugo.toml", "")]),
+    );
+    let jekyll = rules(&[("_config.yml", "")]);
+    let ignored = |path: &str, rules: &[IgnoreRule]| is_unwatched(path, rules);
+
+    assert!(ignored("public/index.html", &hugo) && !ignored("public/logo.png", &astro));
+    assert!(!ignored("content/public/post.md", &hugo) && !ignored("public-talks/a.md", &hugo));
+    assert!(ignored("resources/_gen/a.jpg", &hugo) && ignored(".hugo_build.lock", &hugo));
+    assert!(ignored(".jekyll-cache/Jekyll/Cache/a", &jekyll));
+    assert!(ignored(".astro/types.d.ts", &astro));
+    assert!(!ignored(".astro/collections/blog.schema.json", &astro));
+    for rules in [&astro, &hugo, &jekyll] {
+        assert!(ignored("node_modules/a/index.js", rules) && ignored("dist/index.html", rules));
+        assert!(!ignored("content/post.md", rules));
+    }
+}

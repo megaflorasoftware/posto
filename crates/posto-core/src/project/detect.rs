@@ -1,12 +1,13 @@
-//! Classifies a working directory as Astro, Eleventy, Hugo or generic.
+//! Classifies a working directory as Astro, Eleventy, Hugo, Jekyll or generic.
 
-use crate::jsext::parse_json;
-use crate::posto::config::parse_posto_index;
+use crate::project::package_json::PackageJson;
 use crate::project::support::project_type_implemented;
+use crate::project::workspace::{classify, ProjectInventory};
 use crate::types::{PathKind, ProjectIo};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -14,13 +15,15 @@ pub enum ProjectType {
     Astro,
     Eleventy,
     Hugo,
+    Jekyll,
     Generic,
 }
 
-pub const PROJECT_TYPES: [ProjectType; 4] = [
+pub const PROJECT_TYPES: [ProjectType; 5] = [
     ProjectType::Astro,
     ProjectType::Eleventy,
     ProjectType::Hugo,
+    ProjectType::Jekyll,
     ProjectType::Generic,
 ];
 
@@ -30,7 +33,19 @@ impl ProjectType {
             Self::Astro => "astro",
             Self::Eleventy => "eleventy",
             Self::Hugo => "hugo",
+            Self::Jekyll => "jekyll",
             Self::Generic => "generic",
+        }
+    }
+
+    /// The framework's name, if it is one.
+    pub fn framework(self) -> Option<&'static str> {
+        match self {
+            Self::Astro => Some("Astro"),
+            Self::Eleventy => Some("Eleventy"),
+            Self::Hugo => Some("Hugo"),
+            Self::Jekyll => Some("Jekyll"),
+            Self::Generic => None,
         }
     }
 
@@ -59,10 +74,12 @@ pub enum ProjectEvidence {
     HugoConfig,
     HugoGenericConfig,
     HugoLayout,
+    JekyllConfig,
     Manifest,
     Pages,
     Posto,
     PostoIndex,
+    Workspace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,10 +105,11 @@ const fn directory(path: &'static str, evidence: ProjectEvidence) -> ProjectMark
     }
 }
 
-/// Canonical detection inputs, shared with adapter invalidation rules.
-pub const PROJECT_MARKERS: [ProjectMarker; 22] = {
+/// Every path that detection looks at. Finding projects in a folder, watching
+/// it and the adapters' invalidation rules all use this list.
+pub const PROJECT_MARKERS: &[ProjectMarker] = {
     use ProjectEvidence::*;
-    [
+    &[
         file("astro.config.mjs", AstroConfig),
         file("astro.config.ts", AstroConfig),
         file("astro.config.js", AstroConfig),
@@ -103,22 +121,34 @@ pub const PROJECT_MARKERS: [ProjectMarker; 22] = {
         file("eleventy.config.mjs", EleventyConfig),
         file("hugo.toml", HugoConfig),
         file("hugo.yaml", HugoConfig),
+        file("hugo.yml", HugoConfig),
         file("hugo.json", HugoConfig),
+        directory("config/_default", HugoConfig),
         file("config.toml", HugoGenericConfig),
         file("config.yaml", HugoGenericConfig),
+        file("config.yml", HugoGenericConfig),
         file("config.json", HugoGenericConfig),
+        file("_config.yml", JekyllConfig),
+        file("_config.yaml", JekyllConfig),
+        file("_config.toml", JekyllConfig),
         file("package.json", Manifest),
+        file("pnpm-workspace.yaml", Workspace),
+        file("lerna.json", Workspace),
+        file("turbo.json", Workspace),
         file(".pages.yml", Pages),
         directory(".posto", Posto),
         file(".posto/index.json", PostoIndex),
         directory(".astro", AstroState),
         directory("content", HugoLayout),
-        // Listed after `content` so the layout check reads both in order.
         directory("archetypes", HugoLayout),
     ]
 };
 
-fn evidence_paths(evidence: ProjectEvidence) -> Vec<&'static str> {
+/// `package.json` declares a workspace.
+pub(crate) const PACKAGE_WORKSPACES: &str = "package.json#workspaces";
+
+/// The paths that count as `evidence`, in order of precedence.
+pub fn marker_paths(evidence: ProjectEvidence) -> Vec<&'static str> {
     PROJECT_MARKERS
         .iter()
         .filter(|marker| marker.evidence == evidence)
@@ -126,95 +156,89 @@ fn evidence_paths(evidence: ProjectEvidence) -> Vec<&'static str> {
         .collect()
 }
 
-fn marker_path(evidence: ProjectEvidence) -> &'static str {
-    evidence_paths(evidence)[0]
+/// Other generators have a config file of the same name: Zola's has a
+/// `base_url`.
+fn is_other_config(marker: &ProjectMarker, source: &str) -> bool {
+    static ZOLA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*base_url\s*=").unwrap());
+    marker.evidence == ProjectEvidence::HugoGenericConfig && ZOLA.is_match(source)
 }
 
-fn join(root: &str, path: &str) -> String {
-    format!("{}/{path}", root.strip_suffix('/').unwrap_or(root))
-}
-
-fn first_existing(
-    root: &str,
-    names: &[&'static str],
+/// The markers in `dir`, given which paths are there. Besides those paths,
+/// `dependency:<name>` for a framework in `package.json`, and
+/// `package.json#workspaces`.
+pub fn project_inventory(
+    dir: &str,
     io: &dyn ProjectIo,
-) -> Result<Option<&'static str>, String> {
-    for name in names {
-        if io.path_exists(&join(root, name), Some(PathKind::File))? {
-            return Ok(Some(name));
-        }
-    }
-    Ok(None)
-}
-
-fn dependencies(source: Option<&str>) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let Some(parsed) = source.and_then(|source| parse_json(source).ok()) else {
-        return names;
-    };
-    for key in ["dependencies", "devDependencies", "peerDependencies"] {
-        if let Some(Value::Object(group)) = parsed.get(key) {
-            names.extend(group.keys().cloned());
-        }
-    }
-    names
-}
-
-/// Classifies one selected working directory. Rules are ordered by precedence.
-pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, String> {
+    is_there: impl Fn(&ProjectMarker) -> Result<bool, String>,
+) -> Result<ProjectInventory, String> {
     use ProjectEvidence::*;
-    let has_pages_yml = io.path_exists(&join(root, marker_path(Pages)), Some(PathKind::File))?;
-    let has_posto_dir =
-        io.path_exists(&join(root, marker_path(Posto)), Some(PathKind::Directory))?;
-    let posto_source = io.read_text_file_optional(&join(root, marker_path(PostoIndex)))?;
-    let package_source = io.read_text_file_optional(&join(root, marker_path(Manifest)))?;
-    let astro_config = first_existing(root, &evidence_paths(AstroConfig), io)?;
-    let eleventy_config = first_existing(root, &evidence_paths(EleventyConfig), io)?;
-    let hugo_config = first_existing(root, &evidence_paths(HugoConfig), io)?;
-    let generic_hugo_config = first_existing(root, &evidence_paths(HugoGenericConfig), io)?;
-    let has_astro_dir = io.path_exists(
-        &join(root, marker_path(AstroState)),
-        Some(PathKind::Directory),
-    )?;
-    let layout = evidence_paths(HugoLayout);
-    let has_content_dir = io.path_exists(&join(root, layout[0]), Some(PathKind::Directory))?;
-    let has_archetypes_dir = io.path_exists(&join(root, layout[1]), Some(PathKind::Directory))?;
-
-    let deps = dependencies(package_source.as_deref());
-    let project_override = posto_source
-        .as_deref()
-        .and_then(|source| parse_posto_index(source).project);
-    let mut markers: Vec<String> = Vec::new();
-    let mut add = |present: bool, marker: &str| {
-        if present {
-            markers.push(marker.to_string());
-        }
+    let dir = dir.strip_suffix('/').unwrap_or(dir);
+    let mut inventory = ProjectInventory {
+        dir: dir.to_string(),
+        ..ProjectInventory::default()
     };
-    add(has_pages_yml, ".pages.yml");
-    add(has_posto_dir, ".posto");
-    add(posto_source.is_some(), ".posto/index.json");
-    if let Some(project) = &project_override {
-        add(true, &format!("project:{project}"));
+    let mut package = None;
+    for marker in PROJECT_MARKERS {
+        if !is_there(marker)? {
+            continue;
+        }
+        if matches!(marker.evidence, HugoGenericConfig | Manifest | PostoIndex) {
+            let source = io.read_text_file_optional(&format!("{dir}/{}", marker.path))?;
+            let source = source.unwrap_or_default();
+            if is_other_config(marker, &source) {
+                continue;
+            }
+            match marker.evidence {
+                Manifest => package = PackageJson::parse(&source).ok(),
+                PostoIndex => inventory.posto_index = Some(source),
+                _ => {}
+            }
+        }
+        inventory.markers.push(marker.path.to_string());
     }
-    add(astro_config.is_some(), astro_config.unwrap_or_default());
-    add(deps.contains("astro"), "dependency:astro");
-    add(has_astro_dir, ".astro");
-    add(
-        eleventy_config.is_some(),
-        eleventy_config.unwrap_or_default(),
-    );
-    add(deps.contains("@11ty/eleventy"), "dependency:@11ty/eleventy");
-    add(hugo_config.is_some(), hugo_config.unwrap_or_default());
-    add(
-        generic_hugo_config.is_some(),
-        generic_hugo_config.unwrap_or_default(),
-    );
-    add(has_content_dir, "content");
-    add(has_archetypes_dir, "archetypes");
-    Ok(project_info_from_markers(&markers))
+    if let Some(package) = package {
+        // Hexo's config is named like Jekyll's.
+        if package.depends_on("hexo") {
+            let jekyll = marker_paths(JekyllConfig);
+            inventory
+                .markers
+                .retain(|marker| !jekyll.contains(&marker.as_str()));
+        }
+        if package.has_workspaces() {
+            inventory.markers.push(PACKAGE_WORKSPACES.to_string());
+        }
+        for dependency in ["astro", "@11ty/eleventy"] {
+            if package.depends_on(dependency) {
+                inventory.markers.push(format!("dependency:{dependency}"));
+            }
+        }
+    }
+    inventory.markers.sort();
+    Ok(inventory)
 }
 
-/// Classifies evidence returned by the bounded backend workspace inventory.
+/// Classifies one selected working directory.
+pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, String> {
+    let dir = root.strip_suffix('/').unwrap_or(root);
+    let inventory = project_inventory(root, io, |marker| {
+        io.path_exists(&format!("{dir}/{}", marker.path), Some(marker.kind))
+    })?;
+    Ok(classify(Some(&inventory)))
+}
+
+fn limited_support(kind: ProjectType) -> Option<String> {
+    let framework = kind
+        .framework()
+        .filter(|_| !project_type_implemented(kind))?;
+    Some(format!(
+        "Posto doesn't fully support {framework} yet. Fields come from each file's own values, \
+         and the preview doesn't follow the open file."
+    ))
+}
+
+/// Classifies a folder by its markers. A framework's own config file says more
+/// than a dependency, and that more than what could be left over or belong to
+/// something else.
 pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
     use ProjectEvidence::*;
     let marker_set: HashSet<&str> = markers.iter().map(AsRef::as_ref).collect();
@@ -236,53 +260,52 @@ pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
         let recognized = ProjectType::parse(name);
         let kind = recognized.unwrap_or(ProjectType::Generic);
         let diagnostic = match recognized {
-            None => Some(format!("project type '{name}' is not supported by this version; treating as generic")),
-            Some(kind) if !project_type_implemented(kind) => Some(format!(
-                "project type '{}' is recognized but not implemented by this version; using generic behavior",
-                kind.as_str()
+            Some(kind) => limited_support(kind),
+            None => Some(format!(
+                "Posto doesn't know the project type \"{name}\" from .posto/index.json, \
+                 so it treats this site as a generic one."
             )),
-            Some(_) => None,
         };
         return info(kind, vec!["overridden via .posto".into()], diagnostic);
     }
     let first_of = |evidence: ProjectEvidence| {
-        evidence_paths(evidence)
+        marker_paths(evidence)
             .into_iter()
             .find(|marker| has(marker))
     };
-    let astro = first_of(AstroConfig);
-    if astro.is_some() || has("dependency:astro") || has(".astro") {
-        let mut signals: Vec<String> = astro.into_iter().map(str::to_string).collect();
-        if has("dependency:astro") {
-            signals.push("astro dependency".into());
-        }
-        if has(".astro") {
-            signals.push(".astro directory".into());
-        }
-        return info(ProjectType::Astro, signals, None);
-    }
-    let eleventy = first_of(EleventyConfig);
-    if eleventy.is_some() || has("dependency:@11ty/eleventy") {
-        let mut signals: Vec<String> = eleventy.into_iter().map(str::to_string).collect();
-        if has("dependency:@11ty/eleventy") {
-            signals.push("@11ty/eleventy dependency".into());
-        }
-        return info(ProjectType::Eleventy, signals, None);
-    }
-    let hugo = first_of(HugoConfig);
-    let generic_hugo = first_of(HugoGenericConfig);
-    let hugo_layout = generic_hugo.is_some() && (has("content") || has("archetypes"));
-    if let Some(config) = hugo.or(generic_hugo.filter(|_| hugo_layout)) {
-        let signal = if hugo_layout {
-            "Hugo content layout"
-        } else {
-            "Hugo config"
-        };
-        return info(
+    let has_layout = first_of(HugoLayout).is_some();
+    let signals = [
+        (ProjectType::Astro, first_of(AstroConfig)),
+        (ProjectType::Eleventy, first_of(EleventyConfig)),
+        (ProjectType::Hugo, first_of(HugoConfig)),
+        (
+            ProjectType::Astro,
+            has("dependency:astro").then_some("astro dependency"),
+        ),
+        (
+            ProjectType::Eleventy,
+            has("dependency:@11ty/eleventy").then_some("@11ty/eleventy dependency"),
+        ),
+        (
             ProjectType::Hugo,
-            vec![config.to_string(), signal.to_string()],
-            Some("project type 'hugo' is recognized but not implemented by this version; using generic behavior".into()),
-        );
-    }
-    info(ProjectType::Generic, Vec::new(), None)
+            first_of(HugoGenericConfig).filter(|_| has_layout),
+        ),
+        (ProjectType::Jekyll, first_of(JekyllConfig)),
+        (
+            ProjectType::Astro,
+            has(".astro").then_some(".astro directory"),
+        ),
+    ];
+    let Some(kind) = signals
+        .iter()
+        .find_map(|(kind, signal)| signal.map(|_| *kind))
+    else {
+        return info(ProjectType::Generic, Vec::new(), None);
+    };
+    let found = signals
+        .iter()
+        .filter(|(other, _)| *other == kind)
+        .filter_map(|(_, signal)| signal.map(str::to_string))
+        .collect();
+    info(kind, found, limited_support(kind))
 }
