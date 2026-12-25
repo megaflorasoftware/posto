@@ -6,7 +6,7 @@ use fs2::FileExt;
 use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
 use posto_core::project::detect::detect_project;
 use posto_core::project::detect::project_files;
-use posto_core::project::folders::{is_build_folder, is_package_folder};
+use posto_core::project::folders::{has_pages, is_build_folder, is_package_folder};
 use posto_core::project::registry::project_adapter;
 use posto_core::schema::matching::CONTENT_EXTENSIONS;
 pub use posto_core::{FileEntry, FileGroup};
@@ -75,8 +75,15 @@ fn frontmatter_title(
 /// project in `dir` was built into. `top` is for the site's own folder, which
 /// can be a project without a file that says so.
 fn is_skipped(dir: &Path, name: &str, top: bool) -> bool {
-    is_package_folder(name)
-        || (is_build_folder(name) && (top || project_files().any(|file| dir.join(file).exists())))
+    if !is_build_folder(name) {
+        return is_package_folder(name);
+    }
+    if !top && !project_files().any(|file| dir.join(file).exists()) {
+        return false;
+    }
+    let root = dir.to_text();
+    let project = detect_project(&root, &NativeIo);
+    !project.is_ok_and(|project| has_pages(project_adapter(project.kind), &root, name, &NativeIo))
 }
 
 /// What the site's framework writes when it builds, as full paths.
@@ -1864,6 +1871,39 @@ mod tests {
         assert!(!text.iter().any(|path| path.ends_with(".html")));
         let folders = list_directories(format!("{root}/src/content")).unwrap();
         assert_eq!(folders.len(), 4);
+    }
+
+    /// Eleventy and Jekyll have pages in any folder but their output.
+    #[test]
+    fn a_build_folder_is_listed_where_the_framework_has_pages_in_it() {
+        let labels = |config: &str, source: &str, ignored: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            for (path, text) in [
+                (config, source),
+                (".eleventyignore", ignored),
+                ("package.json", "{}"),
+                ("build/a.md", "---\ntitle: A\n---\n"),
+                ("dist/a.md", "---\ntitle: A\n---\n"),
+            ] {
+                std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+                std::fs::write(dir.path().join(path), text).unwrap();
+            }
+            let root = dir.path().to_text();
+            let groups = list_files(root.clone()).unwrap();
+            let labels: Vec<_> = groups.into_iter().map(|group| group.label).collect();
+            let files = list_dir_files(root, vec!["md".into()]).unwrap();
+            assert_eq!(files.len(), labels.len(), "{config}: {source}");
+            labels
+        };
+        let eleventy = "eleventy.config.js";
+        assert_eq!(labels(eleventy, "", ""), ["build", "dist"]);
+        assert_eq!(labels(eleventy, "", "dist"), ["build"]);
+        let output = "export default () => ({ dir: { output: 'dist' } });";
+        assert_eq!(labels(eleventy, output, ""), ["build"]);
+        let input = "export default () => ({ dir: { input: 'src' } });";
+        assert_eq!(labels(eleventy, input, ""), [""; 0]);
+        assert_eq!(labels("_config.yml", "exclude: [dist]", ""), ["build"]);
+        assert_eq!(labels("astro.config.mjs", "", ""), [""; 0]);
     }
 
     #[test]

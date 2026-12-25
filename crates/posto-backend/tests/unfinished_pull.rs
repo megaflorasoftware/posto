@@ -295,17 +295,23 @@ fn only_locks_from_a_dead_posto_are_removed() {
     let locks = [".git/index.lock", ".git/refs/stash.lock"];
     let f = died(At::Landed);
     held(&f);
-    locks.map(|lock| write(&f.local, lock, ""));
+    for lock in locks {
+        write(&f.local, lock, "");
+    }
     assert!(matches!(recover(&f), RecoveryOutcome::Restored { .. }));
     assert!(!locks.iter().any(|lock| f.local.join(lock).exists()));
 
     // Posto was closed as usual, so another program is at work.
     let f = died(At::Landed);
-    locks.map(|lock| write(&f.local, lock, ""));
+    for lock in locks {
+        write(&f.local, lock, "");
+    }
     assert!(matches!(recover(&f), RecoveryOutcome::Blocked { .. }));
     assert!(locks.iter().all(|lock| f.local.join(lock).exists()));
     assert_eq!(stashes(&f), 1);
-    locks.map(|lock| std::fs::remove_file(f.local.join(lock)).unwrap());
+    for lock in locks {
+        std::fs::remove_file(f.local.join(lock)).unwrap();
+    }
     recover(&f);
     assert_eq!(read(&f.local, "index.md"), "# home, yours\n");
 }

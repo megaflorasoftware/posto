@@ -277,9 +277,13 @@ fn only_its_own_frameworks_output_is_not_watched() {
     assert!(ignored(".jekyll-cache/Jekyll/Cache/a", &jekyll));
     assert!(ignored(".astro/types.d.ts", &astro));
     assert!(!ignored(".astro/collections/blog.schema.json", &astro));
+    // Jekyll has pages there.
+    assert!(ignored("dist/index.html", &astro) && ignored("dist/index.html", &hugo));
+    assert!(!ignored("dist/index.html", &jekyll));
+    assert!(ignored("cache/a", &astro) && ignored("cache/a", &hugo));
     for rules in [&astro, &hugo, &jekyll] {
-        assert!(ignored("node_modules/a/index.js", rules) && ignored("dist/index.html", rules));
-        assert!(ignored("a/node_modules/b/index.js", rules) && ignored("cache/a", rules));
+        assert!(ignored("node_modules/a/index.js", rules));
+        assert!(ignored("a/node_modules/b/index.js", rules));
         for path in [
             "content/post.md",
             "content/docs/build/a.md",
@@ -288,6 +292,16 @@ fn only_its_own_frameworks_output_is_not_watched() {
             assert!(!ignored(path, rules), "{path}");
         }
     }
+}
+
+#[test]
+fn a_page_in_a_folder_called_build_is_watched_and_published() {
+    let (kind, io) = site(&[("eleventy.config.js", ""), ("build/a.md", "# A")]);
+    let adapter = project_adapter(kind);
+    let rules = watch_ignores(adapter, "/site", &io);
+    assert!(!is_unwatched("build/a.md", &rules) && is_unwatched("_site/a.html", &rules));
+    let rules = unpublished(adapter, "/site", &io);
+    assert!(!rules.iter().any(|rule| rule.path == "build"));
 }
 
 #[test]

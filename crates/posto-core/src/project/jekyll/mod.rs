@@ -99,6 +99,11 @@ impl ProjectAdapter for JekyllAdapter {
         jekyll_server(root, io)
     }
 
+    fn has_pages_in(&self, root: &str, name: &str, io: &dyn ProjectIo) -> bool {
+        let site = JekyllSite::read(root, io);
+        site.part_in_site(&format!("{name}/page.md")).is_some()
+    }
+
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         jekyll_output(root, io)
     }

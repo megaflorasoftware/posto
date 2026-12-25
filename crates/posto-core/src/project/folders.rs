@@ -10,7 +10,8 @@ use crate::types::ProjectIo;
 const PACKAGES: &str = "node_modules";
 
 /// Where tools put what they build or fetch, by the usual names. That's only
-/// so in a project's own folder: deeper down, `build` may well be a page's.
+/// so in a project's own folder: deeper down, `build` may well be a page's. It
+/// may be in a site's own folder too, if the framework has pages there.
 const BUILT: [&str; 6] = ["_vendor", "_site", "dist", "build", "out", "target"];
 
 /// Not watched, at any depth. These change by themselves.
@@ -20,10 +21,19 @@ pub fn is_package_folder(name: &str) -> bool {
     name == PACKAGES
 }
 
-/// Whether a folder with this name in a project's own folder is what the
-/// project was built into.
+/// Whether tools use this name for what they build.
 pub fn is_build_folder(name: &str) -> bool {
     BUILT.contains(&name)
+}
+
+/// Whether a folder at the top of the site at `root` has pages, although it's
+/// called what tools call their output. The site's own output has none.
+pub fn has_pages(adapter: &dyn ProjectAdapter, root: &str, name: &str, io: &dyn ProjectIo) -> bool {
+    adapter.has_pages_in(root, name, io)
+        && !adapter
+            .output_paths(root, io)
+            .iter()
+            .any(|path| path == name)
 }
 
 /// Whether a file or folder, relative to the site, is in one with packages or
@@ -39,7 +49,7 @@ pub fn is_within(path: &str, folder: &str) -> bool {
 }
 
 /// What not to watch in the site at `root`: the adapter's own rules, and
-/// what the framework's build writes.
+/// what the site's tools build.
 pub fn watch_ignores(
     adapter: &dyn ProjectAdapter,
     root: &str,
@@ -47,10 +57,16 @@ pub fn watch_ignores(
 ) -> Vec<IgnoreRule> {
     let output = adapter.output_paths(root, io).into_iter();
     let mut rules = adapter.watch_ignores();
-    rules.extend(output.map(|path| IgnoreRule {
-        path,
-        except: Vec::new(),
-    }));
+    let built = BUILT.into_iter().chain(["cache"]);
+    let built = built.filter(|name| !has_pages(adapter, root, name, io));
+    for path in output.chain(built.map(str::to_string)) {
+        if !rules.iter().any(|rule| rule.path == path) {
+            rules.push(IgnoreRule {
+                path,
+                except: Vec::new(),
+            });
+        }
+    }
     rules
 }
 
@@ -65,7 +81,7 @@ pub fn unpublished(
     io: &dyn ProjectIo,
 ) -> Vec<IgnoreRule> {
     let mut rules = watch_ignores(adapter, root, io);
-    for folder in [PACKAGES].into_iter().chain(BUILT).chain(DEPLOYED) {
+    for folder in [PACKAGES].into_iter().chain(DEPLOYED) {
         if !rules.iter().any(|rule| rule.path == folder) {
             rules.push(IgnoreRule {
                 path: folder.into(),
@@ -82,7 +98,7 @@ pub fn is_unwatched(path: &str, rules: &[IgnoreRule]) -> bool {
         is_within(path, &rule.path) && !rule.except.iter().any(|except| is_within(path, except))
     });
     ruled_out
-        || is_skipped(path)
-        || is_within(path, "cache")
-        || path.split('/').any(|name| UNWATCHED.contains(&name))
+        || path
+            .split('/')
+            .any(|name| is_package_folder(name) || UNWATCHED.contains(&name))
 }

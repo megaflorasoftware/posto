@@ -295,6 +295,11 @@ pub trait ProjectAdapter: Send + Sync {
     fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
         Vec::new()
     }
+    /// Whether files in the folder `name` at the top of the site can be pages.
+    /// It's asked about folders with names that are mostly for build output.
+    fn has_pages_in(&self, _root: &str, _name: &str, _io: &dyn ProjectIo) -> bool {
+        false
+    }
     /// What else the framework writes by itself, such as its state. It's
     /// neither watched nor published.
     fn watch_ignores(&self) -> Vec<IgnoreRule> {
