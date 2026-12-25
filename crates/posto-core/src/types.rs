@@ -229,9 +229,6 @@ pub struct ContentEntry {
     /// Explicit extension for the collection's entries (no leading dot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
-    /// Field named by `view.primary`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub view_primary: Option<String>,
     pub fields: Vec<Field>,
     // `.posto` overlay settings, filled by `posto::config::merge_posto_config`.
     #[serde(skip_serializing_if = "Option::is_none")]

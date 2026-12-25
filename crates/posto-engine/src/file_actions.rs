@@ -196,24 +196,6 @@ pub fn refresh_filename_template(
     ))
 }
 
-/// What to refresh after a delete.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeleteFollowUp {
-    /// The deleted file was `.pages.yml`.
-    pub reload_pages_config: bool,
-    /// Only the data groups changed (a data-document entry).
-    pub data_groups_only: bool,
-}
-
-/// After [`FileEvent::DeleteFinished`](crate::current_file::FileEvent::DeleteFinished)
-/// with `Ok`: what to refresh. On `Err`, show the error.
-pub fn after_delete(root: &str, file: &FileEntry) -> DeleteFollowUp {
-    DeleteFollowUp {
-        reload_pages_config: file.path == format!("{root}/.pages.yml"),
-        data_groups_only: file.data_entry.is_some(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,20 +382,5 @@ mod tests {
             std::fs::read_to_string(format!("{root}/data/authors.json")).expect("data file");
         assert!(written.contains("\"id\": \"untitled\""), "{written}");
         assert!(written.contains("\"name\": \"Untitled\""), "{written}");
-    }
-
-    #[test]
-    fn delete_follow_ups() {
-        let pages = FileEntry {
-            path: "/site/.pages.yml".into(),
-            ..FileEntry::default()
-        };
-        assert_eq!(
-            after_delete("/site", &pages),
-            DeleteFollowUp {
-                reload_pages_config: true,
-                data_groups_only: false
-            }
-        );
     }
 }

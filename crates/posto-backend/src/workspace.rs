@@ -22,7 +22,6 @@ pub(crate) const MARKERS: &[&str] = &[
     "config.toml",
     "config.yaml",
     "config.json",
-    ".pages.yml",
     "package.json",
     "pnpm-workspace.yaml",
     "lerna.json",

@@ -291,11 +291,6 @@ pub fn js_string(value: &Value) -> String {
     }
 }
 
-/// `value && typeof value === "object" && !Array.isArray(value)`.
-pub fn as_object(value: Option<&Value>) -> Option<&Map<String, Value>> {
-    value.and_then(Value::as_object)
-}
-
 /// `typeof value === "number"` for a JSON value, as a float.
 pub fn as_number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)

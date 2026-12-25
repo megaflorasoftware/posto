@@ -123,8 +123,7 @@ mod tests {
     use super::*;
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
-    use posto_core::pagescms::config::parse_pages_config;
-    use posto_core::PathSegment;
+    use posto_core::{PagesConfig, PathSegment};
     use std::collections::HashMap;
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
@@ -135,9 +134,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path().to_text();
         std::fs::create_dir_all(dir.path().join("src/content/authors")).expect("authors dir");
-        let config = parse_pages_config(
-            "content:\n  - name: authors\n    label: Authors\n    type: collection\n    path: src/content/authors\n    filename: \"{primary}.md\"\n    fields:\n      - { name: title, label: Name, type: string, required: true }\n",
-        )
+        let config: PagesConfig = serde_json::from_value(serde_json::json!({
+            "content": [{
+                "name": "authors", "label": "Authors", "path": "src/content/authors", "filename": "{primary}.md",
+                "fields": [{"name": "title", "label": "Name", "type": "string", "required": true}]
+            }]
+        }))
         .expect("config");
         let collection = config.content[0].clone();
         let field: Field = serde_json::from_value(serde_json::json!({

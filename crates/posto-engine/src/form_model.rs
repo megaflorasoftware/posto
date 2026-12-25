@@ -210,10 +210,10 @@ pub(crate) fn root_relative(root: &str, path: &str) -> String {
     js_slice_from(path, utf16_len(root) + 1)
 }
 
-/// Expands a Pages CMS reference `value`/`label` template for one file:
+/// Expands a reference `value`/`label` template for one file:
 /// `{name}` (with extension), `{path}` (from the site root), `{filename}`
 /// (without extension), `{extension}` and `{primary}` (the title when known,
-/// else the filename). Unknown tokens expand to nothing, as in Pages CMS.
+/// else the filename). Unknown tokens expand to nothing.
 pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").expect("token"));
     let dot = file.name.rfind('.').filter(|dot| *dot > 0);
@@ -272,7 +272,7 @@ pub fn reference_options(
                     ids.derive(&js_slice_from(&file.path, utf16_len(base)), slug)
                 }
             },
-            // Pages CMS stores the path from the site root by default.
+            // Without a template, the path from the site root.
             None => match value_template {
                 Some(template) => reference_template(template, root, file),
                 None => root_relative(root, &file.path),

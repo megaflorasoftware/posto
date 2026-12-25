@@ -147,10 +147,7 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        // The Pages CMS schema at the root is editable content; every other
-        // dotfile stays hidden.
-        let is_schema = dir == root && name == ".pages.yml";
-        if name.starts_with('.') && !is_schema {
+        if name.starts_with('.') {
             continue;
         }
         if path.is_dir() {
@@ -162,7 +159,7 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if is_schema || TEXT_EXTENSIONS.contains(&ext.as_str()) {
+            if TEXT_EXTENSIONS.contains(&ext.as_str()) {
                 let frontmatter = frontmatter_scalars(&path, &ext);
                 files.push(FileEntry {
                     title: frontmatter_title(frontmatter.as_ref()),
@@ -1495,10 +1492,9 @@ mod tests {
         std::fs::create_dir_all(&blogs).unwrap();
         std::fs::write(blogs.join("post.md"), "# hi").unwrap();
         std::fs::write(dir.join("index.md"), "# home").unwrap();
-        // The schema surfaces at the root; dotfiles elsewhere stay hidden.
-        std::fs::write(dir.join(".pages.yml"), "media: images").unwrap();
+        // Dotfiles stay hidden.
+        std::fs::write(dir.join(".settings.yml"), "a: 1").unwrap();
         std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
-        std::fs::write(blogs.join(".pages.yml"), "media: images").unwrap();
         let docs = dir.join("docs/guides");
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(dir.join("docs/readme.md"), "x").unwrap();
@@ -1512,7 +1508,7 @@ mod tests {
         let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(labels, vec!["", "docs", "docs/guides", "src/content/blogs"]);
         let root_names: Vec<&str> = groups[0].files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(root_names, vec![".pages.yml", "index.md"]);
+        assert_eq!(root_names, vec!["index.md"]);
         let blog_names: Vec<&str> = groups[3].files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(blog_names, vec!["post.md"]);
         assert!(groups[3].path.ends_with("src/content/blogs"));

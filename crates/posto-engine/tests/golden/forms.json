@@ -2,7 +2,91 @@
   "forms": [
     {
       "name": "comments, quoting and defaults on first edit",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/hello.md",
       "content": "---\ntitle: 'Hello: world'\n\n# When\ndate: 2024-01-05\ntags:\n  - a\n  - b\n---\n\nBody text\n",
@@ -167,7 +251,91 @@
     },
     {
       "name": "date spellings are kept",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/dates.md",
       "content": "---\ntitle: Dates\ndate: \"Jul 08 2022\"\n---\n",
@@ -211,7 +379,91 @@
     },
     {
       "name": "date times keep their zone and seconds",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/times.md",
       "content": "---\ntitle: Times\ndate: 2026-10-06T14:27:43+02:00\n---\nBody",
@@ -233,7 +485,91 @@
     },
     {
       "name": "controlled templates follow their fields",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "fieldSchemas": {
         "seo.description": {
@@ -272,7 +608,91 @@
     },
     {
       "name": "outside changes are re-read",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/sync.md",
       "content": "---\ntitle: One\n---\n",
@@ -318,7 +738,91 @@
     },
     {
       "name": "no schema infers fields and blanks instead of deleting",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": null,
       "path": "/site/notes/free.md",
       "content": "---\ntitle: Free\ncount: 2\nflags:\n  - x\nnested:\n  a: 1\n---\nText\n",
@@ -373,7 +877,91 @@
     },
     {
       "name": "a file without frontmatter gets one",
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/bare.md",
       "content": "Just a body\n",
@@ -404,7 +992,91 @@
     {
       "name": "reformatting npm yaml does that the port doesn't",
       "exact": false,
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "collection": "posts",
       "path": "/site/src/content/posts/reformat.md",
       "content": "---\r\n# The title\r\ntitle: 'Hello: world' # inline\r\ntags: [a, b]\r\nrating: 007\r\n---\r\n\r\nBody\r\n",
@@ -456,7 +1128,53 @@
     },
     {
       "name": "json data entries",
-      "config": "content:\n  - name: people\n    type: collection\n    path: src/data\n    fields:\n      - { name: id, type: string, required: true }\n      - { name: name, type: string, required: true }\n      - { name: born, type: date }\n      - { name: active, type: boolean, default: true }\n      - { name: roles, type: string, list: true }\n      - name: address\n        type: object\n        fields:\n          - { name: city, type: string, default: \"Paris\" }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "people",
+            "type": "collection",
+            "path": "src/data",
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "born",
+                "type": "date"
+              },
+              {
+                "name": "active",
+                "type": "boolean",
+                "default": true
+              },
+              {
+                "name": "roles",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "address",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "city",
+                    "type": "string",
+                    "default": "Paris"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
       "collection": "people",
       "dataFile": {
         "format": "json",
@@ -593,7 +1311,53 @@
     },
     {
       "name": "yaml data entries",
-      "config": "content:\n  - name: people\n    type: collection\n    path: src/data\n    fields:\n      - { name: id, type: string, required: true }\n      - { name: name, type: string, required: true }\n      - { name: born, type: date }\n      - { name: active, type: boolean, default: true }\n      - { name: roles, type: string, list: true }\n      - name: address\n        type: object\n        fields:\n          - { name: city, type: string, default: \"Paris\" }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "people",
+            "type": "collection",
+            "path": "src/data",
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "born",
+                "type": "date"
+              },
+              {
+                "name": "active",
+                "type": "boolean",
+                "default": true
+              },
+              {
+                "name": "roles",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "address",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "city",
+                    "type": "string",
+                    "default": "Paris"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
       "collection": "people",
       "dataFile": {
         "format": "yaml",
@@ -731,7 +1495,53 @@
     {
       "name": "toml data entries",
       "exact": false,
-      "config": "content:\n  - name: people\n    type: collection\n    path: src/data\n    fields:\n      - { name: id, type: string, required: true }\n      - { name: name, type: string, required: true }\n      - { name: born, type: date }\n      - { name: active, type: boolean, default: true }\n      - { name: roles, type: string, list: true }\n      - name: address\n        type: object\n        fields:\n          - { name: city, type: string, default: \"Paris\" }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "people",
+            "type": "collection",
+            "path": "src/data",
+            "fields": [
+              {
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "born",
+                "type": "date"
+              },
+              {
+                "name": "active",
+                "type": "boolean",
+                "default": true
+              },
+              {
+                "name": "roles",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "address",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "city",
+                    "type": "string",
+                    "default": "Paris"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
       "collection": "people",
       "dataFile": {
         "format": "toml",
@@ -878,7 +1688,91 @@
         ],
         "date": "2024-01-05"
       },
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "result": {
         "path": "/site/src/content/posts/Hello.md",
         "content": "---\ntitle: \"Hello\"\ndate: 2024-01-05\ntags:\n  - \"a\"\n---\n"
@@ -893,7 +1787,91 @@
       "values": {
         "title": "hello"
       },
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "result": {
         "path": "/site/src/content/posts/hello-2.md",
         "content": "---\ntitle: \"hello\"\n---\n"
@@ -906,7 +1884,91 @@
       "values": {
         "title": "a/b"
       },
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "result": {
         "path": "/site/src/content/posts/untitled.md",
         "content": "---\ntitle: \"a/b\"\n---\n"
@@ -919,7 +1981,91 @@
         "untitled.md"
       ],
       "values": {},
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "result": {
         "path": "/site/src/content/posts/untitled-2.md",
         "content": ""
@@ -935,7 +2081,91 @@
       "values": {
         "title": "x"
       },
-      "config": "content:\n  - name: posts\n    label: Posts\n    type: collection\n    path: src/content/posts\n    filename: \"{fields.title}.md\"\n    fields:\n      - { name: title, type: string, required: true }\n      - { name: date, type: date }\n      - { name: draft, type: boolean, default: false }\n      - { name: rating, type: number, default: 3 }\n      - { name: tags, type: string, list: true }\n      - name: seo\n        type: object\n        fields:\n          - { name: description, type: string, default: \"\" }\n          - { name: noindex, type: boolean, default: true }\n      - name: links\n        type: object\n        list: true\n        fields:\n          - { name: label, type: string, required: true }\n          - { name: href, type: string, default: \"https://\" }\n      - { name: kind, type: select, options: { values: [note, essay] } }\n      - { name: body, type: rich-text }\n",
+      "config": {
+        "media": [],
+        "content": [
+          {
+            "name": "posts",
+            "label": "Posts",
+            "type": "collection",
+            "path": "src/content/posts",
+            "filename": "{fields.title}.md",
+            "fields": [
+              {
+                "name": "title",
+                "type": "string",
+                "required": true
+              },
+              {
+                "name": "date",
+                "type": "date"
+              },
+              {
+                "name": "draft",
+                "type": "boolean",
+                "default": false
+              },
+              {
+                "name": "rating",
+                "type": "number",
+                "default": 3
+              },
+              {
+                "name": "tags",
+                "type": "string",
+                "list": true
+              },
+              {
+                "name": "seo",
+                "type": "object",
+                "fields": [
+                  {
+                    "name": "description",
+                    "type": "string",
+                    "default": ""
+                  },
+                  {
+                    "name": "noindex",
+                    "type": "boolean",
+                    "default": true
+                  }
+                ]
+              },
+              {
+                "name": "links",
+                "type": "object",
+                "list": true,
+                "fields": [
+                  {
+                    "name": "label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "name": "href",
+                    "type": "string",
+                    "default": "https://"
+                  }
+                ]
+              },
+              {
+                "name": "kind",
+                "type": "select",
+                "options": {
+                  "values": [
+                    "note",
+                    "essay"
+                  ]
+                }
+              },
+              {
+                "name": "body",
+                "type": "text"
+              }
+            ]
+          }
+        ]
+      },
       "result": {
         "path": "/site/elsewhere/untitled-3.md",
         "content": "---\ntitle: \"Untitled\"\n---\n"

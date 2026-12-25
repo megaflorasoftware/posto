@@ -24,7 +24,7 @@ pub enum PaneContent {
 pub struct EditorHeader {
     /// A data entry's id, else the file's name.
     pub file_name: String,
-    /// The collection's filename template, from `.posto` or `.pages.yml`.
+    /// The collection's filename template.
     pub filename_schema: Option<FieldTemplateSchema>,
     /// Data entries, and files a controlled template names, can't be
     /// renamed by hand.
@@ -44,7 +44,7 @@ pub struct EditorHeader {
 }
 
 /// The collection's filename schema: its `.posto` entry, else a controlled
-/// one from `.pages.yml`'s `filename`.
+/// one from its `filename`.
 pub fn filename_schema(entry: Option<&ContentEntry>) -> Option<FieldTemplateSchema> {
     let entry = entry?;
     let configured = entry

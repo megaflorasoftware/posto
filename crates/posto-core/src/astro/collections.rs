@@ -1,5 +1,4 @@
-//! Builds a `PagesConfig` from Astro content collections, used as a fallback
-//! schema source when `.pages.yml` doesn't cover a folder. Astro generates a
+//! Builds a `PagesConfig` from Astro content collections. Astro generates a
 //! JSON Schema per collection at `.astro/collections/<name>.schema.json`
 //! (via `astro sync`, dev, or build — posto runs the dev server, which keeps
 //! them fresh), so no zod/TypeScript parsing is needed. The loader

@@ -444,7 +444,6 @@ impl ProjectAdapter for AstroAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            media_libraries: true,
             data_documents: true,
             component_blocks: Some(&ASTRO_COMPONENT_BLOCKS),
             entry_ids: Some(&PATH_ENTRY_IDS),

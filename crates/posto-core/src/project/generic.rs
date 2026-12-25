@@ -105,7 +105,6 @@ impl ProjectAdapter for GenericAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            media_libraries: false,
             data_documents: false,
             component_blocks: None,
             entry_ids: None,

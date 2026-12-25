@@ -733,7 +733,7 @@ impl Form {
         self.path = path.to_string();
     }
 
-    /// The schema changed (a `.pages.yml` or `.posto` edit).
+    /// The schema changed.
     pub fn set_entry(&mut self, entry: Option<ContentEntry>) {
         if entry.is_none() && self.entry.is_some() {
             self.inferred = infer_fields(&self.values);

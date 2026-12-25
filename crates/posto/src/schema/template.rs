@@ -101,8 +101,7 @@ impl Writer for TemplateDialog {
 }
 
 impl TemplateDialog {
-    /// `schema` is the field's template as the editor uses it, which for the
-    /// filename can come from `.pages.yml`.
+    /// `schema` is the field's template as the editor uses it.
     pub fn open(
         target: FieldTarget,
         schema: Option<&FieldTemplateSchema>,

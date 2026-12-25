@@ -1,6 +1,6 @@
 //! Types and helpers for posto's own `.posto/` config directory: user
-//! preferences layered on top of the derived schema config (`.pages.yml` /
-//! Astro collections). `.posto` never defines what content exists — only how
+//! preferences layered on top of the schemas derived from the framework
+//! (Astro collections). `.posto` never defines what content exists — only how
 //! it's presented and how schema-declared CDN sources connect — so every file
 //! is a sparse overlay: absent keys mean "use the derived default", and
 //! settings for unknown collections or unreferenced sources are ignored.
@@ -14,7 +14,7 @@
 //!                                 collection's `name`
 //! ```
 //!
-//! Parsing is tolerant in the same spirit as `pagescms/config`: malformed
+//! Parsing is tolerant: malformed
 //! JSON or wrong-shaped values are dropped rather than surfaced as errors, so
 //! a hand-edited typo degrades to defaults instead of breaking the app.
 //!
@@ -49,7 +49,7 @@ pub struct PostoCollectionSettings {
     pub display_name: Option<String>,
     /// Entry-label template over frontmatter, e.g. `{fields.title}`.
     pub entry_name: Option<String>,
-    /// New-entry filename template (Pages CMS token syntax).
+    /// New-entry filename template.
     pub filename: Option<String>,
     pub sort: Option<PostoSort>,
     /// Entry filenames pinned to the top of the collection, in order.
@@ -154,7 +154,7 @@ fn parse_fields(value: Option<&Value>) -> Option<FieldSchemas> {
             .filter(|rows| rows.is_finite() && *rows >= 1.0)
             .map(|rows| rows.floor().min(f64::from(u32::MAX)) as u32);
         // An empty filename object is an explicit override that removes a
-        // filename template inherited from Pages CMS or Astro.
+        // filename template inherited from the framework.
         if template.is_none() && rows.is_none() && name != "filename" {
             continue;
         }

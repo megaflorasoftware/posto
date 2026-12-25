@@ -340,7 +340,7 @@ fn collect_library_images(
     Ok(images)
 }
 
-/// A Pages CMS media entry named after a CDN source hands that whole folder to
+/// A media entry named after a CDN source hands that whole folder to
 /// the CDN, matching how its picker offers every file inside.
 fn collect_media_source_images(
     context: &PlanContext,

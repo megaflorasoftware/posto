@@ -57,13 +57,10 @@ fn detects_eleventy_from_its_config_or_dependency() {
 
 #[test]
 fn tracks_overlays_on_generic_projects() {
-    let info = detect(&[
-        ("/site/.pages.yml", "content: []"),
-        ("/site/.posto/index.json", "{}"),
-    ]);
+    let info = detect(&[("/site/.posto/index.json", "{}")]);
     assert_eq!(
-        (info.kind, info.has_pages_yml, info.has_posto_dir),
-        (ProjectType::Generic, true, true)
+        (info.kind, info.has_posto_dir),
+        (ProjectType::Generic, true)
     );
 }
 
@@ -140,11 +137,8 @@ fn io_and_inventory_detection_agree() {
         ),
         (
             "generic overlays",
-            &[
-                ("/site/.pages.yml", "content: []"),
-                ("/site/.posto/index.json", "{}"),
-            ],
-            &[".pages.yml", ".posto/index.json"],
+            &[("/site/.posto/index.json", "{}")],
+            &[".posto/index.json"],
         ),
     ];
     for (name, files, markers) in fixtures {

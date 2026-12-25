@@ -1,17 +1,12 @@
-//! Types and helpers for the Pages CMS `.pages.yml` configuration format
-//! (https://pagescms.org/docs/configuration). Only the subset posto uses is
-//! modeled: media sources, content entries (collection/file/group), and field
-//! definitions with component reuse. The shared types live in `crate::types`.
+//! Helpers over a site's schemas. The shared types live in `crate::types`.
 
-use crate::jsext::{as_object, js_trim};
+use crate::jsext::js_trim;
 use crate::media::sources::is_remote_media_url;
-use crate::types::{
-    ContentEntry, EntryType, Field, Label, ListOption, MediaEntry, PagesConfig, Pattern,
-};
+use crate::types::{ContentEntry, EntryType, Field, ListOption, MediaEntry, PagesConfig};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
@@ -51,299 +46,10 @@ pub fn astro_media() -> Vec<MediaEntry> {
     media
 }
 
-/// Field types the form knows how to render; anything else falls back to a
-/// plain multi-line text control.
-const KNOWN_TYPES: [&str; 9] = [
-    "string",
-    "text",
-    "number",
-    "date",
-    "boolean",
-    "select",
-    "image",
-    "reference",
-    "object",
-];
-
-fn trim_slashes(path: &str) -> &str {
-    path.trim_matches('/')
-}
-
 /// Stringifies a scalar field value. Objects/arrays have no filename-safe
 /// representation, so they're treated as empty rather than `[object Object]`.
 fn scalar_string(value: Option<&Value>) -> String {
     value.map(crate::js::scalar_string).unwrap_or_default()
-}
-
-/// Default output path for a media input dir when the config doesn't set one.
-/// A site's `public` folder is served from the site root, so a leading
-/// `public` segment must not appear in stored content paths
-/// (`public/images` → `/images`, `public` → `/`).
-fn default_output(input: &str) -> String {
-    let served = if input == "public" {
-        ""
-    } else {
-        input.strip_prefix("public/").unwrap_or(input)
-    };
-    format!("/{served}")
-}
-
-fn media_entry(
-    name: String,
-    label: Option<String>,
-    input: &str,
-    output: Option<&Value>,
-) -> MediaEntry {
-    let input = trim_slashes(input).to_string();
-    let output = output
-        .and_then(Value::as_str)
-        .map_or_else(|| default_output(&input), str::to_string);
-    MediaEntry {
-        name,
-        label,
-        input,
-        output,
-        relative: None,
-    }
-}
-
-fn normalize_media(media: Option<&Value>) -> Vec<MediaEntry> {
-    match media {
-        Some(Value::String(input)) => {
-            let input = trim_slashes(input);
-            vec![MediaEntry {
-                name: "default".into(),
-                label: None,
-                input: input.to_string(),
-                output: default_output(input),
-                relative: None,
-            }]
-        }
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_object)
-            .filter(|item| item.get("input").is_some_and(Value::is_string))
-            .enumerate()
-            .map(|(index, item)| {
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| format!("media-{index}"), str::to_string);
-                let label = item
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let input = item
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                media_entry(name, label, input, item.get("output"))
-            })
-            .collect(),
-        Some(Value::Object(item)) => match item.get("input").and_then(Value::as_str) {
-            Some(input) => vec![media_entry(
-                "default".into(),
-                None,
-                input,
-                item.get("output"),
-            )],
-            None => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
-}
-
-fn number(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64)
-}
-
-fn resolve_field(
-    raw: &Map<String, Value>,
-    components: &Map<String, Value>,
-    seen: &HashSet<String>,
-) -> Field {
-    let mut merged = raw.clone();
-    let mut seen = seen.clone();
-    if let Some(component_name) = raw.get("component").and_then(Value::as_str) {
-        match components.get(component_name).and_then(Value::as_object) {
-            Some(component) if !seen.contains(component_name) => {
-                seen.insert(component_name.to_string());
-                // The field's own keys override the component definition's.
-                merged = component.clone();
-                for (key, value) in raw {
-                    if key != "component" {
-                        merged.insert(key.clone(), value.clone());
-                    }
-                }
-            }
-            _ => {
-                merged.insert("type".into(), Value::String("text".into()));
-            }
-        }
-    }
-
-    let kind = merged.get("type").and_then(Value::as_str).unwrap_or("text");
-    let list = match merged.get("list") {
-        Some(Value::Bool(true)) => Some(ListOption::Enabled(true)),
-        Some(Value::Object(limits)) => Some(ListOption::Limits {
-            min: number(limits.get("min")),
-            max: number(limits.get("max")),
-        }),
-        Some(Value::Array(_)) => Some(ListOption::Limits {
-            min: None,
-            max: None,
-        }),
-        _ => None,
-    };
-    let pattern = match merged.get("pattern") {
-        Some(Value::String(regex)) => Some(Pattern::Regex(regex.clone())),
-        Some(Value::Object(pattern)) => Some(Pattern::WithMessage {
-            // `new RegExp(undefined)` matches everything, as an empty pattern does.
-            regex: pattern
-                .get("regex")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            message: pattern
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        }),
-        _ => None,
-    };
-    let mut field = Field {
-        name: merged
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        kind: if KNOWN_TYPES.contains(&kind) {
-            kind
-        } else {
-            "text"
-        }
-        .to_string(),
-        label: match merged.get("label") {
-            Some(Value::Bool(false)) => Some(Label::Hidden(false)),
-            Some(Value::String(label)) => Some(Label::Text(label.clone())),
-            _ => None,
-        },
-        description: merged
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        required: Some(merged.get("required") == Some(&Value::Bool(true))),
-        hidden: Some(merged.get("hidden") == Some(&Value::Bool(true))),
-        default: merged.get("default").cloned(),
-        list,
-        pattern,
-        options: merged.get("options").and_then(Value::as_object).cloned(),
-        fields: None,
-    };
-    if let Some(Value::Array(children)) = merged.get("fields") {
-        field.fields = Some(
-            children
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|child| resolve_field(child, components, &seen))
-                .collect(),
-        );
-    }
-    field
-}
-
-fn collect_entries(
-    items: Option<&Value>,
-    components: &Map<String, Value>,
-    out: &mut Vec<ContentEntry>,
-) {
-    let Some(items) = items.and_then(Value::as_array) else {
-        return;
-    };
-    for entry in items.iter().filter_map(Value::as_object) {
-        let kind = entry.get("type").and_then(Value::as_str);
-        if kind == Some("group") {
-            collect_entries(entry.get("items"), components, out);
-            continue;
-        }
-        let kind = match kind {
-            Some("collection") => EntryType::Collection,
-            Some("file") => EntryType::File,
-            _ => continue,
-        };
-        let Some(path) = entry.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        let fields = match entry.get("fields") {
-            Some(Value::Array(fields)) => fields
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|field| resolve_field(field, components, &HashSet::new()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let view = as_object(entry.get("view"));
-        let filename = match entry.get("filename") {
-            Some(Value::String(filename)) => Some(filename.clone()),
-            Some(Value::Object(filename)) => filename
-                .get("template")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            _ => None,
-        };
-        out.push(ContentEntry {
-            name: entry
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            label: entry
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            kind,
-            path: trim_slashes(path).to_string(),
-            subfolders: (entry.get("subfolders") == Some(&Value::Bool(false))).then_some(false),
-            filename,
-            extension: entry
-                .get("extension")
-                .and_then(Value::as_str)
-                .map(|extension| {
-                    extension
-                        .strip_prefix('.')
-                        .unwrap_or(extension)
-                        .to_lowercase()
-                }),
-            view_primary: view
-                .and_then(|view| view.get("primary"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            fields,
-            ..ContentEntry::default()
-        });
-    }
-}
-
-/// Parses `.pages.yml`. Fails on invalid YAML or a non-object document.
-pub fn parse_pages_config(source: &str) -> Result<PagesConfig, String> {
-    let parsed = crate::yaml::parse_value(source)?;
-    let empty = Map::new();
-    let raw = match &parsed {
-        Value::Object(raw) => raw,
-        // Arrays are objects to JavaScript, with none of the keys read here.
-        Value::Array(_) => &empty,
-        _ => return Err("config is not a YAML mapping".to_string()),
-    };
-    let components = as_object(raw.get("components"))
-        .cloned()
-        .unwrap_or_default();
-    let mut content = Vec::new();
-    collect_entries(raw.get("content"), &components, &mut content);
-    Ok(PagesConfig {
-        media: normalize_media(raw.get("media")),
-        content,
-        ..PagesConfig::default()
-    })
 }
 
 /// Fields that render in the form: everything except the special `body` key.
@@ -444,18 +150,9 @@ pub fn collection_extension(entry: &ContentEntry) -> Option<String> {
         .map(|captures| captures[1].to_lowercase())
 }
 
-/// The field new-entry filenames derive from, per Pages CMS: `view.primary`,
-/// else a field named `title`, else the first non-object field.
+/// The field new-entry filenames derive from: the one named `title`, else the
+/// first non-object field.
 pub fn primary_field(entry: &ContentEntry) -> Option<&Field> {
-    if let Some(primary) = entry
-        .view_primary
-        .as_deref()
-        .filter(|primary| !primary.is_empty())
-    {
-        if let Some(named) = entry.fields.iter().find(|field| field.name == primary) {
-            return Some(named);
-        }
-    }
     entry
         .fields
         .iter()
@@ -463,7 +160,7 @@ pub fn primary_field(entry: &ContentEntry) -> Option<&Field> {
         .or_else(|| entry.fields.iter().find(|field| field.kind != "object"))
 }
 
-/// Pages CMS slugification: lowercase, non-alphanumerics collapsed to `-`.
+/// Slugification for filenames: lowercase, non-alphanumerics collapsed to `-`.
 pub fn slugify(value: &str) -> String {
     let decomposed: String = value
         .to_lowercase()
@@ -505,8 +202,7 @@ fn current_date_tokens() -> BTreeMap<String, String> {
 }
 
 /// Filename template for the entry's new files: the entry's `filename`
-/// setting, else an adapter-provided fallback, else the Pages CMS
-/// date-prefixed default.
+/// setting, else an adapter-provided fallback, else the date-prefixed default.
 pub fn entry_filename_pattern(entry: &ContentEntry) -> &str {
     entry
         .filename
@@ -590,7 +286,7 @@ fn filename_field_tokens(pattern: &str, entry: &ContentEntry) -> Vec<FilenameFie
     tokens
 }
 
-/// Expands a Pages CMS filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
+/// Expands a filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
 /// `{minute}`/`{second}` from the current time (or `dates` overrides), and
 /// `{primary}`/`{slug}`/`{fields.x}`/`{x}` from `values` (resolved via
 /// `filename_field_name`). Explicit fields are inserted raw; adding
@@ -653,8 +349,7 @@ pub fn pattern_fields(pattern: &str, entry: &ContentEntry) -> Vec<String> {
     names
 }
 
-/// Initial frontmatter values for a new entry: field `default`s (from
-/// `.pages.yml` or the collection's zod schema), today's date for date fields
+/// Initial frontmatter values for a new entry: field `default`s, today's date for date fields
 /// the filename pattern needs, and "Untitled" for the primary field — so a
 /// new file always has enough to derive a filename from.
 pub fn new_entry_values(pattern: &str, entry: &ContentEntry) -> Map<String, Value> {
@@ -843,7 +538,7 @@ fn infer_field(name: &str, value: Option<&Value>) -> Field {
 }
 
 /// Builds a field list from the shape of existing frontmatter, for markdown
-/// files with no schema in `.pages.yml`. Every key becomes editable; no
+/// files in no collection. Every key becomes editable; no
 /// validation attributes are inferred.
 pub fn infer_fields(values: &Map<String, Value>) -> Vec<Field> {
     values
@@ -853,7 +548,7 @@ pub fn infer_fields(values: &Map<String, Value>) -> Vec<Field> {
 }
 
 /// Media source for an image field: `options.media` by name, else the entry's
-/// collection-scoped source (from Pages CMS configuration), else the first global.
+/// collection-scoped source, else the first global.
 pub fn resolve_media(
     config: &PagesConfig,
     field: &Field,
@@ -933,8 +628,8 @@ pub fn expand_media_entry(media: &MediaEntry, values: &Map<String, Value>) -> Op
 }
 
 /// Output prefixes are compared with a leading slash and no trailing slash
-/// ("src/media" ≡ "/src/media"; "/" ≡ ""), matching how Pages CMS writes
-/// values regardless of how the config spells the output path.
+/// ("src/media" ≡ "/src/media"; "/" ≡ ""), so values match however
+/// the config spells the output path.
 fn normalized_output(media: &MediaEntry) -> String {
     let trimmed = media.output.trim_end_matches('/');
     if trimmed.is_empty() {

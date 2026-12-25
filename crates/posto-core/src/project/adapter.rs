@@ -138,7 +138,6 @@ pub trait ComponentSchemaSource: Send + Sync {
 
 #[derive(Clone, Copy)]
 pub struct Capabilities {
-    pub media_libraries: bool,
     pub data_documents: bool,
     pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
     pub entry_ids: Option<&'static dyn EntryIdSource>,
@@ -148,7 +147,6 @@ impl std::fmt::Debug for Capabilities {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Capabilities")
-            .field("media_libraries", &self.media_libraries)
             .field("data_documents", &self.data_documents)
             .field("component_blocks", &self.component_blocks.is_some())
             .field("entry_ids", &self.entry_ids.is_some())
@@ -158,7 +156,7 @@ impl std::fmt::Debug for Capabilities {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when neither Pages CMS nor derived config declares one.
+    /// Media fallback applied only when the derived config declares none.
     fn default_media(&self) -> Vec<MediaEntry>;
     fn load_derived_config(
         &self,

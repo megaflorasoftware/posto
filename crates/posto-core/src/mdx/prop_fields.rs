@@ -1,4 +1,4 @@
-//! Bridges Astro `Props` declarations and MDX prop attributes to the Pages CMS
+//! Bridges Astro `Props` declarations and MDX prop attributes to the schema
 //! field model, so component cards render the same controls as the frontmatter
 //! form. Types that don't map to a form control (generics, object shapes,
 //! imported types, …) return `None` and fall back to a raw expression input.
@@ -60,8 +60,7 @@ fn literal_value(member: &str) -> Option<&str> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AstroPropTypeContext {
-    /// Effective collections, including Astro schemas and any `.pages.yml`
-    /// overrides. Collection-aware Astro utility types resolve against these.
+    /// Every collection with a schema. Collection-aware Astro utility types resolve against these.
     pub collections: Vec<CollectionSchema>,
     /// File-backed collections that can power reference pickers.
     pub editable_collections: Option<Vec<ContentEntry>>,

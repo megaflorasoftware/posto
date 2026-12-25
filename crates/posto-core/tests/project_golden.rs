@@ -3,7 +3,6 @@
 
 mod project_support;
 
-use posto_core::pagescms::config::parse_pages_config;
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_collection, parse_posto_index, update_posto_collection_source,
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
@@ -326,22 +325,6 @@ fn posto_readers_match_typescript() {
             case["collection"].clone(),
             source,
         );
-    }
-}
-
-#[test]
-fn pages_config_parses_match_typescript() {
-    for case in golden()["pages"].as_array().unwrap() {
-        let source = case["source"].as_str().unwrap();
-        let parsed = parse_pages_config(source);
-        match case.get("error").and_then(Value::as_str) {
-            Some(error) => assert_eq!(parsed.unwrap_err(), error, "{source}"),
-            None => assert_same(
-                serde_json::to_value(parsed.unwrap()).unwrap(),
-                case["config"].clone(),
-                source,
-            ),
-        }
     }
 }
 

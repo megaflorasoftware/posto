@@ -45,7 +45,6 @@ pub struct ProjectInfo {
     #[serde(rename = "type")]
     pub kind: ProjectType,
     pub signals: Vec<String>,
-    pub has_pages_yml: bool,
     pub has_posto_dir: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<String>,
@@ -60,7 +59,6 @@ pub enum ProjectEvidence {
     HugoGenericConfig,
     HugoLayout,
     Manifest,
-    Pages,
     Posto,
     PostoIndex,
 }
@@ -89,7 +87,7 @@ const fn directory(path: &'static str, evidence: ProjectEvidence) -> ProjectMark
 }
 
 /// Canonical detection inputs, shared with adapter invalidation rules.
-pub const PROJECT_MARKERS: [ProjectMarker; 22] = {
+pub const PROJECT_MARKERS: [ProjectMarker; 21] = {
     use ProjectEvidence::*;
     [
         file("astro.config.mjs", AstroConfig),
@@ -108,7 +106,6 @@ pub const PROJECT_MARKERS: [ProjectMarker; 22] = {
         file("config.yaml", HugoGenericConfig),
         file("config.json", HugoGenericConfig),
         file("package.json", Manifest),
-        file(".pages.yml", Pages),
         directory(".posto", Posto),
         file(".posto/index.json", PostoIndex),
         directory(".astro", AstroState),
@@ -163,7 +160,6 @@ fn dependencies(source: Option<&str>) -> HashSet<String> {
 /// Classifies one selected working directory. Rules are ordered by precedence.
 pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, String> {
     use ProjectEvidence::*;
-    let has_pages_yml = io.path_exists(&join(root, marker_path(Pages)), Some(PathKind::File))?;
     let has_posto_dir =
         io.path_exists(&join(root, marker_path(Posto)), Some(PathKind::Directory))?;
     let posto_source = io.read_text_file_optional(&join(root, marker_path(PostoIndex)))?;
@@ -190,7 +186,6 @@ pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, Str
             markers.push(marker.to_string());
         }
     };
-    add(has_pages_yml, ".pages.yml");
     add(has_posto_dir, ".posto");
     add(posto_source.is_some(), ".posto/index.json");
     if let Some(project) = &project_override {
@@ -223,12 +218,10 @@ pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
         .iter()
         .map(AsRef::as_ref)
         .find_map(|marker| marker.strip_prefix("project:"));
-    let has_pages_yml = has(".pages.yml");
     let has_posto_dir = has(".posto") || has(".posto/index.json");
     let info = |kind: ProjectType, signals: Vec<String>, diagnostic: Option<String>| ProjectInfo {
         kind,
         signals,
-        has_pages_yml,
         has_posto_dir,
         diagnostic,
     };
