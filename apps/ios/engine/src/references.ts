@@ -104,7 +104,6 @@ export async function finishReferenceDraft(repo: RepoSession): Promise<void> {
   const created = await createReferencedEntry({
     root: repo.root,
     project: repo.project,
-    groups: repo.files.groups,
     collection,
     field: target,
     values: form.values(),

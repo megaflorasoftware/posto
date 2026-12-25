@@ -19,9 +19,7 @@ import {
   EditorPane,
   ImageLibraryImportDialog,
   PublishModal,
-  createDataDocumentEntry,
   defaultEditorTabForFile,
-  deleteDataDocumentEntry,
   editorTabsForFile,
   orderableCollections,
   refreshImageLibraryAssets,
@@ -410,33 +408,20 @@ export default function RepoHome({
   // collection's defaults — and opens it; no dialog. The filename follows
   // the title (or whatever fields the template names) as the user edits.
   async function createNewFile(group: FileGroup) {
-    if (group.dataCollection) {
-      const collection = collectionNamed(site.current().config, group.dataCollection);
-      if (!collection) return;
-      try {
-        const id = await createDataDocumentEntry(group, collection);
-        await site.refreshFiles(root);
-        const created = site.groupsRef.current
-          .find((candidate) => candidate.dataCollection === group.dataCollection)
-          ?.files.find((file) => file.dataEntry?.id === id);
-        if (created) await openFile(created);
-      } catch (createError) {
-        setStatus(`Create failed: ${message(createError)}`);
-      }
-      return;
-    }
-    let path: string;
     try {
-      const created = await createFile(root, site.current(), group);
-      notifyWarnings(created.notices);
-      path = created.path;
+      const { path, id, notices } = await createFile(root, site.current(), group);
+      notifyWarnings(notices);
+      await refreshMoved(path);
+      const files = site.groupsRef.current
+        .filter((listed) => listed.dataCollection === group.dataCollection)
+        .flatMap((listed) => listed.files);
+      const made = files.find((file) =>
+        id === null ? file.path === path : file.dataEntry?.id === id,
+      );
+      await openFile(made ?? path);
     } catch (createError) {
       setStatus(`Create failed: ${message(createError)}`);
-      return;
     }
-    await refreshMoved(path);
-    const files = site.groupsRef.current.flatMap((listed) => listed.files);
-    await openFile(files.find((file) => file.path === path) ?? path);
   }
 
   /** Renames the open file, and says why if it keeps its name. */
@@ -506,8 +491,7 @@ export default function RepoHome({
     const file = openEntry();
     if (!file) return;
     try {
-      if (file.dataEntry) await deleteDataDocumentEntry(file);
-      else await deleteEntry(file.path, deletion?.folder ?? null);
+      await deleteEntry(file, deletion?.folder ?? null);
     } catch (deleteError) {
       // The repo home screen is the only surface that shows status messages.
       setStatus(`Delete failed: ${message(deleteError)}`);

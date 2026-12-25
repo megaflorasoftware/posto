@@ -111,7 +111,7 @@ test("path existence matches native file and directory semantics", async () => {
 
   const temporary = "/mock/site/empty-after-delete/temporary.md";
   await invoke("write_text_file", { path: temporary, content: "temporary" });
-  await invoke("delete_entry", { path: temporary, folder: null });
+  await invoke("delete_entry", { file: { path: temporary }, folder: null });
   await expect(invoke("path_exists", { path: temporary, kind: "file" })).resolves.toBe(false);
   await expect(
     invoke("path_exists", { path: "/mock/site/empty-after-delete", kind: "directory" }),

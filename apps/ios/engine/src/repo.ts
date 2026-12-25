@@ -15,16 +15,11 @@ import {
   type RepositoryProjects,
 } from "@posto/core/project/project";
 import {
-  createDataDocumentEntry,
-  deleteDataDocumentEntry,
-} from "../../../../packages/editor/src/dataEntries";
-import {
   canCreateFileInGroup,
   sidebarFileLabel,
 } from "../../../../packages/editor/src/fileTreeModel";
 import {
   affectedBy,
-  collectionNamed,
   createFile,
   deleteEntry,
   entryDeletion,
@@ -557,22 +552,17 @@ export class RepoSession {
   async createFile(groupPath: string, dataCollection: string | null): Promise<DocumentView> {
     const group = this.files.groups.find((candidate) =>
       dataCollection ? candidate.dataCollection === dataCollection : candidate.path === groupPath,
-    ) ?? { label: groupPath.slice(this.root.length + 1), path: groupPath, files: [] };
-    if (dataCollection) {
-      const collection = collectionNamed(this.config, dataCollection);
-      if (!collection) throw new Error(`Unknown collection ${dataCollection}`);
-      const id = await createDataDocumentEntry(group, collection);
-      await this.listFiles();
-      const created = this.files.groups
-        .find((candidate) => candidate.dataCollection === dataCollection)
-        ?.files.find((file) => file.dataEntry?.id === id);
-      if (!created) throw new Error("The new entry could not be found");
-      return this.openFile(created.key ?? created.path);
-    }
+    ) ?? {
+      label: groupPath.slice(this.root.length + 1),
+      path: groupPath,
+      files: [],
+      ...(dataCollection ? { dataCollection } : {}),
+    };
     const created = await createFile(this.root, this.project, group as FileGroup);
     this.warn(created.notices);
     await this.refreshMoved(created.path);
-    return this.openFile(created.path);
+    const listed = this.files.findEntry(dataCollection, created);
+    return this.openFile(listed?.key ?? created.path);
   }
 
   /** What came up while making an entry, such as what its template asks for. */
@@ -618,9 +608,9 @@ export class RepoSession {
       // The open entry saves its whole data file, deleted entry included.
       await document.flushPendingSave();
     }
-    if (file.dataEntry) await deleteDataDocumentEntry(file);
     // It can have been renamed just now, after its template.
-    else await deleteEntry(document && isOpen ? document.path : file.path, folder);
+    const path = document && isOpen ? document.path : file.path;
+    await deleteEntry({ ...file, path }, folder);
     if (document && isOpen) {
       document.closed = true;
       if (this.document === document) this.document = null;

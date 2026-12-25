@@ -21,9 +21,12 @@ import { importInfo, resolveImportPath } from "@posto/core/mdx/mdx";
 import { parseFile, serializeFile, setValue } from "@posto/core/pagescms/frontmatter";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import {
+  appendDataEntry,
   dataDocumentEntries,
   dataEntryValues,
   parseDataDocument,
+  removeDataEntry,
+  serializeDataDocument,
 } from "@posto/core/project/dataDocument";
 import {
   EMPTY_PROJECT,
@@ -242,7 +245,37 @@ function createEntry(
     setValue(doc, [key], value, { dateField: plainDateField(field) });
   }
   files.write(path, serializeFile({ doc, body: "", hadFrontmatter: true }));
-  return { path, notices: [] };
+  return { path, id: null, notices: [] };
+}
+
+function createDataEntry(
+  root: string,
+  entry: ContentEntry,
+  given: Json | null,
+  files: MockFiles,
+): CreatedEntry {
+  const path = `${root}/${entry.dataFile!.path}`;
+  const parsed = parseDataDocument(files.read(path) ?? "", entry.dataFile!.format);
+  const taken = new Set(dataDocumentEntries(parsed).map((locator) => locator.id));
+  const requested = [given?.id, given?.slug].find((id) => typeof id === "string" && id !== "");
+  let id = (requested as string | undefined) ?? "untitled";
+  if (requested && taken.has(id)) throw new Error(`An entry named ${id} already exists`);
+  for (let copy = 2; taken.has(id); copy += 1) id = `untitled-${copy}`;
+  if (!appendDataEntry(parsed, { id, ...(given ?? newEntryValues("", entry)) })) {
+    throw new Error("Unsupported data document shape");
+  }
+  files.write(path, serializeDataDocument(parsed));
+  return { path, id, notices: [] };
+}
+
+function deleteEntry({ path, dataEntry }: FileEntry, files: MockFiles): void {
+  if (!dataEntry) {
+    files.remove(path);
+    return;
+  }
+  const parsed = parseDataDocument(files.read(path) ?? "", dataEntry.format);
+  removeDataEntry(parsed, dataEntry);
+  files.write(path, serializeDataDocument(parsed));
 }
 
 /** Gives the file at `from` another name, or says why not. */
@@ -374,12 +407,15 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
       return formFields(args.collection as ContentEntry | null, args.content as string);
     case "create_file": {
       const group = args.group as FileGroup;
-      const entry = config.content.find(({ name }) => name === group.collection) ?? null;
+      const wanted = group.dataCollection ?? group.collection;
+      const entry = config.content.find(({ name }) => name === wanted) ?? null;
+      if (entry?.dataFile) return createDataEntry(root, entry, null, files);
       return createEntry(group.path, entry, null, files);
     }
     case "create_entry": {
       const entry = config.content.find(({ name }) => name === args.collection);
       if (!entry) throw new Error(`${String(args.collection)} takes no new files`);
+      if (entry.dataFile) return createDataEntry(root, entry, args.values as Json, files);
       return createEntry(`${root}/${entry.path}`, entry, args.values as Json, files);
     }
     case "rename_entry":
@@ -394,7 +430,7 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "entry_deletion":
       return { folder: null, question: null };
     case "delete_entry":
-      files.remove(args.path as string);
+      deleteEntry(args.file as FileEntry, files);
       return null;
     case "collection_preferences": {
       const { displayName, entryName, sort, pinned } = json(source);

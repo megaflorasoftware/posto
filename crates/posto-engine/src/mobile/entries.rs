@@ -2,12 +2,13 @@
 //! the folder that is all of one, and its translations.
 
 use super::EntryPlace;
+use crate::data_entries::{create_data_document_entry, delete_data_document_entry};
 use crate::entry_files::{self, deletion, rename_entries, translation_renames};
 use crate::file_actions::{
     folder_on_disk, refresh_filename_template, rename_failed_message, rename_for_template,
     rename_open_filename, FilenameRename, TemplateRename,
 };
-use crate::file_groups::load_physical_groups;
+use crate::file_groups::{data_group, load_physical_groups};
 use crate::form::{Form, FormNotice};
 use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
@@ -59,6 +60,8 @@ pub fn form_fields(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatedEntry {
     pub path: String,
+    /// The ID of an entry in a data file.
+    pub id: Option<String>,
     /// What to tell the user about it.
     pub notices: Vec<String>,
 }
@@ -67,17 +70,49 @@ fn create(file: NewFile) -> Result<CreatedEntry, String> {
     file.create()?;
     Ok(CreatedEntry {
         path: file.path,
+        id: None,
         notices: file.notices,
     })
 }
 
-/// "New file" in a sidebar folder, in the format the files there have.
+/// Adds an entry to a collection's data file.
+fn create_data_entry(
+    root: &str,
+    entry: &Collection,
+    values: Option<&Map<String, Value>>,
+) -> Result<CreatedEntry, String> {
+    let file = entry.data_file.as_ref();
+    let file = file.ok_or_else(|| format!("{} isn't a data file", entry.name))?;
+    let path = format!("{root}/{}", file.path);
+    let source = fs::read_text_file(path.clone())?;
+    let group = data_group(root, entry, &source).unwrap_or_else(|| FileGroup {
+        path: path.clone(),
+        ..FileGroup::default()
+    });
+    Ok(CreatedEntry {
+        id: Some(create_data_document_entry(&group, entry, values)?),
+        path,
+        notices: Vec::new(),
+    })
+}
+
+fn collection_named<'a>(config: &'a SiteConfig, name: &str) -> Result<&'a Collection, String> {
+    let mut entries = config.content.iter();
+    let found = entries.find(|entry| entry.name == name);
+    found.ok_or_else(|| format!("Unknown collection {name}"))
+}
+
+/// "New file" in a sidebar folder, in the format the files there have, or for
+/// a data file.
 pub fn create_file(
     root: String,
     project: ProjectType,
     config: SiteConfig,
     group: FileGroup,
 ) -> Result<CreatedEntry, String> {
+    if let Some(collection) = &group.data_collection {
+        return create_data_entry(&root, collection_named(&config, collection)?, None);
+    }
     let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
     let format = new_file_format(&root, &group.path, &config);
     let site = NewFileSite {
@@ -97,12 +132,13 @@ pub fn create_entry(
     collection: String,
     values: Map<String, Value>,
 ) -> Result<CreatedEntry, String> {
-    let entry = config
-        .content
-        .iter()
-        .find(|entry| entry.name == collection)
-        .filter(|entry| entry.data_file.is_none() && takes_entries(entry))
-        .ok_or_else(|| format!("{collection} takes no new files"))?;
+    let entry = collection_named(&config, &collection)?;
+    if entry.data_file.is_some() {
+        return create_data_entry(&root, entry, Some(&values));
+    }
+    if !takes_entries(entry) {
+        return Err(format!("{collection} takes no new files"));
+    }
     let folder = new_entry_folder(entry).unwrap_or_default();
     let group = folder_on_disk(format!("{root}/{folder}").trim_end_matches('/').to_string());
     let format = collection_format(&root, entry, &config);
@@ -237,11 +273,12 @@ pub fn entry_deletion(root: String, config: SiteConfig, file: FileEntry) -> Entr
     }
 }
 
-/// Deletes the file of an entry, and all of `folder` if [`entry_deletion`]
-/// said that goes with it.
-pub fn delete_entry(path: String, folder: Option<String>) -> Result<(), String> {
+/// Deletes an entry: from its data file, or its own file with all of `folder`
+/// if [`entry_deletion`] said that goes too.
+pub fn delete_entry(file: FileEntry, folder: Option<String>) -> Result<(), String> {
     match folder {
-        Some(folder) => fs::delete_entry_folder(&folder, &path),
-        None => fs::delete_file(path),
+        _ if file.data_entry.is_some() => delete_data_document_entry(&file),
+        Some(folder) => fs::delete_entry_folder(&folder, &file.path),
+        None => fs::delete_file(file.path),
     }
 }

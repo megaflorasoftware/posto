@@ -599,6 +599,41 @@ fn an_entry_that_is_a_folder_is_listed_as_one_and_made_with_its_files() {
     assert!(made.notices[0].contains("{{ .File.UniqueID }}"));
 }
 
+/// A list whose entries go by their place gets no `id`.
+#[test]
+fn entries_of_data_files_are_made_and_deleted_in_place() {
+    let people = "# Who\n- name: Ada # first\n- name: Bob\n";
+    let site = Site::new(&[
+        ("_config.yml", "title: Site\n"),
+        ("_data/people.yml", people),
+    ]);
+    let config = loaded(&site);
+    let groups = || mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let listed = groups();
+    let group = listed.iter().find(|group| group.data_collection.is_some());
+    let group = group.expect("people");
+    let asked = FileGroup {
+        path: group.path.clone(),
+        data_collection: group.data_collection.clone(),
+        ..FileGroup::default()
+    };
+    let kind = ProjectType::Jekyll;
+    let made = mobile::create_file(site.root.clone(), kind, config.clone(), asked);
+    let id = made.expect("made").id;
+    let read = || std::fs::read_to_string(site.at("_data/people.yml")).expect("people");
+    let added = read();
+    let added = added.strip_prefix(people).expect("the others stay");
+    assert!(added.contains("Untitled") && !added.contains("id:"), "{added}");
+    let after = groups();
+    let mut files = after.iter().flat_map(|group| &group.files);
+    let made = files.find(|entry| {
+        let entry = entry.file.data_entry.as_ref();
+        entry.is_some_and(|entry| Some(&entry.id) == id.as_ref())
+    });
+    mobile::delete_entry(made.expect("listed").file.clone(), None).expect("deleted");
+    assert_eq!(read(), people);
+}
+
 #[test]
 fn renaming_an_entry_takes_all_of_it_along() {
     let site = trips();
@@ -705,12 +740,18 @@ fn deleting_an_entry_says_what_else_goes() {
     let oslo = ask("content/trips/oslo/index.md");
     assert!(oslo.folder.is_some() && oslo.question.is_none());
 
-    let path = site.at("content/trips/rome/index.md");
-    mobile::delete_entry(path, rome.folder).expect("deleted");
+    let delete = |path: &str, folder| {
+        let path = site.at(path);
+        let file = FileEntry {
+            path,
+            ..FileEntry::default()
+        };
+        mobile::delete_entry(file, folder)
+    };
+    delete("content/trips/rome/index.md", rome.folder).expect("deleted");
     assert!(!Path::new(&site.at("content/trips/rome")).exists());
-    let path = site.at("content/notes/a.md");
-    mobile::delete_entry(path.clone(), ask("content/notes/a.md").folder).expect("deleted");
-    assert!(!Path::new(&path).exists());
+    delete("content/notes/a.md", ask("content/notes/a.md").folder).expect("deleted");
+    assert!(!Path::new(&site.at("content/notes/a.md")).exists());
     assert!(Path::new(&site.at("content/notes/a.fr.md")).exists());
 }
 

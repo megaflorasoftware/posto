@@ -260,7 +260,7 @@ commands! {
     sync project::rename_entry(root, project, config, path, filename);
     sync project::regenerate_filename(root, project, config, path, content, template);
     sync project::entry_deletion(root, config, file);
-    sync project::delete_entry(path, folder);
+    sync project::delete_entry(file, folder);
     sync project::collection_preferences(source);
     sync project::update_collection_preferences(source, preferences);
     sync project::update_field_template(source, path, schema);

@@ -113,7 +113,7 @@ test("creates and selects a referenced collection entry from its field label", a
         return Promise.resolve({ fields, error: null });
       }
       case "create_entry":
-        return Promise.resolve({ path, notices: ["Fill in the rest"] });
+        return Promise.resolve({ path, id: null, notices: ["Fill in the rest"] });
       default:
         throw new Error(`Unexpected command: ${command}`);
     }

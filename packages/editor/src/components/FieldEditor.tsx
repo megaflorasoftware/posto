@@ -146,7 +146,6 @@ function ReferenceEntryDraft(props: {
       const created = await createReferencedEntry({
         root: ctx.root,
         project,
-        groups: ctx.groups,
         collection,
         field: props.field,
         values,

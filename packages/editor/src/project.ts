@@ -11,7 +11,6 @@ import type {
   PagesConfig,
 } from "@posto/core/pagescms/config";
 import { applyCollectionPrefs } from "./collectionPrefs";
-import { createDataDocumentEntry } from "./dataEntries";
 import { referenceOptions, referenceValue, type SelectValue } from "./formModel";
 import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
 import {
@@ -179,24 +178,13 @@ export async function referenceChoices(input: {
 export async function createReferencedEntry(input: {
   root: string;
   project: LoadedProject;
-  groups: FileGroup[];
   collection: ContentEntry;
   field: Field | null;
   values: Record<string, unknown>;
 }): Promise<{ value: string; notices: string[] }> {
   const { root, project, collection, field, values } = input;
-  if (collection.dataFile) {
-    const group = input.groups.find(
-      (candidate) => candidate.dataCollection === collection.name,
-    ) ?? {
-      label: collection.label ?? collection.name,
-      path: `${root}/${collection.dataFile.path}`,
-      files: [],
-      dataCollection: collection.name,
-    };
-    return { value: await createDataDocumentEntry(group, collection, values), notices: [] };
-  }
   const created = await createEntry(root, project, collection.name, values);
+  if (created.id !== null) return { value: created.id, notices: created.notices };
   const scalars = Object.entries(values).flatMap(([key, value]) =>
     ["string", "number", "boolean"].includes(typeof value) ? [[key, String(value)]] : [],
   );
@@ -249,7 +237,7 @@ export function componentFields(
   });
 }
 
-/** "New file" in a sidebar folder. */
+/** "New file" in a sidebar folder or a data file. */
 export function createFile(
   root: string,
   loaded: LoadedProject,
@@ -311,9 +299,10 @@ export function entryDeletion(
   return invoke("entry_deletion", { root, config, file });
 }
 
-/** Deletes a file, with the folder that `entryDeletion` said goes too. */
-export function deleteEntry(path: string, folder: string | null): Promise<void> {
-  return invoke("delete_entry", { path, folder });
+/** Deletes a file, with the folder that `entryDeletion` said goes too, or an
+ * entry of a data file. */
+export function deleteEntry(file: FileEntry, folder: string | null): Promise<void> {
+  return invoke("delete_entry", { file, folder });
 }
 
 /** The settings of a collection that its dialog edits. */

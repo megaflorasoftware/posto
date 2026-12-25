@@ -115,6 +115,8 @@ export interface EntryPlace {
 
 export interface CreatedEntry {
   path: string;
+  /** The ID of an entry in a data file. */
+  id: string | null;
   /** What to tell the user about it. */
   notices: string[];
 }

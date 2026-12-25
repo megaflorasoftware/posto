@@ -201,8 +201,8 @@ pub async fn entry_deletion(
 }
 
 #[tauri::command]
-pub async fn delete_entry(path: String, folder: Option<String>) -> Result<(), String> {
-    blocking(move || mobile::delete_entry(path, folder)).await
+pub async fn delete_entry(file: FileEntry, folder: Option<String>) -> Result<(), String> {
+    blocking(move || mobile::delete_entry(file, folder)).await
 }
 
 #[tauri::command]
