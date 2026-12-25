@@ -20,7 +20,8 @@ differs, the code is what's left to change.
   `posto_core::project`, with its config, content, routes, layout and server
   beside its adapter. No code outside of it names a framework or assumes
   `public/`, `src/content` or Node. What several frameworks do is in
-  `project::conventions`, or a property that adapters set.
+  `project::conventions`, or a property that adapters set. The one exception is
+  `mdx/`, which reads the props and slots of `.astro` files.
 
 ## Where a schema comes from
 
