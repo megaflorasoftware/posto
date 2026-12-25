@@ -660,7 +660,6 @@ struct ComponentRef: Codable, Hashable, Identifiable, Sendable {
 
 struct ComponentList: Codable, Sendable {
     let components: [ComponentRef]
-    let directories: [String]
 }
 
 struct ComponentFormView: Codable, Sendable {

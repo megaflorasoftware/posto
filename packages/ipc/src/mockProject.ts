@@ -16,6 +16,7 @@ import {
   type FieldTemplateSchema,
   type PagesConfig,
 } from "@posto/core/pagescms/config";
+import { importInfo, resolveImportPath } from "@posto/core/mdx/mdx";
 import { parseFile, serializeFile, setValue } from "@posto/core/pagescms/frontmatter";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import {
@@ -26,7 +27,7 @@ import {
 import {
   EMPTY_PROJECT,
   type ComponentFields,
-  type ComponentList,
+  type InsertableComponent,
   type LoadedProject,
 } from "@posto/core/project/project";
 import recorded from "./demo-project.json";
@@ -35,7 +36,7 @@ import type { FileEntry, FileGroup } from "./index";
 const ROOT = "/mock/site";
 const answers = recorded as unknown as {
   project: LoadedProject;
-  components: ComponentList;
+  components: InsertableComponent[];
   componentFields: Record<string, ComponentFields>;
 };
 
@@ -195,6 +196,12 @@ function changed(source: string | null, keys: Json): string {
   return JSON.stringify({ ...json(source), ...keys }, null, 2) + "\n";
 }
 
+function componentSchema(path: string, files: MockFiles): ComponentFields | null {
+  if (path in answers.componentFields) return answers.componentFields[path];
+  if (files.read(path) === null) return null;
+  return { fields: [], diagnostics: [], slots: [], hasDefaultSlot: true };
+}
+
 /** The answer to a command about the site, or undefined for other commands. */
 export function mockProjectCommand(command: string, args: Json, files: MockFiles): unknown {
   const root = args.root as string;
@@ -223,10 +230,17 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
         ...(isData ? ["dataDocuments"] : []),
       ];
     }
-    case "file_routes":
-      return (args.files as Array<{ path: string; content?: string }>).map((file) =>
-        route(root, file.path, file.content ?? ""),
+    case "page_of_file": {
+      const [path] = (args.file as string).split("#");
+      return route(root, path, files.read(path) ?? "");
+    }
+    case "file_of_page": {
+      const all = files.groups().flatMap((group) => group.files);
+      const found = all.find(
+        ({ path }) => route(root, path, files.read(path) ?? "")?.route === args.route,
       );
+      return found?.path ?? null;
+    }
     case "site_url":
       return files.read(`${root}/astro.config.mjs`) === null ? null : "https://example.com/";
     case "reference_entries": {
@@ -238,27 +252,29 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     }
     case "list_components": {
       const paths = files.list(`${ROOT}/src/components`);
-      const known = answers.components.components;
+      const known = answers.components;
       const added = paths.filter((path) => !known.some((component) => component.path === path));
-      return {
-        ...answers.components,
-        components: [
-          ...known,
-          ...added.map((path) => {
-            const file = path.slice(path.lastIndexOf("/") + 1);
-            const name = file.replace(/\..*$/, "");
-            return { name, path, import: `import ${name} from '../components/${file}';` };
-          }),
-        ],
-      };
+      return [
+        ...known,
+        ...added.map((path) => {
+          const file = path.slice(path.lastIndexOf("/") + 1);
+          const name = file.replace(/\..*$/, "");
+          return { name, path, import: `import ${name} from '../components/${file}';` };
+        }),
+      ];
+    }
+    case "imported_components": {
+      const imported = (args.statements as string[]).flatMap((statement) => {
+        const { names, spec } = importInfo(statement);
+        const path = spec && resolveImportPath(args.documentPath as string, spec);
+        const schema = path ? componentSchema(path, files) : null;
+        return path ? names.map((name) => [name, { path, schema }] as const) : [];
+      });
+      return Object.fromEntries(imported);
     }
     case "component_fields":
-      return (args.components as Array<{ path: string }>).map(
-        ({ path }) =>
-          answers.componentFields[path] ??
-          (files.read(path) === null
-            ? null
-            : { fields: [], diagnostics: [], slots: [], hasDefaultSlot: true }),
+      return (args.components as Array<{ path: string }>).map(({ path }) =>
+        componentSchema(path, files),
       );
     case "plan_new_file": {
       const group = args.group as FileGroup;

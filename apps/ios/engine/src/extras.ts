@@ -26,7 +26,6 @@ import {
 } from "@posto/core/mdx/mdx";
 import { jsValueProp, propJsValue, UNPARSED, valueFits } from "@posto/core/mdx/propFields";
 import { LABEL_SORT } from "@posto/core/posto/config";
-import type { ComponentRef } from "@posto/core/project/project";
 import { orderableCollections } from "../../../../packages/editor/src/sidebarTree";
 import {
   componentFields,
@@ -229,22 +228,15 @@ export function saveCdnCredential(source: CdnSource, credential: MediaCredential
 // --- MDX components --------------------------------------------------------
 
 export async function listComponents(repo: RepoSession) {
-  const { components, directories } = await componentsOf(
-    repo.root,
-    repo.project.project.type,
-    repo.requireDocument().path,
-  );
-  const relative = (path: string) => path.slice(repo.root.length + 1);
+  const { path: documentPath } = repo.requireDocument();
+  const found = await componentsOf(repo.root, repo.project.project.type, documentPath);
   return {
-    components: components.map(({ name, path }) => ({ name, path, relativePath: relative(path) })),
-    directories: directories.map(relative),
+    components: found.map(({ name, path }) => ({
+      name,
+      path,
+      relativePath: path.slice(repo.root.length + 1),
+    })),
   };
-}
-
-/** A component's editable props, or null without a schema. */
-async function schemaOf(repo: RepoSession, component: ComponentRef | null) {
-  if (!component || !repo.project.capabilities.componentBlocks) return null;
-  return (await componentFields(repo.project, [component]))[0] ?? null;
 }
 
 /** A slot's text in the component form: `name` null for the default slot. */
@@ -325,8 +317,8 @@ export async function openComponentAt(
     );
   }
   const document = repo.requireDocument();
-  const component = document.importedComponent(block.name);
-  const schema = await schemaOf(repo, component);
+  const component = await document.importedComponent(block.name);
+  const schema = component?.schema ?? null;
   const { fields, values, rawProps, kept } = propsForm(schema?.fields ?? [], props);
   const slots = schema?.slots ?? [];
   const hasDefaultSlot = schema?.hasDefaultSlot ?? true;
@@ -471,10 +463,10 @@ export async function openComponentForm(repo: RepoSession, name: string, path: s
     throw new Error("This project doesn't support component blocks.");
   }
   const document = repo.requireDocument();
-  const { components } = await componentsOf(repo.root, project.project.type, document.path);
+  const components = await componentsOf(repo.root, project.project.type, document.path);
   const listed = components.find((found) => found.name === name && found.path === path);
   if (!listed) throw new Error(`${name} is no longer in the site's components.`);
-  const schema = await schemaOf(repo, listed);
+  const [schema = null] = await componentFields(project, [listed]);
   const { fields, rawProps } = propsForm(schema?.fields ?? [], []);
   componentForm = {
     name,

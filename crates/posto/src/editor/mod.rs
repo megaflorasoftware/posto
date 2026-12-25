@@ -21,19 +21,25 @@ use body::{BodyEditor, BodyEvent};
 use filename::Filename;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+    WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
-use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
+use posto_engine::editor_pane::{
+    body_loss_notice, config_error_notice, editor_header, left_unsaved_notice, unsaved_notice,
+    EditorHeader, PaneContent,
+};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
-use posto_engine::form::{Form, FormChange};
-use posto_richtext::markdown::MarkdownOptions;
+use posto_engine::form::{Form, FormChange, Unsaved};
 use props::DocumentContext;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub enum EditorEvent {
@@ -73,6 +79,9 @@ pub struct EditorPane {
     session: Entity<FileSession>,
     site: Option<Entity<SiteSession>>,
     file: Option<OpenFile>,
+    /// The forms of files left with values that couldn't be saved, by their
+    /// path and entry. They're shown again when the file is.
+    left: HashMap<(String, Option<String>), Form>,
     tab: EditorTab,
     filename: Entity<Filename>,
     scroll: ScrollHandle,
@@ -97,6 +106,10 @@ struct OpenFile {
     path: String,
     entry: Option<Collection>,
     data_entry: Option<DataEntryRef>,
+    /// Why the file opened as text, until the user goes on to the visual editor.
+    notice: Option<SharedString>,
+    /// The visual editor might not keep all of it, so it can be edited as text.
+    raw_for_all: bool,
     /// Holds the document that the fields and the body both edit.
     fields: Entity<FieldForm>,
     body: Option<Body>,
@@ -134,19 +147,25 @@ impl EditorPane {
                     }
                 }
                 FileEvent::RenameFinished { .. } => this.filename.update(cx, Filename::reset),
-                _ => {
-                    if session.read(cx).file().file_path().is_none() && this.file.take().is_some() {
+                FileEvent::DeleteFinished {
+                    file,
+                    result: Ok(()),
+                    ..
+                } => {
+                    let entry = file.data_entry.as_ref().map(|entry| entry.id.clone());
+                    this.left.remove(&(file.path.clone(), entry));
+                    if session.read(cx).file().file_path().is_none() {
+                        this.file = None;
                         cx.notify();
                     }
                 }
+                _ => this.follow_close(session, window, cx),
             },
         )
         .detach();
         // Closing without saving has no event.
-        cx.observe(&session, |this, session, cx| {
-            if session.read(cx).file().file_path().is_none() && this.file.take().is_some() {
-                cx.notify();
-            }
+        cx.observe_in(&session, window, |this, session, window, cx| {
+            this.follow_close(&session, window, cx);
         })
         .detach();
         cx.observe_global_in::<Preferences>(window, Self::developer_mode_changed)
@@ -160,6 +179,7 @@ impl EditorPane {
             session,
             site: None,
             file: None,
+            left: HashMap::new(),
             tab: EditorTab::Content,
             filename,
             scroll: ScrollHandle::new(),
@@ -181,7 +201,8 @@ impl EditorPane {
             }
         }));
         self.site = Some(site);
-        self.file = None;
+        // By absolute path, so they're still there if the site is opened again.
+        self.stash(cx);
         self.library = None;
         cx.notify();
     }
@@ -294,6 +315,53 @@ impl EditorPane {
         .cloned()
     }
 
+    fn follow_close(
+        &mut self,
+        session: &Entity<FileSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if session.read(cx).file().file_path().is_none() && self.file.is_some() {
+            self.leave(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Puts the open file away. Values that couldn't be saved are kept for
+    /// when it's opened again, and the user is told.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(notice) = self.stash(cx) {
+            window.push_notification(Notification::warning(notice), cx);
+        }
+    }
+
+    fn stash(&mut self, cx: &App) -> Option<String> {
+        let file = self.file.take()?;
+        let form = file.fields.read(cx).form();
+        let notice = left_unsaved_notice(&file.path, &form.unsaved())?;
+        let entry = file.data_entry.map(|entry| entry.id);
+        self.left.insert((file.path, entry), form.clone());
+        Some(notice)
+    }
+
+    /// The values typed in this window that couldn't be saved, by file.
+    pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let mut files: Vec<_> = self
+            .left
+            .iter()
+            .map(|((path, _), form)| (path.clone(), form.unsaved()))
+            .collect();
+        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+        if let Some(file) = &self.file {
+            files.extend(file.fields.read(cx).unsaved(&file.path, cx));
+        }
+        if let Some(library) = &self.library {
+            files.extend(library.read(cx).unsaved(cx));
+        }
+        files.retain(|(_, unsaved)| !unsaved.is_empty());
+        files
+    }
+
     fn show(
         &mut self,
         path: &str,
@@ -311,8 +379,21 @@ impl EditorPane {
         self.opening = OPENING_FRAMES;
         self.tab = default_editor_tab_for_file(path, data_entry.as_ref());
 
-        let form = match (&data_entry, &entry) {
-            (Some(data), Some(entry)) => Form::data(path, content, entry.clone(), data.clone()),
+        self.leave(window, cx);
+        let key = data_entry.as_ref().map(|entry| entry.id.clone());
+        let form = match (
+            self.left.remove(&(path.to_string(), key)),
+            &data_entry,
+            &entry,
+        ) {
+            (Some(mut form), ..) => {
+                form.sync(content);
+                form.set_entry(entry.clone());
+                form
+            }
+            (None, Some(data), Some(entry)) => {
+                Form::data(path, content, entry.clone(), data.clone())
+            }
             _ => Form::frontmatter(path, content, entry.clone()),
         };
         let body = form.body().map(str::to_string);
@@ -323,7 +404,7 @@ impl EditorPane {
             .detach();
 
         let body = body.map(|body| {
-            if MarkdownOptions::for_path(path).mdx || is_markdown(path) {
+            if is_markdown(path) {
                 let document = DocumentContext {
                     site,
                     path: path.to_string(),
@@ -352,10 +433,23 @@ impl EditorPane {
                 Body::Plain(area)
             }
         });
+        let notice = body.as_ref().and_then(|editor| match editor {
+            Body::Formatted(editor) => {
+                let loss = editor.read(cx).loss.as_ref()?;
+                let body = fields.read(cx).form().body().unwrap_or_default();
+                Some(body_loss_notice(content, body, loss.line, &loss.source).into())
+            }
+            Body::Plain(_) => None,
+        });
+        if notice.is_some() {
+            self.tab = EditorTab::Raw;
+        }
         self.file = Some(OpenFile {
             path: path.to_string(),
             entry,
             data_entry,
+            raw_for_all: notice.is_some(),
+            notice,
             fields,
             body,
             raw: None,
@@ -363,7 +457,21 @@ impl EditorPane {
         if self.header(cx).content == PaneContent::Raw {
             self.show_raw(window, cx);
         }
+        self.retry_unsaved(cx);
         cx.notify();
+    }
+
+    /// Saves what couldn't be before, if the schema takes it now.
+    fn retry_unsaved(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.file.as_ref().filter(|file| file.raw.is_none()) else {
+            return;
+        };
+        let change = file.fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.retry_unsaved())
+        });
+        if let Some(change) = change {
+            self.save(change, cx);
+        }
     }
 
     /// Shows the session's content, after something other than this pane's
@@ -411,7 +519,7 @@ impl EditorPane {
             if let InputEvent::Change = event {
                 let content = raw.read(cx).value().to_string();
                 this.session
-                    .update(cx, |session, cx| session.edit(content, true, cx));
+                    .update(cx, |session, cx| session.edit(content, cx));
             }
         })
         .detach();
@@ -453,6 +561,7 @@ impl EditorPane {
         match &mut self.file {
             Some(file) if !raw => {
                 file.raw = None;
+                file.notice = None;
                 self.show_content(window, cx);
             }
             Some(_) => self.show_raw(window, cx),
@@ -463,7 +572,8 @@ impl EditorPane {
 
     /// Leaving developer mode leaves the raw view, as the Tauri app did.
     fn developer_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !developer_mode(cx) && self.tab != EditorTab::Content {
+        let raw_for_all = self.file.as_ref().is_some_and(|file| file.raw_for_all);
+        if !developer_mode(cx) && !raw_for_all && self.tab != EditorTab::Content {
             self.tab = EditorTab::Content;
             let raw = self.header(cx).content == PaneContent::Raw;
             if let Some(file) = self.file.as_mut().filter(|file| !raw && file.raw.is_some()) {
@@ -500,6 +610,7 @@ impl EditorPane {
                 form.set_entry(file.entry.clone());
             })
         });
+        self.retry_unsaved(cx);
         self.update_document(cx);
         cx.notify();
     }
@@ -633,9 +744,8 @@ impl EditorPane {
     }
 
     fn save(&mut self, change: FormChange, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| {
-            session.edit(change.content, change.valid, cx)
-        });
+        self.session
+            .update(cx, |session, cx| session.edit(change.content, cx));
     }
 
     fn header(&self, cx: &App) -> EditorHeader {
@@ -647,6 +757,7 @@ impl EditorPane {
             file.and_then(|file| file.data_entry.as_ref()),
             self.tab,
             developer_mode(cx),
+            file.is_some_and(|file| file.raw_for_all),
         )
     }
 
@@ -820,6 +931,7 @@ impl EditorPane {
                     cx.emit(EditorEvent::RegenerateFilename(template.clone()));
                 }))
             }))
+            .children(self.render_unsaved(cx))
             .child(self.render_history(cx))
             .when(open, |end| {
                 end.child(
@@ -828,6 +940,46 @@ impl EditorPane {
                 )
             });
         pane_toolbar(start, title, end, cx)
+    }
+
+    /// Why the file is shown as text, and the way to the visual editor.
+    fn render_body_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let file = self.file.as_ref().filter(|file| file.raw.is_some())?;
+        let notice = file.notice.clone()?;
+        let go_on = Button::new("edit-visually")
+            .label("Edit visually anyway")
+            .small()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_tab(EditorTab::Content, window, cx);
+            }));
+        Some(
+            h_flex()
+                .flex_none()
+                .p_2()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Alert::warning("body-notice", notice).small()),
+                )
+                .child(go_on),
+        )
+    }
+
+    /// Says that some of what the fields show isn't in the file, wherever the
+    /// page is scrolled to. Pressed, it shows them.
+    fn render_unsaved(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let file = self.file.as_ref()?;
+        let notice = unsaved_notice(&file.fields.read(cx).form().unsaved())?;
+        let warning = cx.theme().warning;
+        let button = icon_button("unsaved-fields", IconName::TriangleAlert, notice)
+            .text_color(warning)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_tab(EditorTab::Content, window, cx);
+                this.scroll.scroll_to_top_of_item(0);
+            }));
+        Some(button)
     }
 
     /// Opens a file at its body, with the fields above it, out of view. Without
@@ -989,6 +1141,10 @@ impl Render for EditorPane {
                     .p_2()
                     .child(Alert::warning("raw-notice", notice).small())
             }))
+            .children(match state.raw_notice {
+                Some(_) => None,
+                None => self.render_body_notice(cx),
+            })
             .child(
                 div()
                     .flex_1()

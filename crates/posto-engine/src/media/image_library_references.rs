@@ -1,33 +1,34 @@
 //! Rewrites the references in a site's content when media moves, is renamed or
 //! changes its alt text (`packages/editor/src/imageLibraryReferences.ts`).
 //!
-//! Every write is planned before anything on disk changes, so a file that
-//! can't be parsed stops the operation instead of leaving a broken reference.
+//! Every write is planned before anything on disk changes. What mentions the
+//! media in a way that can't be followed is part of the plan too, so the user
+//! can be told before.
 
-use super::mentions::decoded;
+use super::addresses::{is_prose, Found, Moves, Syntax};
+use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
+use super::site_text::{list_site, SiteText};
 use crate::editor_tabs::is_markdown;
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
-use posto_core::js::encode_uri_component;
-use posto_core::media::paths::{
-    expand_media_entry, media_input_path, media_output_path, relative_media_path,
-    resolve_media_for_value, resolve_relative_media_path,
-};
+use posto_core::js::decode_uri_component;
+use posto_core::media::paths::{resolve_media_for_value, resolve_relative_media_path};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::data_document::{
-    collection_entries, data_entry_values, parse_data_document, serialize_data_document,
-    set_data_value, DocumentFormat,
+    collection_entries, data_document_format, data_entry_values, parse_data_document,
+    serialize_data_document, set_data_value, DocumentFormat,
 };
-use posto_core::project::entry_ids::path_entry_id;
+use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::layout::encode_path;
 use posto_core::schema::matching::match_entry;
 use posto_core::{
     Collection, DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
 };
-use posto_richtext::markdown::media::media_output_path as markdown_media_output_path;
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// JavaScript's `\s`, which differs from Rust's Unicode `\s` at U+0085 and
@@ -55,9 +56,14 @@ pub struct PlannedWrite {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImageLibraryReferenceUpdatePlan {
     pub writes: Vec<PlannedWrite>,
     pub replacements: usize,
+    /// Files, relative to the site, that seem to mention the media and stay as
+    /// they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<String>,
 }
 
 /// A file or folder that moved, as absolute paths.
@@ -65,6 +71,33 @@ pub struct ImageLibraryReferenceUpdatePlan {
 pub struct MediaRelocation {
     pub from: String,
     pub to: String,
+}
+
+/// What to do about files that mention media and can't be updated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBehind {
+    /// Change nothing, and say which they are.
+    Ask,
+    /// The user knows.
+    Leave,
+}
+
+/// What became of a change to media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaOutcome {
+    Done(ImageLibraryReferenceUpdatePlan),
+    /// Nothing changed yet: these files, relative to the site, seem to mention
+    /// the media and would keep its old address.
+    Asks(Vec<String>),
+}
+
+/// The question about files that would keep a file's old address.
+pub fn left_behind_text(files: &[String]) -> String {
+    match files.len() {
+        1 => "This file seems to mention it in a way Posto can't update. Change it yourself afterwards, or it may point to a file that isn't there.",
+        _ => "These files seem to mention it in a way Posto can't update. Change them yourself afterwards, or they may point to a file that isn't there.",
+    }
+    .to_string()
 }
 
 static IMAGE_NAME: LazyLock<Regex> =
@@ -205,207 +238,9 @@ pub(crate) fn visit_string_values(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn output_replacement(
-    current: &str,
-    field: &Field,
-    values: &Map<String, Value>,
-    root: &str,
-    config: &SiteConfig,
-    library: &MediaLibrary,
-    relocations: &[ImageLibraryRelocation],
-    document_path: &str,
-) -> Option<String> {
-    let media = resolve_media_for_value(config, field, current, values)
-        .unwrap_or_else(|| default_library_media(library));
-    let by_source = || {
-        let old_absolute = media_input_path(root, &media, current, None)?;
-        let relocation = relocations
-            .iter()
-            .find(|candidate| candidate.old_image_path == old_absolute)?;
-        media_output_path(root, &media, &relocation.new_image_path, None)
-    };
-    // As Astro's own `image()` has it, by a path from the document.
-    by_source().or_else(|| relocated_address(document_path, current, image_moves(relocations)))
-}
-
-/// The images that have another path now, by the old one and the new.
-fn image_moves(relocations: &[ImageLibraryRelocation]) -> impl Iterator<Item = (&str, &str)> {
-    relocations
-        .iter()
-        .map(|moved| (&*moved.old_image_path, &*moved.new_image_path))
-        .filter(|(from, to)| from != to)
-}
-
-/// Adds the changes to values no image field has that are a path, from the
-/// document or an alias, to an image that moved.
-fn add_path_updates(
-    document_path: &str,
-    values: &Value,
-    relocations: &[ImageLibraryRelocation],
-    updates: &mut Vec<FieldUpdate>,
-) {
-    let by_field = updates.len();
-    visit_strings(values, &mut Vec::new(), &mut |path, text| {
-        let known = updates[..by_field].iter().any(|update| update.path == path);
-        if known || !text.starts_with(['.', '@', '~', '#']) {
-            return;
-        }
-        if let Some(value) = relocated_address(document_path, text, image_moves(relocations)) {
-            updates.push(FieldUpdate {
-                path: path.to_vec(),
-                value,
-            });
-        }
-    });
-}
-
 struct FieldUpdate {
     path: Vec<PathSegment>,
     value: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn field_updates(
-    fields: &[Field],
-    values: &Map<String, Value>,
-    base_path: &[PathSegment],
-    root: &str,
-    config: &SiteConfig,
-    library: &MediaLibrary,
-    relocations: &[ImageLibraryRelocation],
-    document_path: &str,
-) -> Vec<FieldUpdate> {
-    // Later relocations of one entry ID win, as in `new Map(pairs)`.
-    let entry_ids: OrderedMap<&str> = relocations
-        .iter()
-        .map(|item| (item.old_entry_id.clone(), item.new_entry_id.as_str()))
-        .collect();
-    let mut updates = Vec::new();
-    visit_string_values(fields, values, base_path, &mut |field, path, value| {
-        let references_library = field.kind == "reference"
-            && field.options.collection.as_ref() == Some(&library.collection);
-        if references_library {
-            if let Some(replacement) = entry_ids.get(value).filter(|next| **next != value) {
-                updates.push(FieldUpdate {
-                    path: path.to_vec(),
-                    value: replacement.to_string(),
-                });
-            }
-            return;
-        }
-        if is_image_value_field(field) {
-            let replacement = output_replacement(
-                value,
-                field,
-                values,
-                root,
-                config,
-                library,
-                relocations,
-                document_path,
-            );
-            if let Some(replacement) = replacement.filter(|next| next != value) {
-                updates.push(FieldUpdate {
-                    path: path.to_vec(),
-                    value: replacement,
-                });
-            }
-        }
-    });
-    updates
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ImageReplacement {
-    destination: String,
-    alt: Option<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn markdown_output_map(
-    document_path: &str,
-    values: &Map<String, Value>,
-    root: &str,
-    config: &SiteConfig,
-    library: &MediaLibrary,
-    relocations: &[ImageLibraryRelocation],
-    include_alt: bool,
-) -> OrderedMap<ImageReplacement> {
-    let library_media = default_library_media(library);
-    let candidates: Vec<MediaEntry> = config
-        .media
-        .iter()
-        .chain(std::iter::once(&library_media))
-        .filter_map(|media| expand_media_entry(media, values))
-        .collect();
-    let mut result = OrderedMap::new();
-    for relocation in relocations {
-        let alt = relocation.new_alt.clone().filter(|_| include_alt);
-        // A published image is referenced by its URL in every document.
-        if is_remote_media_url(&relocation.old_image_path) {
-            if alt.is_some() {
-                result.set(
-                    relocation.old_image_path.clone(),
-                    ImageReplacement {
-                        destination: relocation.new_image_path.clone(),
-                        alt,
-                    },
-                );
-            }
-            continue;
-        }
-        let old_output =
-            markdown_media_output_path(root, document_path, &relocation.old_image_path);
-        let new_output =
-            markdown_media_output_path(root, document_path, &relocation.new_image_path);
-        if old_output != new_output || alt.is_some() {
-            result.set(
-                old_output,
-                ImageReplacement {
-                    destination: new_output,
-                    alt,
-                },
-            );
-        }
-    }
-    for media in &candidates {
-        for relocation in relocations {
-            let old_output = media_output_path(root, media, &relocation.old_image_path, None);
-            let new_output = media_output_path(root, media, &relocation.new_image_path, None);
-            let alt = relocation.new_alt.clone().filter(|_| include_alt);
-            let (Some(old_output), Some(new_output)) = (old_output, new_output) else {
-                continue;
-            };
-            if old_output.is_empty() || new_output.is_empty() {
-                continue;
-            }
-            if old_output == new_output && alt.is_none() {
-                continue;
-            }
-            result.set(
-                old_output.clone(),
-                ImageReplacement {
-                    destination: new_output.clone(),
-                    alt: alt.clone(),
-                },
-            );
-            result.set(
-                old_output
-                    .strip_prefix('/')
-                    .unwrap_or(&old_output)
-                    .to_string(),
-                ImageReplacement {
-                    destination: new_output
-                        .strip_prefix('/')
-                        .unwrap_or(&new_output)
-                        .to_string(),
-                    alt,
-                },
-            );
-        }
-    }
-    result
 }
 
 fn replacement_for_destination<'a, T>(
@@ -469,25 +304,30 @@ static QUOTED_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("quoted address pattern")
 });
 
+/// The lines of a body, with whether they're of a fenced code block.
+fn lines_with_fences(body: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fenced_by: Option<char> = None;
+    body.split_inclusive('\n').map(move |line| {
+        let Some(fence) = FENCE.captures(line) else {
+            return (line, fenced_by.is_some());
+        };
+        let marker = fence[1].chars().next().unwrap_or('`');
+        if fenced_by == Some(marker) {
+            fenced_by = None;
+        } else if fenced_by.is_none() {
+            fenced_by = Some(marker);
+        }
+        (line, true)
+    })
+}
+
 /// Runs `rewrite` over every line outside fenced code, keeping line endings.
 fn outside_fences(body: &str, mut rewrite: impl FnMut(&str) -> String) -> String {
-    let mut fenced_by: Option<char> = None;
     let mut content = String::with_capacity(body.len());
-    for line in body.split_inclusive('\n') {
-        if let Some(fence) = FENCE.captures(line) {
-            let marker = fence[1].chars().next().unwrap_or('`');
-            if fenced_by == Some(marker) {
-                fenced_by = None;
-            } else if fenced_by.is_none() {
-                fenced_by = Some(marker);
-            }
-            content.push_str(line);
-            continue;
-        }
-        if fenced_by.is_some() {
-            content.push_str(line);
-        } else {
-            content.push_str(&rewrite(line));
+    for (line, fenced) in lines_with_fences(body) {
+        match fenced {
+            true => content.push_str(line),
+            false => content.push_str(&rewrite(line)),
         }
     }
     content
@@ -497,9 +337,14 @@ fn group<'a>(captures: &'a Captures, name: &str) -> &'a str {
     captures.name(name).map_or("", |found| found.as_str())
 }
 
+struct ImageReplacement {
+    destination: String,
+    alt: Option<String>,
+}
+
 fn rewrite_markdown_images(
     body: &str,
-    replacements: &OrderedMap<ImageReplacement>,
+    replace: &dyn Fn(&str) -> Option<ImageReplacement>,
 ) -> (String, usize) {
     let mut count = 0;
     let content = outside_fences(body, |line| {
@@ -508,12 +353,10 @@ fn rewrite_markdown_images(
                 let whole = &captures[0];
                 let current_alt = group(captures, "label");
                 let destination = group(captures, "destination");
-                let Some((replacement, suffix)) =
-                    replacement_for_destination(destination, replacements)
-                else {
+                let Some(replacement) = replace(destination) else {
                     return whole.to_string();
                 };
-                let next_destination = format!("{}{suffix}", replacement.destination);
+                let next_destination = replacement.destination;
                 let next_alt = match &replacement.alt {
                     None => current_alt.to_string(),
                     Some(alt) => escape_markdown_image_alt(alt),
@@ -534,28 +377,6 @@ fn rewrite_markdown_images(
     (content, count)
 }
 
-/// Rewrites ordinary inline Markdown image destinations while deliberately
-/// leaving fenced examples untouched. The document's surrounding formatting is
-/// preserved because only the destination token is replaced.
-pub fn rewrite_markdown_image_destinations(
-    body: &str,
-    replacements: &OrderedMap<String>,
-) -> (String, usize) {
-    let replacements: OrderedMap<ImageReplacement> = replacements
-        .iter()
-        .map(|(old, destination)| {
-            (
-                old.to_string(),
-                ImageReplacement {
-                    destination: destination.clone(),
-                    alt: None,
-                },
-            )
-        })
-        .collect();
-    rewrite_markdown_images(body, &replacements)
-}
-
 /// Rewrites public-media destinations in Markdown images, ordinary Markdown
 /// links, and quoted addresses as in HTML/MDX `src`/`href` attributes, while
 /// leaving fenced examples untouched.
@@ -563,11 +384,17 @@ pub fn rewrite_markdown_media_destinations(
     body: &str,
     replacements: &OrderedMap<String>,
 ) -> (String, usize) {
-    let (images, count) = rewrite_markdown_image_destinations(body, replacements);
-    let (content, others) = rewrite_links_and_addresses(&images, &|destination| {
+    let moved = |destination: &str| {
         let (replacement, suffix) = replacement_for_destination(destination, replacements)?;
         Some(format!("{replacement}{suffix}"))
+    };
+    let (images, count) = rewrite_markdown_images(body, &|destination| {
+        Some(ImageReplacement {
+            destination: moved(destination)?,
+            alt: None,
+        })
     });
+    let (content, others) = rewrite_links_and_addresses(&images, &moved);
     (content, count + others)
 }
 
@@ -618,50 +445,6 @@ fn rewrite_links_and_addresses(
     (content, count)
 }
 
-/// Splits what follows a path in an address from it: a query or fragment.
-fn split_suffix(address: &str) -> (&str, &str) {
-    address.split_at(address.find(['?', '#']).unwrap_or(address.len()))
-}
-
-/// The new address of a moved file that a document refers to by a path from
-/// itself, or through an alias of a folder (`@/media/a.png`), spelled alike.
-fn relocated_address<'a>(
-    document_path: &str,
-    address: &str,
-    mut relocations: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Option<String> {
-    let (path, suffix) = match address.strip_prefix('#') {
-        Some(rest) => {
-            let (_, suffix) = split_suffix(rest);
-            address.split_at(address.len() - suffix.len())
-        }
-        None => split_suffix(address),
-    };
-    if path.starts_with(['@', '~', '#']) {
-        let (alias, rest) = path.split_once('/')?;
-        // A bare name could be any folder's.
-        if !rest.contains('/') {
-            return None;
-        }
-        return relocations.find_map(|(from, to)| {
-            let folder = from.strip_suffix(rest).filter(|root| root.ends_with('/'))?;
-            let inside = to.strip_prefix(folder)?;
-            Some(format!("{alias}/{inside}{suffix}"))
-        });
-    }
-    let absolute = resolve_relative_media_path(document_path, path)?;
-    let (_, to) = relocations.find(|(from, _)| *from == absolute)?;
-    let mut next = relative_media_path(document_path, to);
-    if path.contains('%') {
-        let parts: Vec<_> = next.split('/').map(encode_uri_component).collect();
-        next = parts.join("/");
-    }
-    if path.starts_with("./") && !next.starts_with("../") {
-        next.insert_str(0, "./");
-    }
-    Some(format!("{next}{suffix}"))
-}
-
 /// The strings anywhere in a value, with their paths.
 fn visit_strings(
     value: &Value,
@@ -688,95 +471,6 @@ fn visit_strings(
     }
 }
 
-/// What a moved file is called in a site's content.
-struct FileMoves<'a> {
-    root: &'a str,
-    config: &'a SiteConfig,
-    /// Old addresses and their new ones, as Markdown has them.
-    replacements: OrderedMap<String>,
-    relocations: &'a [MediaRelocation],
-}
-
-impl FileMoves<'_> {
-    fn moved_to(&self, path: &str) -> Option<&str> {
-        let moved = self.relocations.iter().find(|moved| moved.from == path)?;
-        Some(&moved.to)
-    }
-
-    /// An image field's value, by the media source it's from.
-    fn image_value(
-        &self,
-        field: &Field,
-        value: &str,
-        values: &Map<String, Value>,
-        document_path: &str,
-    ) -> Option<String> {
-        let media = resolve_media_for_value(self.config, field, value, values)?;
-        let document = Some(document_path);
-        let from = media_input_path(self.root, &media, value, document)?;
-        let next = media_output_path(self.root, &media, self.moved_to(&from)?, document)?;
-        // Written without the slash, it stays so.
-        Some(match value.starts_with('/') {
-            true => next,
-            false => next.strip_prefix('/').unwrap_or(&next).to_string(),
-        })
-    }
-
-    /// The changes to an entry's image fields.
-    fn field_updates(
-        &self,
-        entry: &Collection,
-        values: &Map<String, Value>,
-        base_path: &[PathSegment],
-        document_path: &str,
-    ) -> Vec<FieldUpdate> {
-        let mut updates = Vec::new();
-        visit_string_values(
-            &entry.fields,
-            values,
-            base_path,
-            &mut |field, path, value| {
-                let next = is_image_value_field(field)
-                    .then(|| self.image_value(field, value, values, document_path))
-                    .flatten();
-                if let Some(value) = next.filter(|next| next != value) {
-                    updates.push(FieldUpdate {
-                        path: path.to_vec(),
-                        value,
-                    });
-                }
-            },
-        );
-        updates
-    }
-
-    /// Adds the changes wherever else in a document's values a moved file's
-    /// address is, by itself or in Markdown.
-    fn add_text_updates(&self, values: &Value, updates: &mut Vec<FieldUpdate>) {
-        let by_field = updates.len();
-        visit_strings(values, &mut Vec::new(), &mut |path, text| {
-            if updates[..by_field].iter().any(|update| update.path == path) {
-                return;
-            }
-            let whole = text
-                .starts_with('/')
-                .then(|| replacement_for_destination(text, &self.replacements))
-                .flatten()
-                .map(|(next, suffix)| format!("{next}{suffix}"));
-            let next = whole.or_else(|| {
-                let (next, count) = rewrite_markdown_media_destinations(text, &self.replacements);
-                (count > 0).then_some(next)
-            });
-            if let Some(value) = next {
-                updates.push(FieldUpdate {
-                    path: path.to_vec(),
-                    value,
-                });
-            }
-        });
-    }
-}
-
 /// Every file the groups list, once each, in order.
 pub(crate) fn group_paths(groups: &[FileGroup]) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -788,299 +482,462 @@ pub(crate) fn group_paths(groups: &[FileGroup]) -> Vec<String> {
         .collect()
 }
 
-fn has_extension(path: &str, extensions: &[&str]) -> bool {
-    let lower = path.to_lowercase();
-    extensions
-        .iter()
-        .any(|extension| lower.ends_with(&format!(".{extension}")))
+/// What happens to a library's entries.
+pub struct LibraryChange<'a> {
+    pub library: &'a MediaLibrary,
+    /// How the framework names them.
+    pub entry_ids: &'a dyn EntryIdSource,
+    pub relocations: &'a [ImageLibraryRelocation],
 }
 
-/// Plans path-only media rewrites in the Markdown of `.md` and `.mdx` files.
-/// Filesystem relocations are resolved per document so non-public relative
-/// paths remain correct at every nesting depth. `root` is needed only with
-/// `relocations`.
-pub fn plan_markdown_media_reference_updates(
-    groups: &[FileGroup],
-    replacements: &OrderedMap<String>,
-    root: Option<&str>,
-    relocations: &[MediaRelocation],
-) -> Result<ImageLibraryReferenceUpdatePlan, String> {
-    plan_media_updates(groups, replacements, root, relocations, None)
+/// A change to a site's media that hasn't been made yet.
+pub struct MediaChange<'a> {
+    pub root: &'a str,
+    pub config: &'a SiteConfig,
+    /// The site's content, which may be in folders that aren't searched
+    /// otherwise.
+    pub groups: &'a [FileGroup],
+    /// The files that move.
+    pub moved: Vec<MediaRelocation>,
+    /// The folders that move, with any document in them.
+    pub folders: Vec<MediaRelocation>,
+    pub library: Option<LibraryChange<'a>>,
 }
 
-/// Plans the same, and the rewrites in frontmatter and data files.
-pub fn plan_file_media_reference_updates(
-    root: &str,
-    config: &SiteConfig,
-    groups: &[FileGroup],
-    replacements: &OrderedMap<String>,
-    relocations: &[MediaRelocation],
-) -> Result<ImageLibraryReferenceUpdatePlan, String> {
-    plan_media_updates(groups, replacements, Some(root), relocations, Some(config))
+/// A document after a change, if anything in it changes.
+#[derive(Default)]
+struct Updated {
+    content: Option<String>,
+    count: usize,
+    unsure: bool,
 }
 
-/// Whether text names one of the files, wherever it says they are. A file
-/// that can't be parsed only stands in the way of a move then.
-fn mentions_file<'a>(text: &str, mut paths: impl Iterator<Item = &'a str>) -> bool {
-    let text = decoded(text);
-    paths.any(|path| {
-        let path = decoded(path);
-        text.contains(path.rsplit('/').next().unwrap_or(&path))
-    })
-}
-
-fn plan_media_updates(
-    groups: &[FileGroup],
-    replacements: &OrderedMap<String>,
-    root: Option<&str>,
-    relocations: &[MediaRelocation],
-    config: Option<&SiteConfig>,
-) -> Result<ImageLibraryReferenceUpdatePlan, String> {
-    let root = root.filter(|root| !root.is_empty());
-    let values = config.zip(root).map(|(config, root)| FileMoves {
-        root,
-        config,
-        replacements: replacements.clone(),
-        relocations,
-    });
-    let mut plan = ImageLibraryReferenceUpdatePlan::default();
-    for path in group_paths(groups) {
-        let entry = values
-            .as_ref()
-            .and_then(|moves| match_entry(moves.config, moves.root, &path));
-        let data_file = entry.and_then(|entry| entry.data_file.as_ref());
-        let markdown = has_extension(&path, &["md", "mdx"]);
-        // Other text files are rewritten only where a schema names their fields.
-        if data_file.is_none() && !markdown && !(entry.is_some() && can_have_frontmatter(&path)) {
-            continue;
-        }
-        let previous = posto_backend::fs::read_text_file(path.clone())?;
-        let failed = |error: &str| format!("Could not update media references in {path}: {error}");
-        if let (Some((entry, data_file)), Some(moves)) = (entry.zip(data_file), &values) {
-            let mut parsed = parse_data_document(&previous, data_format(data_file.format));
-            if let Some(error) = &parsed.error {
-                return Err(failed(error));
-            }
-            let mut updates = Vec::new();
-            for locator in collection_entries(entry, &parsed) {
-                if let Some(values) = data_entry_values(&parsed, &locator) {
-                    updates.extend(moves.field_updates(entry, &values, &locator.path, &path));
-                }
-            }
-            if let Some(values) = parsed.current_value() {
-                moves.add_text_updates(&values, &mut updates);
-            }
-            let count = updates.len();
-            for update in updates {
-                let value = Value::String(update.value);
-                set_data_value(&mut parsed, &update.path, &value, SetOptions::default());
-            }
-            if count > 0 {
-                plan.writes.push(PlannedWrite {
-                    content: serialize_data_document(&parsed),
-                    path,
-                    previous,
-                });
-                plan.replacements += count;
-            }
-            continue;
-        }
-        let mut parsed = parse_file(&previous);
-        if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
-            let moved = relocations.iter().map(|moved| moved.from.as_str());
-            if mentions_file(
-                &previous,
-                replacements.iter().map(|(from, _)| from).chain(moved),
-            ) {
-                return Err(failed(&error.to_string()));
-            }
-            continue;
-        }
-        let mut path_replacements = replacements.clone();
-        if let Some(root) = root {
-            for relocation in relocations {
-                let from = markdown_media_output_path(root, &path, &relocation.from);
-                let to = markdown_media_output_path(root, &path, &relocation.to);
-                if from != to {
-                    path_replacements.set(from, to);
-                }
-            }
-        }
-        let (body, mut count) = if markdown {
-            rewrite_markdown_media_destinations(&parsed.body, &path_replacements)
-        } else {
-            (parsed.body.clone(), 0)
-        };
-        if let Some(moves) = &values {
-            let values = object_values(parsed.doc.to_value());
-            let mut updates = entry.map_or_else(Vec::new, |entry| {
-                moves.field_updates(entry, &values, &[], &path)
-            });
-            moves.add_text_updates(&Value::Object(values), &mut updates);
-            count += updates.len();
-            for update in updates {
-                let value = Value::String(update.value);
-                parsed.doc.set(&update.path, &value, SetOptions::default());
-            }
-        }
-        if count == 0 {
-            continue;
-        }
-        parsed.body = body;
-        plan.writes.push(PlannedWrite {
-            content: serialize_file(&parsed),
-            path,
-            previous,
-        });
-        plan.replacements += count;
-    }
-    Ok(plan)
-}
-
-/// Builds all content writes before the filesystem move starts. Parse errors
-/// abort the operation rather than allowing an untracked broken reference.
-pub fn plan_image_library_reference_updates(
-    root: &str,
-    config: &SiteConfig,
-    groups: &[FileGroup],
-    library: &MediaLibrary,
-    relocations: &[ImageLibraryRelocation],
-) -> Result<ImageLibraryReferenceUpdatePlan, String> {
-    let mut plan = ImageLibraryReferenceUpdatePlan::default();
-    let library_root = format!("{root}/{}/", library.base);
-    // An entry that moves takes its image along, so what it says of that stays
-    // true. Writing it here would bring it back where it was.
-    let moves_itself = |path: &str| {
-        let id = path
-            .strip_prefix(&library_root)
-            .map(|path| path_entry_id(path, None));
-        id.is_some_and(|id| {
-            relocations.iter().any(|moved| {
-                moved.old_entry_id == id && moved.old_image_path != moved.new_image_path
-            })
-        })
+/// Plans the rewrites that keep the site's text in step with a change to its
+/// media: everything on the site that can refer to it is read. Blocks.
+pub fn plan_reference_updates(change: &MediaChange) -> ImageLibraryReferenceUpdatePlan {
+    let listed = list_site(change.root, change.groups);
+    let pairs = |moved: &[MediaRelocation]| -> Vec<(String, String)> {
+        let pairs = moved.iter();
+        pairs
+            .map(|moved| (moved.from.clone(), moved.to.clone()))
+            .collect()
     };
-    for path in group_paths(groups) {
-        let Some(entry) = match_entry(config, root, &path).filter(|_| !moves_itself(&path)) else {
-            continue;
+    let of_library = change
+        .library
+        .iter()
+        .flat_map(|library| library.relocations);
+    let of_library = of_library
+        .filter(|moved| !is_remote_media_url(&moved.old_image_path))
+        .map(|moved| (moved.old_image_path.clone(), moved.new_image_path.clone()));
+    let planner = Planner {
+        change,
+        moves: Moves::new(
+            change.root,
+            change.config,
+            pairs(&change.moved).into_iter().chain(of_library),
+            pairs(&change.folders),
+            listed.files.iter().map(String::as_str),
+        ),
+    };
+    let mut plan = ImageLibraryReferenceUpdatePlan::default();
+    for text in &listed.text {
+        planner.plan(text, &mut plan);
+    }
+    plan.left_behind.sort();
+    plan
+}
+
+struct Planner<'a> {
+    change: &'a MediaChange<'a>,
+    moves: Moves<'a>,
+}
+
+impl Planner<'_> {
+    fn relocations(&self) -> &[ImageLibraryRelocation] {
+        let library = self.change.library.as_ref();
+        library.map_or(&[], |library| library.relocations)
+    }
+
+    /// Whether the document is one of the library's entries that change, which
+    /// are written on their own. An entry that moves takes its image along, so
+    /// what it says of that stays true.
+    fn changes_itself(&self, path: &str) -> bool {
+        let Some(change) = &self.change.library else {
+            return false;
         };
-        // Read before the extension check, as the TypeScript does, so an
-        // unreadable file stops the plan either way.
-        let previous = posto_backend::fs::read_text_file(path.clone())?;
-        if entry.data_file.is_none() && !can_have_frontmatter(&path) {
-            continue;
+        let folder = format!("{}/{}/", self.change.root, change.library.base);
+        let Some(entry) = path.strip_prefix(&folder) else {
+            return false;
+        };
+        let id = change.entry_ids.derive(entry, None);
+        change
+            .relocations
+            .iter()
+            .any(|moved| moved.old_entry_id == id && moved.old_image_path != moved.new_image_path)
+    }
+
+    /// Whether the text could need a change, so that it's worth parsing.
+    fn concerns(&self, text: &str) -> bool {
+        self.moves.named_in(text)
+            || self.relocations().iter().any(|moved| {
+                let name = moved.old_image_path.rsplit('/').next().unwrap_or_default();
+                (moved.old_entry_id != moved.new_entry_id && text.contains(&moved.old_entry_id))
+                    || (moved.new_alt.is_some()
+                        && (text.contains(name) || text.contains(&encode_path(name))))
+            })
+    }
+
+    fn plan(&self, text: &SiteText, plan: &mut ImageLibraryReferenceUpdatePlan) {
+        let path = &text.path;
+        if self.changes_itself(path) {
+            return;
         }
-        let (content, replacements) =
-            rewrite_entry_references(root, config, library, relocations, entry, &path, &previous)?;
-        plan.replacements += replacements;
-        if content != previous {
+        // One that's gone or locked can't say what it mentions, and is no
+        // reason to stop.
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let previous = String::from_utf8_lossy(&bytes);
+        if !self.concerns(&previous) {
+            return;
+        }
+        let writable = !text.separate && matches!(previous, std::borrow::Cow::Borrowed(_));
+        let previous = previous.into_owned();
+        let updated = self.update(path, &previous);
+        if updated.unsure || (!writable && updated.content.is_some()) {
+            let root = format!("{}/", self.change.root);
+            let shown = path.strip_prefix(&root).unwrap_or(path);
+            plan.left_behind.push(shown.to_string());
+        }
+        if let Some(content) = updated.content.filter(|_| writable) {
+            plan.replacements += updated.count;
             plan.writes.push(PlannedWrite {
-                path,
+                path: self.moves.document_after(path),
                 previous,
                 content,
             });
         }
     }
-    Ok(plan)
-}
 
-fn rewrite_entry_references(
-    root: &str,
-    config: &SiteConfig,
-    library: &MediaLibrary,
-    relocations: &[ImageLibraryRelocation],
-    entry: &Collection,
-    path: &str,
-    previous: &str,
-) -> Result<(String, usize), String> {
-    let mut replacements = 0;
-    if let Some(data_file) = &entry.data_file {
-        let mut parsed = parse_data_document(previous, data_format(data_file.format));
-        if let Some(error) = &parsed.error {
-            return Err(format!("Could not update references in {path}: {error}"));
+    fn update(&self, path: &str, previous: &str) -> Updated {
+        let mut updated = match data_document_format(path) {
+            Some(format) => self.update_data(path, previous, format),
+            None if can_have_frontmatter(path) => self.update_document(path, previous),
+            None => self.update_text(path, previous, Syntax::Code),
+        };
+        // Nothing but a schema tells that a value is an entry's.
+        let content = updated.content.as_deref().unwrap_or(previous);
+        updated.unsure |= self.relocations().iter().any(|moved| {
+            moved.old_entry_id != moved.new_entry_id
+                && has_value(path, content, &moved.old_entry_id)
+        });
+        updated
+    }
+
+    fn update_text(&self, path: &str, text: &str, syntax: Syntax) -> Updated {
+        let rewritten = self.moves.rewrite(path, text, syntax, &Map::new());
+        Updated {
+            content: (rewritten.count > 0).then_some(rewritten.text),
+            count: rewritten.count,
+            unsure: rewritten.unsure,
+        }
+    }
+
+    /// A file that can't be parsed is only a problem if it's about the media.
+    fn unparsed(&self, path: &str, text: &str) -> Updated {
+        let found = self.update_text(path, text, Syntax::Code);
+        Updated {
+            unsure: found.unsure || found.count > 0,
+            ..Updated::default()
+        }
+    }
+
+    fn update_data(&self, path: &str, previous: &str, format: DocumentFormat) -> Updated {
+        let entry = match_entry(self.change.config, self.change.root, path);
+        let entry = entry.filter(|entry| entry.data_file.is_some());
+        let mut parsed = parse_data_document(previous, format);
+        if parsed.error.is_some() {
+            return self.unparsed(path, previous);
+        }
+        // Writing it from its values would lay all of it out anew.
+        if entry.is_none() && format == DocumentFormat::Json {
+            return self.update_text(path, previous, Syntax::Code);
         }
         let mut updates = Vec::new();
-        for locator in collection_entries(entry, &parsed) {
-            let Some(values) = data_entry_values(&parsed, &locator) else {
-                continue;
-            };
-            updates.extend(field_updates(
-                &entry.fields,
-                &values,
-                &locator.path,
-                root,
-                config,
-                library,
-                relocations,
-                path,
-            ));
+        for locator in entry.map_or_else(Vec::new, |entry| collection_entries(entry, &parsed)) {
+            if let Some((entry, values)) = entry.zip(data_entry_values(&parsed, &locator)) {
+                updates.extend(self.field_updates(entry, &values, &locator.path, path));
+            }
         }
+        let mut unsure = false;
         if let Some(values) = parsed.current_value() {
-            add_path_updates(path, &values, relocations, &mut updates);
+            unsure = self.add_text_updates(path, &values, &mut updates);
         }
         for update in &updates {
-            set_data_value(
-                &mut parsed,
-                &update.path,
-                &Value::String(update.value.clone()),
-                SetOptions::default(),
-            );
+            let value = Value::String(update.value.clone());
+            set_data_value(&mut parsed, &update.path, &value, SetOptions::default());
         }
-        replacements += updates.len();
-        return Ok((serialize_data_document(&parsed), replacements));
+        Updated {
+            content: (!updates.is_empty()).then(|| serialize_data_document(&parsed)),
+            count: updates.len(),
+            unsure,
+        }
     }
-    let mut parsed = parse_file(previous);
-    if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
-        return Err(format!("Could not update references in {path}: {error}"));
+
+    fn update_document(&self, path: &str, previous: &str) -> Updated {
+        let syntax = match is_markdown(path) {
+            true => Syntax::Markdown,
+            false => Syntax::Code,
+        };
+        let mut parsed = parse_file(previous);
+        if let Some(error) = &parsed.error {
+            // Code as frontmatter is changed as code is.
+            let front = previous.strip_suffix(parsed.body.as_str());
+            let Some(front) = front.filter(|_| !error.is_broken()) else {
+                return self.unparsed(path, previous);
+            };
+            let front_updated = self.update_text(path, front, Syntax::Code);
+            let (body, count, unsure) = self.update_body(path, &parsed.body, syntax, &Map::new());
+            let count = count + front_updated.count;
+            let front = front_updated.content.unwrap_or_else(|| front.to_string());
+            return Updated {
+                content: (count > 0).then(|| format!("{front}{body}")),
+                count,
+                unsure: unsure || front_updated.unsure,
+            };
+        }
+        let values = object_values(parsed.doc.to_value());
+        let entry = match_entry(self.change.config, self.change.root, path);
+        let mut updates = entry.map_or_else(Vec::new, |entry| {
+            self.field_updates(entry, &values, &[], path)
+        });
+        let all = Value::Object(values);
+        let unsure = self.add_text_updates(path, &all, &mut updates);
+        for update in &updates {
+            let value = Value::String(update.value.clone());
+            parsed.doc.set(&update.path, &value, SetOptions::default());
+        }
+        let values = object_values(all);
+        let (body, count, unsure_body) = self.update_body(path, &parsed.body, syntax, &values);
+        parsed.body = body;
+        let count = count + updates.len();
+        Updated {
+            content: (count > 0).then(|| serialize_file(&parsed)),
+            count,
+            unsure: unsure || unsure_body,
+        }
     }
-    let values = object_values(parsed.doc.to_value());
-    let mut updates = field_updates(
-        &entry.fields,
-        &values,
-        &[],
-        root,
-        config,
-        library,
-        relocations,
-        path,
-    );
-    add_path_updates(
-        path,
-        &Value::Object(values.clone()),
-        relocations,
-        &mut updates,
-    );
-    for update in &updates {
-        parsed.doc.set(
-            &update.path,
-            &Value::String(update.value.clone()),
-            SetOptions::default(),
+
+    fn update_body(
+        &self,
+        path: &str,
+        body: &str,
+        syntax: Syntax,
+        values: &Map<String, Value>,
+    ) -> (String, usize, bool) {
+        let lower = path.to_lowercase();
+        let takes_alt = lower.ends_with(".md") || lower.ends_with(".mdx");
+        let (body, images) = match takes_alt {
+            true => rewrite_markdown_images(body, &|address| self.described(path, address, values)),
+            false => (body.to_string(), 0),
+        };
+        let rewritten = self.moves.rewrite(path, &body, syntax, values);
+        (rewritten.text, images + rewritten.count, rewritten.unsure)
+    }
+
+    /// A Markdown image of a library entry that has new alt text.
+    fn described(
+        &self,
+        document: &str,
+        destination: &str,
+        values: &Map<String, Value>,
+    ) -> Option<ImageReplacement> {
+        let path = &destination[..destination.find(['?', '#']).unwrap_or(destination.len())];
+        let suffix = &destination[path.len()..];
+        let relocation = self.relocations().iter().find(|moved| {
+            moved.new_alt.is_some() && self.is_at(document, path, &moved.old_image_path, values)
+        })?;
+        let moved = match self.moves.find(document, path, None, values) {
+            Found::Moved(next) => encode_path(&next),
+            _ => path.to_string(),
+        };
+        Some(ImageReplacement {
+            destination: format!("{moved}{suffix}"),
+            alt: relocation.new_alt.clone(),
+        })
+    }
+
+    fn is_at(
+        &self,
+        document: &str,
+        address: &str,
+        image: &str,
+        values: &Map<String, Value>,
+    ) -> bool {
+        if is_remote_media_url(image) {
+            return address == image;
+        }
+        let decoded = decode_uri_component(address).unwrap_or_else(|| address.to_string());
+        resolve_relative_media_path(document, address).as_deref() == Some(image)
+            || self
+                .moves
+                .files_at(&decoded, values)
+                .any(|file| file == image)
+    }
+
+    /// The changes to an entry's image fields and to its references to the
+    /// library.
+    fn field_updates(
+        &self,
+        entry: &Collection,
+        values: &Map<String, Value>,
+        base_path: &[PathSegment],
+        document_path: &str,
+    ) -> Vec<FieldUpdate> {
+        let library = self.change.library.as_ref();
+        let mut updates = Vec::new();
+        visit_string_values(
+            &entry.fields,
+            values,
+            base_path,
+            &mut |field, path, value| {
+                let references_library = field.kind == "reference"
+                    && library.is_some_and(|change| {
+                        field.options.collection.as_ref() == Some(&change.library.collection)
+                    });
+                let next = if references_library {
+                    // Later relocations of one entry win.
+                    let mut relocations = self.relocations().iter().rev();
+                    relocations
+                        .find(|moved| moved.old_entry_id == value)
+                        .map(|moved| moved.new_entry_id.clone())
+                } else if is_image_value_field(field) && self.moves.named_in(value) {
+                    let media = resolve_media_for_value(self.change.config, field, value, values);
+                    match self.moved_value(document_path, value, media.as_ref(), values) {
+                        Found::Moved(next) => Some(next),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(value) = next.filter(|next| next != value) {
+                    updates.push(FieldUpdate {
+                        path: path.to_vec(),
+                        value,
+                    });
+                }
+            },
         );
+        updates
     }
-    replacements += updates.len();
-    if !is_markdown(path) {
-        return Ok((serialize_file(&parsed), replacements));
-    }
-    let output_map = markdown_output_map(
-        path,
-        &values,
-        root,
-        config,
-        library,
-        relocations,
-        has_extension(path, &["md", "mdx"]),
-    );
-    let (body, images) = rewrite_markdown_images(&parsed.body, &output_map);
-    let (body, others) = rewrite_links_and_addresses(&body, &|address| {
-        if let Some((next, suffix)) = replacement_for_destination(address, &output_map) {
-            let next = format!("{}{suffix}", next.destination);
-            return (next != address).then_some(next);
+
+    /// A value that is an address as a whole, with what may follow its path.
+    fn moved_value(
+        &self,
+        document: &str,
+        value: &str,
+        media: Option<&MediaEntry>,
+        values: &Map<String, Value>,
+    ) -> Found {
+        let mut ends = vec![value.len()];
+        // An alias can start with a `#`.
+        ends.extend(
+            value
+                .char_indices()
+                .skip(1)
+                .find(|(_, c)| "?#".contains(*c))
+                .map(|(at, _)| at),
+        );
+        let mut result = Found::Unknown;
+        for end in ends {
+            let (path, suffix) = value.split_at(end);
+            match self.moves.find(document, path, media, values) {
+                Found::Moved(next) => {
+                    let escaped = decode_uri_component(path).is_some_and(|plain| plain != path);
+                    let next = if escaped { encode_path(&next) } else { next };
+                    return Found::Moved(format!("{next}{suffix}"));
+                }
+                Found::Unknown => {}
+                found => result = found,
+            }
         }
-        relocated_address(path, address, image_moves(relocations))
-    });
-    parsed.body = body;
-    replacements += images + others;
-    Ok((serialize_file(&parsed), replacements))
+        result
+    }
+
+    /// Adds the changes wherever else in a document's values a moved file's
+    /// address is, by itself or in Markdown. Whether one was left that may be.
+    fn add_text_updates(
+        &self,
+        document: &str,
+        values: &Value,
+        updates: &mut Vec<FieldUpdate>,
+    ) -> bool {
+        let by_field = updates.len();
+        let top = values.as_object().cloned().unwrap_or_default();
+        let mut unsure = false;
+        visit_strings(values, &mut Vec::new(), &mut |path, text| {
+            let known = updates[..by_field].iter().any(|update| update.path == path);
+            if known || !self.moves.named_in(text) {
+                return;
+            }
+            let name = path.iter().rev().find_map(|segment| match segment {
+                PathSegment::Key(key) => Some(key.as_str()),
+                PathSegment::Index(_) => None,
+            });
+            if !name.is_some_and(is_prose) {
+                match self.moved_value(document, text, None, &top) {
+                    Found::Moved(value) => {
+                        if value != text {
+                            updates.push(FieldUpdate {
+                                path: path.to_vec(),
+                                value,
+                            });
+                        }
+                        return;
+                    }
+                    Found::Unsure => {
+                        unsure = true;
+                        return;
+                    }
+                    Found::Unknown if self.moves.may_be(text) => {
+                        unsure = true;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let rewritten = self.moves.rewrite(document, text, Syntax::Markdown, &top);
+            unsure |= rewritten.unsure;
+            if rewritten.count > 0 {
+                updates.push(FieldUpdate {
+                    path: path.to_vec(),
+                    value: rewritten.text,
+                });
+            }
+        });
+        unsure
+    }
+}
+
+/// The parts of a Markdown body that show code as it is.
+pub(super) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
+    static SPAN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"``[^\n]+?``|`[^`\n]+`").expect("code pattern"));
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    for (line, fenced) in lines_with_fences(body) {
+        if fenced {
+            ranges.push(at..at + line.len());
+        } else {
+            let code = SPAN.find_iter(line).filter(|code| {
+                // In a tag it's a value: `src={`/a.png`}`.
+                !line[..code.start()].ends_with(['{', '=', '('])
+            });
+            ranges.extend(code.map(|code| at + code.start()..at + code.end()));
+        }
+        at += line.len();
+    }
+    ranges
 }
 
 /// Applies preplanned writes and restores earlier files if a later write fails.
@@ -1114,7 +971,7 @@ mod tests {
 
     #[test]
     fn does_not_rewrite_markdown_examples_in_fenced_code() {
-        let (content, count) = rewrite_markdown_image_destinations(
+        let (content, count) = rewrite_markdown_media_destinations(
             "![live](/old.jpg)\n```md\n![example](/old.jpg)\n```\n",
             &map(&[("/old.jpg", "/new.jpg")]),
         );

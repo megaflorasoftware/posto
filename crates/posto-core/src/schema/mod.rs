@@ -1,10 +1,11 @@
 //! What a site's schemas mean for its files: matching, filenames, inferred
-//! fields and validation. The types live in `crate::types`.
+//! fields, starting values and validation. The types live in `crate::types`.
 
 pub mod filename;
 pub mod infer;
 pub mod matching;
 pub mod validate;
+pub mod values;
 
 use crate::types::{Collection, Field};
 use serde_json::{Map, Value};
@@ -34,15 +35,4 @@ pub fn field_applies(field: &Field, record: &Map<String, Value>) -> bool {
             .get(&condition.field)
             .is_some_and(|value| condition.values.contains(value))
     })
-}
-
-/// What a file has to say about a key it doesn't have: the schema's default,
-/// or `null` where the key is required and may be empty. `record` is the
-/// object the key would be in.
-pub fn missing_value(field: &Field, record: &Map<String, Value>) -> Option<Value> {
-    if !field_applies(field, record) {
-        return None;
-    }
-    let null = || (field.options.empty_as_null == Some(true)).then_some(Value::Null);
-    field.default.clone().or_else(null)
 }

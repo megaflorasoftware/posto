@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import type { CdnSource } from "@posto/core/media/sources";
 import type { Field, MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
 import type { FileGroup, MediaFileInspection } from "@posto/ipc";
@@ -108,6 +109,7 @@ const groupFor = (path: string, collection = "posts"): FileGroup[] => [
   },
 ];
 const config = (overrides: Partial<PagesConfig> = {}): PagesConfig => ({
+  layout: { ...DEFAULT_LAYOUT, sourceFolders: [{ path: "src" }] },
   media: [{ name: "default", input: "public", output: "/" }],
   content: [posts()],
   mediaLibraries: [library],

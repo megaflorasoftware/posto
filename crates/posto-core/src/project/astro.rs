@@ -1,11 +1,10 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 
-use crate::astro::collections::{astro_media, build_astro_config};
-use crate::astro::config_source::{load_content_config, ASTRO_CONFIGS, CONTENT_CONFIGS};
+use crate::astro::collections::build_astro_config;
+use crate::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
 use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
-use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
 use crate::js::modules::Modules;
@@ -16,22 +15,20 @@ use crate::mdx::{
     PropDefaults,
 };
 use crate::project::adapter::{
-    Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
-    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SchemaSources,
-    SiteUrlSource,
+    Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
+    InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SchemaSources,
 };
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
-use crate::project::serving::{astro_output, astro_server, js_string_field};
-use crate::types::{
-    CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
-};
-use regex::Regex;
+use crate::project::layout::{astro_layout, SiteLayout};
+use crate::project::routes::astro::astro_routes;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::serving::{astro_config, astro_output, astro_server};
+use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
 
@@ -114,19 +111,36 @@ fn exported_components(module: &Module) -> Vec<Option<String>> {
         .collect()
 }
 
-impl ComponentSchemaSource for AstroComponentBlocks {
-    fn component_dirs(&self, root: &str) -> Vec<String> {
-        vec![
-            format!("{root}/src/components"),
-            format!("{root}/components"),
-        ]
+/// A name for what a file in the components folder `dir` exports by default.
+/// `Tabs/index.astro` is `Tabs`, as it's the folder that was named.
+fn default_export_name(dir: &str, path: &str) -> String {
+    let inside = path.strip_prefix(dir).unwrap_or(path);
+    let mut parts = inside.trim_start_matches('/').rsplit('/');
+    let file = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(folder) if file.starts_with("index.") => {
+            component_name_from_file(&format!("{folder}.astro"))
+        }
+        _ => component_name_from_file(file),
     }
+}
 
+/// Where a site's components are, by convention.
+fn component_dirs(root: &str, io: &dyn ProjectIo) -> Vec<String> {
+    let own = source_folder(root, io)
+        .filter(|folder| !folder.is_empty())
+        .map(|folder| format!("{root}/{folder}/components"));
+    own.into_iter()
+        .chain([format!("{root}/components")])
+        .collect()
+}
+
+impl ComponentSchemaSource for AstroComponentBlocks {
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
         let arena = Arena::default();
         let modules = Modules::new(&arena, io);
         let mut components = Vec::new();
-        for dir in self.component_dirs(root) {
+        for dir in component_dirs(root, io) {
             let listed =
                 io.list_dir_files_optional(&dir, &["astro", "tsx", "jsx", "vue", "svelte"])?;
             for file in listed.unwrap_or_default() {
@@ -136,7 +150,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                 components.extend(exports.into_iter().map(|export| {
                     let name = export.clone();
                     ComponentRef {
-                        name: name.unwrap_or_else(|| component_name_from_file(&file.name)),
+                        name: name.unwrap_or_else(|| default_export_name(&dir, &file.path)),
                         path: file.path.clone(),
                         export,
                     }
@@ -205,32 +219,30 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                 }
             }
         }
-        let path = &component.path;
+        let name = &component.name;
         let mut diagnostics = Vec::new();
         if declared.invalid {
             diagnostics.push(component_diagnostic(
                 "component-not-parsed",
-                format!("{path} has a syntax error, so its props couldn't all be read."),
+                format!("{name} has a syntax error, so its props couldn't all be read."),
             ));
-        } else if !declared.declared {
+        } else if !declared.declared && source.contains("Astro.props") {
             diagnostics.push(component_diagnostic(
                 "component-props-not-found",
-                format!(
-                    "Props interface not found in {path}; existing props remain editable as text."
-                ),
+                format!("{name} doesn't declare its props. Those it's given are edited as text."),
             ));
         }
         if !declared.unresolved.is_empty() {
             let names = declared.unresolved.join(", ");
             diagnostics.push(component_diagnostic(
                 "component-type-not-found",
-                format!("Types used by the props of {path} weren't found: {names}. Props with these types are edited as text."),
+                format!("Types used by the props of {name} weren't found: {names}. Props with these types are edited as text."),
             ));
         }
         if declared.partial {
             diagnostics.push(component_diagnostic(
                 "component-props-partial",
-                format!("Part of the Props type of {path} couldn't be read. Props from it are only shown once they're used."),
+                format!("Part of the Props type of {name} couldn't be read. Props from it are only shown once they're used."),
             ));
         }
         let slots = parse_astro_slots(&source);
@@ -242,13 +254,31 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         }))
     }
 
-    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String {
+    fn import_for(
+        &self,
+        component: &ComponentRef,
+        document_path: &str,
+        local: &str,
+        io: &dyn ProjectIo,
+    ) -> String {
         let binding = match component.export.as_deref() {
             None => local.to_string(),
             Some(name) if name == local => format!("{{ {name} }}"),
             Some(name) => format!("{{ {name} as {local} }}"),
         };
-        let path = relative_import_path(document_path, &component.path);
+        let mut path = relative_import_path(document_path, &component.path);
+        // A script's folder stands for its index, but Vite only looks for
+        // scripts there: any other index has to be written out.
+        let folder = ["/index.tsx", "/index.jsx"]
+            .iter()
+            .find_map(|index| path.strip_suffix(index));
+        if let Some(folder) = folder {
+            let arena = Arena::default();
+            let found = Modules::new(&arena, io).resolve(document_path, folder);
+            if found.as_ref() == Some(&component.path) {
+                path.truncate(folder.len());
+            }
+        }
         // A quote in a folder's name would end the string.
         match path.contains('\'') {
             true => format!("import {binding} from {};", Value::String(path)),
@@ -306,10 +336,11 @@ pub fn load_astro_derived_config(
             .is_some_and(|source| matches!(source.location, Location::File { .. }));
         schemas.insert(name.to_string(), schema_fields(&source, items));
     }
-    let config = build_astro_config(&schemas, &content_config);
+    let mut config = build_astro_config(&schemas, &content_config);
     if config.content.is_empty() && config.collection_schemas.iter().flatten().next().is_none() {
         return Ok(None);
     }
+    config.media = ASTRO_ADAPTER.layout(root, io).media();
     let diagnostics = config.diagnostics.clone().unwrap_or_default();
     Ok(Some(DerivedConfig {
         config,
@@ -319,32 +350,15 @@ pub fn load_astro_derived_config(
 
 const GENERATED_SCHEMAS: &str = ".astro/collections";
 
-/// The site's own scripts, and the settings that say what an import means.
+/// The site's scripts, and the settings that say what an import means. The
+/// configs, the components' props and the pages' paths can take something from
+/// any of them, wherever the site's source folder is.
 fn script_paths(root: &str) -> Vec<PathMatcher> {
-    // `**/` needs at least one folder.
-    ["src/", "src/**/"]
-        .iter()
-        .flat_map(|dir| {
-            ["ts", "tsx", "mts", "js", "jsx", "mjs"]
-                .map(|extension| PathMatcher::glob(format!("{root}/{dir}*.{extension}")))
-        })
-        .chain(
-            ["tsconfig.json", "jsconfig.json"]
-                .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
-        )
-        .collect()
-}
-
-const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
-
-fn site_field(source: &str) -> Option<String> {
-    js_string_field(source, "site")
-}
-
-fn frontmatter_slug(content: &str) -> Option<String> {
-    scalar_frontmatter(content)?
-        .into_iter()
-        .find_map(|(name, value)| (name == "slug").then_some(value))
+    let scripts = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+        .map(|extension| PathMatcher::glob(format!("{root}/**.{extension}")));
+    let settings =
+        ["tsconfig.json", "jsconfig.json"].map(|name| PathMatcher::exact(format!("{root}/{name}")));
+    scripts.into_iter().chain(settings).collect()
 }
 
 pub struct AstroAdapter;
@@ -356,8 +370,8 @@ impl ProjectAdapter for AstroAdapter {
         ProjectType::Astro
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        astro_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        astro_layout(root, io, &self.output_paths(root, io))
     }
 
     fn load_derived_config(
@@ -368,56 +382,53 @@ impl ProjectAdapter for AstroAdapter {
         load_astro_derived_config(root, io)
     }
 
-    fn schema_sources(&self) -> Option<SchemaSources> {
+    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources> {
+        let folder = source_folder(root, io).unwrap_or_else(|| "src".into());
+        let definitions = CONTENT_CONFIGS.iter();
         Some(SchemaSources {
-            definitions: &CONTENT_CONFIGS,
+            definitions: definitions
+                .map(|name| {
+                    format!("{folder}/{name}")
+                        .trim_start_matches('/')
+                        .to_string()
+                })
+                .collect(),
             generated: GENERATED_SCHEMAS,
         })
     }
 
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
-        let mut schema_paths = vec![PathMatcher::prefix(format!("{root}/{GENERATED_SCHEMAS}/"))];
-        // The content config can be in any source folder, and import from any
-        // script of the site.
-        schema_paths.extend(
-            CONTENT_CONFIGS
-                .iter()
-                .map(|path| path.trim_start_matches("src/"))
-                .chain(ASTRO_CONFIGS)
-                .flat_map(|name| {
-                    [format!("{root}/{name}"), format!("{root}/**/{name}")].map(PathMatcher::glob)
-                }),
-        );
-        schema_paths.extend(script_paths(root));
+        let scripts = script_paths(root);
+        let with_scripts = |paths: Vec<PathMatcher>| [paths, scripts.clone()].concat();
         let mut rules = vec![
             InvalidationRule {
-                paths: schema_paths,
+                paths: with_scripts(vec![PathMatcher::prefix(format!(
+                    "{root}/{GENERATED_SCHEMAS}/"
+                ))]),
                 refresh: InvalidationScope::DerivedConfig,
             },
             InvalidationRule {
-                paths: ASTRO_COMPONENT_BLOCKS
-                    .component_dirs(root)
-                    .into_iter()
-                    .map(|dir| PathMatcher::prefix(format!("{dir}/")))
-                    // Where the types of their props may come from.
-                    .chain(script_paths(root))
-                    .collect(),
+                paths: with_scripts(vec![
+                    PathMatcher::prefix(format!("{root}/components/")),
+                    PathMatcher::glob(format!("{root}/**/components/**")),
+                ]),
                 refresh: InvalidationScope::ComponentSchemas,
             },
         ];
         rules.extend(project_type_rules(root));
-        let mut site_paths = vec![
-            PathMatcher::exact(format!("{root}/package.json")),
-            PathMatcher::exact(format!("{root}/public/CNAME")),
-        ];
-        site_paths.extend(
-            CONFIG_EXTENSIONS
-                .iter()
-                .map(|extension| PathMatcher::exact(format!("{root}/astro.config.{extension}"))),
-        );
         rules.push(InvalidationRule {
-            paths: site_paths,
+            paths: with_scripts(vec![
+                PathMatcher::exact(format!("{root}/package.json")),
+                PathMatcher::glob(format!("{root}/**CNAME")),
+            ]),
             refresh: InvalidationScope::SiteUrl,
+        });
+        rules.push(InvalidationRule {
+            paths: with_scripts(vec![
+                PathMatcher::prefix(format!("{root}/pages/")),
+                PathMatcher::glob(format!("{root}/**/pages/**")),
+            ]),
+            refresh: InvalidationScope::Routes,
         });
         if let Some(config) = config {
             for library in config.media_libraries.iter().flatten() {
@@ -440,61 +451,16 @@ impl ProjectAdapter for AstroAdapter {
         rules
     }
 
-    fn route_for_file(&self, _root: &str, path: &str, content: &str) -> Option<FileRoute> {
-        const MARKER: &str = "/src/pages/";
-        static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[^/.]+$").unwrap());
-        static COLLECTION: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"/src/(?:content/)?([^/]+)/([^/]+)\.(?:md|mdx|markdown)$").unwrap()
-        });
-        if let Some(index) = path.find(MARKER) {
-            let mut rel = EXTENSION
-                .replace(&path[index + MARKER.len()..], "")
-                .into_owned();
-            if rel.contains('[') {
-                return None;
-            }
-            if rel == "index" || rel.ends_with("/index") {
-                rel.truncate(rel.len() - "index".len());
-            }
-            let route = format!("/{rel}");
-            let route = match route.strip_suffix('/') {
-                Some(trimmed) if route.len() > 1 => trimmed.to_string(),
-                _ => route,
-            };
-            return Some(FileRoute {
-                route,
-                certain: true,
-            });
-        }
-        let captures = COLLECTION.captures(path)?;
-        let (name, file) = (&captures[1], &captures[2]);
-        if [
-            "pages",
-            "components",
-            "layouts",
-            "assets",
-            "styles",
-            "content",
-        ]
-        .contains(&name)
-        {
-            return None;
-        }
-        let slug = frontmatter_slug(content);
-        Some(FileRoute {
-            route: format!("/{name}/{}", slug.as_deref().unwrap_or(file)),
-            certain: false,
-        })
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
+        astro_routes(site)
     }
 
-    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource> {
-        CONFIG_EXTENSIONS
-            .iter()
-            .map(|extension| SiteUrlSource {
-                path: format!("{root}/astro.config.{extension}"),
-                extract: site_field,
-            })
-            .collect()
+    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
+        None
+    }
+
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        astro_config(root, io).text(&["site"])
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {

@@ -226,6 +226,7 @@ import { planCdnPublish, countPendingCdnMedia } from "../../packages/editor/src/
 import { validateImageLibraryAssets } from "../../packages/editor/src/imageLibraryValidation";
 import { editValueAtPath, metadataExtension } from "../../packages/editor/src/imageLibraryMetadata";
 import { filePathDirname, normalizeFilePath } from "../../packages/editor/src/filePaths";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { owned } from "../../packages/editor/test/owned";
 
 interface Site {
@@ -585,6 +586,7 @@ async function markdownReferenceCase(
     { replacements, relocations, withRoot },
     async (groups) => {
       const plan = await planMarkdownMediaReferenceUpdates({
+        layout: DEFAULT_LAYOUT,
         groups,
         replacements: new Map(replacements),
         ...(withRoot ? { root: ROOT, relocations } : {}),
@@ -628,6 +630,7 @@ async function moveFilesCase(
     input,
     async (groups) => {
       await moveFileMediaItems({
+        layout: DEFAULT_LAYOUT,
         root: ROOT,
         groups,
         ...input,
@@ -701,10 +704,15 @@ async function renameFileCase(
       const sourcePath = normalizeFilePath(input.file);
       const targetPath = `${filePathDirname(sourcePath)}/${filename}`;
       const referencePlan = await planMarkdownMediaReferenceUpdates({
+        layout: DEFAULT_LAYOUT,
         groups,
         root: ROOT,
         relocations: [{ from: sourcePath, to: targetPath }],
-        replacements: markdownReferenceReplacements(ROOT, [{ from: sourcePath, to: targetPath }]),
+        replacements: markdownReferenceReplacements(
+          ROOT,
+          [{ from: sourcePath, to: targetPath }],
+          DEFAULT_LAYOUT,
+        ),
       });
       await invoke("rename_media_file", {
         mediaRoot: input.mediaRoot,
@@ -856,9 +864,15 @@ const cdnPosts = (fields: unknown[] = [], path = "src/content/posts") => ({
   fields,
 });
 
+const ASTRO_LAYOUT = { ...DEFAULT_LAYOUT, sourceFolders: [{ path: "src" }] };
+
 async function cdnCase(name: string, site: Site, config: PagesConfig, documents: string[]) {
   await record(name, "cdnPlan", site, config, documents, {}, async (groups) => {
-    const plan = await planCdnPublish({ root: ROOT, config, groups });
+    const plan = await planCdnPublish({
+      root: ROOT,
+      config: { ...config, layout: ASTRO_LAYOUT },
+      groups,
+    });
     const pending = await countPendingCdnMedia(ROOT, config);
     // Planning never writes.
     for (const call of state.calls) {

@@ -1,3 +1,4 @@
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import {
   cdnObjectKey,
   cdnObjectUrl,
@@ -437,10 +438,22 @@ function localCandidates(
     const path = mediaInputPath(root, candidate, decoded, document.path);
     return path ? [path] : [];
   });
+  const served = fileAtAddress(layoutOf(config), decoded);
   const fallback = decoded.startsWith("/")
-    ? `${root}/public${decoded}`
+    ? served && `${root}/${served}`
     : resolveRelativeMediaPath(document.path, value);
   return [...new Set([...candidates, ...(fallback ? [fallback] : [])].map(normalizeFilePath))];
+}
+
+/** A file's path within the static or source folder it's in. */
+function withoutMediaFolder(config: PagesConfig, path: string): string {
+  const layout = layoutOf(config);
+  const folders = [...layout.staticFolders, ...(layout.sourceFolders ?? [])];
+  const [inner] = folders
+    .filter((folder) => folder.path !== "" && path.startsWith(`${folder.path}/`))
+    .map((folder) => path.slice(folder.path.length + 1))
+    .sort((a, b) => a.length - b.length);
+  return inner ?? path;
 }
 
 function boundSource(
@@ -484,7 +497,7 @@ async function collectFieldImages(
       addPending(pending, {
         path,
         source,
-        folder: directoryOf(relative.replace(/^(src|public)\//, "")),
+        folder: directoryOf(withoutMediaFolder(context.config, relative)),
         managed: inside(context.root, path) !== null,
       });
       break;
@@ -516,7 +529,7 @@ function bodyReplacements(
     }
   };
   for (const [path, upload] of uploads) {
-    add(markdownMediaOutputPath(root, document.path, path), upload.url);
+    add(markdownMediaOutputPath(root, document.path, path, layoutOf(config)), upload.url);
     for (const candidate of media) {
       add(mediaOutputPath(root, candidate, path, document.path), upload.url);
     }

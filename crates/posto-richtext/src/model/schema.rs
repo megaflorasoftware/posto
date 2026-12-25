@@ -35,8 +35,8 @@ pub const SCHEMA_ORDER: [NodeKind; 21] = [
     NodeKind::MdxImport,
     NodeKind::MdxComponent,
     NodeKind::MdxSlot,
-    NodeKind::MdxRawBlock,
-    NodeKind::MdxRawInline,
+    NodeKind::RawBlock,
+    NodeKind::RawInline,
     NodeKind::MarkdownBlock,
 ];
 
@@ -92,7 +92,7 @@ pub const BLOCK_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HtmlBlock)
     .with(NodeKind::MdxImport)
     .with(NodeKind::MdxComponent)
-    .with(NodeKind::MdxRawBlock)
+    .with(NodeKind::RawBlock)
     .with(NodeKind::MarkdownBlock);
 
 pub const INLINE_GROUP: KindSet = KindSet::EMPTY
@@ -100,7 +100,7 @@ pub const INLINE_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::Text)
     .with(NodeKind::Image)
     .with(NodeKind::HtmlInline)
-    .with(NodeKind::MdxRawInline);
+    .with(NodeKind::RawInline);
 
 pub const LIST_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::BulletList)
@@ -149,8 +149,8 @@ impl NodeKind {
             Self::MdxImport => "mdxImport",
             Self::MdxComponent => "mdxComponent",
             Self::MdxSlot => "mdxSlot",
-            Self::MdxRawBlock => "mdxRawBlock",
-            Self::MdxRawInline => "mdxRawInline",
+            Self::RawBlock => "mdxRawBlock",
+            Self::RawInline => "mdxRawInline",
             Self::HtmlBlock => "htmlBlock",
             Self::HtmlInline => "htmlInline",
             Self::MarkdownBlock => "markdownBlock",
@@ -268,8 +268,8 @@ impl NodeKind {
                 ("raw", Value::Null),
             ],
             Self::MdxSlot => vec![("slot", Value::Null)],
-            Self::MdxRawBlock
-            | Self::MdxRawInline
+            Self::RawBlock
+            | Self::RawInline
             | Self::HtmlBlock
             | Self::HtmlInline
             | Self::MarkdownBlock => vec![("source", json!(""))],
@@ -368,6 +368,16 @@ impl std::error::Error for SchemaError {}
 /// excluded pairs, text only in text nodes and never empty, and no unknown
 /// attributes.
 pub fn check(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, true)
+}
+
+/// [`check`] without the rules on which marks go together. Bold code is common
+/// in Markdown, and does no harm.
+pub fn check_content(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, false)
+}
+
+fn check_with(node: &Node, marks: bool) -> Result<(), SchemaError> {
     let kind = node.kind;
     if kind.is_text() {
         match &node.text {
@@ -393,7 +403,9 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
             )));
         }
     }
-    check_mark_set(&node.marks)?;
+    if marks {
+        check_mark_set(&node.marks)?;
+    }
     if !super::content::valid_content(kind, &node.content) {
         let names: Vec<_> = node.content.iter().map(|child| child.kind.name()).collect();
         return Err(SchemaError(format!(
@@ -416,7 +428,7 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
                 ));
             }
         }
-        check(child)?;
+        check_with(child, marks)?;
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { Document, stringify } from "yaml";
 
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl } from "@posto/core/media/sources";
 import type { ContentEntry, Field, MediaEntry, PagesConfig } from "@posto/core/pagescms/config";
 import {
@@ -910,6 +911,7 @@ function ImageField(props: { field: Field; path: ValuePath; ctx: FieldContext })
   } catch {
     // Preserve malformed percent escapes so the field remains editable.
   }
+  const served = fileAtAddress(layoutOf(props.ctx.config), decodedValue);
   const previewPath =
     value && isRemoteMediaUrl(value)
       ? value
@@ -920,7 +922,7 @@ function ImageField(props: { field: Field; path: ValuePath; ctx: FieldContext })
               mediaInputPath(props.ctx.root, candidate, value, props.ctx.documentPath),
             )
             .find((candidate): candidate is string => candidate !== null) ??
-          (value.startsWith("/") ? `${props.ctx.root}/public${decodedValue}` : null))
+          (served && `${props.ctx.root}/${served}`))
         : null;
 
   const imageDrop = useMediaDropZone({

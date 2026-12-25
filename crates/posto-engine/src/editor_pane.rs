@@ -3,6 +3,7 @@
 //! `EditorPane.tsx`.
 
 use crate::editor_tabs::{editor_tabs_for_file, frontmatter_error, resolve_editor_tab, EditorTab};
+use crate::form::{named_error, Unsaved};
 use posto_core::{Collection, DataEntryRef, EntryType, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
@@ -68,7 +69,9 @@ pub fn filename_schema(entry: Option<&Collection>) -> Option<FieldTemplateSchema
     })
 }
 
-/// The header for `file_path` (`None` when no file is open).
+/// The header for `file_path` (`None` when no file is open). `raw_for_all`
+/// offers the raw file to everyone, for one that the visual editor can't write
+/// as it is.
 pub fn editor_header(
     file_path: Option<&str>,
     file_content: &str,
@@ -76,6 +79,7 @@ pub fn editor_header(
     data_entry: Option<&DataEntryRef>,
     requested_tab: EditorTab,
     developer_mode: bool,
+    raw_for_all: bool,
 ) -> EditorHeader {
     let file_name = data_entry
         .map(|entry| entry.id.clone())
@@ -95,7 +99,8 @@ pub fn editor_header(
     let regenerate = template
         .clone()
         .filter(|_| !read_only && behavior == Some(TemplateEditBehavior::Manual));
-    let tabs = editor_tabs_for_file(file_path, file_content, entry, developer_mode);
+    let raw_action = developer_mode || raw_for_all;
+    let tabs = editor_tabs_for_file(file_path, file_content, entry, raw_action);
     let active_tab = resolve_editor_tab(&tabs, requested_tab);
     let show_form = active_tab != EditorTab::Raw;
     let content = match (file_path, show_form, data_entry, entry) {
@@ -117,9 +122,9 @@ pub fn editor_header(
         filename_schema: schema,
         filename_read_only: read_only,
         regenerate_filename: regenerate,
-        show_raw_action: file_path.is_some() && developer_mode && show_form,
+        show_raw_action: file_path.is_some() && raw_action && show_form,
         show_visual_action: file_path.is_some()
-            && developer_mode
+            && raw_action
             && !show_form
             && tabs.contains(&EditorTab::Content),
         tabs,
@@ -141,6 +146,27 @@ pub fn config_error_notice(
         ""
     };
     Some(format!("Schema configuration issue{fallback} — {error}"))
+}
+
+/// The notice above a raw file that the visual editor would change more of than
+/// what's edited. `line` is where that starts in the `body`, and `source` what's
+/// on it.
+pub fn body_loss_notice(content: &str, body: &str, line: usize, source: &str) -> String {
+    const LONGEST: usize = 60;
+    let above = content.strip_suffix(body).unwrap_or_default();
+    let line = above.matches('\n').count() + line;
+    let source = source.trim();
+    let source = match source.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &source[..end]),
+        None => source.to_string(),
+    };
+    let place = match source.is_empty() {
+        true => format!("around line {line}"),
+        false => format!("on line {line} ({source})"),
+    };
+    format!(
+        "This file is shown as text because editing it visually could change the formatting {place}."
+    )
 }
 
 /// What leaving the filename field does.
@@ -165,6 +191,45 @@ pub fn filename_commit(draft: &str, current: &str) -> FilenameCommit {
     }
 }
 
+/// `Title is required; Price: Must be at least 1`.
+fn unsaved_list(unsaved: &[Unsaved]) -> Option<String> {
+    let named = |field: &Unsaved| named_error(&field.label, &field.error);
+    let fields: Vec<_> = unsaved.iter().map(named).collect();
+    (!fields.is_empty()).then(|| fields.join("; "))
+}
+
+/// What the open file's fields show that isn't in the file.
+pub fn unsaved_notice(unsaved: &[Unsaved]) -> Option<String> {
+    unsaved_list(unsaved).map(|fields| format!("Not saved: {fields}"))
+}
+
+/// The same once the file at `path` is no longer shown.
+pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let fields = unsaved_list(unsaved)?;
+    Some(format!(
+        "Not saved in {name}: {fields}. Open it again before you quit Posto to finish."
+    ))
+}
+
+/// What would be lost with a window: for each file, by its path, the values
+/// that couldn't be saved.
+pub fn lost_notice(files: &[(String, Vec<Unsaved>)]) -> Option<String> {
+    let lines: Vec<_> = files
+        .iter()
+        .filter_map(|(path, unsaved)| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            Some(format!("{name}: {}.", unsaved_list(unsaved)?))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "These values don't fit their fields, so they aren't in the files:\n{}",
+            lines.join("\n")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +245,30 @@ mod tests {
     }
 
     #[test]
+    fn says_which_values_would_be_lost() {
+        let unsaved = |label: &str, error: &str| Unsaved {
+            key: label.into(),
+            label: label.into(),
+            error: error.into(),
+        };
+        let files = [
+            (
+                "/site/a.md".to_string(),
+                vec![
+                    unsaved("Title", "Title is required"),
+                    unsaved("Price", "Must be at least 1"),
+                ],
+            ),
+            ("/site/b.md".to_string(), Vec::new()),
+        ];
+        assert_eq!(
+            lost_notice(&files).as_deref(),
+            Some("These values don't fit their fields, so they aren't in the files:\na.md: Title is required; Price: Must be at least 1.")
+        );
+        assert_eq!(lost_notice(&files[1..]), None);
+    }
+
+    #[test]
     fn controlled_templates_make_the_filename_read_only() {
         let posts = entry(Some("{fields.title|slug}.md"), None);
         let header = editor_header(
@@ -188,6 +277,7 @@ mod tests {
             Some(&posts),
             None,
             EditorTab::Content,
+            false,
             false,
         );
         assert!(header.filename_read_only);
@@ -211,6 +301,7 @@ mod tests {
             None,
             EditorTab::Content,
             true,
+            false,
         );
         assert!(!header.filename_read_only);
         assert_eq!(
@@ -237,11 +328,32 @@ mod tests {
             Some(&data),
             EditorTab::Content,
             true,
+            false,
         );
         assert_eq!(header.file_name, "ada");
         assert!(header.filename_read_only);
         assert!(!header.filename_template_action);
         assert_eq!(header.content, PaneContent::DataForm);
+    }
+
+    #[test]
+    fn files_the_visual_editor_would_change_offer_raw() {
+        let header = |tab| {
+            let content = "---\ntitle: a\n---\nBody";
+            editor_header(Some("/site/a.md"), content, None, None, tab, false, true)
+        };
+        assert_eq!(header(EditorTab::Raw).content, PaneContent::Raw);
+        assert!(header(EditorTab::Raw).show_visual_action);
+        assert_eq!(header(EditorTab::Content).content, PaneContent::Form);
+        assert!(header(EditorTab::Content).show_raw_action);
+
+        let notice = body_loss_notice("---\na: b\n---\nx\n  <y>\n", "x\n  <y>\n", 2, "  <y>");
+        assert!(
+            notice.ends_with("the formatting on line 5 (<y>)."),
+            "{notice}"
+        );
+        let notice = body_loss_notice("x", "x", 1, "");
+        assert!(notice.ends_with("around line 1."), "{notice}");
     }
 
     #[test]
@@ -253,10 +365,11 @@ mod tests {
             None,
             EditorTab::Content,
             true,
+            false,
         );
         assert_eq!(header.content, PaneContent::Raw);
         assert!(!header.show_visual_action);
-        let header = editor_header(None, "", None, None, EditorTab::Content, true);
+        let header = editor_header(None, "", None, None, EditorTab::Content, true, false);
         assert_eq!(header.content, PaneContent::Placeholder);
         assert!(!header.show_raw_action);
     }
@@ -265,7 +378,7 @@ mod tests {
     fn a_file_that_opens_only_in_raw_says_why() {
         let header = |content| {
             let path = Some("/site/posts/a.md");
-            editor_header(path, content, None, None, EditorTab::Content, false)
+            editor_header(path, content, None, None, EditorTab::Content, false, false)
         };
         let unreadable = header("---js\n{}\n---\n");
         assert_eq!(unreadable.content, PaneContent::Raw);

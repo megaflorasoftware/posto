@@ -108,7 +108,7 @@ export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
 }
 
 export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return importFileMediaItem({ ...request, mediaRoot: `${request.repositoryRoot}/public` });
+  return invoke("import_public_media_file", { request });
 }
 
 export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {

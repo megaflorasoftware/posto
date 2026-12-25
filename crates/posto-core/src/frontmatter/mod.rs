@@ -170,7 +170,8 @@ impl ParsedFile {
         }
     }
 
-    fn newline(&self) -> &'static str {
+    /// How the lines of the frontmatter end.
+    pub fn newline(&self) -> &'static str {
         if self.open.ends_with("\r\n") || self.close.ends_with("\r\n") {
             "\r\n"
         } else {

@@ -6,30 +6,15 @@
 //! them.
 
 use crate::astro::content_config::{CollectionSource, ContentConfig, ImageField, Location};
-use crate::media::paths::default_media;
 use crate::posto::annotations::annotated_fields;
 use crate::schema::matching::takes_entries;
 use crate::types::{
     Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, IdScheme,
-    MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
+    MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
-
-/// Astro can optimize images anywhere under `src`, and its `image()` schema
-/// stores the selected image as a path relative to the content document.
-pub fn astro_media() -> Vec<MediaEntry> {
-    let mut media = vec![MediaEntry {
-        name: "src".into(),
-        label: None,
-        input: "src".into(),
-        output: "src".into(),
-        relative: Some(true),
-    }];
-    media.extend(default_media());
-    media
-}
 
 fn derived_diagnostic(collection: &str, code: &str, message: String) -> Diagnostic {
     Diagnostic {
@@ -501,7 +486,6 @@ pub fn build_astro_config(
     let (libraries, library_diagnostics) = discover_image_libraries(&collection_schemas, config);
     diagnostics.extend(library_diagnostics);
     SiteConfig {
-        media: astro_media(),
         content,
         collection_schemas: Some(collection_schemas),
         media_libraries: Some(libraries),

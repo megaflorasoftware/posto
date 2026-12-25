@@ -4,10 +4,10 @@
  * mobile RepoHome's orchestration; Swift renders `view()` and calls methods.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { layoutOf, sourceFolder } from "@posto/core/media/layout";
 import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
 import {
   EMPTY_PROJECT,
-  routesEqual,
   type LoadedProject,
   type ProjectCandidate,
   type RepositoryProjects,
@@ -24,7 +24,7 @@ import {
   affectedBy,
   collectionNamed,
   collectionOf,
-  fileRoutes,
+  fileOfPage,
   loadProject,
   planNewFile,
   renameTarget,
@@ -484,17 +484,9 @@ export class RepoSession {
     };
   }
 
-  /** The sidebar key of the file a route in the preview belongs to (the
-   * desktop preview's reverse sync). */
-  async fileForRoute(route: string): Promise<string | null> {
-    const files = this.files.groups.flatMap((group) => group.files);
-    const routes = await fileRoutes(
-      this.root,
-      this.project.project.type,
-      files.map(({ path }) => ({ path })),
-    );
-    const index = routes.findIndex((found) => found && routesEqual(found.route, route));
-    return index < 0 ? null : (files[index].key ?? files[index].path);
+  /** The sidebar key of the file a route in the preview belongs to. */
+  fileForRoute(route: string): Promise<string | null> {
+    return fileOfPage(this.root, this.project, route);
   }
 
   /** Opens and closes run one at a time (calls aren't serialized), so the
@@ -663,7 +655,7 @@ export class RepoSession {
         label: node.group.label,
         path: node.group.path,
         kind: node.group.kind ?? null,
-        canCreate: canCreateFileInGroup(this.root, node.group),
+        canCreate: canCreateFileInGroup(this.root, layoutOf(this.project.config), node.group),
         collection:
           this.developerMode && node.collection && node.exact
             ? { name: node.collection.name, label: node.collection.label ?? node.collection.name }
@@ -700,7 +692,7 @@ export class RepoSession {
       fileCount: this.files.fileCount,
       mediaLibraryCount: config.mediaLibraries?.length ?? 0,
       hasMediaLibraries: (config.mediaLibraries?.length ?? 0) > 0,
-      showSourceMedia: config.media.some((media) => media.relative && media.input === "src"),
+      showSourceMedia: sourceFolder(layoutOf(this.project.config)) !== null,
       orderableCollections: orderableCollections(config).map((entry) => ({
         name: entry.name,
         label: entry.label ?? entry.name,

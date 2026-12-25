@@ -6,7 +6,7 @@
 use super::{EditorState, Transaction};
 use crate::clipboard::PasteRuleGroup;
 use crate::document::used_names;
-use crate::markdown::{serialize, MarkdownOptions};
+use crate::markdown::{serialize, BodySyntax};
 use crate::model::{Attrs, Node, NodeKind};
 use crate::transform::Mappable;
 use serde_json::Value;
@@ -367,7 +367,7 @@ pub fn used_component_names(doc: &Node) -> BTreeSet<String> {
                     &mut names,
                 );
             }
-            NodeKind::MdxRawBlock | NodeKind::MdxRawInline => {
+            NodeKind::RawBlock | NodeKind::RawInline => {
                 scan(
                     node.attrs
                         .get("source")
@@ -382,7 +382,7 @@ pub fn used_component_names(doc: &Node) -> BTreeSet<String> {
             || node
                 .content
                 .iter()
-                .any(|child| child.kind == NodeKind::MdxRawInline)
+                .any(|child| child.kind == NodeKind::RawInline)
     });
     names
 }
@@ -454,7 +454,7 @@ fn import_cleanup(
         return None;
     }
     // The names can be used without a tag too, as in `{rows.length}`.
-    let used = used_names(&serialize(&new.doc, MarkdownOptions::MDX));
+    let used = used_names(&serialize(&new.doc, BodySyntax::MDX));
     ranges.retain(|(_, _, names)| names.iter().all(|name| !used.contains(name)));
     let mut tr = new.tr();
     for (from, to, _) in ranges.into_iter().rev() {

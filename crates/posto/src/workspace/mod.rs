@@ -6,6 +6,7 @@ mod history;
 mod palettes;
 mod panes;
 mod schema;
+mod unsaved;
 
 use crate::app::{self, *};
 use crate::backend::run;
@@ -43,10 +44,12 @@ pub use history::Place;
 use panes::{editor_margin, preview_frame, preview_margin, shade_width, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
+use posto_core::project::routes::FileRoute;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
 use posto_engine::media::media_browser::MediaTab;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+pub use unsaved::{quit, quit_with};
 
 /// What a new window starts with.
 pub enum Open {
@@ -97,6 +100,8 @@ pub struct Workspace {
     menu_bar: Option<Entity<AppMenuBar>>,
     /// One of the menu bar's menus is open.
     menu_open: bool,
+    /// Whether the question about values that would be lost is open.
+    asking: bool,
     site: Option<Entity<SiteSession>>,
     choice: Option<ProjectChoice>,
     /// Reading a repository or site that will replace this one.
@@ -116,6 +121,9 @@ pub struct Workspace {
     show_opened_page: bool,
     /// Whether it takes the place of the media library shown, once it's there.
     file_over_library: bool,
+    /// The file whose page the preview is to show, and where that was when it
+    /// was last looked up. `None` once the user goes elsewhere in the page.
+    followed: Option<(String, Vec<FileRoute>)>,
     /// What the editor's pane has shown.
     history: History,
     /// The user closed the open file, which may take a save.
@@ -175,6 +183,7 @@ impl Workspace {
             let host = git.read(cx).site_host.clone();
             this.preview
                 .update(cx, |preview, cx| preview.set_host(host, cx));
+            this.show_seo_site(cx);
             cx.notify();
         })
         .detach();
@@ -202,6 +211,8 @@ impl Workspace {
         })
         .detach();
 
+        Self::watch_closing(window, cx);
+
         let menu_bar = app::draws_menu_bar().then(|| app::menu_bar(cx));
         if let Some(menu_bar) = &menu_bar {
             cx.observe_in(menu_bar, window, |_, _, window, cx| {
@@ -225,6 +236,7 @@ impl Workspace {
             focus,
             menu_bar,
             menu_open: false,
+            asking: false,
             site: None,
             choice: None,
             opening: None,
@@ -240,6 +252,7 @@ impl Workspace {
             editor,
             show_opened_page: true,
             file_over_library: false,
+            followed: None,
             history: History::default(),
             closing: false,
             preview,
@@ -454,18 +467,26 @@ impl Workspace {
         let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
             files.set_developer_mode(developer_mode, cx);
-            files.set_files(&root, &data.groups, Some(config), cx);
+            files.set_files(&root, &data.groups, Some(&**config), cx);
             files.set_notices(data.notices(), cx)
         });
+        self.show_seo_site(cx);
+    }
+
+    /// Tells the Search/Socials tab about the site.
+    fn show_seo_site(&self, cx: &mut Context<Self>) {
+        let Some(site) = &self.site else { return };
+        let config = &site.read(cx).data.schemas.config;
         let seo = SeoSite {
-            root,
-            media: config.media.first().cloned(),
+            root: site.read(cx).root(),
+            config: config.clone(),
             cdn_public_urls: config
                 .cdn_sources
                 .iter()
                 .flatten()
                 .map(|source| source.public_url.clone())
                 .collect(),
+            address: self.git.read(cx).site_url.clone(),
         };
         self.preview
             .update(cx, |preview, cx| preview.set_seo_site(seo, cx));
@@ -484,12 +505,18 @@ impl Workspace {
         }
         let site = session.read(cx).site.clone();
         match event {
-            SiteEvent::Refreshed => self.show_files(cx),
+            SiteEvent::Refreshed => {
+                self.show_files(cx);
+                self.show_moved_page(window, cx);
+            }
+            SiteEvent::PagesListed => self.show_moved_page(window, cx),
             SiteEvent::FilesChanged(paths) => {
                 let open = self.session.read(cx).file().file_path().map(str::to_string);
                 if open.is_some_and(|open| paths.contains(&open)) {
                     self.reload_open_file(cx);
                 }
+                self.preview
+                    .update(cx, |preview, cx| preview.files_changed(cx));
             }
             SiteEvent::ProjectsChanged => self.refresh_siblings(&site, window, cx),
             SiteEvent::Reopen => self.open_site(site, window, cx),
@@ -529,8 +556,14 @@ impl Workspace {
     ) {
         match event {
             PreviewEvent::RouteOpened(route) => {
+                self.followed = None;
                 if let Some(file) = self.file_for_route(route, cx) {
                     self.open_file(file, false, window, cx);
+                }
+            }
+            PreviewEvent::ServerStarted => {
+                if let Some(site) = &self.site {
+                    site.update(cx, |site, cx| site.list_pages(cx));
                 }
             }
             PreviewEvent::Leaving => cx.notify(),
@@ -1291,7 +1324,9 @@ impl Render for Workspace {
                 this.editor
                     .update(cx, |editor, cx| editor.find_again(false, window, cx))
             }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())

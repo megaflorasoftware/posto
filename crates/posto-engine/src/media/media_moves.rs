@@ -9,52 +9,18 @@
 //! moves everything already moved back.
 
 use super::image_library_references::{
-    apply_image_library_reference_updates, plan_file_media_reference_updates,
-    plan_image_library_reference_updates, ImageLibraryRelocation, MediaRelocation,
+    apply_image_library_reference_updates, plan_reference_updates, ImageLibraryRelocation,
+    LeftBehind, LibraryChange, MediaChange, MediaOutcome, MediaRelocation,
 };
 use super::ordered_map::OrderedMap;
 use super::paths::{
     file_path_basename, file_path_dirname, normalize_directory, normalize_file_path,
 };
-use posto_core::project::entry_ids::path_entry_id;
+use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{FileEntry, FileGroup, MediaLibrary, SiteConfig};
-use posto_richtext::markdown::media::public_media_output_path;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-
-/// Old and new site-root URLs of moved public files, with and without the
-/// leading slash, for rewriting references. Values may have them unescaped.
-pub fn markdown_reference_replacements(
-    root: &str,
-    relocations: &[MediaRelocation],
-) -> OrderedMap<String> {
-    let mut replacements = OrderedMap::new();
-    for relocation in relocations {
-        let (Some(from), Some(to)) = (
-            public_media_output_path(root, &relocation.from),
-            public_media_output_path(root, &relocation.to),
-        ) else {
-            continue;
-        };
-        if from == to {
-            continue;
-        }
-        replacements.set(from.clone(), to.clone());
-        replacements.set(
-            from.strip_prefix('/').unwrap_or(&from).to_string(),
-            to.strip_prefix('/').unwrap_or(&to).to_string(),
-        );
-        let public = format!("{}/public", normalize_directory(root));
-        let plain = |path: &str| path.strip_prefix(&public).map(str::to_string);
-        if let (Some(from), Some(to)) = (plain(&relocation.from), plain(&relocation.to)) {
-            if !replacements.contains_key(&from) {
-                replacements.set(from, to);
-            }
-        }
-    }
-    replacements
-}
 
 /// The entry's `alt`, when it's a string.
 pub(crate) fn metadata_alt(metadata: &Map<String, Value>) -> Option<String> {
@@ -215,15 +181,22 @@ impl FileMediaMove {
 
     /// Plans the reference rewrites, moves the files and folders, then
     /// rewrites. Call after saving open edits.
-    pub fn execute(&self) -> Result<(), String> {
-        let relocations = self.relocations();
-        let plan = plan_file_media_reference_updates(
-            &self.input.root,
-            &self.input.config,
-            &self.input.groups,
-            &markdown_reference_replacements(&self.input.root, &relocations),
-            &relocations,
-        )?;
+    pub fn execute(&self, left_behind: LeftBehind) -> Result<MediaOutcome, String> {
+        let folders = self.directories.iter().map(|operation| MediaRelocation {
+            from: operation.from.clone(),
+            to: operation.to.clone(),
+        });
+        let plan = plan_reference_updates(&MediaChange {
+            root: &self.input.root,
+            config: &self.input.config,
+            groups: &self.input.groups,
+            moved: self.relocations(),
+            folders: folders.collect(),
+            library: None,
+        });
+        if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
+            return Ok(MediaOutcome::Asks(plan.left_behind));
+        }
         let media_root = &self.input.media_root;
         let mut moved_files = Vec::new();
         let mut moved_directories = Vec::new();
@@ -262,15 +235,17 @@ impl FileMediaMove {
                 );
             }
         }
-        result
+        result.map(|()| MediaOutcome::Done(plan))
     }
 }
 
 /// What the move dialog for an image library was asked to do.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ImageLibraryMoveInput {
     pub root: String,
     pub library: MediaLibrary,
+    /// How the framework names the library's entries.
+    pub entry_ids: &'static dyn EntryIdSource,
     pub config: SiteConfig,
     pub groups: Vec<FileGroup>,
     pub library_root: String,
@@ -437,7 +412,7 @@ impl ImageLibraryMove {
         let relative = new_metadata_path.get(library_root_length..).unwrap_or("");
         Some(ImageLibraryRelocation {
             old_entry_id: asset.entry_id.clone(),
-            new_entry_id: path_entry_id(relative, None),
+            new_entry_id: self.input.entry_ids.derive(relative, None),
             old_image_path: image_path.clone(),
             new_image_path,
             new_alt: metadata_alt(&asset.metadata),
@@ -455,15 +430,27 @@ impl ImageLibraryMove {
 
     /// Plans the reference rewrites, moves the entries and folders, then
     /// rewrites. Call after saving open edits.
-    pub fn execute(&self) -> Result<(), String> {
+    pub fn execute(&self, left_behind: LeftBehind) -> Result<MediaOutcome, String> {
         let input = &self.input;
-        let plan = plan_image_library_reference_updates(
-            &input.root,
-            &input.config,
-            &input.groups,
-            &input.library,
-            &self.relocations(),
-        )?;
+        let folders = self.directories.iter().map(|operation| MediaRelocation {
+            from: operation.directory_path.clone(),
+            to: operation.target.clone(),
+        });
+        let plan = plan_reference_updates(&MediaChange {
+            root: &input.root,
+            config: &input.config,
+            groups: &input.groups,
+            moved: Vec::new(),
+            folders: folders.collect(),
+            library: Some(LibraryChange {
+                library: &input.library,
+                entry_ids: input.entry_ids,
+                relocations: &self.relocations(),
+            }),
+        });
+        if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
+            return Ok(MediaOutcome::Asks(plan.left_behind));
+        }
         let library_root = &input.library_root;
         let mut moved_assets = Vec::new();
         let mut moved_directories = Vec::new();
@@ -504,6 +491,6 @@ impl ImageLibraryMove {
                 );
             }
         }
-        result
+        result.map(|()| MediaOutcome::Done(plan))
     }
 }

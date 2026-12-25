@@ -13,16 +13,16 @@ import type {
 import { applyCollectionPrefs } from "./collectionPrefs";
 import { createDataDocumentEntry } from "./dataEntries";
 import { referenceOptions, referenceValue, type SelectValue } from "./formModel";
-import { importInfo, resolveImportPath } from "@posto/core/mdx/mdx";
 import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
 import {
   EMPTY_PROJECT,
   type ComponentFields,
-  type ComponentList,
   type ComponentRef,
-  type FileRoute,
+  type ImportedComponent,
+  type InsertableComponent,
   type InvalidationScope,
   type LoadedProject,
+  type Page,
   type PlannedFile,
   type ProjectType,
   type RepositoryProjects,
@@ -87,13 +87,24 @@ export async function affectedBy(
   );
 }
 
-/** The page each file makes, if it makes one. */
-export function fileRoutes(
+/** The page a file makes, by the key it's listed with, if it makes one. */
+export function pageOfFile(
   root: string,
-  project: ProjectType,
-  files: Array<{ path: string; content?: string }>,
-): Promise<Array<FileRoute | null>> {
-  return invoke("file_routes", { root, project, files });
+  loaded: LoadedProject,
+  file: string,
+): Promise<Page | null> {
+  const { project, config } = loaded;
+  return invoke("page_of_file", { root, project: project.type, config, file });
+}
+
+/** The key of the file whose page is at `route`. */
+export function fileOfPage(
+  root: string,
+  loaded: LoadedProject,
+  route: string,
+): Promise<string | null> {
+  const { project, config } = loaded;
+  return invoke("file_of_page", { root, project: project.type, config, route });
 }
 
 export function siteUrl(root: string, project: ProjectType): Promise<string | null> {
@@ -197,26 +208,20 @@ export function listComponents(
   root: string,
   project: ProjectType,
   documentPath: string,
-): Promise<ComponentList> {
+): Promise<InsertableComponent[]> {
   return invoke("list_components", { root, project, documentPath });
 }
 
-/** The components that a document's import statement names. */
-export function importedComponents(statement: string, documentPath: string): ComponentRef[] {
-  const { names, spec } = importInfo(statement);
-  const path = spec && resolveImportPath(documentPath, spec);
-  if (!path) return [];
-  const inBraces = /\{([^}]*)\}/.exec(statement)?.[1].split(",") ?? [];
-  const exported = new Map(
-    inBraces.map((binding) => {
-      const [name, alias = name] = binding.trim().split(/\s+as\s+/);
-      return [alias, name];
-    }),
-  );
-  return names.map((name) => {
-    const found = exported.get(name);
-    return { name, path, ...(found && found !== "default" ? { export: found } : {}) };
-  });
+/** The components a document's import statements name, by the names they have
+ * in it. */
+export function importedComponents(
+  loaded: Pick<LoadedProject, "project" | "config">,
+  documentPath: string,
+  statements: string[],
+): Promise<Record<string, ImportedComponent>> {
+  if (statements.length === 0) return Promise.resolve({});
+  const { project, config } = loaded;
+  return invoke("imported_components", { project: project.type, config, documentPath, statements });
 }
 
 /** The editable props of several components, null where there's no schema. */

@@ -14,16 +14,18 @@ use crate::schemas::Schemas;
 use crate::site_url::resolve_site_url;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::FrontmatterFormat;
+use posto_core::mdx::import_bindings;
 use posto_core::posto::config::{
     parse_posto_collection, update_posto_collection_source, update_posto_field_template_source,
     update_posto_index_source, PostoCollectionSettings, POSTO_DIR,
 };
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, ComponentFields, ComponentRef, FileRoute, InvalidationScope,
+    invalidation_scopes_for_paths, ComponentFields, ComponentRef, InvalidationScope,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
+use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_projects, ProjectCandidate,
     WorkspaceDecision,
@@ -33,8 +35,7 @@ use posto_core::schema::matching::{
     path_in_collection, takes_entries,
 };
 use posto_core::{
-    Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, MediaEntry, ProjectIo,
-    SiteConfig,
+    Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo, SiteConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -54,8 +55,6 @@ pub struct LoadedProject {
     /// Whether the framework's own schemas were found.
     pub has_derived: bool,
     pub capabilities: ProjectCapabilities,
-    /// The folder the site serves as it is, and the path it's served at.
-    pub static_folder: Option<MediaEntry>,
     /// The frontmatter format of new files where nothing else decides.
     pub frontmatter: FrontmatterFormat,
     pub watch: WatchRules,
@@ -123,10 +122,6 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
             component_blocks: capabilities.component_blocks.is_some(),
             entry_ids: capabilities.entry_ids.is_some(),
         },
-        static_folder: adapter
-            .default_media()
-            .into_iter()
-            .find(|media| media.relative != Some(true)),
         frontmatter: schemas.config.frontmatter.unwrap_or_default(),
         watch: WatchRules {
             workspace: workspace_files().into_iter().map(String::from).collect(),
@@ -247,26 +242,67 @@ pub fn match_files(root: String, config: SiteConfig, paths: Vec<String>) -> Vec<
         .collect()
 }
 
-/// A file with what an adapter may read from it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A file that a reference may name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SiteFile {
+pub struct EntryFile {
     pub path: String,
-    pub content: String,
+    /// Its own `slug`, which some frameworks take for the ID.
     pub slug: Option<String>,
 }
 
-/// The page each file makes, if it makes one.
-pub fn file_routes(
+/// A page of the site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    /// Its path as in an address, without the one all the site's pages are
+    /// under.
+    pub route: String,
+    /// It's sure to be there.
+    pub certain: bool,
+}
+
+/// Which page each file makes, by the framework's conventions: a phone can't
+/// ask the framework itself.
+fn route_index(
+    root: &str,
+    project: ProjectType,
+    config: &SiteConfig,
+) -> Result<RouteIndex, String> {
+    let mut groups = load_physical_groups(root)?;
+    groups.extend(load_data_groups(root, Some(config)));
+    let routes = project_adapter(project).file_routes(&SiteFiles {
+        root,
+        config,
+        groups: &groups,
+        io: &NativeIo,
+    });
+    Ok(RouteIndex::new(routes, &[]))
+}
+
+/// The likeliest page of the file with this key, if it makes one.
+pub fn page_of_file(
     root: String,
     project: ProjectType,
-    files: Vec<SiteFile>,
-) -> Vec<Option<FileRoute>> {
-    let adapter = project_adapter(project);
-    files
-        .iter()
-        .map(|file| adapter.route_for_file(&root, &file.path, &file.content))
-        .collect()
+    config: SiteConfig,
+    file: String,
+) -> Result<Option<Page>, String> {
+    let index = route_index(&root, project, &config)?;
+    let route = index.routes_of(&file).into_iter().next();
+    Ok(route.map(|route| Page {
+        route: route.route,
+        certain: route.certain,
+    }))
+}
+
+/// The key of the file whose page is at `route`.
+pub fn file_of_page(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    route: String,
+) -> Result<Option<String>, String> {
+    let index = route_index(&root, project, &config)?;
+    Ok(index.file_at(&route).map(str::to_string))
 }
 
 /// A file a reference to a collection can name.
@@ -282,7 +318,7 @@ pub fn reference_entries(
     root: String,
     project: ProjectType,
     collection: Collection,
-    files: Vec<SiteFile>,
+    files: Vec<EntryFile>,
 ) -> Vec<ReferenceEntry> {
     let ids = project_adapter(project)
         .capabilities()
@@ -306,14 +342,6 @@ pub fn site_url(root: String, project: ProjectType) -> Result<Option<String>, St
     resolve_site_url(&root, project_adapter(project), &NativeIo)
 }
 
-/// The components that can be inserted into a document.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ComponentList {
-    pub components: Vec<InsertableComponent>,
-    /// The folders that were looked in.
-    pub directories: Vec<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InsertableComponent {
     #[serde(flatten)]
@@ -322,11 +350,12 @@ pub struct InsertableComponent {
     pub import: String,
 }
 
+/// The components that can be inserted into a document.
 pub fn list_components(
     root: String,
     project: ProjectType,
     document_path: String,
-) -> Result<ComponentList, String> {
+) -> Result<Vec<InsertableComponent>, String> {
     list_components_from(&root, project, &document_path, &NativeIo)
 }
 
@@ -335,20 +364,50 @@ pub fn list_components_from(
     project: ProjectType,
     document_path: &str,
     io: &dyn ProjectIo,
-) -> Result<ComponentList, String> {
+) -> Result<Vec<InsertableComponent>, String> {
     let Some(source) = project_adapter(project).capabilities().component_blocks else {
-        return Ok(ComponentList::default());
+        return Ok(Vec::new());
     };
     let components = source.list_components(root, io)?.into_iter();
-    Ok(ComponentList {
-        components: components
-            .map(|component| InsertableComponent {
-                import: source.import_for(&component, document_path, &component.name),
-                component,
-            })
-            .collect(),
-        directories: source.component_dirs(root),
-    })
+    Ok(components
+        .map(|component| InsertableComponent {
+            import: source.import_for(&component, document_path, &component.name, io),
+            component,
+        })
+        .collect())
+}
+
+/// A component that a document imports.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportedComponent {
+    pub path: String,
+    /// `None` when the framework doesn't own its schema, or it can't be read.
+    pub schema: Option<ComponentFields>,
+}
+
+/// The components a document's import statements name, by the names they have
+/// in it.
+pub fn imported_components(
+    project: ProjectType,
+    config: SiteConfig,
+    document_path: String,
+    statements: Vec<String>,
+) -> BTreeMap<String, ImportedComponent> {
+    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+        return BTreeMap::new();
+    };
+    let imports = statements.iter().flat_map(|text| import_bindings(text));
+    imports
+        .filter_map(|import| {
+            let component = source.imported_component(&document_path, &import, &NativeIo)?;
+            let schema = source.component_fields(&component, &NativeIo, Some(&config));
+            let imported = ImportedComponent {
+                path: component.path,
+                schema: schema.ok().flatten(),
+            };
+            Some((import.local, imported))
+        })
+        .collect()
 }
 
 /// The editable props of several components. `null` for one whose schema the

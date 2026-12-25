@@ -14,6 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentSchemaSource;
+use posto_core::project::layout::SiteLayout;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::media_browser::{
     accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
@@ -22,8 +23,7 @@ use posto_richtext::commands::active::active_state;
 use posto_richtext::commands::media::{insert_media_at_location, media_editor_content, MediaPick};
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
-use posto_richtext::markdown::media::media_output_path;
-use posto_richtext::markdown::{serialize_with, Entities, MarkdownOptions};
+use posto_richtext::markdown::{BodySyntax, Loss, Original};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
 use std::rc::Rc;
@@ -47,10 +47,13 @@ pub struct BodyEditor {
     pub(super) site: Entity<SiteSession>,
     pub(super) path: String,
     pub(super) host: Rc<BodyHost>,
-    options: MarkdownOptions,
+    syntax: BodySyntax,
     /// Component imports, which the document itself doesn't show.
     pub(super) imports: ManagedImports,
-    entities: Entities,
+    /// The body as it's in the file, for what isn't edited to stay that way.
+    original: Original,
+    /// What writing the body as the editor does would change in it.
+    pub loss: Option<Loss>,
     /// The last markdown sent out, to tell it from an outside change when it
     /// comes back.
     emitted: Option<String>,
@@ -75,10 +78,11 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (site, path) = (document.site.clone(), document.path.clone());
-        let options = MarkdownOptions::for_path(&path);
-        let loaded = LoadedBody::load(body, options);
+        let syntax = BodySyntax::for_path(&path);
+        let loaded = LoadedBody::load(body, syntax);
+        let loss = loaded.loss();
         let config = EditorConfig {
-            mdx: options.mdx,
+            syntax,
             ..EditorConfig::default()
         };
         let host = Rc::new(BodyHost::new(cx.weak_entity(), document));
@@ -111,9 +115,10 @@ impl BodyEditor {
             site,
             path,
             host,
-            options,
+            syntax,
             imports: loaded.imports,
-            entities: loaded.entities,
+            original: loaded.original,
+            loss,
             emitted: None,
             components_read: None,
             components: Task::ready(()),
@@ -139,7 +144,7 @@ impl BodyEditor {
         adapter
             .capabilities()
             .component_blocks
-            .filter(|_| self.options.mdx)
+            .filter(|_| self.syntax.is_mdx())
     }
 
     /// Reads what the imported components take, if that may have changed.
@@ -185,23 +190,23 @@ impl BodyEditor {
     /// Takes the body from disk or the raw editor. Its own last change coming
     /// back is ignored, so the caret and undo history stay.
     pub fn set_body(&mut self, body: &str, cx: &mut Context<Self>) {
-        if self.emitted.as_deref() == Some(body) {
+        // The file's line endings are only known once it has more than one line.
+        let lines = |text: &str| text.replace("\r\n", "\n");
+        if self.emitted.as_deref().map(lines) == Some(lines(body)) {
             return;
         }
-        let loaded = LoadedBody::load(body, self.options);
+        let loaded = LoadedBody::load(body, self.syntax);
         self.imports = loaded.imports;
         self.emitted = None;
-        let unchanged = loaded.body == self.serialize(cx);
-        self.entities = loaded.entities;
-        if !unchanged {
+        if loaded.body != self.serialize(cx) {
+            self.original = loaded.original;
             self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
         }
         self.read_components(cx);
     }
 
     fn serialize(&self, cx: &App) -> String {
-        let doc = &self.rich.read(cx).state().doc;
-        serialize_with(doc, self.options, &self.entities)
+        self.original.write(&self.rich.read(cx).state().doc)
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {
@@ -229,9 +234,10 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) {
         let root = self.site.read(cx).root();
+        let layout = self.site.read(cx).data.schemas.config.layout.clone();
         for pick in picks {
             let insert = Command::InsertContent {
-                content: Content::Json(media_editor_content(&self.resolve(pick, &root))),
+                content: Content::Json(media_editor_content(&self.resolve(pick, &root, &layout))),
                 options: InsertOptions::default(),
             };
             self.run(&[insert], window, cx);
@@ -247,7 +253,11 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) {
         let root = self.site.read(cx).root();
-        let picks: Vec<_> = picks.iter().map(|pick| self.resolve(pick, &root)).collect();
+        let layout = self.site.read(cx).data.schemas.config.layout.clone();
+        let picks: Vec<_> = picks
+            .iter()
+            .map(|pick| self.resolve(pick, &root, &layout))
+            .collect();
         self.rich.update(cx, |rich, cx| {
             rich.focus_handle(cx).focus(window, cx);
             let insert = |state: &EditorState| {
@@ -319,10 +329,10 @@ impl BodyEditor {
     }
 
     /// The pick as this document refers to it.
-    fn resolve(&self, pick: &MarkdownMediaPick, root: &str) -> MediaPick {
+    fn resolve(&self, pick: &MarkdownMediaPick, root: &str, layout: &SiteLayout) -> MediaPick {
         let mut resolved = pick.to_media_pick();
         if let Some(source) = &pick.source_path {
-            resolved.output_path = media_output_path(root, &self.path, source);
+            resolved.output_path = layout.reference(root, &self.path, source);
         }
         resolved
     }

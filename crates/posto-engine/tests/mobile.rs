@@ -5,10 +5,11 @@ use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentRef, InvalidationScope};
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::registry::project_adapter;
+use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
-use posto_engine::mobile::{self, CollectionPreferences, SiteFile};
+use posto_engine::mobile::{self, CollectionPreferences, EntryFile};
 use posto_engine::schemas::Schemas;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,11 +73,7 @@ fn the_demo_answers_what_rust_does() {
     let kind = project.project.kind;
     let document = format!("{ROOT}/src/blog/post.mdx");
     let list = mobile::list_components_from(ROOT, kind, &document, &io).expect("components");
-    let refs: Vec<ComponentRef> = list
-        .components
-        .iter()
-        .map(|listed| listed.component.clone())
-        .collect();
+    let refs: Vec<ComponentRef> = list.iter().map(|listed| listed.component.clone()).collect();
     let fields = mobile::component_fields_from(kind, &project.config, &refs, &io);
     let fields: BTreeMap<_, _> = refs
         .iter()
@@ -164,26 +161,36 @@ fn real_sites_get_what_desktop_has() {
                 };
                 assert_eq!(entry.collection, owner, "{}", file.path);
                 owned += usize::from(owner.is_some());
-                files.push(SiteFile {
-                    path: file.path.clone(),
-                    content: std::fs::read_to_string(&file.path).unwrap_or_default(),
-                    slug: None,
-                });
+                files.push(file.key().to_string());
             }
         }
-        let routes = mobile::file_routes(root.to_string(), project.kind, files.clone());
-        for (file, route) in files.iter().zip(&routes) {
-            assert_eq!(
-                *route,
-                adapter.route_for_file(root, &file.path, &file.content)
-            );
+        let index = RouteIndex::new(
+            adapter.file_routes(&SiteFiles {
+                root,
+                config: &schemas.config,
+                groups: &groups,
+                io: &NativeIo,
+            }),
+            &[],
+        );
+        let mut routes = 0;
+        for file in &files {
+            let ask = |file: &str| {
+                let root = root.to_string();
+                mobile::page_of_file(root, project.kind, config.clone(), file.to_string())
+            };
+            let page = ask(file).expect("page");
+            let desktop = index.routes_of(file).into_iter().next();
+            let desktop = desktop.map(|page| (page.route, page.certain));
+            assert_eq!(page.map(|page| (page.route, page.certain)), desktop);
+            routes += usize::from(desktop.is_some());
         }
         println!(
             "{root}: {:?}, {} collections, {} files ({owned} in a collection), {} routes",
             project.kind,
             config.content.len(),
             files.len(),
-            routes.iter().flatten().count()
+            routes
         );
     }
 }
@@ -218,6 +225,19 @@ fn a_site_comes_with_everything_it_defines() {
     let json = serde_json::to_value(&project).expect("json");
     assert_eq!(json["frontmatter"], "toml");
     assert_eq!(json["project"]["type"], "hugo");
+    assert_eq!(
+        json["config"]["layout"]["staticFolders"][0]["path"],
+        "static"
+    );
+    let ask = |file: &str| {
+        let (root, config) = (site.root.clone(), project.config.clone());
+        mobile::page_of_file(root, ProjectType::Hugo, config, site.at(file)).expect("page")
+    };
+    let page = ask("content/posts/one.md").expect("page");
+    assert_eq!(page.route.trim_end_matches('/'), "/posts/one");
+    let (root, config) = (site.root.clone(), project.config.clone());
+    let file = mobile::file_of_page(root, ProjectType::Hugo, config, page.route);
+    assert_eq!(file.expect("file"), Some(site.at("content/posts/one.md")));
     let ignored = json["watch"]["ignore"].as_array().expect("rules");
     assert!(ignored.iter().any(|rule| rule["path"] == "public"));
 
@@ -297,16 +317,42 @@ fn a_changed_file_says_what_to_read_again() {
 }
 
 #[test]
+fn a_documents_components_are_found_through_its_imports() {
+    let card = "---\ninterface Props { title: string }\n---\n<slot />\n";
+    let paths = r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#;
+    let site = Site::new(&[
+        ("astro.config.mjs", "export default {}"),
+        ("tsconfig.json", paths),
+        ("src/components/Card.astro", card),
+    ]);
+    let imported = mobile::imported_components(
+        ProjectType::Astro,
+        SiteConfig::default(),
+        site.at("src/content/posts/a.mdx"),
+        vec![
+            "import Card from '../../components/Card.astro';".into(),
+            "import Aliased from '@/components/Card.astro';".into(),
+            "import { nothing } from './missing';".into(),
+        ],
+    );
+    assert_eq!(imported.keys().collect::<Vec<_>>(), ["Aliased", "Card"]);
+    for component in imported.values() {
+        assert_eq!(component.path, site.at("src/components/Card.astro"));
+        let schema = component.schema.as_ref().expect("schema");
+        assert_eq!(schema.fields[0].name, "title");
+    }
+}
+
+#[test]
 fn references_name_the_entries_a_collection_has() {
     let collection = serde_json::from_value(json!({
         "name": "authors", "path": "src/authors", "include": ["**/*.md"],
         "exclude": ["drafts/**"], "fields": []
     }))
     .expect("collection");
-    let file = |path: &str, slug: Option<&str>| SiteFile {
+    let file = |path: &str, slug: Option<&str>| EntryFile {
         path: format!("/site/src/authors/{path}"),
         slug: slug.map(String::from),
-        ..SiteFile::default()
     };
     let files = vec![
         file("Ada Lovelace.md", None),

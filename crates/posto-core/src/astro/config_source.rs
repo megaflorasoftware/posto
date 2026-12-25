@@ -9,6 +9,7 @@ use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, External, Node, Properties, Value};
 use crate::js::modules::Modules;
 use crate::posto::annotations::media_source_from_description;
+use crate::project::js_config::config_options;
 use crate::types::ProjectIo;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -29,17 +30,17 @@ pub const ASTRO_CONFIGS: [&str; 6] = [
     "astro.config.cts",
 ];
 
-/// The content config, in the order Astro looks for it. `src` stands for the
-/// site's own source folder.
-pub static CONTENT_CONFIGS: [&str; 8] = [
-    "src/content.config.mjs",
-    "src/content.config.js",
-    "src/content.config.mts",
-    "src/content.config.ts",
-    "src/content/config.mjs",
-    "src/content/config.js",
-    "src/content/config.mts",
-    "src/content/config.ts",
+/// The content config in the site's source folder, in the order Astro looks
+/// for it.
+pub const CONTENT_CONFIGS: [&str; 8] = [
+    "content.config.mjs",
+    "content.config.js",
+    "content.config.mts",
+    "content.config.ts",
+    "content/config.mjs",
+    "content/config.js",
+    "content/config.mts",
+    "content/config.ts",
 ];
 
 /// What the site's content config says. This is where a source that knows
@@ -47,7 +48,7 @@ pub static CONTENT_CONFIGS: [&str; 8] = [
 pub fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConfig, String> {
     let arena = Arena::default();
     let modules = Modules::new(&arena, io);
-    let Some(src_dir) = source_folder(root, &modules) else {
+    let Some(src_dir) = source_folder_of(root, &modules) else {
         return Ok(unread(
             "astro.config sets srcDir in a way Posto can't read".into(),
         ));
@@ -57,7 +58,7 @@ pub fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConf
         src_dir => format!("{root}/{src_dir}"),
     };
     for name in CONTENT_CONFIGS {
-        let path = format!("{folder}/{}", name.trim_start_matches("src/"));
+        let path = format!("{folder}/{name}");
         // An unreadable file is an error, not a site without a config.
         if io.read_text_file_optional(&path)?.is_some() {
             let reader = Reader {
@@ -81,28 +82,17 @@ fn unread(problem: String) -> ContentConfig {
 
 /// Astro's `srcDir`, relative to the site; `None` when it's set to something
 /// that can't be worked out.
-fn source_folder(root: &str, modules: &Modules) -> Option<String> {
-    let default = || Some("src".to_string());
+pub fn source_folder(root: &str, io: &dyn ProjectIo) -> Option<String> {
+    source_folder_of(root, &Modules::new(&Arena::default(), io))
+}
+
+fn source_folder_of(root: &str, modules: &Modules) -> Option<String> {
     let evaluator = Evaluator::new(modules);
-    let config = ASTRO_CONFIGS
-        .iter()
-        .find_map(|name| evaluator.export(&format!("{root}/{name}"), &ExportName::Default));
-    let options = match config {
-        Some(Value::Call(callee, args)) if callee.is(&["astro/config"], "defineConfig") => {
-            args.first().map(|options| evaluator.value(options))
-        }
-        config => config,
-    };
-    let Some(Value::Node(options)) = options else {
-        return default();
-    };
-    let Some(options) = evaluator.object(&options) else {
-        return default();
-    };
+    let options = config_options(&evaluator, root, ASTRO_CONFIGS).unwrap_or_default();
     match options.get("srcDir") {
         Some(folder) => site_folder(root, &evaluator, folder)?.ok(),
         None if options.entries.iter().any(|entry| entry.name == "srcDir") => None,
-        None => default(),
+        None => Some("src".to_string()),
     }
 }
 

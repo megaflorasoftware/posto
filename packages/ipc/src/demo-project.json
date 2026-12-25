@@ -2,7 +2,10 @@
   "project": {
     "project": {
       "type": "astro",
-      "signals": ["astro.config.mjs", ".astro directory"],
+      "signals": [
+        "astro.config.mjs",
+        ".astro directory"
+      ],
       "hasPostoDir": true
     },
     "config": {
@@ -25,7 +28,9 @@
           "label": "Media",
           "type": "collection",
           "path": "media",
-          "include": ["**/*.{yaml,yml,json}"],
+          "include": [
+            "**/*.{yaml,yml,json}"
+          ],
           "fields": [
             {
               "name": "image",
@@ -44,7 +49,9 @@
           "label": "Posts",
           "type": "collection",
           "path": "posts",
-          "include": ["**/*.md"],
+          "include": [
+            "**/*.md"
+          ],
           "filenameFallback": "{primary}.md",
           "extension": "md",
           "fields": [
@@ -91,7 +98,11 @@
               "name": "status",
               "type": "select",
               "options": {
-                "values": ["draft", "review", "published"]
+                "values": [
+                  "draft",
+                  "review",
+                  "published"
+                ]
               }
             },
             {
@@ -266,7 +277,9 @@
             }
           ],
           "order": 0.0,
-          "pinned": ["index.mdx"]
+          "pinned": [
+            "index.mdx"
+          ]
         }
       ],
       "collectionSchemas": [
@@ -331,7 +344,11 @@
               "name": "status",
               "type": "select",
               "options": {
-                "values": ["draft", "review", "published"]
+                "values": [
+                  "draft",
+                  "review",
+                  "published"
+                ]
               }
             },
             {
@@ -390,9 +407,17 @@
         {
           "collection": "media",
           "base": "media",
-          "patterns": ["**/*.{yaml,yml,json}"],
-          "metadataExtensions": ["yaml", "yml", "json"],
-          "imageFieldPath": ["image"],
+          "patterns": [
+            "**/*.{yaml,yml,json}"
+          ],
+          "metadataExtensions": [
+            "yaml",
+            "yml",
+            "json"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
           "fields": [
             {
               "name": "image",
@@ -414,7 +439,21 @@
           "code": "unresolved-reference",
           "message": "Posto can't tell which collection relatedAuthor in posts refers to, so it's edited as text."
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ],
+        "pageFiles": true
+      }
     },
     "folders": {
       "blog": {
@@ -441,18 +480,20 @@
       "componentBlocks": true,
       "entryIds": true
     },
-    "staticFolder": {
-      "name": "default",
-      "input": "public",
-      "output": "/"
-    },
     "frontmatter": "yaml",
     "watch": {
-      "workspace": ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"],
+      "workspace": [
+        "package.json",
+        "pnpm-workspace.yaml",
+        "lerna.json",
+        "turbo.json"
+      ],
       "ignore": [
         {
           "path": ".astro",
-          "except": [".astro/collections"]
+          "except": [
+            ".astro/collections"
+          ]
         },
         {
           "path": "dist",
@@ -461,26 +502,23 @@
       ]
     }
   },
-  "components": {
-    "components": [
-      {
-        "name": "Callout",
-        "path": "/mock/site/src/components/Callout.astro",
-        "import": "import Callout from '../components/Callout.astro';"
-      },
-      {
-        "name": "CaptionedImage",
-        "path": "/mock/site/src/components/CaptionedImage.astro",
-        "import": "import CaptionedImage from '../components/CaptionedImage.astro';"
-      },
-      {
-        "name": "PullQuote",
-        "path": "/mock/site/src/components/pull-quote.astro",
-        "import": "import PullQuote from '../components/pull-quote.astro';"
-      }
-    ],
-    "directories": ["/mock/site/src/components", "/mock/site/components"]
-  },
+  "components": [
+    {
+      "name": "Callout",
+      "path": "/mock/site/src/components/Callout.astro",
+      "import": "import Callout from '../components/Callout.astro';"
+    },
+    {
+      "name": "CaptionedImage",
+      "path": "/mock/site/src/components/CaptionedImage.astro",
+      "import": "import CaptionedImage from '../components/CaptionedImage.astro';"
+    },
+    {
+      "name": "PullQuote",
+      "path": "/mock/site/src/components/pull-quote.astro",
+      "import": "import PullQuote from '../components/pull-quote.astro';"
+    }
+  ],
   "componentFields": {
     "/mock/site/src/components/Callout.astro": {
       "fields": [
@@ -489,7 +527,10 @@
           "type": "select",
           "required": true,
           "options": {
-            "values": ["tip", "warning"],
+            "values": [
+              "tip",
+              "warning"
+            ],
             "mdxDeclaredType": "'tip' | 'warning'"
           }
         }

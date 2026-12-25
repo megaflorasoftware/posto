@@ -33,9 +33,9 @@ author: "ada"
 meta:
   author: "core"
 link:
+  label: "Ada"
   type: "entry"
   to: "ada"
-  label: "Ada"
 draft: false
 picks:
   - "b"

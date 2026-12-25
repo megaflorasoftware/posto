@@ -1,4 +1,4 @@
-import type { Diagnostic, Field, MediaEntry, PagesConfig } from "../pagescms/config";
+import type { Diagnostic, Field, PagesConfig } from "../pagescms/config";
 
 // What Rust says about a site (crates/posto-engine/src/mobile.rs). Detection,
 // schemas and each framework's rules live there; nothing here derives them.
@@ -36,7 +36,6 @@ export interface LoadedProject {
   error: string | null;
   hasDerived: boolean;
   capabilities: ProjectCapabilities;
-  staticFolder: MediaEntry | null;
   frontmatter: "yaml" | "toml" | "json" | "fenced-json";
   watch: { workspace: string[]; ignore: Array<{ path: string; except: string[] }> };
 }
@@ -62,10 +61,12 @@ export type InvalidationScope =
   | "mediaLibraries"
   | "dataDocuments"
   | "siteUrl"
+  | "routes"
   | "projectType"
   | "workspaceLayout";
 
-export interface FileRoute {
+/** A page of the site. */
+export interface Page {
   route: string;
   certain: boolean;
 }
@@ -82,9 +83,11 @@ export interface InsertableComponent extends ComponentRef {
   import: string;
 }
 
-export interface ComponentList {
-  components: InsertableComponent[];
-  directories: string[];
+/** A component that a document imports. */
+export interface ImportedComponent {
+  path: string;
+  /** Null when there's no schema for it. */
+  schema: ComponentFields | null;
 }
 
 export interface ComponentFields {
@@ -107,15 +110,6 @@ export const EMPTY_PROJECT: LoadedProject = {
   error: null,
   hasDerived: false,
   capabilities: { derivesCollections: false, componentBlocks: false, entryIds: false },
-  staticFolder: null,
   frontmatter: "yaml",
   watch: { workspace: [], ignore: [] },
 };
-
-/** Astro and other static-site generators commonly serve both `/post` and
- * `/post/`. Treat those spellings as the same page when syncing preview
- * navigation back to a source file. */
-export function routesEqual(left: string, right: string): boolean {
-  const normalized = (route: string) => (route === "/" ? route : route.replace(/\/+$/, ""));
-  return normalized(left) === normalized(right);
-}

@@ -3,12 +3,13 @@
 //! Ported from `dataEntries.ts`.
 
 use crate::date_values::js_trim;
+use crate::form_model::writable;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
     DataEntryLocator, DocumentFormat,
 };
-use posto_core::schema::missing_value;
+use posto_core::schema::filename::new_entry_values;
 use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 
@@ -52,8 +53,8 @@ fn requested_id(draft: Option<&Map<String, Value>>) -> String {
 }
 
 /// A new entry added to a data document's `source`: its id and the
-/// document's new text. Without a draft the entry gets the schema defaults
-/// and "Untitled" for its title (or name) field.
+/// document's new text. Without a draft the entry starts like any new one: see
+/// [`new_entry_values`].
 pub fn add_data_entry(
     source: &str,
     group: &FileGroup,
@@ -77,33 +78,31 @@ pub fn add_data_entry(
     } else {
         requested.clone()
     };
-    let mut value = match draft {
-        Some(draft) => draft.clone(),
-        None => Map::from_iter([("id".to_string(), Value::String(id.clone()))]),
-    };
-    if draft.is_none() {
-        for field in &collection.fields {
-            if field.name == "body" || field.name == "id" {
-                continue;
-            }
-            if let Some(missing) = missing_value(field, &value) {
-                value.insert(field.name.clone(), missing);
-            }
-        }
-        let primary = ["title", "name"]
-            .iter()
-            .find_map(|name| collection.fields.iter().find(|field| field.name == *name));
-        if let Some(primary) = primary {
-            if !value.contains_key(&primary.name) {
-                value.insert(primary.name.clone(), Value::String("Untitled".into()));
-            }
-        }
-    }
+    let mut value = Map::from_iter([("id".to_string(), Value::String(id.clone()))]);
+    let starting = || new_entry_values("", collection);
+    let mut given = draft.cloned().unwrap_or_else(starting);
     if requested.is_empty() {
-        value.insert("id".to_string(), Value::String(id.clone()));
+        given.shift_remove("id");
     }
-    if append_data_entry(&mut parsed, &value).is_none() {
+    value.extend(given);
+    let format = parsed.doc.format();
+    for field in &collection.fields {
+        if value.get(&field.name).is_some_and(Value::is_null) {
+            match writable(field, &Value::Null, format) {
+                Some(empty) => value.insert(field.name.clone(), empty),
+                None => value.shift_remove(&field.name),
+            };
+        }
+    }
+    let Some(entry) = append_data_entry(&mut parsed, &value) else {
         return Err("Unsupported data document shape".to_string());
+    };
+    // Written like form edits, so dates are dates where the format has them.
+    for field in &collection.fields {
+        if let Some(value) = value.get(&field.name) {
+            let path = [entry.path.as_slice(), &[field.name.as_str().into()]].concat();
+            parsed.doc.set_field(&path, field, value);
+        }
     }
     Ok((id, serialize_data_document(&parsed)))
 }

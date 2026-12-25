@@ -1,11 +1,12 @@
 /**
- * The Media screen: image libraries, the read-only `src` images, and
- * `public/` files, with every management action the mobile app offers
+ * The Media screen: image libraries, read-only source images, and
+ * static files, with every management action the mobile app offers
  * (folders, import, edit and rename, move, delete, validate). The listing
  * and planning logic is the editor package's; this module holds the state
  * the React hooks and dialogs used to.
  */
 import type { FileEntry } from "@posto/ipc";
+import { layoutOf, sourceFolder, staticRoot, type SiteLayout } from "@posto/core/media/layout";
 import type { CdnSource } from "@posto/core/media/sources";
 import { cdnObjectForUrl, isRemoteMediaUrl } from "@posto/core/media/sources";
 import {
@@ -229,7 +230,23 @@ export class MediaSession {
     return this.repo.config;
   }
 
+  private get layout(): SiteLayout {
+    return layoutOf(this.repo.project.config);
+  }
+
+  /** Where static files go, as an absolute path. */
+  private get publicRoot(): string {
+    return staticRoot(this.root, this.layout);
+  }
+
+  /** The folder of images that documents refer to by path. */
+  private get source(): string | null {
+    return sourceFolder(this.layout);
+  }
+
   tabs(): MediaTab[] {
+    const { source } = this;
+    const [{ path }] = this.layout.staticFolders;
     const libraries = this.config.mediaLibraries ?? [];
     return [
       ...libraries.map((library) => ({
@@ -237,10 +254,8 @@ export class MediaSession {
         label: library.collection,
         kind: "library" as const,
       })),
-      ...(this.repo.view().showSourceMedia
-        ? [{ id: SOURCE_TAB, label: "src", kind: "source" as const }]
-        : []),
-      { id: PUBLIC_TAB, label: "public", kind: "public" as const },
+      ...(source !== null ? [{ id: SOURCE_TAB, label: source, kind: "source" as const }] : []),
+      { id: PUBLIC_TAB, label: path || "Site", kind: "public" as const },
       ...this.folderTabs(libraries),
     ];
   }
@@ -251,8 +266,8 @@ export class MediaSession {
   private folderTabs(libraries: MediaLibrary[]): MediaTab[] {
     const covered = [
       ...libraries.map((library) => library.base.replace(/^\.\//, "").replace(/\/+$/, "")),
-      ...(this.repo.view().showSourceMedia ? ["src"] : []),
-      "public",
+      ...(this.source !== null ? [this.source] : []),
+      this.layout.staticFolders[0].path,
     ];
     const inside = (input: string) =>
       covered.some((root) => input === root || input.startsWith(`${root}/`));
@@ -299,7 +314,7 @@ export class MediaSession {
 
   private fileRoot(tab: string): string {
     if (tab.startsWith(FOLDER_TAB)) return `${this.root}/${tab.slice(FOLDER_TAB.length)}`;
-    return tab === SOURCE_TAB ? `${this.root}/src` : `${this.root}/public`;
+    return tab === SOURCE_TAB ? `${this.root}/${this.source}` : this.publicRoot;
   }
 
   // --- Loading -----------------------------------------------------------
@@ -578,7 +593,7 @@ export class MediaSession {
     if (tab === PUBLIC_TAB) {
       await invoke("create_file_media_directory", {
         repositoryRoot: this.root,
-        mediaRoot: `${this.root}/public`,
+        mediaRoot: this.publicRoot,
         directory: [directory, trimmed].filter(Boolean).join("/"),
       });
       this.files.delete(tab);
@@ -620,7 +635,7 @@ export class MediaSession {
 
   async deleteItems(tab: string, ids: string[], folders: string[]): Promise<void> {
     if (tab === PUBLIC_TAB) {
-      const mediaRoot = `${this.root}/public`;
+      const mediaRoot = this.publicRoot;
       for (const path of ids) await invoke("delete_media_file", { mediaRoot, filePath: path });
       for (const path of folders) {
         await invoke("delete_media_directory", { mediaRoot, directoryPath: path });
@@ -675,10 +690,11 @@ export class MediaSession {
     const flush = () => this.repo.document?.flushPendingSave() ?? Promise.resolve();
     if (tab === PUBLIC_TAB) {
       const state = this.files.get(tab) ?? (await this.loadFiles(tab));
-      const mediaRoot = `${this.root}/public`;
+      const mediaRoot = this.publicRoot;
       await moveFileMediaItems({
         root: this.root,
         mediaRoot,
+        layout: this.layout,
         groups: this.repo.files.groups,
         directories: state.directories,
         files: state.files,
@@ -952,14 +968,19 @@ export class MediaSession {
       throw new Error(`Use a visible filename ending in .${extension}`);
     }
     if (filename === name) return;
-    const mediaRoot = `${this.root}/public`;
+    const mediaRoot = this.publicRoot;
     const targetPath = `${dirname(path)}/${filename}`;
     await this.repo.document?.flushPendingSave();
     const plan = await planMarkdownMediaReferenceUpdates({
       groups: this.repo.files.groups,
       root: this.root,
+      layout: this.layout,
       relocations: [{ from: path, to: targetPath }],
-      replacements: markdownReferenceReplacements(this.root, [{ from: path, to: targetPath }]),
+      replacements: markdownReferenceReplacements(
+        this.root,
+        [{ from: path, to: targetPath }],
+        this.layout,
+      ),
     });
     await invoke("rename_media_file", { mediaRoot, filePath: path, targetFilePath: targetPath });
     try {
@@ -976,10 +997,10 @@ export class MediaSession {
     this.changed(null);
   }
 
-  /** Copies picked files (already on this device) into `public/`. */
+  /** Copies picked files (already on this device) into the static files. */
   async importPublic(directory: string, sources: string[]): Promise<string[]> {
     if (sources.length > 0 && sources.every((path) => !isPublicMediaFile(path))) {
-      throw new Error("Choose non-text media files to import into public.");
+      throw new Error("Choose media files, not text, to import.");
     }
     const imported: string[] = [];
     for (const sourceFilePath of sources) {
@@ -988,7 +1009,7 @@ export class MediaSession {
           repositoryRoot: this.root,
           sourceFilePath,
           directory,
-          mediaRoot: `${this.root}/public`,
+          mediaRoot: this.publicRoot,
         }),
       );
     }

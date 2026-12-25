@@ -30,6 +30,7 @@ import {
   type PagesConfig,
 } from "@posto/core/pagescms/config";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import type { InsertableComponent } from "@posto/core/project/project";
 import { ComponentPicker } from "./ComponentPicker";
 import { Dialog } from "./Dialog";
@@ -49,7 +50,7 @@ import {
   mdxNodes,
   type ComponentBlockSchema,
 } from "./MdxNodes";
-import { componentFields, importedComponents, type LoadedProject } from "../project";
+import { importedComponents, type LoadedProject } from "../project";
 import {
   markdownMediaEditorContent,
   markdownMediaOutputPath,
@@ -573,10 +574,10 @@ export function BodyEditor(props: {
     const absolute = candidates
       .map((media) => mediaInputPath(props.root, media, filesystemSrc))
       .find((path): path is string => path !== null);
-    // Site-root paths outside the media source usually live in the site's
-    // `public` folder, which is served from `/` — try there before giving up.
+    // Other addresses are usually of static files.
+    const served = fileAtAddress(layoutOf(props.config), filesystemSrc);
     return (
-      (absolute && assetUrl(absolute)) || assetUrl(props.root + "/public" + filesystemSrc) || src
+      (absolute && assetUrl(absolute)) || (served && assetUrl(`${props.root}/${served}`)) || src
     );
   };
   const resolveRef = useRef(resolveSrc);
@@ -802,7 +803,12 @@ export function BodyEditor(props: {
         item.sourcePath
           ? {
               ...item,
-              outputPath: markdownMediaOutputPath(props.root, props.path, item.sourcePath),
+              outputPath: markdownMediaOutputPath(
+                props.root,
+                props.path,
+                item.sourcePath,
+                layoutOf(props.config),
+              ),
             }
           : item,
       ),
@@ -877,19 +883,19 @@ export function BodyEditor(props: {
     let cancelled = false;
     void (async () => {
       const loaded: Record<string, ComponentBlockSchema> = {};
-      const imported = (importsKey === "" ? [] : importsKey.split("\u0000")).flatMap((statement) =>
-        importedComponents(statement, props.path),
-      );
       if (componentBlocksEnabled) {
-        const results = await componentFields(props.project, imported).catch(() => []);
-        results.forEach((result, index) => {
-          if (!result) return;
-          loaded[imported[index].name] = {
-            fields: result.fields,
-            slots: result.slots ?? [],
-            hasDefaultSlot: result.hasDefaultSlot ?? false,
+        const statements = importsKey === "" ? [] : importsKey.split("\u0000");
+        const imported = await importedComponents(props.project, props.path, statements).catch(
+          () => ({}),
+        );
+        for (const [name, { schema }] of Object.entries(imported)) {
+          if (!schema) continue;
+          loaded[name] = {
+            fields: schema.fields,
+            slots: schema.slots ?? [],
+            hasDefaultSlot: schema.hasDefaultSlot ?? false,
           };
-        });
+        }
       }
       if (cancelled) return;
       setSchemas(loaded);
@@ -1139,6 +1145,7 @@ export function BodyEditor(props: {
                           props.root,
                           props.path,
                           media.sourcePath,
+                          layoutOf(props.config),
                         ),
                       }
                     : media;

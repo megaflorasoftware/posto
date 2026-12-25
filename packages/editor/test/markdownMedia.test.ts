@@ -1,10 +1,11 @@
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { describe, expect, test } from "vitest";
 import {
   markdownMediaEditorContent,
   markdownMediaHtml,
   markdownMediaKind,
   markdownMediaOutputPath,
-  publicMediaOutputPath,
+  staticOutputPath,
 } from "../src/markdownMedia";
 
 describe("Markdown media insertion", () => {
@@ -67,25 +68,32 @@ describe("Markdown media insertion", () => {
   });
 
   test("creates safe site-root URLs for public files", () => {
-    expect(publicMediaOutputPath("/site", "/site/public/files/Guide (final) #1.pdf")).toBe(
-      "/files/Guide%20%28final%29%20%231.pdf",
-    );
-    expect(publicMediaOutputPath("/site", "/outside/guide.pdf")).toBeNull();
+    expect(
+      staticOutputPath("/site", "/site/public/files/Guide (final) #1.pdf", DEFAULT_LAYOUT),
+    ).toBe("/files/Guide%20%28final%29%20%231.pdf");
+    expect(staticOutputPath("/site", "/outside/guide.pdf", DEFAULT_LAYOUT)).toBeNull();
   });
 
   test("creates public URLs from native Windows paths", () => {
     expect(
-      publicMediaOutputPath(
+      staticOutputPath(
         "C:\\Projects\\Site",
         "C:\\Projects\\Site\\public\\files\\Guide (final) #1.pdf",
+        DEFAULT_LAYOUT,
       ),
     ).toBe("/files/Guide%20%28final%29%20%231.pdf");
-    expect(publicMediaOutputPath("C:\\Projects\\Site", "D:\\outside\\guide.pdf")).toBeNull();
+    expect(
+      staticOutputPath("C:\\Projects\\Site", "D:\\outside\\guide.pdf", DEFAULT_LAYOUT),
+    ).toBeNull();
   });
 
   test("matches Windows drive paths case-insensitively", () => {
     expect(
-      publicMediaOutputPath("C:\\Projects\\Site", "c:\\projects\\site\\public\\hero.png"),
+      staticOutputPath(
+        "C:\\Projects\\Site",
+        "c:\\projects\\site\\public\\hero.png",
+        DEFAULT_LAYOUT,
+      ),
     ).toBe("/hero.png");
   });
 
@@ -95,6 +103,7 @@ describe("Markdown media insertion", () => {
         "/site",
         "/site/src/content/posts/hello.mdx",
         "/site/public/images/hero.png",
+        DEFAULT_LAYOUT,
       ),
     ).toBe("/images/hero.png");
     expect(
@@ -102,6 +111,7 @@ describe("Markdown media insertion", () => {
         "/site",
         "/site/src/content/posts/hello.mdx",
         "/site/src/assets/hero.png",
+        DEFAULT_LAYOUT,
       ),
     ).toBe("../../assets/hero.png");
   });

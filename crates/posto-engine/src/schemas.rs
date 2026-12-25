@@ -8,6 +8,7 @@ use posto_core::posto::config::{
 };
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
+use posto_core::project::layout::SiteLayout;
 use posto_core::{ProjectIo, SiteConfig};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -45,7 +46,8 @@ impl Schemas {
             errors.push(error);
             previous.and_then(|schemas| schemas.posto.clone())
         });
-        let config = resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter);
+        let layout = adapter.layout(root, io);
+        let config = resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
         Schemas {
             root: root.to_string(),
             project: adapter.kind(),
@@ -129,12 +131,14 @@ fn resolve_effective_config(
     derived: Option<&SiteConfig>,
     posto: Option<&PostoConfig>,
     adapter: &dyn ProjectAdapter,
+    layout: SiteLayout,
 ) -> SiteConfig {
     let derived_config = derived.cloned().unwrap_or_default();
     let mut config = merge_posto_config(&derived_config, posto);
     if config.media.is_empty() {
-        config.media = adapter.default_media();
+        config.media = layout.media();
     }
+    config.layout = layout;
     if let Some(posto) = posto {
         let mut found = posto.diagnostics.clone();
         // Until the framework has generated its schemas, any name may be one
@@ -356,17 +360,18 @@ mod tests {
             ..PostoConfig::default()
         };
         let adapter = project_adapter(ProjectType::Generic);
-        let config = resolve_effective_config(Some(&derived), Some(&posto), adapter);
+        let config =
+            resolve_effective_config(Some(&derived), Some(&posto), adapter, SiteLayout::default());
         assert_eq!(config.media, derived.media);
         let order: Vec<_> = config.content.iter().map(|entry| entry.order).collect();
         assert_eq!(order, [Some(1.), Some(0.)]);
         assert_eq!(config.diagnostics, derived.diagnostics);
 
-        let config = resolve_effective_config(None, None, adapter);
+        let config = resolve_effective_config(None, None, adapter, SiteLayout::default());
         assert_eq!(
             config,
             SiteConfig {
-                media: adapter.default_media(),
+                media: SiteLayout::default().media(),
                 ..SiteConfig::default()
             }
         );

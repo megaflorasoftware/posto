@@ -676,6 +676,18 @@ fn normalized_filename(requested: &str) -> Option<String> {
     (!name.is_empty() && name != "." && name != ".." && !name.starts_with('.')).then_some(name)
 }
 
+/// What the entry of an image imported as `filename` says.
+pub fn imported_metadata(
+    library: &MediaLibrary,
+    supplied: &Map<String, Value>,
+    filename: &str,
+) -> Map<String, Value> {
+    let mut metadata = defaults(&library.fields, Some(supplied));
+    let image = Value::String(format!("./{filename}"));
+    set_at(&mut metadata, &library.image_field_path, image);
+    metadata
+}
+
 /// Produces a deterministic, validated import plan without touching disk.
 pub fn plan_media_import(input: &PlanMediaImportInput) -> Result<MediaImportPlan, MediaPlanError> {
     use MediaPlanIssueCode::*;
@@ -777,15 +789,8 @@ pub fn plan_media_import(input: &PlanMediaImportInput) -> Result<MediaImportPlan
             format!("Astro entry ID already exists: {entry_id}"),
         ));
     }
-    let mut metadata = defaults(
-        &library.fields,
-        Some(input.metadata.as_ref().unwrap_or(&Map::new())),
-    );
-    set_at(
-        &mut metadata,
-        &library.image_field_path,
-        Value::String(format!("./{filename}")),
-    );
+    let supplied = input.metadata.clone().unwrap_or_default();
+    let metadata = imported_metadata(library, &supplied, &filename);
     for (path, message) in validate_form(&library.fields, &metadata) {
         issues.push(MediaPlanIssue {
             code: Validation,

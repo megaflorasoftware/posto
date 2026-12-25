@@ -3,7 +3,7 @@ import { Loader } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { Blocks, CodeXml } from "lucide-react";
 
-import type { ComponentList, InsertableComponent, ProjectType } from "@posto/core/project/project";
+import type { InsertableComponent, ProjectType } from "@posto/core/project/project";
 import { listComponents } from "../project";
 
 /**
@@ -20,13 +20,13 @@ export function ComponentPicker(props: {
   /** Picked the built-in "HTML" entry (a custom raw-HTML chip). */
   onPickHtml: () => void;
 }) {
-  const [list, setList] = useState<ComponentList | null>(null);
+  const [list, setList] = useState<InsertableComponent[] | null>(null);
 
   useEffect(() => {
     spotlight.open();
     let cancelled = false;
     void listComponents(props.root, props.project, props.documentPath)
-      .catch(() => ({ components: [], directories: [] }))
+      .catch(() => [])
       .then((found) => {
         if (!cancelled) setList(found);
       });
@@ -43,7 +43,7 @@ export function ComponentPicker(props: {
       leftSection: <CodeXml size={16} />,
       onClick: props.onPickHtml,
     },
-    ...(list?.components ?? []).map((file) => ({
+    ...(list ?? []).map((file) => ({
       id: `${file.path}#${file.name}`,
       label: file.name,
       description: file.path.slice(props.root.length + 1),
@@ -69,11 +69,7 @@ export function ComponentPicker(props: {
       onSpotlightClose={props.onClose}
       searchProps={{ placeholder: "Search components…" }}
       nothingFound={
-        list === null ? (
-          <Loader size="sm" />
-        ) : (
-          `No components found in ${list.directories.join(", ")}`
-        )
+        list === null ? <Loader size="sm" /> : "No components found in the site's components folder"
       }
     />
   );

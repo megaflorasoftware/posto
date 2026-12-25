@@ -249,10 +249,12 @@ commands! {
     sync project::affected_by(root, project, config, paths);
     sync project::list_site(root, config);
     sync project::match_files(root, config, paths);
-    sync project::file_routes(root, project, files);
+    sync project::page_of_file(root, project, config, file);
+    sync project::file_of_page(root, project, config, route);
     sync project::reference_entries(root, project, collection, files);
     sync project::site_url(root, project);
     sync project::list_components(root, project, document_path);
+    sync project::imported_components(project, config, document_path, statements);
     sync project::component_fields(project, config, components);
     sync project::plan_new_file(root, config, group);
     sync project::plan_new_entry(root, config, collection, values);

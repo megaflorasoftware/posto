@@ -3,7 +3,9 @@
 //! media components). Functions that touch disk block; call them off the UI
 //! thread.
 
+mod addresses;
 pub mod dropped_images;
+pub mod files;
 pub mod image_library_assets;
 pub mod image_library_import;
 pub mod image_library_items;
@@ -19,3 +21,4 @@ pub mod mentions;
 pub mod ordered_map;
 pub mod paths;
 pub mod public_media_files;
+pub mod site_text;

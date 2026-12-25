@@ -1,3 +1,4 @@
+import type { SiteLayout } from "@posto/core/media/layout";
 import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
 import { pathEntryId } from "@posto/core/project/entryIds";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
@@ -15,16 +16,17 @@ import {
   planMarkdownMediaReferenceUpdates,
   type ImageLibraryRelocation,
 } from "./imageLibraryReferences";
-import { publicMediaOutputPath } from "./markdownMedia";
+import { staticOutputPath } from "./markdownMedia";
 
 export function markdownReferenceReplacements(
   root: string,
   relocations: Array<{ from: string; to: string }>,
+  layout: SiteLayout,
 ): Map<string, string> {
   const replacements = new Map<string, string>();
   for (const relocation of relocations) {
-    const from = publicMediaOutputPath(root, relocation.from);
-    const to = publicMediaOutputPath(root, relocation.to);
+    const from = staticOutputPath(root, relocation.from, layout);
+    const to = staticOutputPath(root, relocation.to, layout);
     if (!from || !to || from === to) continue;
     replacements.set(from, to);
     replacements.set(from.replace(/^\//, ""), to.replace(/^\//, ""));
@@ -55,6 +57,7 @@ async function runSerially<T>(
 
 export async function moveFileMediaItems(input: {
   root: string;
+  layout: SiteLayout;
   mediaRoot: string;
   groups: FileGroup[];
   directories: string[];
@@ -142,10 +145,12 @@ export async function moveFileMediaItems(input: {
   const referencePlan = await planMarkdownMediaReferenceUpdates({
     groups: input.groups,
     root: input.root,
+    layout: input.layout,
     relocations: [...relocationTargets].map(([from, to]) => ({ from, to })),
     replacements: markdownReferenceReplacements(
       input.root,
       [...relocationTargets].map(([from, to]) => ({ from, to })),
+      input.layout,
     ),
   });
   const completedFiles: typeof fileOperations = [];

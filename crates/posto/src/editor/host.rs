@@ -2,18 +2,17 @@
 //! are, and which props its components take.
 
 use super::body::{BodyEditor, BodyEvent};
+use super::components::unknown_fields;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
-use posto_core::js::decode_uri_component;
-use posto_core::mdx::MdxProp;
-use posto_core::media::paths::{
-    media_input_path, resolve_media_for_value, resolve_relative_media_path,
-};
+use posto_core::mdx::{scan_jsx_block, MdxProp};
+use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::adapter::ComponentFields;
-use posto_core::{Field, MediaEntry};
+use posto_core::Field;
+use posto_engine::media::files::Reference;
 use posto_richtext::model::{Node, NodeKind};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -64,40 +63,20 @@ impl BodyHost {
         if src.is_empty() || src.starts_with("data:") {
             return None;
         }
-        let document = self.document.borrow();
-        if !src.starts_with('/') {
-            return Some(
-                resolve_relative_media_path(&document.path, src).unwrap_or_else(|| src.to_string()),
-            );
+        if is_remote_media_url(src) {
+            return Some(src.to_string());
         }
+        let document = self.document.borrow();
         let site = document.site.read(cx);
-        let root = site.root();
-        // Malformed percent escapes stay as written.
-        let path = decode_uri_component(src).unwrap_or_else(|| src.to_string());
-        let libraries = site
-            .data
-            .schemas
-            .config
-            .media_libraries
-            .iter()
-            .flatten()
-            .map(|library| {
-                let base = library.base.trim_start_matches("./").trim_matches('/');
-                MediaEntry {
-                    name: format!("library:{}", library.collection),
-                    input: base.to_string(),
-                    output: format!("/{base}"),
-                    ..MediaEntry::default()
-                }
-            });
-        let config = &site.data.schemas.config;
-        let folder =
-            resolve_media_for_value(config, &Field::default(), &path, &document.frontmatter);
-        libraries
-            .chain(folder)
-            .find_map(|media| media_input_path(&root, &media, &path, None))
-            // Other paths from the site's root are usually in `public`.
-            .or_else(|| Some(format!("{root}/public{path}")))
+        Reference {
+            root: &site.root(),
+            config: &site.data.schemas.config,
+            document: Some(&document.path),
+            field: &Field::default(),
+            values: &document.frontmatter,
+            value: src,
+        }
+        .file()
     }
 
     fn emit(body: &WeakEntity<BodyEditor>, event: BodyEvent, cx: &mut App) {
@@ -113,8 +92,8 @@ impl NodeHost for BodyHost {
         }
     }
 
-    fn knows_fields(&self, component: &str, _: &App) -> bool {
-        self.components.borrow().contains_key(component)
+    fn unknown_fields(&self, component: &str, _: &App) -> Option<SharedString> {
+        unknown_fields(self.components.borrow().get(component))
     }
 
     fn card_form(
@@ -189,18 +168,13 @@ impl NodeHost for BodyHost {
         if let Some(chip) = existing.filter(|chip| chip.read(cx).is_for(source)) {
             return chip.into_any_element();
         }
-        let chip = if matches!(node.kind, NodeKind::MdxRawInline) {
-            let name = posto_core::mdx::scan_jsx_block(source).map(|block| block.name);
+        let component = scan_jsx_block(source).filter(|_| node.kind == NodeKind::RawInline);
+        let chip = component.and_then(|component| {
             let components = self.components();
-            let schema = name.and_then(|name| components.get(&name));
-            let document = self.document.borrow();
-            match ChipForm::component(&document, schema, source, window, cx) {
-                Some(chip) => chip,
-                None => return div().into_any_element(),
-            }
-        } else {
-            cx.new(|cx| ChipForm::html(source, window, cx))
-        };
+            let schema = components.get(&component.name);
+            ChipForm::component(&self.document.borrow(), schema, source, window, cx)
+        });
+        let chip = chip.unwrap_or_else(|| cx.new(|cx| ChipForm::source(source, window, cx)));
         let body = self.body.clone();
         let id = target.id;
         cx.subscribe(&chip, move |_, event, cx| match event {

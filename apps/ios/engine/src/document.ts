@@ -5,6 +5,7 @@
  * `view()` and sends edits; every edit runs through the shared form model.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl, type CdnSource } from "@posto/core/media/sources";
 import {
   mediaInputPath,
@@ -23,12 +24,13 @@ import {
 } from "@posto/core/pagescms/config";
 import { parseFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
-import type { ComponentRef } from "@posto/core/project/project";
+import type { ImportedComponent } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../../../../packages/editor/src/autosave";
 import {
   markdownMediaHtml,
   markdownMediaKind,
   markdownMediaOutputPath,
+  staticOutputPath,
   type MarkdownMediaKind,
 } from "../../../../packages/editor/src/markdownMedia";
 import {
@@ -273,10 +275,11 @@ export class DocumentSession {
   }
 
   /** The component a name in the body stands for, when its import says. */
-  importedComponent(name: string): ComponentRef | null {
-    const statement = this.imports.find((imp) => imp.names.includes(name))?.statement ?? "";
-    const imported = importedComponents(statement, this.path);
-    return imported.find((component) => component.name === name) ?? null;
+  async importedComponent(name: string): Promise<ImportedComponent | null> {
+    const statement = this.imports.find((imp) => imp.names.includes(name))?.statement;
+    if (statement === undefined) return null;
+    const imported = await importedComponents(this.host.project(), this.path, [statement]);
+    return imported[name] ?? null;
   }
 
   view(): DocumentView {
@@ -529,7 +532,7 @@ export class DocumentSession {
 
   /** Where a body image can be previewed, resolved as the desktop body
    * editor does: document-relative paths, then the entry's media folder and
-   * the image libraries, then `public/` for other site paths. */
+   * the image libraries, then the site's static files. */
   bodyImagePreview(src: string): { path: string | null; url: string | null } {
     if (!src) return { path: null, url: null };
     if (isRemoteMediaUrl(src)) return { path: null, url: src };
@@ -556,7 +559,13 @@ export class DocumentSession {
     const resolved = libraryMedia
       .map((candidate) => mediaInputPath(this.host.root, candidate, decoded))
       .find((candidate): candidate is string => candidate !== null);
-    return { path: inside(resolved ?? `${this.host.root}/public${decoded}`), url: null };
+    return { path: inside(resolved ?? this.servedFile(decoded)), url: null };
+  }
+
+  /** The static file at an address of the site. */
+  private servedFile(address: string): string | null {
+    const file = fileAtAddress(layoutOf(this.host.project().config), address);
+    return file && `${this.host.root}/${file}`;
   }
 
   /** Where an image value can be previewed: a local absolute path or URL.
@@ -588,8 +597,7 @@ export class DocumentSession {
       [valueMedia, media, ...config.media, ...libraryMedia]
         .filter((candidate): candidate is MediaEntry => candidate !== null)
         .map((candidate) => mediaInputPath(this.host.root, candidate, value, scope.documentPath))
-        .find((candidate): candidate is string => candidate !== null) ??
-      (value.startsWith("/") ? `${this.host.root}/public${decoded}` : null);
+        .find((candidate): candidate is string => candidate !== null) ?? this.servedFile(decoded);
     return { path: resolved, url: null };
   }
 
@@ -647,7 +655,7 @@ export class DocumentSession {
   /** The value an image field stores for a file picked in the media
    * picker, or null when the field can't reference it:
    * - inside the field's media folder: as the desktop field picker writes it;
-   * - in `public/`: its site path, which the site serves;
+   * - among the static files: the address the site serves it at;
    * - elsewhere, for a field storing document-relative paths (Astro
    *   `image()`): relative to the document, as Astro imports it. */
   imageFieldValue(
@@ -663,19 +671,24 @@ export class DocumentSession {
       const value = mediaOutputPath(root, media, absolutePath, scope.documentPath);
       if (value) return value;
     }
-    const publicRoot = `${root}/public/`;
-    if (absolutePath.startsWith(publicRoot)) return `/${absolutePath.slice(publicRoot.length)}`;
+    const address = staticOutputPath(root, absolutePath, layoutOf(this.host.project().config));
+    if (address) return decodeURIComponent(address);
     const documentPath = scope.documentPath;
     if (media?.relative && documentPath) return relativeMediaPath(documentPath, absolutePath);
     return null;
   }
 
   /** The stored value for a file picked into the body, as the desktop body
-   * editor writes it (markdownMediaOutputPath): a site path inside
-   * `public/`, relative to the document anywhere else (an image library,
+   * editor writes it (markdownMediaOutputPath): the address of a
+   * static file, relative to the document anywhere else (an image library,
    * `src/`, a media folder). */
   bodyMediaValue(absolutePath: string): string {
-    return markdownMediaOutputPath(this.host.root, this.path, absolutePath);
+    return markdownMediaOutputPath(
+      this.host.root,
+      this.path,
+      absolutePath,
+      layoutOf(this.host.project().config),
+    );
   }
 
   /** The markdown the desktop body editor inserts for picked media

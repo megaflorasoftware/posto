@@ -45,4 +45,5 @@ Schemas, `.posto/`, detection, new files, component props and the form are
 Rust's own now, so nothing here records them. Their fixtures stay as they are, or
 are recorded from Rust where a behaviour changes on purpose:
 `crates/posto-core/tests/golden/project.json`, parts of `mdx.json` (which
-`mdx.mjs` keeps) and `crates/posto-engine/tests/golden/forms.json`.
+`mdx.mjs` keeps) and `crates/posto-engine/tests/golden/forms.json`, which
+`POSTO_RECORD=1 cargo test -p posto-engine --test forms_golden` writes.

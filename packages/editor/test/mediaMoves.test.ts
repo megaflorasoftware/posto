@@ -7,6 +7,7 @@ import {
   planImageLibraryReferenceUpdates,
   planMarkdownMediaReferenceUpdates,
 } from "../src/imageLibraryReferences";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { moveFileMediaItems, moveImageLibraryItems } from "../src/mediaMoves";
 
 vi.mock("@posto/ipc", () => ({
@@ -76,6 +77,7 @@ test("moves a selected public-media batch and updates Markdown references", asyn
   const before = vi.fn().mockResolvedValue(undefined);
 
   await moveFileMediaItems({
+    layout: DEFAULT_LAYOUT,
     root: "/repo",
     mediaRoot: "/repo/public",
     groups: [],
@@ -107,6 +109,7 @@ test("moves mixed public-media files and directories as one batch", async () => 
   ];
 
   await moveFileMediaItems({
+    layout: DEFAULT_LAYOUT,
     root: "/repo",
     mediaRoot: "/repo/public",
     groups: [],

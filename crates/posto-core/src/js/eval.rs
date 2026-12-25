@@ -4,11 +4,12 @@
 //! more than that, such as a condition or a loop, has no answer.
 
 use super::ast::ast::{
-    Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern,
-    Declaration, ExportDefaultDeclarationKind, Expression, FormalParameters, ObjectPropertyKind,
-    RegExpLiteral, Statement,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, BinaryOperator,
+    BindingPattern, ChainElement, Declaration, ExportDefaultDeclarationKind, Expression,
+    ForStatementLeft, FormalParameters, LogicalOperator, ObjectPropertyKind, RegExpLiteral,
+    Statement, StaticMemberExpression, VariableDeclaration,
 };
-use super::ast::{property_name, ExportName, Module};
+use super::ast::{binding_names, property_name, ExportName, Module};
 use super::modules::{join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
@@ -32,6 +33,25 @@ struct Scope<'a> {
     module: Module<'a>,
     /// The function the expression is in; `None` at the top of the file.
     function: Option<Call<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    /// That of statements in it, where these names have a meaning too.
+    fn inside(
+        self: &Rc<Self>,
+        params: Vec<(String, Value<'a>)>,
+        body: &'a [Statement<'a>],
+    ) -> Rc<Self> {
+        Rc::new(Scope {
+            path: self.path.clone(),
+            module: self.module,
+            function: Some(Call {
+                outer: self.clone(),
+                params,
+                body,
+            }),
+        })
+    }
 }
 
 struct Call<'a> {
@@ -70,6 +90,9 @@ pub enum Value<'a> {
     Call(External, Vec<Node<'a>>),
     /// A call of [`Value::Given`].
     GivenCall,
+    /// One of the items of a list that isn't written out, or what's under
+    /// these names in it.
+    Item(Rc<Value<'a>>, Vec<String>),
     Function(Function<'a>),
     /// Any other expression. For a name or a call, that's all there is to know.
     Node(Node<'a>),
@@ -84,10 +107,22 @@ pub struct Function<'a> {
     scope: Rc<Scope<'a>>,
 }
 
+impl Function<'_> {
+    pub fn takes_arguments(&self) -> bool {
+        !self.params.items.is_empty()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Body<'a> {
     Expression(&'a Expression<'a>),
     Statements(&'a [Statement<'a>]),
+}
+
+impl<'a> Value<'a> {
+    pub fn item_of(list: Value<'a>) -> Self {
+        Self::Item(Rc::new(list), Vec::new())
+    }
 }
 
 /// An object literal's properties, spreads included. `open` when it may have
@@ -190,13 +225,11 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 
     /// What the file at `path` exports under a name.
     pub fn export(&self, path: &str, name: &ExportName) -> Option<Value<'a>> {
-        let located = self.modules.export(path, name)?;
+        let Some(located) = self.modules.export(path, name) else {
+            return self.common_js_export(path, name);
+        };
         let module = self.modules.module(&located.path)?;
-        let scope = Rc::new(Scope {
-            path: located.path.into(),
-            module,
-            function: None,
-        });
+        let scope = self.top_of(&located.path, module);
         match located.local {
             Some(local) => self.declared(&local, &scope),
             None => module.program.body.iter().find_map(|statement| {
@@ -220,6 +253,67 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         }
     }
 
+    /// What `module.exports = …` or `module.exports.name = …` gives.
+    fn common_js_export(&self, path: &str, name: &ExportName) -> Option<Value<'a>> {
+        let module = self.modules.module(path)?;
+        let targets = match name {
+            ExportName::Default => vec!["module.exports".to_string()],
+            ExportName::Named(name) => {
+                vec![format!("module.exports.{name}"), format!("exports.{name}")]
+            }
+            ExportName::Namespace => return None,
+        };
+        module.program.body.iter().find_map(|statement| {
+            let Statement::ExpressionStatement(statement) = statement else {
+                return None;
+            };
+            let Expression::AssignmentExpression(assigned) = &statement.expression else {
+                return None;
+            };
+            let AssignmentTarget::StaticMemberExpression(target) = &assigned.left else {
+                return None;
+            };
+            let target = module.text(target.span);
+            targets.iter().any(|known| known == target).then_some(())?;
+            Some(self.value(&Node {
+                expression: &assigned.right,
+                scope: self.top_of(path, module),
+            }))
+        })
+    }
+
+    fn top_of(&self, path: &str, module: Module<'a>) -> Rc<Scope<'a>> {
+        Rc::new(Scope {
+            path: path.into(),
+            module,
+            function: None,
+        })
+    }
+
+    /// What the variables at the top of a file are set to.
+    pub fn variables(&self, path: &str) -> Vec<Value<'a>> {
+        let Some(module) = self.modules.module(path) else {
+            return Vec::new();
+        };
+        let scope = self.top_of(path, module);
+        let variables = module
+            .declarations()
+            .filter_map(|declaration| match declaration {
+                Declaration::VariableDeclaration(variables) => Some(&variables.declarations),
+                _ => None,
+            });
+        variables
+            .flatten()
+            .filter_map(|declarator| declarator.init.as_ref())
+            .map(|expression| {
+                self.value(&Node {
+                    expression,
+                    scope: scope.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// The value of a name declared at the top of a file.
     fn declared(&self, name: &str, scope: &Rc<Scope<'a>>) -> Option<Value<'a>> {
         if let Some(expression) = scope.module.constant(name) {
@@ -229,8 +323,12 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             }));
         }
         scope.module.declarations().find_map(|declaration| {
-            let Declaration::FunctionDeclaration(function) = declaration else {
-                return None;
+            let function = match declaration {
+                Declaration::FunctionDeclaration(function) => function,
+                Declaration::VariableDeclaration(variables) => {
+                    return self.variable(name, variables, scope);
+                }
+                _ => return None,
             };
             let id = function.id.as_ref()?;
             (id.name == name).then_some(())?;
@@ -242,27 +340,40 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         })
     }
 
+    /// The value of a name if these variables declare it.
+    fn variable(
+        &self,
+        name: &str,
+        variables: &'a VariableDeclaration<'a>,
+        scope: &Rc<Scope<'a>>,
+    ) -> Option<Value<'a>> {
+        let declarator = variables.declarations.iter().find(|declarator| {
+            let mut names = Vec::new();
+            binding_names(&declarator.id, &mut names);
+            names.iter().any(|known| known == name)
+        })?;
+        let expression = declarator.init.as_ref();
+        let Some(expression) = expression.filter(|_| variables.kind.is_const()) else {
+            return Some(Value::Unknown);
+        };
+        let value = self.value(&Node {
+            expression,
+            scope: scope.clone(),
+        });
+        let mut names = Vec::new();
+        self.bind(&declarator.id, value, scope, &mut names);
+        let found = names.into_iter().find(|(known, _)| known == name);
+        Some(found.map_or(Value::Unknown, |(_, value)| value))
+    }
+
     fn name(&self, name: &str, scope: &Rc<Scope<'a>>) -> Value<'a> {
         if let Some(call) = &scope.function {
             let local = call.body.iter().find_map(|statement| match statement {
-                Statement::VariableDeclaration(variables) => variables
-                    .declarations
-                    .iter()
-                    .find(|declarator| {
-                        let id = declarator.id.get_binding_identifier();
-                        id.is_some_and(|id| id.name == name)
-                    })
-                    .map(|declarator| (variables.kind.is_const(), declarator)),
+                Statement::VariableDeclaration(variables) => self.variable(name, variables, scope),
                 _ => None,
             });
-            if let Some((constant, declarator)) = local {
-                return match &declarator.init {
-                    Some(expression) if constant => self.value(&Node {
-                        expression,
-                        scope: scope.clone(),
-                    }),
-                    _ => Value::Unknown,
-                };
+            if let Some(local) = local {
+                return local;
             }
             if let Some((_, value)) = call.params.iter().find(|(param, _)| param == name) {
                 return value.clone();
@@ -330,24 +441,12 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     }),
                     None => Value::Unknown,
                 },
-                Expression::StaticMemberExpression(member) => {
-                    let name = member.property.name.as_str();
-                    if let Some(value) = self.namespace_member(&member.object, name, &node.scope) {
-                        return value;
-                    }
-                    match self.value(&at(&member.object)) {
-                        Value::Given => Value::Given,
-                        Value::External(mut external) => {
-                            external.path.push(name.to_string());
-                            Value::External(external)
-                        }
-                        Value::Node(object) => match self.object(&object) {
-                            Some(properties) => properties.member(name),
-                            None => Value::Node(at(node.expression.get_inner_expression())),
-                        },
-                        _ => Value::Node(at(node.expression.get_inner_expression())),
-                    }
-                }
+                Expression::AwaitExpression(awaited) => self.value(&at(&awaited.argument)),
+                Expression::StaticMemberExpression(member) => self.member_value(member, node),
+                Expression::ChainExpression(chain) => match &chain.expression {
+                    ChainElement::StaticMemberExpression(member) => self.member_value(member, node),
+                    _ => Value::Node(at(node.expression.get_inner_expression())),
+                },
                 Expression::CallExpression(call) => {
                     let args = self.arguments(&call.arguments, &node.scope);
                     match self.value(&at(&call.callee)) {
@@ -365,7 +464,12 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                                     0
                                 },
                             );
-                            self.apply(&function, args.chain(rest).collect())
+                            match self.apply(&function, args.chain(rest).collect()) {
+                                Value::Unknown => {
+                                    Value::Node(at(node.expression.get_inner_expression()))
+                                }
+                                value => value,
+                            }
                         }
                         _ => Value::Node(at(node.expression.get_inner_expression())),
                     }
@@ -373,6 +477,39 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 expression => Value::Node(at(expression)),
             }
         })
+    }
+
+    fn member_value(&self, member: &'a StaticMemberExpression<'a>, node: &Node<'a>) -> Value<'a> {
+        let whole = || {
+            Value::Node(Node {
+                expression: node.expression.get_inner_expression(),
+                scope: node.scope.clone(),
+            })
+        };
+        let name = member.property.name.as_str();
+        if let Some(value) = self.namespace_member(&member.object, name, &node.scope) {
+            return value;
+        }
+        let object = self.value(&Node {
+            expression: &member.object,
+            scope: node.scope.clone(),
+        });
+        match object {
+            Value::Given => Value::Given,
+            Value::Item(list, mut path) => {
+                path.push(name.to_string());
+                Value::Item(list, path)
+            }
+            Value::External(mut external) => {
+                external.path.push(name.to_string());
+                Value::External(external)
+            }
+            Value::Node(object) => match self.object(&object) {
+                Some(properties) => properties.member(name),
+                None => whole(),
+            },
+            _ => whole(),
+        }
     }
 
     /// `name` of `import * as object from './file'`.
@@ -438,54 +575,105 @@ impl<'m, 'a> Evaluator<'m, 'a> {
     /// depends on more than them.
     pub fn apply(&self, function: &Function<'a>, args: Vec<Value<'a>>) -> Value<'a> {
         self.step(Value::Unknown, || {
-            let mut params = Vec::new();
-            let mut args = args.into_iter();
-            for param in &function.params.items {
-                let default = || {
-                    let expression = param.initializer.as_deref()?;
-                    Some(self.value(&Node {
-                        expression,
-                        scope: function.scope.clone(),
-                    }))
-                };
-                let arg = args
-                    .next()
-                    .filter(|arg| !matches!(arg, Value::Undefined))
-                    .or_else(default)
-                    .unwrap_or(Value::Undefined);
-                self.bind(&param.pattern, arg, &function.scope, &mut params);
-            }
-            let call = |body| {
-                Rc::new(Scope {
-                    path: function.scope.path.clone(),
-                    module: function.scope.module,
-                    function: Some(Call {
-                        outer: function.scope.clone(),
-                        params,
-                        body,
-                    }),
-                })
-            };
-            match function.body {
-                Body::Expression(expression) => self.value(&Node {
-                    expression,
-                    scope: call(&[]),
-                }),
+            let scope = self.enter(function, args);
+            let returned = match function.body {
+                Body::Expression(expression) => Some(expression),
                 Body::Statements(statements) => match statements.split_last() {
                     Some((Statement::ReturnStatement(last), rest))
-                        if rest.iter().all(is_plain_statement) =>
+                        if rest.iter().all(never_returns) =>
                     {
-                        match &last.argument {
-                            Some(expression) => self.value(&Node {
-                                expression,
-                                scope: call(statements),
-                            }),
-                            None => Value::Unknown,
-                        }
+                        last.argument.as_ref()
                     }
-                    _ => Value::Unknown,
+                    _ => None,
                 },
+            };
+            returned.map_or(Value::Unknown, |expression| {
+                self.value(&Node { expression, scope })
+            })
+        })
+    }
+
+    /// The scope of a function's body when it's called with these arguments.
+    fn enter(&self, function: &Function<'a>, args: Vec<Value<'a>>) -> Rc<Scope<'a>> {
+        let mut params = Vec::new();
+        let mut args = args.into_iter();
+        for param in &function.params.items {
+            let default = || {
+                let expression = param.initializer.as_deref()?;
+                Some(self.value(&Node {
+                    expression,
+                    scope: function.scope.clone(),
+                }))
+            };
+            let arg = args
+                .next()
+                .filter(|arg| !matches!(arg, Value::Undefined))
+                .or_else(default)
+                .unwrap_or(Value::Undefined);
+            self.bind(&param.pattern, arg, &function.scope, &mut params);
+        }
+        let body = match function.body {
+            Body::Expression(_) => &[],
+            Body::Statements(statements) => statements,
+        };
+        function.scope.inside(params, body)
+    }
+
+    /// The expressions that a function called with these arguments evaluates
+    /// by themselves, such as `list.push(item)`, those in its loops and
+    /// conditions included.
+    pub fn effects(&self, function: &Function<'a>, args: Vec<Value<'a>>) -> Vec<Node<'a>> {
+        let mut found = Vec::new();
+        let scope = self.enter(function, args);
+        match function.body {
+            Body::Expression(expression) => found.push(Node { expression, scope }),
+            Body::Statements(statements) => {
+                for statement in statements {
+                    self.effects_of(statement, &scope, &mut found);
+                }
             }
+        }
+        found
+    }
+
+    fn effects_of(
+        &self,
+        statement: &'a Statement<'a>,
+        scope: &Rc<Scope<'a>>,
+        found: &mut Vec<Node<'a>>,
+    ) {
+        self.step((), || match statement {
+            Statement::ExpressionStatement(statement) => found.push(Node {
+                expression: &statement.expression,
+                scope: scope.clone(),
+            }),
+            Statement::BlockStatement(block) => {
+                let scope = scope.inside(Vec::new(), &block.body);
+                for statement in &block.body {
+                    self.effects_of(statement, &scope, found);
+                }
+            }
+            Statement::IfStatement(condition) => {
+                self.effects_of(&condition.consequent, scope, found);
+                if let Some(otherwise) = &condition.alternate {
+                    self.effects_of(otherwise, scope, found);
+                }
+            }
+            Statement::ForOfStatement(each) => {
+                let mut names = Vec::new();
+                if let ForStatementLeft::VariableDeclaration(variables) = &each.left {
+                    let list = self.value(&Node {
+                        expression: &each.right,
+                        scope: scope.clone(),
+                    });
+                    for declarator in &variables.declarations {
+                        let item = Value::item_of(list.clone());
+                        self.bind(&declarator.id, item, scope, &mut names);
+                    }
+                }
+                self.effects_of(&each.body, &scope.inside(names, &[]), found);
+            }
+            _ => {}
         })
     }
 
@@ -518,13 +706,38 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                     let value = match (&value, &properties, name) {
                         // What's given stands for its parts too.
                         (Value::Given, ..) => Value::Given,
+                        (Value::Item(list, path), _, Some(name)) => {
+                            let path = path.iter().cloned().chain([name]);
+                            Value::Item(list.clone(), path.collect())
+                        }
                         (_, Some(properties), Some(name)) => properties.member(&name),
                         _ => Value::Unknown,
                     };
                     self.bind(&property.value, value, scope, params);
                 }
             }
-            BindingPattern::ArrayPattern(_) => {}
+            BindingPattern::ArrayPattern(array) => {
+                let items = match &value {
+                    Value::Node(node) => self.items(node),
+                    _ => None,
+                };
+                for (index, element) in array.elements.iter().enumerate() {
+                    let item = match &items {
+                        Some(items) => items.get(index).cloned().unwrap_or(Value::Undefined),
+                        None => Value::item_of(value.clone()),
+                    };
+                    if let Some(element) = element {
+                        self.bind(element, item, scope, params);
+                    }
+                }
+                if let Some(rest) = &array.rest {
+                    let rest_of = match items {
+                        Some(_) => Value::Unknown,
+                        None => Value::item_of(value),
+                    };
+                    self.bind(&rest.argument, rest_of, scope, params);
+                }
+            }
         }
     }
 
@@ -572,18 +785,55 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         Some(properties)
     }
 
-    /// What a condition chooses between.
+    /// What a condition, `a || b` or `a ?? b` chooses between.
     pub fn alternatives(&self, node: &Node<'a>) -> Option<[Value<'a>; 2]> {
-        let Expression::ConditionalExpression(condition) = node.expression else {
-            return None;
+        let (first, second) = match node.expression {
+            Expression::ConditionalExpression(condition) => {
+                (&condition.consequent, &condition.alternate)
+            }
+            Expression::LogicalExpression(logical) if logical.operator != LogicalOperator::And => {
+                (&logical.left, &logical.right)
+            }
+            _ => return None,
         };
-        let at = |expression| {
+        Some([first, second].map(|expression| {
             self.value(&Node {
                 expression,
                 scope: node.scope.clone(),
             })
+        }))
+    }
+
+    /// What a template or a sum puts together, with the text between them.
+    pub fn pieces(&self, node: &Node<'a>) -> Option<Vec<Result<String, Value<'a>>>> {
+        let at = |expression| {
+            Err(self.value(&Node {
+                expression,
+                scope: node.scope.clone(),
+            }))
         };
-        Some([at(&condition.consequent), at(&condition.alternate)])
+        match node.expression {
+            Expression::TemplateLiteral(template) => {
+                let mut pieces = Vec::new();
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    pieces.push(Ok(quasi.value.cooked?.as_str()?.to_string()));
+                    pieces.extend(template.expressions.get(index).map(at));
+                }
+                Some(pieces)
+            }
+            Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
+                Some(vec![at(&sum.left), at(&sum.right)])
+            }
+            _ => None,
+        }
+    }
+
+    /// The arguments of a call.
+    pub fn given_to(&self, node: &Node<'a>) -> Vec<Node<'a>> {
+        match node.expression.get_inner_expression() {
+            Expression::CallExpression(call) => self.arguments(&call.arguments, &node.scope),
+            _ => Vec::new(),
+        }
     }
 
     /// The items of an array literal, those spread into it included.
@@ -695,16 +945,23 @@ impl<'m, 'a> Evaluator<'m, 'a> {
     }
 }
 
-/// Statements that don't change what a function returns.
-fn is_plain_statement(statement: &Statement) -> bool {
-    matches!(
-        statement,
+/// Whether a function certainly goes on after a statement.
+fn never_returns(statement: &Statement) -> bool {
+    match statement {
         Statement::VariableDeclaration(_)
-            | Statement::ExpressionStatement(_)
-            | Statement::FunctionDeclaration(_)
-            | Statement::TSTypeAliasDeclaration(_)
-            | Statement::TSInterfaceDeclaration(_)
-    )
+        | Statement::ExpressionStatement(_)
+        | Statement::FunctionDeclaration(_)
+        | Statement::EmptyStatement(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_) => true,
+        Statement::BlockStatement(block) => block.body.iter().all(never_returns),
+        Statement::IfStatement(condition) => {
+            never_returns(&condition.consequent)
+                && condition.alternate.as_ref().is_none_or(never_returns)
+        }
+        Statement::ForOfStatement(each) => never_returns(&each.body),
+        _ => false,
+    }
 }
 
 fn scalar_text(value: &JsValue) -> Option<String> {

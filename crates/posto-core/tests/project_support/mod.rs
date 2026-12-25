@@ -51,9 +51,9 @@ impl ProjectIo for MemoryIo {
             .files
             .keys()
             .filter_map(|path| {
-                let name = path.strip_prefix(&prefix)?;
+                let name = path.strip_prefix(&prefix)?.rsplit('/').next()?;
                 let extension = name.rsplit_once('.')?.1;
-                (!name.contains('/') && extensions.contains(&extension)).then(|| DirFile {
+                extensions.contains(&extension).then(|| DirFile {
                     name: name.to_string(),
                     path: path.clone(),
                 })

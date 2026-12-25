@@ -20,15 +20,13 @@ use serde_json::Value;
 
 const KNOWN_FIELDS: &str =
     "We've verified these fields represent all the possible configuration options.";
-const UNKNOWN_FIELDS: &str = "We're not sure what the fields for this component should be. \
-    If you're a developer, add a type definition to this component.";
 
 /// What the page around the editor knows about the document's other nodes.
 pub trait NodeHost {
     /// Where to load an image from.
     fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview;
-    /// Whether the component's source says which props it takes.
-    fn knows_fields(&self, component: &str, cx: &App) -> bool;
+    /// What to say when a component's source doesn't tell all about its props.
+    fn unknown_fields(&self, component: &str, cx: &App) -> Option<SharedString>;
     /// A card's form for its component's props, when it has any.
     fn card_form(
         &self,
@@ -91,6 +89,17 @@ impl Render for DraggedNode {
     }
 }
 
+/// The start of a source, on one line.
+fn short(source: &str) -> String {
+    const LONGEST: usize = 40;
+    let words: Vec<&str> = source.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
 fn attr<'a>(node: &'a Node, name: &str) -> &'a str {
     node.attrs
         .get(name)
@@ -119,22 +128,7 @@ impl Frame<'_> {
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
             NodeKind::MarkdownBlock => self.markdown_block(node, position, cx),
-            NodeKind::MdxRawBlock => {
-                let source = attr(node, "source").to_string();
-                self.selectable(("raw", position), position, cx)
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_dashed()
-                    .border_color(cx.theme().border)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(source)
-                    .into_any_element()
-            }
+            NodeKind::RawBlock => self.raw_block(node, position, cx),
             NodeKind::MdxImport => {
                 let statement = attr(node, "statement").to_string();
                 let names = import_info(&statement).names;
@@ -179,21 +173,7 @@ impl Frame<'_> {
                     InlineContent::Element(element)
                 });
             }
-            NodeKind::HtmlInline => self.chip(node, position, cx),
-            NodeKind::MdxRawInline if scan_jsx_block(attr(node, "source")).is_some() => {
-                self.chip(node, position, cx)
-            }
-            NodeKind::MdxRawInline => div()
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_dashed()
-                .border_color(cx.theme().border)
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(attr(node, "source").to_string())
-                .into_any_element(),
+            NodeKind::HtmlInline | NodeKind::RawInline => self.chip(node, position, cx),
             _ => return None,
         };
         Some(InlineContent::Element(element))
@@ -224,6 +204,33 @@ impl Frame<'_> {
                         .border_color(ring),
                 )
             })
+    }
+
+    /// Syntax that's kept as it is, such as a template tag.
+    fn raw_block(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
+        let target = self.reference(position);
+        let source = attr(node, "source").to_string();
+        let dragged = DraggedNode {
+            label: short(&source).into(),
+            source: target.clone(),
+            image: None,
+        };
+        self.selectable(("raw", target.id.0), position, cx)
+            .child(self.nodes.record(position, false))
+            .when(self.dragged == Some(target.id), faded)
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_dashed()
+            .border_color(cx.theme().border)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(source)
+            .into_any_element()
     }
 
     /// A table to look at, or other Markdown as it is. It's edited in the Raw
@@ -410,10 +417,12 @@ impl Frame<'_> {
     fn chip(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let target = self.reference(position);
         let source = attr(node, "source").to_string();
-        let component = matches!(node.kind, NodeKind::MdxRawInline);
-        let (icon, title, label) = if component {
-            let name = scan_jsx_block(&source).map_or_else(String::new, |block| block.name);
-            (IconName::Component, name.clone(), name)
+        let component = scan_jsx_block(&source).filter(|_| node.kind == NodeKind::RawInline);
+        let is_component = component.is_some();
+        let (icon, title, label) = if let Some(component) = component {
+            (IconName::Component, component.name.clone(), component.name)
+        } else if node.kind == NodeKind::RawInline {
+            (IconName::Braces, "Source".to_string(), short(&source))
         } else {
             let trimmed = source.trim();
             let name = scan_html_element(trimmed)
@@ -449,10 +458,17 @@ impl Frame<'_> {
                 Popover::new(("chip-popover", target.id.0))
                     .trigger(trigger)
                     .content(move |_, window, cx| {
+                        let status = is_component
+                            .then(|| fields_status(target.id, host.unknown_fields(&title, cx), cx));
                         v_flex()
                             .w(px(300.))
                             .gap_2()
-                            .child(component_name(title.clone(), cx))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(component_name(title.clone(), cx))
+                                    .children(status),
+                            )
                             .child(host.chip_form(target.clone(), &node, window, cx))
                     }),
             )
@@ -471,17 +487,13 @@ impl Frame<'_> {
         let target = self.reference(position);
         let id = target.id;
         let name = attr(node, "name").to_string();
-        let known = self.host.knows_fields(&name, cx);
+        let status = fields_status(id, self.host.unknown_fields(&name, cx), cx);
         let form = self.host.card_form(target.clone(), node, window, cx);
         let folded = self.folded.contains(&id);
         let toggle = target.editor.clone();
         let remove = target.clone();
         let theme = cx.theme();
         let (border, radius, muted) = (theme.border, theme.radius, theme.muted_foreground);
-        let (status, color, hint) = match known {
-            true => (IconName::Check, theme.success, KNOWN_FIELDS),
-            false => (IconName::CircleSlash, muted, UNKNOWN_FIELDS),
-        };
         let dragged = DraggedNode {
             source: target,
             label: name.clone().into(),
@@ -518,16 +530,7 @@ impl Frame<'_> {
             .py_1()
             .child(title)
             .child(div().flex_1())
-            .child(
-                div()
-                    .id(("card-status", id.0))
-                    .px_1()
-                    .tooltip(move |window, cx| {
-                        Tooltip::element(move |_, _| div().max_w(px(220.)).child(hint))
-                            .build(window, cx)
-                    })
-                    .child(Icon::new(status).small().text_color(color)),
-            )
+            .child(status)
             .child(
                 Button::new(("delete-card", id.0))
                     .ghost()
@@ -649,6 +652,27 @@ impl Frame<'_> {
 /// How a node looks where it was while it is dragged.
 fn faded<E: Styled>(element: E) -> E {
     element.opacity(0.45)
+}
+
+/// Tells whether a component's form shows all of its props, and if not, why.
+fn fields_status(id: NodeId, unknown: Option<SharedString>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (icon, color) = match unknown {
+        None => (IconName::Check, theme.success),
+        Some(_) => (IconName::CircleSlash, theme.muted_foreground),
+    };
+    let hint = unknown.unwrap_or(KNOWN_FIELDS.into());
+    div()
+        .id(("fields-status", id.0))
+        .px_1()
+        .role(Role::Image)
+        .aria_label(hint.clone())
+        .tooltip(move |window, cx| {
+            let hint = hint.clone();
+            Tooltip::element(move |_, _| div().max_w(px(260.)).child(hint.clone()))
+                .build(window, cx)
+        })
+        .child(Icon::new(icon).small().text_color(color))
 }
 
 fn component_name(name: String, cx: &App) -> Div {

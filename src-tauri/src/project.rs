@@ -2,14 +2,15 @@
 //! `posto_engine::mobile`.
 
 use posto_backend::fs::FileGroup;
-use posto_core::project::adapter::{ComponentFields, ComponentRef, FileRoute, InvalidationScope};
+use posto_core::project::adapter::{ComponentFields, ComponentRef, InvalidationScope};
 use posto_core::project::detect::ProjectType;
 use posto_core::{Collection, FieldTemplateSchema, SiteConfig};
 use posto_engine::mobile::{
-    self, CollectionPreferences, ComponentList, LoadedProject, PlannedFile, ReferenceEntry,
-    RepositoryProjects, SiteFile, SiteGroup,
+    self, CollectionPreferences, EntryFile, ImportedComponent, InsertableComponent, LoadedProject,
+    Page, PlannedFile, ReferenceEntry, RepositoryProjects, SiteGroup,
 };
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 use crate::blocking;
 
@@ -48,12 +49,23 @@ pub async fn match_files(
 }
 
 #[tauri::command]
-pub async fn file_routes(
+pub async fn page_of_file(
     root: String,
     project: ProjectType,
-    files: Vec<SiteFile>,
-) -> Result<Vec<Option<FileRoute>>, String> {
-    blocking(move || Ok(mobile::file_routes(root, project, files))).await
+    config: SiteConfig,
+    file: String,
+) -> Result<Option<Page>, String> {
+    blocking(move || mobile::page_of_file(root, project, config, file)).await
+}
+
+#[tauri::command]
+pub async fn file_of_page(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    route: String,
+) -> Result<Option<String>, String> {
+    blocking(move || mobile::file_of_page(root, project, config, route)).await
 }
 
 #[tauri::command]
@@ -61,7 +73,7 @@ pub async fn reference_entries(
     root: String,
     project: ProjectType,
     collection: Collection,
-    files: Vec<SiteFile>,
+    files: Vec<EntryFile>,
 ) -> Result<Vec<ReferenceEntry>, String> {
     blocking(move || Ok(mobile::reference_entries(root, project, collection, files))).await
 }
@@ -76,8 +88,26 @@ pub async fn list_components(
     root: String,
     project: ProjectType,
     document_path: String,
-) -> Result<ComponentList, String> {
+) -> Result<Vec<InsertableComponent>, String> {
     blocking(move || mobile::list_components(root, project, document_path)).await
+}
+
+#[tauri::command]
+pub async fn imported_components(
+    project: ProjectType,
+    config: SiteConfig,
+    document_path: String,
+    statements: Vec<String>,
+) -> Result<BTreeMap<String, ImportedComponent>, String> {
+    blocking(move || {
+        Ok(mobile::imported_components(
+            project,
+            config,
+            document_path,
+            statements,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]

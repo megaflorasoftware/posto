@@ -1,3 +1,4 @@
+import { layoutOf } from "@posto/core/media/layout";
 import {
   Alert,
   Button,
@@ -858,6 +859,7 @@ export default function RepoHome({
                 <div className="mobile-document-list">
                   <FileTree
                     root={root}
+                    layout={layoutOf(site.project.config)}
                     nodes={displayTree}
                     activeKey={currentFile.activeKey}
                     variant="mobile"

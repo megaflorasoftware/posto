@@ -38,6 +38,7 @@ import {
   rewriteMarkdownImageDestinations,
   rewriteMarkdownMediaDestinations,
 } from "../src/imageLibraryReferences";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { owned } from "./owned";
 
 describe("image library reference updates", () => {
@@ -235,6 +236,7 @@ describe("image library reference updates", () => {
       },
     ];
     const plan = await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       groups,
       replacements: new Map([
         ["/images/old%20photo.jpg", "/images/new%20photo.jpg"],
@@ -260,6 +262,7 @@ describe("image library reference updates", () => {
     readStats.delay = true;
 
     await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       groups: [
         {
           label: "posts",
@@ -303,6 +306,7 @@ describe("image library reference updates", () => {
     ];
 
     const plan = await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       root: "/site",
       groups,
       replacements: new Map(),

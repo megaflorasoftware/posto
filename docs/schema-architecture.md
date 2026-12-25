@@ -62,12 +62,24 @@ read-only, never as an empty text box, and is kept as it is in the file.
 
 **References** are resolved by field path, not field name.
 
+**What the form writes.** Only what the user changed. A field's `default` goes
+into new entries and new list items, never into a file that's already there.
+Required means the key is there with a value of the right kind: `""` and `[]`
+count unless the schema has a minimum. New entries and objects start with such
+values (`schema::values`), and leave out what only the user can give.
+
+A form's document can always be saved. A value the schema rejects never gets
+into it: the form holds it beside the document (`posto_engine::form::held`),
+shows it in place as not saved, and writes it once it's valid. The same goes for
+list items without a value yet. Problems a file already had are shown, and block
+nothing.
+
 **Unions.** The fields of one branch carry `options.when`, a sibling field and
 the values that pick the branch. Two branches may have a field of the same name,
 so look fields up with the record they're in (`field_applies`).
 
-**Defaults.** `default` is written into files. A default the framework's build
-applies is `options.buildDefault`: the form shows it and never writes it.
+**Defaults.** `default` is Posto's own, for new entries. One the framework's
+build applies is `options.buildDefault`: the form shows it and never writes it.
 
 ## `.posto/`
 
@@ -129,12 +141,17 @@ parser reads every key they offer.
 
 ## What an adapter provides
 
-Beyond detection, derived config, routes, invalidation, site URL sources,
-components and entry IDs, which exist today:
+Beyond detection, derived config, invalidation, components and entry IDs, which
+exist today:
 
-- **Layout:** the static folder and its public URL (Astro `public/`, Hugo
-  `static/`), folders the build writes (skipped when listing and watching, and
-  not published unless the site commits them), and source media folders.
+- **Layout** (`SiteLayout`): the static folders and the public URL of each
+  (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
+  source media folders, the base path that references need, and whether a page
+  has the files beside its `index`. `reference` turns a file into what a
+  document writes for it, and `files_at` turns an address into the files it can
+  be. No layout has a folder the build writes. Those are listed apart: they're
+  skipped when listing and watching, and not published unless the site commits
+  them.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
 - **Frontmatter:** the formats the framework reads and its default for new
@@ -143,6 +160,13 @@ components and entry IDs, which exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+- **Routes:** which page each file makes, by the framework's conventions
+  (`file_routes`), and the command with which the framework lists its pages
+  itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
+  up pages by file and files by page. A route that isn't certain is only used
+  once the dev server has served it.
+- **Address:** what the config says the site's public address is, and the static
+  folders, which can have a `CNAME`.
 
 Detection markers and skipped folders have one definition, in `posto-core`,
 which the backend uses too.

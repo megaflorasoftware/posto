@@ -1,3 +1,4 @@
+import type { SiteLayout } from "../media/layout";
 import { isRemoteMediaUrl, type CdnSource } from "../media/sources";
 
 // The shape of a site's schemas, which Rust reads (crates/posto-core), and
@@ -110,6 +111,9 @@ export interface CollectionSchema {
 }
 
 export interface PagesConfig {
+  /** Where the site keeps its static files and images, unless it's as usual:
+   * see `layoutOf`. */
+  layout?: SiteLayout;
   media: MediaEntry[];
   content: ContentEntry[];
   collectionSchemas?: CollectionSchema[];

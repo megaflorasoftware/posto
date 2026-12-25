@@ -295,7 +295,9 @@ fn components_are_listed_by_what_their_file_exports() {
     let listed = blocks.list_components("/site", &io).unwrap();
     let imports: Vec<_> = listed
         .iter()
-        .map(|component| blocks.import_for(component, "/site/src/pages/a.mdx", &component.name))
+        .map(|component| {
+            blocks.import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+        })
         .collect();
     assert_eq!(
         imports,
@@ -308,7 +310,66 @@ fn components_are_listed_by_what_their_file_exports() {
         ]
     );
     assert_eq!(
-        blocks.import_for(&listed[2], "/site/src/pages/a.mdx", "Button2"),
+        blocks.import_for(&listed[2], "/site/src/pages/a.mdx", "Button2", &io),
         "import { Button as Button2 } from '../components/button.tsx';"
     );
+}
+
+#[test]
+fn a_folders_index_is_named_after_the_folder() {
+    let io = MemoryIo::new([
+        ("/site/src/components/Tabs/index.astro", "<slot />"),
+        (
+            "/site/src/components/media-player/index.tsx",
+            "export default () => <video />;",
+        ),
+        ("/site/src/components/v1.5/index.vue", "<template />"),
+        ("/site/src/components/index.astro", "<b/>"),
+        // An import of the folder would find the other file.
+        (
+            "/site/src/components/Menu/index.jsx",
+            "export default () => <nav />;",
+        ),
+        ("/site/src/components/Menu.ts", "export default 1;"),
+    ]);
+    let blocks = ASTRO_ADAPTER.capabilities().component_blocks.unwrap();
+    let mut imports: Vec<_> = blocks
+        .list_components("/site", &io)
+        .unwrap()
+        .iter()
+        .map(|component| {
+            blocks.import_for(component, "/site/src/pages/a.mdx", &component.name, &io)
+        })
+        .collect();
+    imports.sort();
+    assert_eq!(
+        imports,
+        [
+            "import Index from '../components/index.astro';",
+            "import MediaPlayer from '../components/media-player';",
+            "import Menu from '../components/Menu/index.jsx';",
+            "import Tabs from '../components/Tabs/index.astro';",
+            "import V15 from '../components/v1.5/index.vue';",
+        ]
+    );
+}
+
+#[test]
+fn components_are_in_the_sites_own_source_folder() {
+    let config = "export default { srcDir: new URL('./app', import.meta.url) };";
+    let io = MemoryIo::new([
+        ("/site/astro.config.mjs", config),
+        ("/site/app/components/Card.astro", "<b/>"),
+        ("/site/src/components/Old.astro", "<b/>"),
+        ("/site/components/Shared.astro", "<b/>"),
+    ]);
+    let blocks = ASTRO_ADAPTER.capabilities().component_blocks.unwrap();
+    let listed = blocks.list_components("/site", &io).unwrap();
+    let names: Vec<_> = listed.iter().map(|component| &*component.name).collect();
+    assert_eq!(names, ["Card", "Shared"]);
+
+    let sources = ASTRO_ADAPTER.schema_sources("/site", &io).unwrap();
+    let definitions = sources.definitions;
+    assert!(definitions.contains(&"app/content.config.ts".to_string()));
+    assert!(definitions.iter().all(|path| path.starts_with("app/")));
 }

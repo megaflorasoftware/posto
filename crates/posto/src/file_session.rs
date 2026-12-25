@@ -60,11 +60,14 @@ impl FileSession {
         result
     }
 
-    /// Takes an edit, to be saved once typing pauses. One that isn't valid
-    /// stays unsaved.
-    pub fn edit(&mut self, content: String, valid: bool, cx: &mut Context<Self>) {
-        let token = self.update_file(cx, |file| file.on_form_edit(content, valid));
-        self.autosave = token.map(|token| self.save_after_pause(token, cx));
+    /// Takes an edit, to be saved once typing pauses.
+    pub fn edit(&mut self, content: String, cx: &mut Context<Self>) {
+        // What the form keeps to itself, as it can't be saved, isn't one.
+        if content == self.file.content() {
+            return;
+        }
+        let token = self.update_file(cx, |file| file.on_edit(content));
+        self.autosave = Some(self.save_after_pause(token, cx));
     }
 
     fn save_after_pause(&self, token: AutosaveToken, cx: &mut Context<Self>) -> Task<()> {

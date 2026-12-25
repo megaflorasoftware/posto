@@ -6,9 +6,9 @@
  */
 import type { ChangedFile } from "@posto/ipc";
 import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
-import type { FileRoute } from "@posto/core/project/project";
+import type { Page } from "@posto/core/project/project";
 import { parseSeoHead, truncateSeoText, type SeoData } from "@posto/core/seo/head";
-import { fileRoutes, siteUrl as projectUrl } from "../../../../packages/editor/src/project";
+import { pageOfFile, siteUrl as projectUrl } from "../../../../packages/editor/src/project";
 import { invoke } from "./host";
 import type { RepoSession } from "./repo";
 
@@ -56,13 +56,10 @@ export function pageUrl(site: string, route: string): string | null {
   return `${base.protocol}//${base.host}${basePath}${encoded}`;
 }
 
-/** The page the open document makes, `certain` for file-based ones. */
-export async function previewRoute(repo: RepoSession): Promise<FileRoute | null> {
+/** The page the open document makes, `certain` when it's sure to be there. */
+export async function previewRoute(repo: RepoSession): Promise<Page | null> {
   const { document } = repo;
-  if (!document) return null;
-  const { path, content } = document;
-  const [route] = await fileRoutes(repo.root, repo.project.project.type, [{ path, content }]);
-  return route ?? null;
+  return document ? pageOfFile(repo.root, repo.project, document.key) : null;
 }
 
 /** Where the open file is on the live site, and why it might not be there

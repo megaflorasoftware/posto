@@ -1,3 +1,4 @@
+import { layoutOf, type SiteLayout } from "@posto/core/media/layout";
 import type {
   ContentEntry,
   Field,
@@ -183,6 +184,7 @@ function markdownOutputMap(
   relocations: ImageLibraryRelocation[],
   includeAlt: boolean,
 ): Map<string, { destination: string; alt?: string }> {
+  const layout = layoutOf(config);
   const candidates = [...config.media, defaultLibraryMedia(library)]
     .filter((media): media is MediaEntry => !!media)
     .flatMap((media) => {
@@ -199,8 +201,8 @@ function markdownOutputMap(
       }
       continue;
     }
-    const oldOutput = markdownMediaOutputPath(root, documentPath, relocation.oldImagePath);
-    const newOutput = markdownMediaOutputPath(root, documentPath, relocation.newImagePath);
+    const oldOutput = markdownMediaOutputPath(root, documentPath, relocation.oldImagePath, layout);
+    const newOutput = markdownMediaOutputPath(root, documentPath, relocation.newImagePath, layout);
     if (oldOutput !== newOutput || alt !== undefined) {
       result.set(oldOutput, { destination: newOutput, alt });
     }
@@ -358,6 +360,7 @@ export function rewriteMarkdownMediaDestinations(
 export async function planMarkdownMediaReferenceUpdates(input: {
   groups: FileGroup[];
   replacements: Map<string, string>;
+  layout: SiteLayout;
   root?: string;
   relocations?: Array<{ from: string; to: string }>;
 }): Promise<ImageLibraryReferenceUpdatePlan> {
@@ -375,8 +378,8 @@ export async function planMarkdownMediaReferenceUpdates(input: {
       const pathReplacements = new Map(input.replacements);
       if (input.root) {
         for (const relocation of input.relocations ?? []) {
-          const from = markdownMediaOutputPath(input.root, path, relocation.from);
-          const to = markdownMediaOutputPath(input.root, path, relocation.to);
+          const from = markdownMediaOutputPath(input.root, path, relocation.from, input.layout);
+          const to = markdownMediaOutputPath(input.root, path, relocation.to, input.layout);
           if (from !== to) pathReplacements.set(from, to);
         }
       }

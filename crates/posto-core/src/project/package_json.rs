@@ -23,7 +23,12 @@ impl PackageJson {
         self.dependencies().any(|dependency| dependency == name)
     }
 
-    /// Whether it's the root of an npm or Yarn workspace.
+    /// The name in `packageManager`, which is written like `pnpm@10.4.0`.
+    pub fn package_manager(&self) -> Option<&str> {
+        self.0.get("packageManager")?.as_str()?.split('@').next()
+    }
+
+    /// Whether it's the root of an npm, Yarn or Bun workspace.
     pub fn has_workspaces(&self) -> bool {
         self.0.get("workspaces").is_some()
     }

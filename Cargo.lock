@@ -7088,6 +7088,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "similar",
  "unicode-segmentation",
 ]
 

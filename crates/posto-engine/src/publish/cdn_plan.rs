@@ -6,6 +6,7 @@
 //! images through [`MediaIo`].
 
 use crate::editor_tabs::is_markdown;
+use crate::media::files::Reference;
 use crate::media::image_library_references::{
     data_format, default_library_media, group_paths, is_image_value_field, object_values,
     rewrite_markdown_media_destinations, value_at, visit_string_values,
@@ -13,18 +14,14 @@ use crate::media::image_library_references::{
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
+use crate::media::site_text::is_site_text;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, ParsedFile, SetOptions,
 };
-use posto_core::js::{decode_uri_component, encode_uri_component, locale_compare};
-use posto_core::media::paths::{
-    expand_media_entry, media_input_path, media_output_path, resolve_media,
-    resolve_media_for_value, resolve_relative_media_path,
-};
-use posto_core::media::sources::{
-    cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
-};
+use posto_core::js::{encode_uri_component, locale_compare};
+use posto_core::media::paths::{expand_media_entry, media_output_path, resolve_media};
+use posto_core::media::sources::{cdn_object_key, cdn_object_url, derived_image_sizes, srcset_for};
 use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, ParsedDataDocument,
@@ -40,18 +37,10 @@ use posto_core::{
     CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
     PathSegment, SiteConfig,
 };
-use posto_richtext::markdown::media::{
-    media_kind, media_output_path as markdown_media_output_path, MediaKind,
-};
+use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-
-/// Text formats that can reference an image outside the fields Posto rewrites.
-const REFERENCE_EXTENSIONS: [&str; 22] = [
-    "astro", "cjs", "css", "html", "js", "json", "jsx", "less", "markdown", "md", "mdx", "mjs",
-    "njk", "sass", "scss", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml",
-];
 
 /// A CDN object whose library entry was deleted, removed after Publish lands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +195,7 @@ fn uses_cdn_binding(fields: &[Field]) -> bool {
 }
 
 /// `encodeURI`: escapes everything but letters, digits and `;,/?:@&=+$-_.!~*'()#`.
-fn encode_uri(text: &str) -> String {
+pub(crate) fn encode_uri(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_ascii_alphanumeric() || ";,/?:@&=+$-_.!~*'()#".contains(character) {
@@ -239,7 +228,8 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
         return Ok(Vec::new());
     }
     let project = detect_project(context.root, &NativeIo)?;
-    let Some(schemas) = project_adapter(project.kind).schema_sources() else {
+    let Some(schemas) = project_adapter(project.kind).schema_sources(context.root, &NativeIo)
+    else {
         return Ok(Vec::new());
     };
     for path in schemas.definitions {
@@ -476,37 +466,18 @@ fn local_candidates(
     values: &Map<String, Value>,
     value: &str,
 ) -> Vec<String> {
-    if is_remote_media_url(value) {
-        return Vec::new();
+    Reference {
+        root: context.root,
+        config: context.config,
+        document: Some(&document.path),
+        field,
+        values,
+        value,
     }
-    let (config, root) = (context.config, context.root);
-    // Malformed escapes remain literal filenames.
-    let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
-    let media: Vec<MediaEntry> = [
-        resolve_media_for_value(config, field, value, values),
-        resolve_media(config, field, Some(values)),
-    ]
+    .candidates()
     .into_iter()
-    .flatten()
-    .chain(config.media.iter().cloned())
-    .chain(library_media(context))
-    .collect();
-    let mut candidates: Vec<String> = media
-        .iter()
-        .filter_map(|candidate| media_input_path(root, candidate, &decoded, Some(&document.path)))
-        .collect();
-    let fallback = if decoded.starts_with('/') {
-        Some(format!("{root}/public{decoded}"))
-    } else {
-        resolve_relative_media_path(&document.path, value)
-    };
-    candidates.extend(fallback);
-    let mut seen = HashSet::new();
-    candidates
-        .into_iter()
-        .map(|path| normalize_file_path(&path))
-        .filter(|path| seen.insert(path.clone()))
-        .collect()
+    .map(|path| normalize_file_path(&path))
+    .collect()
 }
 
 fn bound_source(
@@ -558,9 +529,12 @@ fn collect_field_images(
                 continue;
             }
             let relative = inside(context.root, &path).unwrap_or_else(|| basename(&path));
-            let trimmed = relative
-                .strip_prefix("src/")
-                .or_else(|| relative.strip_prefix("public/"))
+            let layout = &context.config.layout;
+            let folders = layout.source_folders.iter().map(|folder| &folder.path);
+            let folders = folders.chain(layout.static_folders.iter().map(|folder| &folder.path));
+            let trimmed = folders
+                .filter_map(|folder| relative.strip_prefix(folder.as_str())?.strip_prefix('/'))
+                .next()
                 .unwrap_or(&relative);
             add_pending(
                 pending,
@@ -609,11 +583,12 @@ fn body_replacements(
     };
     for (path, upload) in uploads.iter() {
         add(
-            Some(markdown_media_output_path(
-                context.root,
-                &document.path,
-                path,
-            )),
+            Some(
+                context
+                    .config
+                    .layout
+                    .reference(context.root, &document.path, path),
+            ),
             &upload.url,
         );
         for candidate in &media {
@@ -926,17 +901,14 @@ pub fn plan_cdn_publish(
 
     let mut upload_list: Vec<CdnUpload> = uploads.into_iter().map(|(_, upload)| upload).collect();
     upload_list.sort_by(|a, b| locale_compare(&a.key, &b.key));
-    let listed: Vec<String> = posto_backend::fs::list_dir_files_optional(
-        root.to_string(),
-        REFERENCE_EXTENSIONS
-            .iter()
-            .map(|extension| extension.to_string())
-            .collect(),
-    )?
-    .unwrap_or_default()
-    .into_iter()
-    .map(|file| file.path)
-    .collect();
+    // A build counts too, if the site commits it.
+    let listed: Vec<String> =
+        posto_backend::fs::list_dir_files_optional(root.to_string(), Vec::new())?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| file.path)
+            .filter(|path| is_site_text(path))
+            .collect();
     // Ignored files and what the site's tools write, such as a build, don't
     // reach the site.
     let ignored: HashSet<String> =

@@ -26,7 +26,7 @@ For a Markdown or MDX file, the visual editor places frontmatter controls above 
 - **Frontmatter fields** use the site's schema to choose the right control: text or number input, toggle, date picker, dropdown, image picker, nested field group, or repeatable list.
 - **Body content** uses a rich-text editor with headings, emphasis, lists, links, blockquotes, code, horizontal rules, images, and supported embedded media.
 
-Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If the frontmatter has a syntax error or is in a format Posto can't read, Posto also opens the raw source and says why.
+Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If the frontmatter has a syntax error or is in a format Posto can't read, Posto also opens the raw source and says why. It does the same for the few files whose [formatting it might not keep](#template-syntax-and-formatting).
 
 On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return for the next match and Shift + Return for the previous one.
 
@@ -36,6 +36,20 @@ Use the body toolbar to insert images and, in MDX files, components discovered f
 
 Media can be dragged from the sidebar into the body. Dropping several items inserts them in order. You can also drop image files from your computer at a specific position; Posto imports them into the site before inserting them. See [Managing site media](/features/managing-site-media/) for the available libraries and file actions.
 
+## Template syntax and formatting
+
+Posto only changes what you edit. The rest of a file keeps its own formatting, such as `*` bullets, blank lines, reference links, and line endings.
+
+Syntax that belongs to other tools is kept as it is:
+
+- **Template tags** in Markdown files — `{{ … }}`, `{% … %}`, `{# … #}`, and Hugo shortcodes such as `{{< figure >}}` — appear in the text as chips, or as a box when they're on a line of their own. You can select, move, copy, and delete them, and type or paste new ones. Click a chip to edit its source.
+- The contents of tags such as `{% raw %}` and `{% highlight %}` stay with the tag.
+- **Other syntax**, including `[[wiki links]]`, `> [!NOTE]`, `:::note`, `[TOC]`, and `$math$`, is shown as text and saved without added backslashes.
+
+In `.mdx` files, braces are [MDX expressions](/frameworks/astro/components-and-mdx/) instead of templates.
+
+If a file has formatting that the visual editor might change around an edit, it opens as text, with a notice that says where. Choose **Edit visually anyway** to use the visual editor.
+
 ## Files that change elsewhere
 
 A file you have open can also be changed by a pull, a branch switch, another window, or another editor. On desktop, Posto shows the new version. If you were editing at the time, it keeps both sets of changes, or asks which version to keep when they touch the same lines.
@@ -44,13 +58,23 @@ A file you have open can also be changed by a pull, a branch switch, another win
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
 
+Posto only writes the fields you change. An optional field you leave alone, or a list item you haven't filled in yet, stays out of the file, and so does a default that the site applies when it builds. Clearing an optional field removes it from the file. Clearing a required text field leaves it empty, with a note in case that wasn't intended.
+
+### When a value can't be saved
+
+If a value doesn't fit the schema, such as a price below the minimum, Posto says **Not saved** and why under the field. The file keeps the value it had. Everything else you edit, including the body, is saved as usual, and a warning in the toolbar lists the fields that aren't.
+
+If you open another file meanwhile, Posto keeps what you typed until you come back to it. Closing the window or quitting would lose it, so Posto names the fields and asks first.
+
+A problem that was already in the file is shown under its field too, but doesn't stop you from editing the rest.
+
 For Astro sites, these controls come from [content collections](https://docs.astro.build/en/guides/content-collections/). Posto reads the existing definitions; no duplicate schema is required. Other sites can [describe their collections](/frameworks/describing-collections/) for Posto.
 
 ### Frontmatter formats
 
 Posto reads and writes YAML between `---` lines, TOML between `+++` lines, and JSON, either as a bare object at the top of the file or between `---json` and `---`. A file keeps the format it has. Editing one field leaves the others as they are, with their comments, order, and formatting, and dates stay dates.
 
-A new file gets the format most files in its collection use, or YAML when there are none to go by.
+A new file starts with a title of "Untitled", today for the dates it needs, and empty values for other required fields that can be empty. Fields that need a value from you, such as a number, are marked as required. It gets the format most files in its collection use, or YAML when there are none to go by.
 
 Other formats, such as Eleventy's `---js`, and frontmatter that is never closed can only be edited as raw source. Posto leaves them exactly as they are.
 
