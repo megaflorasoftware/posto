@@ -454,12 +454,12 @@ impl Workspace {
         let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
             files.set_developer_mode(developer_mode, cx);
-            files.set_files(&root, &data.groups, Some(config), cx);
+            files.set_files(&root, &data.groups, Some(&**config), cx);
             files.set_notices(data.notices(), cx)
         });
         let seo = SeoSite {
             root,
-            media: config.media.first().cloned(),
+            config: config.clone(),
             cdn_public_urls: config
                 .cdn_sources
                 .iter()

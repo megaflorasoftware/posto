@@ -148,7 +148,9 @@ impl SiteData {
             next.project = project;
         }
         let preferences = format!("{root}/.posto/");
+        // The framework's config also says where the site keeps its images.
         if scopes.contains(&InvalidationScope::DerivedConfig)
+            || scopes.contains(&InvalidationScope::ProjectType)
             || changed.iter().any(|path| path.starts_with(&preferences))
         {
             let schemas = Schemas::load(&root, self.adapter(), &NativeIo, Some(&self.schemas));

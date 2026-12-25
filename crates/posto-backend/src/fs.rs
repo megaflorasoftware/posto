@@ -208,6 +208,47 @@ fn collect_dir_files(
     }
 }
 
+/// A file of a site, as [`site_files`] finds it.
+pub struct SiteFile {
+    pub path: String,
+    pub size: u64,
+    /// In a repository of its own inside of the site's, such as a theme.
+    pub separate: bool,
+}
+
+/// Every file of the site at `root` but for hidden folders, installed
+/// packages, and what its framework's builds write. Folders that are links
+/// aren't followed.
+pub fn site_files(root: &str) -> Vec<SiteFile> {
+    fn collect(dir: &Path, output: &[PathBuf], separate: bool, files: &mut Vec<SiteFile>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if !name.starts_with('.') && !is_skipped_folder(&name) && !output.contains(&path) {
+                    let separate = separate || path.join(".git").exists();
+                    collect(&path, output, separate, files);
+                }
+            } else if let Ok(metadata) = std::fs::metadata(&path) {
+                if metadata.is_file() {
+                    files.push(SiteFile {
+                        path: path.to_text(),
+                        size: metadata.len(),
+                        separate,
+                    });
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(Path::new(root), &output_paths(root), false, &mut files);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
 /// Lists files under `dir` recursively, filtered by extension (any file when
 /// `extensions` is empty). Used by media browsers, whose files (images) are
 /// outside `list_files`'s text-only view.
@@ -549,6 +590,30 @@ pub fn create_image_library_directory(
     })
 }
 
+/// Fails for a place that the site's build writes, where the next build would
+/// delete what's put there.
+fn reject_output(repository_root: &str, target: &Path) -> Result<(), String> {
+    let repository = canonical_root(repository_root)?;
+    let output = output_paths(&repository.to_text());
+    match output.iter().find(|folder| target.starts_with(folder)) {
+        Some(folder) => Err(format!(
+            "{} is written by the site's build, which would delete files put there",
+            folder.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Where the site's static files are, for callers that don't say.
+fn static_media_root(repository_root: &str) -> String {
+    let layout = detect_project(repository_root, &NativeIo)
+        .map(|project| project_adapter(project.kind).layout(repository_root, &NativeIo))
+        .unwrap_or_default();
+    let folder = layout.static_folders.first();
+    let folder = folder.map_or("", |folder| folder.path.as_str());
+    Path::new(repository_root).join(folder).to_text()
+}
+
 fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, String> {
     let repository = canonical_root(repository_root)?;
     let requested = Path::new(media_root);
@@ -559,13 +624,14 @@ fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, S
         .strip_prefix(Path::new(repository_root))
         .or_else(|_| requested.strip_prefix(&repository))
         .map_err(|_| "The file media root is outside the repository".to_string())?;
-    if relative.as_os_str().is_empty()
-        || relative.components().any(|part| match part {
-            Component::Normal(name) => name.to_string_lossy().starts_with('.'),
-            _ => true,
-        })
-    {
+    if relative.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        _ => true,
+    }) {
         return Err("Invalid file media root".to_string());
+    }
+    if relative.as_os_str().is_empty() {
+        return Ok(repository);
     }
     let requested = repository.join(relative);
     let target = managed_target(&repository, &requested.to_string_lossy(), true)?;
@@ -591,6 +657,7 @@ pub fn create_file_media_directory(
     }
     let target = media_root.join(directory);
     let target = managed_target(&media_root, &target.to_string_lossy(), false)?;
+    reject_output(&repository_root, &target)?;
     std::fs::create_dir(&target).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             format!("Folder already exists: {}", target.display())
@@ -600,13 +667,13 @@ pub fn create_file_media_directory(
     })
 }
 
-/// Compatibility command for the conventional public media root.
+/// The same in the site's static files, for the mobile apps.
 pub fn create_public_media_directory(
     repository_root: String,
     directory: String,
 ) -> Result<(), String> {
-    let media_root = Path::new(&repository_root).join("public");
-    create_file_media_directory(repository_root, media_root.to_text(), directory)
+    let media_root = static_media_root(&repository_root);
+    create_file_media_directory(repository_root, media_root, directory)
 }
 
 /// Deletes an image-library entry and its image together after verifying that
@@ -933,7 +1000,8 @@ pub struct ImageLibraryImportResult {
     pub metadata_path: String,
 }
 
-/// Copies a file into `<repository_root>/public/<directory>`.
+/// Copies a file into the first folder of static files the site at
+/// `repository_root` has.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicMediaImportRequest {
@@ -1219,6 +1287,7 @@ fn execute_file_media_import(
         .ok_or_else(|| "Invalid source filename".to_string())?;
     let target = media_root.join(&request.directory).join(name);
     reject_hidden(&target.to_string_lossy())?;
+    reject_output(&request.repository_root, &target)?;
     let target = managed_target(&media_root, &target.to_string_lossy(), true)?;
     if target.exists() {
         return Err(format!("File already exists: {}", target.display()));
@@ -1251,16 +1320,16 @@ pub fn import_file_media_item(
     execute_file_media_import(request, &import_lock_directory(backend)?)
 }
 
-/// Compatibility command for the conventional public media root.
+/// Imports into the site's static files, for the mobile apps.
 fn execute_public_media_import(
     request: PublicMediaImportRequest,
     lock_directory: &Path,
 ) -> Result<String, String> {
-    let media_root = Path::new(&request.repository_root).join("public");
+    let media_root = static_media_root(&request.repository_root);
     execute_file_media_import(
         FileMediaImportRequest {
             repository_root: request.repository_root,
-            media_root: media_root.to_text(),
+            media_root,
             source_file_path: request.source_file_path,
             directory: request.directory,
         },

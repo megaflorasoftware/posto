@@ -1,17 +1,19 @@
 //! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
 //! adapters built on it.
 
-use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
     PathMatcher, ProjectAdapter, SchemaSources, SiteUrlSource,
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
+use crate::project::layout::{
+    eleventy_layout, generic_layout, hugo_layout, jekyll_layout, SiteLayout,
+};
 use crate::project::serving::{
     eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
 };
-use crate::types::{MediaEntry, ProjectIo, SiteConfig};
+use crate::types::{ProjectIo, SiteConfig};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -72,8 +74,14 @@ impl ProjectAdapter for GenericAdapter {
         self.kind
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        default_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        let output = self.output_paths(root, io);
+        match self.kind {
+            ProjectType::Eleventy => eleventy_layout(root, io, &output),
+            ProjectType::Hugo => hugo_layout(root, io, &output),
+            ProjectType::Jekyll => jekyll_layout(root, io, &output),
+            _ => generic_layout(root, io),
+        }
     }
 
     fn load_derived_config(
@@ -97,6 +105,12 @@ impl ProjectAdapter for GenericAdapter {
             ],
             refresh: InvalidationScope::SiteUrl,
         });
+        if self.kind == ProjectType::Hugo {
+            rules.push(InvalidationRule {
+                paths: vec![PathMatcher::prefix(format!("{root}/config/"))],
+                refresh: InvalidationScope::DerivedConfig,
+            });
+        }
         rules
     }
 

@@ -6,10 +6,7 @@ use posto_core::project::adapter::{ComponentRef, ProjectAdapter};
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::{DirFile, PathKind, ProjectIo};
 use posto_richtext::document::{used_names, LoadedBody, ManagedImports};
-use posto_richtext::markdown::media::{
-    media_html, media_kind, media_node, media_output_path, public_media_output_path, MediaKind,
-    MediaPick,
-};
+use posto_richtext::markdown::media::{media_html, media_kind, media_node, MediaKind, MediaPick};
 use posto_richtext::markdown::{
     ensure_trailing_paragraph, round_trip, serialize, would_lose_content, MarkdownOptions,
 };
@@ -97,51 +94,6 @@ fn media_markdown_output() {
     assert_eq!(
         render_pick(&audio),
         "<audio controls src=\"/media/theme.mp3\"></audio>\n\n"
-    );
-}
-
-#[test]
-fn media_paths() {
-    assert_eq!(
-        public_media_output_path("/site", "/site/public/files/Guide (final) #1.pdf").as_deref(),
-        Some("/files/Guide%20%28final%29%20%231.pdf")
-    );
-    assert_eq!(
-        public_media_output_path("/site", "/outside/guide.pdf"),
-        None
-    );
-    assert_eq!(
-        public_media_output_path(
-            "C:\\Projects\\Site",
-            "C:\\Projects\\Site\\public\\files\\Guide (final) #1.pdf"
-        )
-        .as_deref(),
-        Some("/files/Guide%20%28final%29%20%231.pdf")
-    );
-    assert_eq!(
-        public_media_output_path("C:\\Projects\\Site", "D:\\outside\\guide.pdf"),
-        None
-    );
-    assert_eq!(
-        public_media_output_path("C:\\Projects\\Site", "c:\\projects\\site\\public\\hero.png")
-            .as_deref(),
-        Some("/hero.png")
-    );
-    assert_eq!(
-        media_output_path(
-            "/site",
-            "/site/src/content/posts/hello.mdx",
-            "/site/public/images/hero.png"
-        ),
-        "/images/hero.png"
-    );
-    assert_eq!(
-        media_output_path(
-            "/site",
-            "/site/src/content/posts/hello.mdx",
-            "/site/src/assets/hero.png"
-        ),
-        "../../assets/hero.png"
     );
 }
 

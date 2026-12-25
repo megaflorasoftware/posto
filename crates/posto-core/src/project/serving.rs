@@ -65,14 +65,14 @@ fn read_first(
     })
 }
 
-/// A top-level string in the first of these YAML, TOML or JSON files to have
+/// A top-level value in the first of these YAML, TOML or JSON files to have
 /// it. Hugo's keys come in any case.
-fn data_setting(
+pub(crate) fn data_value(
     root: &str,
     paths: impl IntoIterator<Item = String>,
     key: &str,
     io: &dyn ProjectIo,
-) -> Option<String> {
+) -> Option<Value> {
     paths.into_iter().find_map(|path| {
         let source = io
             .read_text_file_optional(&format!("{root}/{path}"))
@@ -80,12 +80,16 @@ fn data_setting(
         let parsed = parse_data_document(&source, data_document_format(&path)?);
         match parsed.current_value()? {
             Value::Object(settings) => settings
-                .iter()
+                .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(key))
-                .and_then(|(_, value)| value.as_str().map(str::to_string)),
+                .map(|(_, value)| value),
             _ => None,
         }
     })
+}
+
+fn text(value: Option<Value>) -> Option<String> {
+    value?.as_str().map(str::to_string)
 }
 
 /// `/docs` for `docs/`, `/docs/` and `https://example.org/docs/`; nothing for
@@ -104,9 +108,9 @@ fn base_path(value: Option<String>) -> String {
     }
 }
 
-/// A configured output folder, relative to the site. One outside of the site,
-/// or the site itself, is left to its default.
-fn output_folder(configured: Option<String>, default: &str) -> String {
+/// A configured folder, relative to the site. One outside of the site, or the
+/// site itself, is left to its default.
+pub(crate) fn site_folder(configured: Option<String>, default: &str) -> String {
     configured
         .map(|path| {
             let path = path.trim_end_matches('/');
@@ -124,7 +128,7 @@ fn with_output(folder: String, others: &[&str]) -> Vec<String> {
     paths
 }
 
-fn astro_setting(root: &str, name: &str, io: &dyn ProjectIo) -> Option<String> {
+pub(crate) fn astro_setting(root: &str, name: &str, io: &dyn ProjectIo) -> Option<String> {
     let source = read_first(root, marker_paths(ProjectEvidence::AstroConfig), io)?;
     js_string_field(&source, name)
 }
@@ -138,7 +142,7 @@ pub(crate) fn astro_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
 }
 
 pub(crate) fn astro_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
-    vec![output_folder(astro_setting(root, "outDir", io), "dist")]
+    vec![site_folder(astro_setting(root, "outDir", io), "dist")]
 }
 
 pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
@@ -151,23 +155,33 @@ pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer
     }
 }
 
-pub(crate) fn eleventy_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
+/// A folder that an Eleventy config names in its `dir`, or gives to `setter`.
+fn eleventy_folder(root: &str, name: &str, setter: &str, io: &dyn ProjectIo) -> Option<String> {
     static FOLDERS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bdir\s*:\s*\{[^}]*\}").unwrap());
-    static SETTER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"setOutputDirectory\(\s*["'`]([^"'`$]+)["'`]"#).unwrap());
-    let config = read_first(root, marker_paths(ProjectEvidence::EleventyConfig), io);
-    let configured = config.and_then(|source| {
-        let folders = FOLDERS.find(&source);
-        folders
-            .and_then(|folders| js_string_field(folders.as_str(), "output"))
-            .or_else(|| Some(SETTER.captures(&source)?[1].to_string()))
-    });
-    with_output(output_folder(configured, "_site"), &[".cache"])
+    static SETTERS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\b(\w+)\(\s*["'`]([^"'`$]+)["'`]"#).unwrap());
+    let source = read_first(root, marker_paths(ProjectEvidence::EleventyConfig), io)?;
+    let folders = FOLDERS.find(&source);
+    folders
+        .and_then(|folders| js_string_field(folders.as_str(), name))
+        .or_else(|| {
+            let mut calls = SETTERS.captures_iter(&source);
+            Some(calls.find(|call| &call[1] == setter)?[2].to_string())
+        })
+}
+
+pub(crate) fn eleventy_input(root: &str, io: &dyn ProjectIo) -> Option<String> {
+    eleventy_folder(root, "input", "setInputDirectory", io)
+}
+
+pub(crate) fn eleventy_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
+    let configured = eleventy_folder(root, "output", "setOutputDirectory", io);
+    with_output(site_folder(configured, "_site"), &[".cache"])
 }
 
 /// What `hugo server` reads, the most specific first.
-fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+pub(crate) fn hugo_value(root: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
     let files = ["config/development/", "config/_default/", ""]
         .iter()
         .flat_map(|folder| {
@@ -177,7 +191,11 @@ fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
                     .map(move |extension| format!("{folder}{name}.{extension}"))
             })
         });
-    data_setting(root, files, key, io)
+    data_value(root, files, key, io)
+}
+
+fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+    text(hugo_value(root, key, io))
 }
 
 pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
@@ -194,14 +212,18 @@ pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
 
 pub(crate) fn hugo_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     with_output(
-        output_folder(hugo_setting(root, "publishDir", io), "public"),
+        site_folder(hugo_setting(root, "publishDir", io), "public"),
         &["resources", ".hugo_build.lock"],
     )
 }
 
-fn jekyll_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+pub(crate) fn jekyll_value(root: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
     let files = marker_paths(ProjectEvidence::JekyllConfig).into_iter();
-    data_setting(root, files.map(str::to_string), key, io)
+    data_value(root, files.map(str::to_string), key, io)
+}
+
+fn jekyll_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
+    text(jekyll_value(root, key, io))
 }
 
 pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
@@ -225,7 +247,7 @@ pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkS
 
 pub(crate) fn jekyll_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     with_output(
-        output_folder(jekyll_setting(root, "destination", io), "_site"),
+        site_folder(jekyll_setting(root, "destination", io), "_site"),
         &[
             ".jekyll-cache",
             ".jekyll-metadata",

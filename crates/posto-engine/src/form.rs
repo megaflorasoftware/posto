@@ -28,10 +28,10 @@ use crate::form_model::{
     apply_controlled_templates, as_string, controlled_templates, dotted_path, field_at,
     new_item_value, reference_options, select_values, SelectValue,
 };
+use crate::media::files::Reference;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
-use posto_core::js::decode_uri_component;
-use posto_core::media::paths::{media_input_path, resolve_media, resolve_media_for_value};
+use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::posto::annotations::is_locked_field;
 use posto_core::project::data_document::{
@@ -1405,47 +1405,20 @@ impl Form {
     fn image_control(&self, field: &Field, value: &str, context: &FormContext) -> ImageControl {
         let values = self.template_values();
         let media = resolve_media(context.config, field, Some(&values));
-        let value_media = (!value.is_empty())
-            .then(|| resolve_media_for_value(context.config, field, value, &values))
-            .flatten();
         let preview_path = if value.is_empty() {
             None
         } else if is_remote_media_url(value) {
             Some(value.to_string())
         } else {
-            let library_media = context
-                .config
-                .media_libraries
-                .iter()
-                .flatten()
-                .map(|library| {
-                    let input = library_input(&library.base);
-                    MediaEntry {
-                        name: format!("library:{}", library.collection),
-                        output: format!("/{input}"),
-                        input,
-                        ..MediaEntry::default()
-                    }
-                });
-            let candidates: Vec<MediaEntry> = value_media
-                .iter()
-                .chain(media.iter())
-                .cloned()
-                .chain(context.config.media.iter().cloned())
-                .chain(library_media)
-                .collect();
-            candidates
-                .iter()
-                .find_map(|candidate| {
-                    media_input_path(context.root, candidate, value, self.document_path())
-                })
-                .or_else(|| {
-                    // Malformed percent escapes stay as written.
-                    let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
-                    value
-                        .starts_with('/')
-                        .then(|| format!("{}/public{decoded}", context.root))
-                })
+            Reference {
+                root: context.root,
+                config: context.config,
+                document: self.document_path(),
+                field,
+                values: &values,
+                value,
+            }
+            .file()
         };
         let cdn_source = media
             .as_ref()
@@ -1578,15 +1551,16 @@ impl Form {
         if is_remote_media_url(&value) {
             return Some(value);
         }
-        let values = self.template_values();
-        let media = resolve_media(context.config, image, Some(&values))?;
-        media_input_path(context.root, &media, &value, self.document_path())
+        Reference {
+            root: context.root,
+            config: context.config,
+            document: self.document_path(),
+            field: image,
+            values: &self.template_values(),
+            value: &value,
+        }
+        .file()
     }
-}
-
-fn library_input(base: &str) -> String {
-    let base = base.strip_prefix("./").unwrap_or(base);
-    base.trim_matches('/').to_string()
 }
 
 fn create_reference_action(config: &SiteConfig, field: &Field) -> FieldAction {

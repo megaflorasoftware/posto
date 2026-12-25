@@ -31,32 +31,6 @@ pub(crate) fn js_trim_end(text: &str) -> &str {
     text.trim_end_matches(is_js_space)
 }
 
-/// `text.length` in UTF-16 units.
-pub(crate) fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
-}
-
-/// The byte offset of UTF-16 unit `units`, rounded down to a character
-/// boundary so a cut never splits a character.
-pub(crate) fn utf16_to_byte(text: &str, units: usize) -> usize {
-    let mut seen = 0;
-    for (index, ch) in text.char_indices() {
-        if seen >= units {
-            return index;
-        }
-        seen += ch.len_utf16();
-        if seen > units {
-            return index;
-        }
-    }
-    text.len()
-}
-
-/// `text.slice(units)` for a UTF-16 count.
-pub(crate) fn slice_utf16_from(text: &str, units: usize) -> &str {
-    &text[utf16_to_byte(text, units)..]
-}
-
 /// JavaScript's `\s` as a regex character class body.
 const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 

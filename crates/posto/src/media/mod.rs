@@ -30,6 +30,7 @@ use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use posto_backend::paths::PathExt as _;
 use posto_backend::Backend;
+use posto_core::project::entry_ids::{EntryIdSource, PATH_ENTRY_IDS};
 use posto_core::{FileGroup, SiteConfig};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,6 +53,12 @@ impl MediaContext {
 
     pub fn config(&self, cx: &App) -> Arc<SiteConfig> {
         self.site.read(cx).data.schemas.config.clone()
+    }
+
+    /// How the framework names a library's entries.
+    pub fn entry_ids(&self, cx: &App) -> &'static dyn EntryIdSource {
+        let capabilities = self.site.read(cx).data.adapter().capabilities();
+        capabilities.entry_ids.unwrap_or(&PATH_ENTRY_IDS)
     }
 
     pub fn groups(&self, cx: &App) -> Arc<Vec<FileGroup>> {

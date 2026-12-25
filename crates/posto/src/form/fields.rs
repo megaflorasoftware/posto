@@ -21,6 +21,7 @@ use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
     Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext, ImageControl,
 };
+use posto_engine::media::files::page_media;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -618,12 +619,24 @@ impl FieldForm {
             let Some(pick) = drag.selection.media.first() else {
                 return;
             };
-            let output = match (&pick.source_path, &media) {
-                (Some(source), Some(media)) => {
-                    let root = this.site.read(cx).root();
-                    media_output_path(&root, media, source, Some(this.form.path()))
+            let output = match &pick.source_path {
+                Some(source) => {
+                    let site = this.site.read(cx);
+                    let (root, document) = (site.root(), this.form.path());
+                    let config = &site.data.schemas.config;
+                    // A page's own images come before the field's folder.
+                    page_media(&root, config, document)
+                        .iter()
+                        .chain(&media)
+                        .find_map(|media| media_output_path(&root, media, source, Some(document)))
+                        .or_else(|| {
+                            // Media the site has elsewhere is no use to a field that
+                            // only takes paths from the document.
+                            let rooted = media.as_ref().is_none_or(|m| m.relative != Some(true));
+                            rooted.then(|| config.layout.url_of(&root, source))?
+                        })
                 }
-                _ => Some(pick.output_path.clone()),
+                None => Some(pick.output_path.clone()),
             };
             if let Some(output) = output {
                 this.set_image(&path, Some(&output), cx);

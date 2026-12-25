@@ -3,8 +3,7 @@
 use super::browser::{BrowserEvent, MediaBrowser, MediaItem, Place};
 use super::credential::{CredentialInput, CredentialSubmitted};
 use super::grid::{Card, CardGrid, GridEvent};
-use super::import::{import_images, ImportRequest, Imported};
-use super::index::MediaFolder;
+use super::import::{import_files, import_images, ImportRequest, Imported, OnImported};
 use super::manage::{cancel_button, edit_item, labeled};
 use super::tabs::tabs;
 use super::{choose_files, problem, MediaContext};
@@ -20,15 +19,15 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, ValuePath};
+use posto_core::{CdnSource, MediaEntry, MediaLibrary, ValuePath};
 use posto_engine::media::image_library_assets::load_library;
 use posto_engine::media::media_browser::{
-    image_picker_empty, image_picker_files, image_picker_output, image_picker_title,
-    library_picker_title, CardModes, CdnObjectBrowser, CredentialPurpose, MarkdownMediaPick,
-    RichTextImagePicker, RichTextPickerGrid,
+    image_choices, image_picker_empty, image_picker_title, library_picker_title, CardModes,
+    CdnObjectBrowser, CredentialPurpose, ImageChoice, MarkdownMediaPick, RichTextImagePicker,
+    RichTextPickerGrid,
 };
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo};
-use posto_engine::media::public_media_files::import_public_media;
+use posto_engine::media::public_media_files::{drop_folder, import_media_files};
 use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
@@ -109,12 +108,13 @@ fn open_folder_button(label: &'static str, folder: String) -> Button {
         })
 }
 
-/// The images in one media folder, and those on its storage.
+/// The images a field can have: the page's own, those in one media folder,
+/// and those on its storage.
 struct FieldImagePicker {
     root: String,
     request: ImageRequest,
     media: MediaEntry,
-    files: Option<Result<Vec<FileEntry>, String>>,
+    images: Option<Result<Vec<ImageChoice>, String>>,
     stored: Option<Entity<StorageBrowser>>,
     scroll: ScrollHandle,
 }
@@ -129,14 +129,17 @@ impl FieldImagePicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let root = context.root(cx);
+        let document = request.form.upgrade();
+        let document = document.map(|form| form.read(cx).form().path().to_string());
+        let config = context.config(cx);
         let list = run(cx, {
             let (root, media) = (root.clone(), media.clone());
-            move |_| image_picker_files(&root, &media)
+            move |_| image_choices(&root, &config, &media, document.as_deref())
         });
         cx.spawn(async move |this, cx| {
-            let files = list.await;
+            let images = list.await;
             this.update(cx, |this, cx| {
-                this.files = Some(files);
+                this.images = Some(images);
                 cx.notify();
             })
             .ok();
@@ -157,22 +160,18 @@ impl FieldImagePicker {
             root,
             request,
             media,
-            files: None,
+            images: None,
             stored,
             scroll: ScrollHandle::new(),
         }
     }
 
-    fn output(&self, file: &FileEntry, cx: &App) -> Option<String> {
-        let document = self.request.form.upgrade();
-        let document = document.map(|form| form.read(cx).form().path().to_string());
-        image_picker_output(&self.root, &self.media, &file.path, document.as_deref())
-    }
-
     fn pick(&self, index: usize, window: &mut Window, cx: &mut App) {
-        let Some(Ok(files)) = &self.files else { return };
-        if let Some(output) = files.get(index).and_then(|file| self.output(file, cx)) {
-            self.request.answer(Some(&output), cx);
+        let Some(Ok(images)) = &self.images else {
+            return;
+        };
+        if let Some(output) = images.get(index).and_then(|image| image.output.as_ref()) {
+            self.request.answer(Some(output), cx);
             window.close_dialog(cx);
         }
     }
@@ -188,10 +187,10 @@ fn section(title: &'static str) -> impl IntoElement {
 impl Render for FieldImagePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut content = v_flex().gap_3();
-        match &self.files {
+        match &self.images {
             None => content = content.child(h_flex().justify_center().py_8().child(Spinner::new())),
             Some(Err(error)) => content = content.child(problem("picker-error", error.clone())),
-            Some(Ok(files)) if files.is_empty() => {
+            Some(Ok(images)) if images.is_empty() => {
                 let empty = image_picker_empty(
                     &self.media,
                     self.stored
@@ -207,9 +206,9 @@ impl Render for FieldImagePicker {
                         .child(empty)
                 }));
             }
-            Some(Ok(files)) => {
-                let cards = files.iter().enumerate().map(|(index, file)| {
-                    let output = self.output(file, cx);
+            Some(Ok(images)) => {
+                let cards = images.iter().enumerate().map(|(index, image)| {
+                    let (file, output) = (&image.file, &image.output);
                     let detail = output.clone().unwrap_or_else(|| file.path.clone());
                     Card::image(index, file.name.clone(), file.path.clone(), Some(detail))
                         .enabled(output.is_some())
@@ -506,12 +505,14 @@ pub fn pick_media(
         &context.root(cx),
         &target.document_path,
         &context.config(cx),
-        importing,
     );
     let on_pick: OnPick = Rc::new(on_pick);
     if importing {
         if model.libraries.is_empty() {
-            notify_error("This project has no editable media library.", window, cx);
+            let (root, config) = (context.root(cx), context.config(cx));
+            let (into, folder) = drop_folder(&root, &config, &target.document_path);
+            let picked = picked_files(model, on_pick);
+            import_files(&context, into, folder, sources, picked, window, cx);
         } else {
             import_for(&context, model, sources, on_pick, window, cx);
         }
@@ -526,6 +527,17 @@ pub fn pick_media(
             .child(shown.clone())
     });
     dialog.update(cx, |dialog, _| dialog.dialog = Some(id));
+}
+
+/// Hands files over as picked once they're imported.
+fn picked_files(model: RichTextImagePicker, on_pick: OnPick) -> OnImported {
+    Rc::new(move |imported, window, cx| {
+        let files = imported.iter().filter_map(|imported| match imported {
+            Imported::File(path) => Some(model.pick_file(path)),
+            Imported::Library { .. } => None,
+        });
+        on_pick(files.collect(), window, cx);
+    })
 }
 
 /// Imports images, then hands them over as picked.
@@ -554,9 +566,7 @@ fn import_for(
                     metadata,
                     ..
                 } => model.pick_imported(&library, &media, into, image_path, metadata),
-                Imported::Public(path) => {
-                    model.pick_public(path, path.rsplit('/').next().unwrap_or(path))
-                }
+                Imported::File(path) => Some(model.pick_file(path)),
             });
             on_pick(picks.collect(), window, cx);
         }),
@@ -612,8 +622,7 @@ impl MediaPicker {
                 library: *library,
                 subset: String::new(),
             },
-            RichTextPickerGrid::Source { .. } => Place::Folder(MediaFolder::Source),
-            RichTextPickerGrid::Public => Place::Folder(MediaFolder::Public),
+            RichTextPickerGrid::Folder(folder) => Place::Folder(folder),
         };
         let browser = cx.new(|cx| MediaBrowser::new(context, place, PICK, cx));
         cx.subscribe_in(&browser, window, |this, _, event, window, cx| {
@@ -622,10 +631,7 @@ impl MediaPicker {
                     (MediaItem::Asset(asset), RichTextPickerGrid::Library { media, .. }) => {
                         this.model.pick_asset(&media, asset)
                     }
-                    (MediaItem::File(file), RichTextPickerGrid::Source { media }) => {
-                        this.model.pick_source(&media, &file.path, &file.name)
-                    }
-                    (MediaItem::File(file), _) => this.model.pick_public(&file.path, &file.name),
+                    (MediaItem::File(file), _) => Some(this.model.pick_file(&file.path)),
                     _ => None,
                 };
                 if let Some(pick) = pick {
@@ -643,7 +649,7 @@ impl MediaPicker {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.model.grid(), RichTextPickerGrid::Library { .. }) {
+        let RichTextPickerGrid::Folder(into) = self.model.grid() else {
             // The import opens over the picker, so cancelling it comes back
             // here; importing closes both.
             let (model, on_pick, picker) = (self.model.clone(), self.on_pick.clone(), self.dialog);
@@ -657,7 +663,7 @@ impl MediaPicker {
                 on_pick(picks, window, cx);
             });
             return import_for(&self.context, model, Vec::new(), on_pick, window, cx);
-        }
+        };
         self.importing = true;
         self.error = None;
         let root = self.context.root(cx);
@@ -666,7 +672,7 @@ impl MediaPicker {
             let paths = choose_files(false, cx).await;
             let Ok(import) = this.update(cx, |_, cx| {
                 run(cx, move |backend| {
-                    import_public_media(&backend, &root, &folder, &paths, &mut |_| {})
+                    import_media_files(&backend, &root, &into, &folder, &paths, &mut |_| {})
                 })
             }) else {
                 return;
@@ -678,10 +684,7 @@ impl MediaPicker {
                     Ok(paths) => {
                         if let Some(path) = paths.first() {
                             this.context.refresh(cx);
-                            let name = path.rsplit('/').next().unwrap_or("media");
-                            if let Some(pick) = this.model.pick_public(path, name) {
-                                this.pick(pick, window, cx);
-                            }
+                            this.pick(this.model.pick_file(path), window, cx);
                         }
                     }
                     Err(error) => this.error = Some(error),
@@ -726,11 +729,12 @@ impl Render for MediaPicker {
                 open_folder_button("Open Media Library", folder),
                 import("Import image"),
             )),
-            RichTextPickerGrid::Public => Some(picker_actions(
-                open_folder_button("Open public folder", folder),
-                import("Import file"),
-            )),
-            RichTextPickerGrid::Source { .. } => None,
+            RichTextPickerGrid::Folder(shown) => shown.is_editable().then(|| {
+                picker_actions(
+                    open_folder_button("Open folder", folder),
+                    import("Import file"),
+                )
+            }),
         };
         v_flex()
             .gap_3()

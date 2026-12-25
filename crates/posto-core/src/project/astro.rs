@@ -2,7 +2,7 @@
 //! component blocks from `.astro` props, and page routes.
 
 use crate::astro::collections::{
-    astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
+    build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
 use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
@@ -23,10 +23,9 @@ use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
+use crate::project::layout::{astro_layout, SiteLayout};
 use crate::project::serving::{astro_output, astro_server, js_string_field};
-use crate::types::{
-    CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
-};
+use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -358,8 +357,8 @@ impl ProjectAdapter for AstroAdapter {
         ProjectType::Astro
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        astro_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        astro_layout(root, io, &self.output_paths(root, io))
     }
 
     fn load_derived_config(
@@ -367,7 +366,11 @@ impl ProjectAdapter for AstroAdapter {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
-        load_astro_derived_config(root, io)
+        let mut derived = load_astro_derived_config(root, io)?;
+        if let Some(derived) = &mut derived {
+            derived.config.media = self.layout(root, io).media();
+        }
+        Ok(derived)
     }
 
     fn schema_sources(&self) -> Option<SchemaSources> {

@@ -6,14 +6,15 @@
 //! ```ignore
 //! let seo = parse_seo_head(&session.fetch_page(route.clone())?); // blocks
 //! let cards = SeoCards::new(&seo, &route, port);
-//! let image = seo_local_asset(cards.card_image.as_deref(), root, media, port, &cdn_urls);
+//! let image = seo_local_asset(cards.card_image.as_deref(), root, config, port, &cdn_urls);
 //! let shown = seo_image_source(&image, |path| Path::new(path).exists()); // stats a file
 //! ```
 
-use posto_core::media::paths::media_input_path;
+use crate::media::files::Reference;
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::seo::head::{truncate_seo_text, SeoData};
-use posto_core::MediaEntry;
+use posto_core::{Field, SiteConfig};
+use serde_json::Map;
 
 /// The address the cards show for the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,12 +142,12 @@ pub struct SeoAsset {
 }
 
 /// Meta tags usually carry production URLs, so only the path matters: it
-/// is looked up in the first media folder, then in `public`. Images on a
+/// is looked up in the site's media folders and static files. Images on a
 /// CDN have no local copy, so their URL is used as it is.
 pub fn seo_local_asset(
     src: Option<&str>,
     root: &str,
-    media: Option<&MediaEntry>,
+    config: &SiteConfig,
     port: u16,
     cdn_public_urls: &[String],
 ) -> SeoAsset {
@@ -170,11 +171,16 @@ pub fn seo_local_asset(
     else {
         return SeoAsset::default();
     };
-    let absolute = media
-        .and_then(|media| media_input_path(root, media, &pathname, None))
-        .filter(|path| !path.is_empty());
+    let reference = Reference {
+        root,
+        config,
+        document: None,
+        field: &Field::default(),
+        values: &Map::new(),
+        value: &pathname,
+    };
     SeoAsset {
-        path: Some(absolute.unwrap_or_else(|| format!("{root}/public{pathname}"))),
+        path: reference.file(),
         fallback_src: Some(format!("{base}{pathname}")),
     }
 }
@@ -191,13 +197,17 @@ pub fn seo_image_source(asset: &SeoAsset, exists: impl Fn(&str) -> bool) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::MediaEntry;
 
-    fn media() -> MediaEntry {
-        MediaEntry {
-            name: "images".into(),
-            input: "src/assets".into(),
-            output: "/assets".into(),
-            ..MediaEntry::default()
+    fn media() -> SiteConfig {
+        SiteConfig {
+            media: vec![MediaEntry {
+                name: "images".into(),
+                input: "src/assets".into(),
+                output: "/assets".into(),
+                ..MediaEntry::default()
+            }],
+            ..SiteConfig::default()
         }
     }
 
@@ -305,40 +315,40 @@ mod tests {
     #[test]
     fn finds_images_in_media_then_public() {
         let cdn = vec!["https://cdn.example.com".to_string()];
-        let asset = |src, media: Option<&MediaEntry>| {
-            seo_local_asset(Some(src), "/site", media, 4321, &cdn)
-        };
+        let config = SiteConfig::default();
+        let asset =
+            |src, config: &SiteConfig| seo_local_asset(Some(src), "/site", config, 4321, &cdn);
         assert_eq!(
-            asset("https://example.com/assets/a.png", Some(&media())),
+            asset("https://example.com/assets/a.png", &media()),
             SeoAsset {
                 path: Some("/site/src/assets/a.png".into()),
                 fallback_src: Some("http://localhost:4321/assets/a.png".into()),
             }
         );
         assert_eq!(
-            asset("/og/card.png?v=2", Some(&media())),
+            asset("/og/card.png?v=2", &media()),
             SeoAsset {
                 path: Some("/site/public/og/card.png".into()),
                 fallback_src: Some("http://localhost:4321/og/card.png".into()),
             }
         );
         assert_eq!(
-            asset("card.png", None).path.as_deref(),
+            asset("card.png", &config).path.as_deref(),
             Some("/site/public/card.png")
         );
         assert_eq!(
-            asset("https://cdn.example.com/x/y.jpg", Some(&media())),
+            asset("https://cdn.example.com/x/y.jpg", &media()),
             SeoAsset {
                 path: Some("https://cdn.example.com/x/y.jpg".into()),
                 fallback_src: None,
             }
         );
         assert_eq!(
-            seo_local_asset(None, "/site", None, 4321, &cdn),
+            seo_local_asset(None, "/site", &config, 4321, &cdn),
             SeoAsset::default()
         );
         assert_eq!(
-            seo_local_asset(Some(""), "/site", None, 4321, &cdn),
+            seo_local_asset(Some(""), "/site", &config, 4321, &cdn),
             SeoAsset::default()
         );
     }

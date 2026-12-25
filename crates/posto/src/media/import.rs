@@ -2,7 +2,6 @@
 //! fill in each one's details.
 
 use super::browser::{MediaBrowser, Place};
-use super::index::MediaFolder;
 use super::manage::{beside_preview, labeled, metadata_form, preview_box};
 use super::tabs::tabs;
 use super::{choose_files, media_changed, path_strings, problem, MediaContext};
@@ -27,9 +26,9 @@ use posto_engine::media::image_library_import::{
     details_for, ImageLibraryImport, ImageLibraryImportDraft,
 };
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
-use posto_engine::media::media_browser::{media_library_tabs, CardModes, PUBLIC_MEDIA_TAB};
+use posto_engine::media::media_browser::{media_tabs, CardModes, MediaTab};
 use posto_engine::media::media_io::BackendMediaIo;
-use posto_engine::media::public_media_files::import_public_media;
+use posto_engine::media::public_media_files::{import_media_files, MediaFolder};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -42,15 +41,15 @@ pub enum Imported {
         image_path: String,
         metadata: Map<String, Value>,
     },
-    /// A file in `public`.
-    Public(String),
+    /// A file in a folder that isn't a library.
+    File(String),
 }
 
-type OnImported = Rc<dyn Fn(Vec<Imported>, &mut Window, &mut App)>;
+pub type OnImported = Rc<dyn Fn(Vec<Imported>, &mut Window, &mut App)>;
 
 pub struct ImportRequest {
     pub library: MediaLibrary,
-    /// Offer the site's other libraries and `public` too.
+    /// Offer the site's other libraries and its static files too.
     pub anywhere: bool,
     /// Images chosen already.
     pub sources: Vec<String>,
@@ -74,7 +73,7 @@ struct ImportDialog {
     step: Step,
     anywhere: bool,
     folder_chosen: bool,
-    /// Where the images go: a library, or `public`.
+    /// Where the images go: a library, or a folder of static files.
     browser: Entity<MediaBrowser>,
     filename: Entity<InputState>,
     fields: Entity<FieldForm>,
@@ -82,8 +81,7 @@ struct ImportDialog {
     busy: bool,
 }
 
-/// Imports files dropped on a folder of a library or of `public`, which is where
-/// they go. A library asks for each image's details first.
+/// Imports files dropped on a folder, which is where they go. A library asks for each image's details first.
 pub fn import_into(
     context: &MediaContext,
     place: &Place,
@@ -94,8 +92,12 @@ pub fn import_into(
     cx: &mut App,
 ) {
     let paths = path_strings(paths);
-    let Place::Library { library, .. } = place else {
-        return import_files(context, folder, paths, on_imported, window, cx);
+    let library = match place {
+        Place::Library { library, .. } => library,
+        Place::Folder(into) => {
+            let into = into.clone();
+            return import_files(context, into, folder, paths, on_imported, window, cx);
+        }
     };
     let sources = match usable_images(&paths) {
         Ok(sources) => sources,
@@ -115,9 +117,10 @@ pub fn import_into(
     import_images(context, request, window, cx);
 }
 
-/// Copies files into a folder of `public`.
-fn import_files(
+/// Copies files into a folder of `into`.
+pub fn import_files(
     context: &MediaContext,
+    into: MediaFolder,
     folder: String,
     paths: Vec<String>,
     on_imported: OnImported,
@@ -127,8 +130,8 @@ fn import_files(
     let root = context.root(cx);
     let work = run(cx, move |backend| {
         let mut landed = Vec::new();
-        let result = import_public_media(&backend, &root, &folder, &paths, &mut |path| {
-            landed.push(Imported::Public(path.to_string()))
+        let result = import_media_files(&backend, &root, &into, &folder, &paths, &mut |path| {
+            landed.push(Imported::File(path.to_string()))
         });
         (landed, result.err())
     });
@@ -239,7 +242,13 @@ impl ImportDialog {
     ) -> Self {
         let root = context.root(cx);
         let folder = request.folder_chosen.then_some(request.folder.as_str());
-        let import = ImageLibraryImport::new(&root, request.library.clone(), &[], folder);
+        let import = ImageLibraryImport::new(
+            &root,
+            request.library.clone(),
+            context.entry_ids(cx),
+            &[],
+            folder,
+        );
         let filename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&filename, |this: &mut Self, filename, event, cx| {
             if let InputEvent::Change = event {
@@ -291,7 +300,7 @@ impl ImportDialog {
             Step::Location => {
                 let place = match &self.browser.read(cx).place {
                     Place::Library { library, .. } => library.collection.clone(),
-                    Place::Folder(folder) => folder.name().to_string(),
+                    Place::Folder(folder) => folder.label().to_string(),
                 };
                 format!("Choose a location in {place}{count}")
             }
@@ -405,6 +414,13 @@ impl ImportDialog {
         cx.notify();
     }
 
+    /// Where images can go.
+    fn places(&self, cx: &App) -> Vec<MediaTab> {
+        let mut tabs = media_tabs(&self.context.config(cx), None);
+        tabs.retain(|tab| tab.folder.as_ref().is_none_or(MediaFolder::is_editable));
+        tabs
+    }
+
     fn select_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         let libraries = self
             .context
@@ -422,7 +438,14 @@ impl ImportDialog {
                 self.show_draft(0, window, cx);
                 Place::library(library)
             }
-            None => Place::Folder(MediaFolder::Public),
+            None => {
+                let mut tabs = self.places(cx).into_iter();
+                let folder = tabs
+                    .find(|known| known.value == tab)
+                    .and_then(|tab| tab.folder);
+                let Some(folder) = folder else { return };
+                Place::Folder(folder)
+            }
         };
         let context = self.context.clone();
         self.browser = cx.new(|cx| MediaBrowser::new(&context, place, CardModes::default(), cx));
@@ -440,15 +463,16 @@ impl ImportDialog {
                 self.step = Step::Details;
                 cx.notify();
             }
-            Place::Folder(_) => {
-                let directory = directory.to_string();
-                self.import_into_public(directory, window, cx);
+            Place::Folder(into) => {
+                let (into, directory) = (into.clone(), directory.to_string());
+                self.import_into_folder(into, directory, window, cx);
             }
         }
     }
 
-    fn import_into_public(
+    fn import_into_folder(
         &mut self,
+        into: MediaFolder,
         directory: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -462,9 +486,10 @@ impl ImportDialog {
         self.import.error = None;
         let work = run(cx, move |backend| {
             let mut landed = Vec::new();
-            let result = import_public_media(&backend, &root, &directory, &paths, &mut |path| {
-                landed.push(Imported::Public(path.to_string()))
-            });
+            let result =
+                import_media_files(&backend, &root, &into, &directory, &paths, &mut |path| {
+                    landed.push(Imported::File(path.to_string()))
+                });
             let left = paths[landed.len().min(paths.len())..].to_vec();
             (landed, left, result.err())
         });
@@ -597,28 +622,22 @@ impl ImportDialog {
 
     fn render_location(&self, cx: &mut Context<Self>) -> AnyElement {
         let browser = self.browser.read(cx);
-        let (selected, public) = match &browser.place {
+        let (selected, in_folder) = match &browser.place {
             Place::Library { library, .. } => (library.collection.clone(), false),
-            Place::Folder(_) => (PUBLIC_MEDIA_TAB.to_string(), true),
+            Place::Folder(folder) => (MediaTab::from(folder.clone()).value, true),
         };
         let count = self.import.drafts.len();
-        let label = match (public, count) {
+        let label = match (in_folder, count) {
             (false, _) => "Choose location".to_string(),
             (true, 1) => "Import image here".to_string(),
             (true, count) => format!("Import {count} images here"),
         };
-        let libraries = self
-            .context
-            .config(cx)
-            .media_libraries
-            .clone()
-            .unwrap_or_default();
         v_flex()
             .gap_3()
             .when(self.anywhere, |step| {
                 let this = cx.weak_entity();
                 step.child(tabs(
-                    media_library_tabs(&libraries, false),
+                    self.places(cx),
                     &selected,
                     move |tab, window, cx| {
                         this.update(cx, |this, cx| this.select_tab(tab, window, cx))

@@ -12,7 +12,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
 use posto_core::seo::head::{parse_seo_head, SeoData};
-use posto_core::MediaEntry;
+use posto_core::SiteConfig;
 use posto_engine::seo_preview::{
     seo_image_source, seo_local_asset, SeoCards, MISSING_DESCRIPTION, MISSING_OG_DESCRIPTION,
     MISSING_OG_TITLE, MISSING_TITLE,
@@ -33,8 +33,8 @@ const SLOW_REBUILD_DELAY: Duration = Duration::from_millis(1500);
 #[derive(Clone, Default, PartialEq)]
 pub struct SeoSite {
     pub root: String,
-    /// The first media folder, where images stored in content live.
-    pub media: Option<MediaEntry>,
+    /// Where it keeps its images.
+    pub config: Arc<SiteConfig>,
     /// Public base URLs of the site's CDN media sources.
     pub cdn_public_urls: Vec<String>,
 }
@@ -318,7 +318,7 @@ fn load(session: &DevServerSession, site: &SeoSite, request: &Request) -> Result
         let asset = seo_local_asset(
             src,
             &site.root,
-            site.media.as_ref(),
+            &site.config,
             request.port,
             &site.cdn_public_urls,
         );

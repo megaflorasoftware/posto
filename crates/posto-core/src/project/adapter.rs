@@ -6,7 +6,8 @@ use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
-use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
+use crate::project::layout::SiteLayout;
+use crate::types::{Diagnostic, Field, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -179,8 +180,9 @@ pub struct SchemaSources {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when the derived config declares none.
-    fn default_media(&self) -> Vec<MediaEntry>;
+    /// Where the site keeps its static files and images. It has nothing in it
+    /// that the framework's builds write.
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
     fn load_derived_config(
         &self,
         root: &str,
