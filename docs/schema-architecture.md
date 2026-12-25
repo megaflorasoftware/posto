@@ -188,6 +188,9 @@ exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+- **Components:** the ones a site has, with their fields. Astro's come from
+  component files, Hugo's from shortcode templates, and Eleventy's from the
+  functions its config adds. Posto reads these and never runs them.
 - **Routes:** which page each file makes, by the framework's conventions
   (`file_routes`), and the command with which the framework lists its pages
   itself, where it has one (`page_list`). `RouteIndex` joins the two and looks

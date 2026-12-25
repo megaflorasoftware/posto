@@ -71,7 +71,7 @@ fn paragraph(runs: &[(u8, Vec<usize>)]) -> Option<Value> {
     (!content.is_empty()).then(|| json!({"type": "paragraph", "content": content}))
 }
 
-fn check(block: Value, syntax: BodySyntax) -> Result<(), TestCaseError> {
+fn check(block: Value, syntax: &BodySyntax) -> Result<(), TestCaseError> {
     let doc: Arc<Node> = node_from_json(&json!({"type": "doc", "content": [block]})).unwrap();
     let markdown = serialize(&doc, syntax);
     // Posto takes these for lists, and other tools don't.
@@ -106,15 +106,15 @@ proptest! {
     fn text_reads_back(pieces in proptest::collection::vec(0usize..100, 1..12)) {
         let text = text(&pieces);
         prop_assume!(!text.is_empty());
-        check(json!({"type": "paragraph", "content": [{"type": "text", "text": text}]}), BodySyntax::MARKDOWN)?;
+        check(json!({"type": "paragraph", "content": [{"type": "text", "text": text}]}), &BodySyntax::MARKDOWN)?;
         let line = text.replace('\n', " ");
-        check(json!({"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": line}]}), BodySyntax::MARKDOWN)?;
+        check(json!({"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": line}]}), &BodySyntax::MARKDOWN)?;
     }
 
     #[test]
     fn formatted_text_reads_back(runs in proptest::collection::vec((any::<u8>(), proptest::collection::vec(0usize..100, 1..6)), 1..5)) {
         if let Some(block) = paragraph(&runs) {
-            check(block, BodySyntax::MARKDOWN)?;
+            check(block, &BodySyntax::MARKDOWN)?;
         }
     }
 }

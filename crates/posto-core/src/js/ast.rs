@@ -16,9 +16,9 @@
 
 use super::value::JsValue;
 use ast::{
-    Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclaration,
-    ImportDeclarationSpecifier, ModuleExportName, ObjectPropertyKind, Program, PropertyKey,
-    Statement, UnaryOperator, VariableDeclarator,
+    BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, FormalParameters,
+    ImportDeclaration, ImportDeclarationSpecifier, ModuleExportName, ObjectPropertyKind, Program,
+    PropertyKey, Statement, UnaryOperator, VariableDeclarator,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
@@ -31,6 +31,10 @@ pub use oxc_span::{GetSpan, Span};
 
 /// How deep constants may refer to each other before a literal is given up on.
 const MAX_DEPTH: usize = 32;
+
+/// A function's parameter: its name, unless it's taken apart, and the value it
+/// has when it's left out.
+pub type Parameter = (Option<String>, Option<JsValue>);
 
 /// One parsed source file.
 #[derive(Clone, Copy)]
@@ -208,6 +212,25 @@ impl<'a> Module<'a> {
             program: arena.alloc(parsed.program),
             valid,
         }
+    }
+
+    /// A function's parameters.
+    pub fn parameters(&self, params: &FormalParameters<'a>) -> Vec<Parameter> {
+        let each = params.items.iter().map(|param| {
+            let (pattern, default) = match &param.pattern {
+                BindingPattern::AssignmentPattern(assigned) => {
+                    (&assigned.left, Some(assigned.right.span()))
+                }
+                pattern => (
+                    pattern,
+                    param.initializer.as_ref().map(|value| value.span()),
+                ),
+            };
+            let name = pattern.get_binding_identifier();
+            let default = default.and_then(|span| parse_literal(self.text(span)));
+            (name.map(|name| name.name.to_string()), default)
+        });
+        each.collect()
     }
 
     /// The source a node was parsed from.

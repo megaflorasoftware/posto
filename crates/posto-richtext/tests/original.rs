@@ -1,8 +1,9 @@
 //! Saving changes what was edited and leaves the rest of the file alone.
 
+use posto_core::shortcodes::Content;
+use posto_core::{ComponentSyntax, TemplateSyntax};
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::parse;
-use posto_richtext::markdown::BodySyntax;
+use posto_richtext::markdown::{clear_component_raw, parse, serialize_with, BodySyntax};
 use posto_richtext::model::Node;
 use posto_richtext::state::{EditorConfig, EditorState};
 use proptest::prelude::*;
@@ -14,10 +15,10 @@ struct Editor {
 }
 
 impl Editor {
-    fn open(markdown: &str, syntax: BodySyntax) -> Self {
+    fn open(markdown: &str, syntax: &BodySyntax) -> Self {
         let body = LoadedBody::load(markdown, syntax);
         let config = EditorConfig {
-            syntax,
+            syntax: syntax.clone(),
             ..EditorConfig::default()
         };
         let state = EditorState::new(body.doc.clone(), config);
@@ -60,7 +61,7 @@ impl Editor {
 
 #[track_caller]
 fn edit(markdown: &str, text: &str, with: &str, expected: &str) {
-    for syntax in [BodySyntax::MARKDOWN, BodySyntax::MDX] {
+    for syntax in [&BodySyntax::MARKDOWN, &BodySyntax::MDX] {
         let saved = Editor::open(markdown, syntax).replace(text, with).save();
         assert_eq!(saved, expected);
     }
@@ -102,7 +103,7 @@ fn the_rest_of_an_edited_block() {
 #[test]
 fn several_edits() {
     let markdown = "* a\n* b\n\nOne __two__ three\n\n+ c\n\nfour\nfive\n";
-    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
     editor
         .replace("a", "ax")
         .replace("One", "1")
@@ -124,7 +125,7 @@ fn several_edits() {
 #[test]
 fn undo_restores_the_file() {
     let markdown = "* a\n\n__b__\n";
-    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
     editor.replace("b", "c");
     assert_eq!(editor.save(), "* a\n\n__c__\n");
     let undo = posto_richtext::history::undo(&editor.state).unwrap();
@@ -136,7 +137,7 @@ fn undo_restores_the_file() {
 fn moved_removed_and_added_blocks() {
     let markdown = "# A\ntext\n\n* one\n\n[r]: /u\n\n__two__ [x][r]\n\n\n\nthree\n";
     let change = |change: &dyn Fn(&mut Vec<Arc<Node>>)| {
-        Editor::open(markdown, BodySyntax::MARKDOWN)
+        Editor::open(markdown, &BodySyntax::MARKDOWN)
             .set_blocks(change)
             .save()
     };
@@ -160,7 +161,7 @@ fn moved_removed_and_added_blocks() {
 #[test]
 fn definitions_stay_when_what_is_around_them_goes() {
     let markdown = "[a][r]\n> b\nlazy\n{% if a %}\nc\n{% endif %}\n[r]: /u 'v'";
-    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
     editor.set_blocks(|blocks| blocks.truncate(1));
     assert_eq!(editor.save(), "[a][r]\n\n[r]: /u 'v'");
 }
@@ -169,9 +170,9 @@ fn definitions_stay_when_what_is_around_them_goes() {
 #[test]
 fn blocks_that_need_their_place() {
     let markdown = "a\n\n    code\n\nb\n\n```\nopen";
-    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
     editor.set_blocks(|blocks| {
-        let list = LoadedBody::load("- item", BodySyntax::MARKDOWN).doc;
+        let list = LoadedBody::load("- item", &BodySyntax::MARKDOWN).doc;
         blocks.insert(1, list.content[0].clone());
         blocks.push(blocks[0].clone());
     });
@@ -184,7 +185,7 @@ fn blocks_that_need_their_place() {
 #[test]
 fn line_endings() {
     let markdown = "* a\r\n* b\r\n\r\n{{< x\r\n  y >}}\r\n\r\nEDIT\r\nc\r\n";
-    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
     assert_eq!(editor.save(), markdown);
     assert_eq!(
         editor.replace("EDIT", "d").save(),
@@ -200,7 +201,7 @@ fn line_endings() {
 fn imports() {
     let markdown =
         "import A from \"./A.astro\"\n\nimport B from \"./B.astro\"\n\n\n<A />\n<B/>\n\nEDIT\n";
-    let mut editor = Editor::open(markdown, BodySyntax::MDX);
+    let mut editor = Editor::open(markdown, &BodySyntax::MDX);
     assert_eq!(
         editor.replace("EDIT", "x").save(),
         markdown.replace("EDIT", "x")
@@ -209,7 +210,7 @@ fn imports() {
     assert_eq!(editor.save(), "import A from \"./A.astro\"\n\n<A />\n\nx\n");
     let crlf =
         "import A from \"./A.astro\"\r\nimport B from \"./B.astro\"\r\n\r\n<A />\r\n\r\n<B />\r\n";
-    let mut editor = Editor::open(crlf, BodySyntax::MDX);
+    let mut editor = Editor::open(crlf, &BodySyntax::MDX);
     assert_eq!(editor.save(), crlf);
     editor.set_blocks(|blocks| drop(blocks.remove(1)));
     assert_eq!(
@@ -221,10 +222,10 @@ fn imports() {
 #[test]
 fn empty_bodies() {
     for markdown in ["", "\n", "\n\n", "<!-- a -->\n", "[a]: /b\n"] {
-        let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+        let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
         assert_eq!(editor.save(), markdown);
     }
-    let mut editor = Editor::open("", BodySyntax::MARKDOWN);
+    let mut editor = Editor::open("", &BodySyntax::MARKDOWN);
     let mut tr = editor.state.tr();
     tr.insert_text("a", Some((1, 1))).unwrap();
     editor.state = editor.state.apply(tr);
@@ -236,10 +237,10 @@ fn what_cannot_be_written_anew() {
     let loss = |markdown, syntax| LoadedBody::load(markdown, syntax).loss();
     // Less-than signs start a tag in MDX, so Posto escapes them.
     let markdown = "import A from \"./A.astro\"\n\n<A />\n\n* a\n* I <3 b\n";
-    let found = loss(markdown, BodySyntax::MDX).unwrap();
+    let found = loss(markdown, &BodySyntax::MDX).unwrap();
     assert_eq!((found.line, found.source.as_str()), (6, "* I <3 b"));
     // Editing around it keeps it all the same.
-    let saved = Editor::open(markdown, BodySyntax::MDX)
+    let saved = Editor::open(markdown, &BodySyntax::MDX)
         .replace("a", "c")
         .save();
     assert_eq!(saved, markdown.replace("* a", "* c"));
@@ -250,7 +251,7 @@ fn what_cannot_be_written_anew() {
         "0. a\n1. b\n\nSetext\n===\n\n\tcode\n\n***",
         "| a |\n|-|\n\n<br>\n</div>\n\n<!-- c -->",
     ] {
-        assert_eq!(loss(markdown, BodySyntax::MARKDOWN), None, "{markdown}");
+        assert_eq!(loss(markdown, &BodySyntax::MARKDOWN), None, "{markdown}");
     }
 }
 
@@ -275,15 +276,34 @@ const BLOCKS: &[&str] = &[
     "{{< a_b\n  c=\"*d*\" >}}",
     "{% if a %}\ntext {{ b_c }}\n{% endif %}",
     "[r]: /u 'v'",
+    "[t]: {{ a }}/b 'c'\n[r]: /c",
     "[x y]: <z>\n[r]: /again",
     "&nbsp;",
     "Text[^1].\n\n[^1]: Note\n\n    more",
+    "{{< note  `a` >}}\n* x\n\n* y\n{{</note>}}",
+    "{{% note %}}z {{< figure >}}{{% /note %}}",
+    "{{<figure src=\"a\"   n=1>}}",
+    "{{< code >}}\n*d*\n\n{{< /code >}}",
 ];
 const GAPS: &[&str] = &["\n", "\n\n", "\n\n\n", "\n \n\n\n", "\n\n\n\n\n\n"];
 
+/// A Hugo site with some of the shortcodes above.
+fn hugo() -> BodySyntax {
+    let site = [
+        ("note", Content::Markdown),
+        ("figure", Content::None),
+        ("code", Content::Verbatim),
+    ];
+    let site = site.map(|(name, content)| (name.to_string(), content));
+    BodySyntax {
+        templates: TemplateSyntax::HUGO,
+        components: ComponentSyntax::Shortcodes(Arc::new(site.into_iter().collect())),
+    }
+}
+
 /// Changes a block: leaves it out, moves or repeats it, puts a new one before
 /// it, or types in it.
-fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
+fn change(doc: &Arc<Node>, syntax: &BodySyntax, kind: u8, at: usize, to: usize) -> Arc<Node> {
     let mut blocks = doc.content.clone();
     if blocks.is_empty() {
         return doc.clone();
@@ -298,7 +318,7 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
         2 => blocks.insert(to, blocks[at].clone()),
         3 => {
             let new = BLOCKS[(at * 7 + to) % 9];
-            let new = parse(new, BodySyntax::MARKDOWN);
+            let new = parse(new, syntax);
             blocks.splice(at..at, new.content.iter().cloned());
         }
         _ => {
@@ -316,26 +336,19 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
             let Some(place) = place else {
                 return doc.clone();
             };
-            let state = EditorState::new(doc.clone(), EditorConfig::default());
+            let config = EditorConfig {
+                syntax: syntax.clone(),
+                ..EditorConfig::default()
+            };
+            let state = EditorState::new(doc.clone(), config);
             let mut tr = state.tr();
             tr.insert_text("new", Some((place, place))).unwrap();
-            return tr.doc().clone();
+            return state.apply(tr).doc;
         }
     }
     let mut doc = Node::clone(doc);
     doc.content = blocks;
     Arc::new(doc)
-}
-
-/// Markdown can't have a list right below another like it.
-fn has_adjacent_lists(node: &Node) -> bool {
-    let is_shown = |node: &&Arc<Node>| !node.content.is_empty() || node.is_atom();
-    let shown: Vec<_> = node.content.iter().filter(is_shown).collect();
-    let is_list = |node: &Node| node.kind.is_list();
-    shown
-        .windows(2)
-        .any(|pair| is_list(pair[0]) && is_list(pair[1]))
-        || shown.iter().any(|node| has_adjacent_lists(node))
 }
 
 proptest! {
@@ -347,8 +360,9 @@ proptest! {
         blocks in proptest::collection::vec((0..BLOCKS.len(), 0..GAPS.len()), 1..7),
         changes in proptest::collection::vec((any::<u8>(), 0usize..8, 0usize..8), 0..4),
         end in 0..GAPS.len(),
+        shortcodes in any::<bool>(),
     ) {
-        let syntax = BodySyntax::MARKDOWN;
+        let syntax = &if shortcodes { hugo() } else { BodySyntax::MARKDOWN };
         // Only definitions are shown as text, as there's nothing else to show.
         prop_assume!(blocks.iter().any(|(block, _)| !BLOCKS[*block].contains("]: ")));
         let mut markdown = String::new();
@@ -364,13 +378,13 @@ proptest! {
         prop_assert_eq!(&body.compose(&doc), &markdown);
 
         for (kind, at, to) in changes {
-            doc = change(&doc, kind, at, to);
+            doc = change(&doc, syntax, kind, at, to);
         }
-        prop_assume!(!has_adjacent_lists(&doc));
         let saved = body.compose(&doc);
         let style = body.original.style().clone();
-        let anew = |doc: &Node| {
-            let text = posto_richtext::markdown::serialize_with(doc, syntax, &style);
+        let anew = |doc: &Arc<Node>| {
+            let doc = clear_component_raw(doc);
+            let text = serialize_with(&doc, syntax, &style);
             // How many empty lines there are doesn't matter here, nor does the
             // space at the ends of texts.
             let lines = text.split('\n').map(|line| if line.trim().is_empty() { "" } else { line });
@@ -389,4 +403,64 @@ proptest! {
             "file:\n{markdown}\n\nsaved:\n{saved}\n\nreads:\n{read}\n\nexpected:\n{expected}"
         );
     }
+}
+
+/// Two lists of a kind right below each other are one, unless their markers
+/// differ.
+#[test]
+fn lists_beside_each_other_stay_two() {
+    let without = |markdown: &str, at: usize| {
+        let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
+        editor.set_blocks(|blocks| drop(blocks.remove(at)));
+        let saved = editor.save();
+        let kinds = |doc: &Node| {
+            doc.content
+                .iter()
+                .map(|n| (n.kind, n.child_count()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(&parse(&saved, &BodySyntax::MARKDOWN)),
+            kinds(&editor.state.doc),
+            "{saved}"
+        );
+        saved
+    };
+    assert_eq!(without("- a\n- b\n\ntext\n\n- c\n", 1), "- a\n- b\n\n* c\n");
+    assert_eq!(without("* a\n\ntext\n\n*  c\n", 1), "* a\n\n-  c\n");
+    assert_eq!(
+        without("- a\n\ntext\n\n- b\n\n* c\n", 1),
+        "- a\n\n+ b\n\n* c\n"
+    );
+    assert_eq!(
+        without("1. a\n\ntext\n\n1. c\n2. d\n", 1),
+        "1. a\n\n1) c\n2) d\n"
+    );
+    assert_eq!(without("- a\n\ntext\n\n1. c\n", 1), "- a\n\n1. c\n");
+    // Inside of other blocks too.
+    let list = parse("- a\n\ntext\n\n- b", &BodySyntax::MARKDOWN);
+    let mut quote = Node::clone(&parse("> x", &BodySyntax::MARKDOWN).content[0]);
+    quote.content = vec![list.content[0].clone(), list.content[2].clone()];
+    let mut editor = Editor::open("x\n", &BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| *blocks = vec![Arc::new(quote.clone())]);
+    assert_eq!(editor.save(), "> - a\n>\n> * b\n");
+
+    // One of the empty paragraphs between them is left, and it's written as
+    // blank lines.
+    let markdown = "- a\n\n&nbsp;\n\n&nbsp;\n\n- b\n";
+    assert_eq!(without(markdown, 1), "- a\n\n\n\n* b\n");
+}
+
+/// The definition is one for the whole document, so it doesn't go with the
+/// quote that it's in.
+#[test]
+fn definitions_inside_other_blocks_stay() {
+    let markdown = "[a][r]\n\n> quote\n>\n> [r]: /u 'v'\n\nend\n";
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| drop(blocks.remove(1)));
+    assert_eq!(editor.save(), "[a][r]\n\nend\n\n[r]: /u 'v'\n");
+    // Unless nothing uses it any more.
+    let mut editor = Editor::open(markdown, &BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| drop(blocks.drain(..2)));
+    assert_eq!(editor.save(), "end\n");
 }

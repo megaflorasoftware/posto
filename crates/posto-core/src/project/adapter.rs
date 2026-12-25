@@ -2,6 +2,7 @@
 //! preview routes, site URLs and optional capabilities. Adapters are
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
+use crate::body_syntax::BodySyntax;
 use crate::frontmatter::FrontmatterFormat;
 use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
@@ -9,11 +10,14 @@ use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::shortcodes::{Content, Shortcodes, TagForm};
 use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub type ProjectDiagnostic = Diagnostic;
 
@@ -88,6 +92,7 @@ pub struct IgnoreRule {
 pub struct ComponentRef {
     /// A name to use for it: a JavaScript identifier with a leading capital.
     pub name: String,
+    /// Empty for one that comes with the framework.
     pub path: String,
     /// The name the file exports it by. `None` is the default export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,9 +109,69 @@ pub struct ComponentFields {
     pub slots: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_default_slot: Option<bool>,
+    /// It takes content that isn't Markdown, such as code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim_content: bool,
+}
+
+impl ComponentFields {
+    pub fn of_shortcode(fields: Vec<Field>, content: Content) -> Self {
+        Self {
+            fields,
+            slots: Some(Vec::new()),
+            has_default_slot: Some(content == Content::Markdown),
+            verbatim_content: content == Content::Verbatim,
+            ..Self::default()
+        }
+    }
+
+    fn content(&self) -> Content {
+        match (self.verbatim_content, self.has_default_slot) {
+            (true, _) => Content::Verbatim,
+            (false, Some(true)) => Content::Markdown,
+            _ => Content::None,
+        }
+    }
+}
+
+/// The components that every document of a site can use without importing them,
+/// by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SiteComponents {
+    pub fields: HashMap<String, ComponentFields>,
+    pub shortcodes: Arc<Shortcodes>,
+}
+
+impl SiteComponents {
+    pub fn load(
+        source: Option<&dyn ComponentSchemaSource>,
+        root: &str,
+        config: &SiteConfig,
+        io: &dyn ProjectIo,
+    ) -> Self {
+        let Some(source) = source.filter(|source| source.form() != TagForm::Jsx) else {
+            return Self::default();
+        };
+        let mut fields = HashMap::new();
+        for component in source.list_components(root, io).unwrap_or_default() {
+            // One that can't be read stays as it is in the text.
+            if let Ok(Some(own)) = source.component_fields(&component, io, Some(config)) {
+                fields.insert(component.name, own);
+            }
+        }
+        let contents = fields
+            .iter()
+            .map(|(name, own)| (name.clone(), own.content()));
+        Self {
+            shortcodes: Arc::new(contents.collect()),
+            fields,
+        }
+    }
 }
 
 pub trait ComponentSchemaSource: Send + Sync {
+    /// How they're written in a document. Only those in JSX are imported.
+    fn form(&self) -> TagForm;
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
     /// `None` when the framework doesn't own a schema for this component.
     fn component_fields(
@@ -115,22 +180,27 @@ pub trait ComponentSchemaSource: Send + Sync {
         io: &dyn ProjectIo,
         config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
-    /// The statement that imports a component into a document as `local`.
+    /// The statement that imports a component into a document as `local`, if it
+    /// has to be.
     fn import_for(
         &self,
-        component: &ComponentRef,
-        document_path: &str,
-        local: &str,
-        io: &dyn ProjectIo,
-    ) -> String;
+        _component: &ComponentRef,
+        _document_path: &str,
+        _local: &str,
+        _io: &dyn ProjectIo,
+    ) -> Option<String> {
+        None
+    }
     /// The component an import in a document binds, or `None` when it binds
     /// something else or its file can't be found.
     fn imported_component(
         &self,
-        document_path: &str,
-        import: &Import,
-        io: &dyn ProjectIo,
-    ) -> Option<ComponentRef>;
+        _document_path: &str,
+        _import: &Import,
+        _io: &dyn ProjectIo,
+    ) -> Option<ComponentRef> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +269,9 @@ pub trait ProjectAdapter: Send + Sync {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
+    /// What in a file's body isn't Markdown. `shortcodes` are the site's, from
+    /// [`ComponentSchemaSource`].
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax;
     /// `None` when the framework has no schemas.
     fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;

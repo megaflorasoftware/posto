@@ -13,6 +13,7 @@ use posto_core::mdx::{
     JsValue, MdxProp, MdxPropKind, PropValue,
 };
 use posto_core::project::adapter::ComponentFields;
+use posto_core::shortcodes::{position, write_shortcode, TagForm};
 use posto_core::{Field, Label};
 use serde_json::{Map, Value};
 
@@ -23,6 +24,8 @@ enum Kind {
     Raw {
         quoted: bool,
     },
+    /// A shortcode's number or word without quotes. It gets them if it needs to.
+    Bare,
     /// `{...rest}`, shown but not edited.
     Spread,
 }
@@ -62,6 +65,57 @@ fn find<'a>(props: &'a [MdxProp], name: &str) -> Option<&'a MdxProp> {
         .find(|prop| prop.kind != MdxPropKind::Spread && prop.name == name)
 }
 
+/// The name of the row for what's between a shortcode's tags when that isn't
+/// Markdown. No parameter can have it.
+const CONTENT: &str = "(content)";
+
+/// A shortcode's props, with its content among them for the form to edit.
+pub fn with_content(props: &[MdxProp], content: Option<&str>) -> Vec<MdxProp> {
+    let content = content.map(|content| MdxProp {
+        name: CONTENT.to_string(),
+        value: content.trim_matches('\n').to_string(),
+        kind: MdxPropKind::String,
+    });
+    props.iter().cloned().chain(content).collect()
+}
+
+/// The props without the content, and that in lines of its own if it was.
+pub fn split_content(props: &[MdxProp], before: Option<&str>) -> (Vec<MdxProp>, Option<String>) {
+    let (content, props): (Vec<_>, Vec<_>) =
+        props.iter().cloned().partition(|prop| prop.name == CONTENT);
+    let content = before.map(|before| {
+        let text = content.first().map_or("", |prop| prop.value.as_str());
+        let inline = !before.is_empty() && !before.contains('\n') && !text.contains('\n');
+        match text.is_empty() || inline {
+            true => text.to_string(),
+            false => format!("\n{text}\n"),
+        }
+    });
+    (props, content)
+}
+
+/// What a prop has in it. A word without quotes is text in Hugo.
+fn value_of(prop: &MdxProp, form: TagForm) -> PropValue {
+    match prop_js_value(prop) {
+        PropValue::Unparsed if matches!(form, TagForm::Angle | TagForm::Percent) => {
+            PropValue::Value(JsValue::String(prop.value.clone()))
+        }
+        value => value,
+    }
+}
+
+/// [`js_value_prop`] for a tag that takes text, numbers and booleans.
+fn shortcode_prop(name: &str, value: &JsValue, explicit: bool) -> Option<MdxProp> {
+    match value {
+        JsValue::String(text) if text.contains('\n') => Some(MdxProp {
+            name: name.to_string(),
+            value: text.clone(),
+            kind: MdxPropKind::String,
+        }),
+        value => js_value_prop(name, value, explicit),
+    }
+}
+
 /// The text of a prop that is a string however it's written, as in
 /// `title={"It's 6\" tall"}`.
 fn string_value(prop: &MdxProp) -> Option<String> {
@@ -79,13 +133,28 @@ fn boolean_default(field: &Field) -> Option<bool> {
 
 /// The rows for a component's props: the declared ones in the component's
 /// order, then the rest in the order they're written.
-pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<PropRow> {
+pub fn prop_rows(
+    schema: Option<&ComponentFields>,
+    props: &[MdxProp],
+    form: TagForm,
+) -> Vec<PropRow> {
     let declared = schema.map_or(&[][..], |schema| &schema.fields);
+    // A shortcode is given all of its parameters by name or none of them.
+    let is_named = |name: &str| position(name).is_none();
+    let given = props.iter().find(|prop| prop.name != CONTENT);
+    let has_names = declared.iter().any(|field| is_named(&field.name));
+    let named = given.map_or(has_names, |prop| is_named(&prop.name));
+    let takes = |name: &str| form == TagForm::Jsx || is_named(name) == named;
+    let raw_kind = |quoted: bool| match form {
+        TagForm::Jsx => Kind::Raw { quoted },
+        _ if quoted => Kind::Raw { quoted },
+        _ => Kind::Bare,
+    };
     let mut rows = Vec::new();
-    for field in declared {
+    for field in declared.iter().filter(|field| takes(&field.name)) {
         let raw_type = field.options.mdx_raw_type.clone();
         let prop = find(props, &field.name);
-        let fits = match prop.map(prop_js_value) {
+        let fits = match prop.map(|prop| value_of(prop, form)) {
             None => true,
             Some(PropValue::Unparsed) => false,
             Some(PropValue::Value(value)) => value_fits(field, &value),
@@ -104,10 +173,13 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
                 Some(prop) => prop.kind == MdxPropKind::String,
                 None => text,
             };
-            let field = text_field(&field.name, &field.name);
+            let field = Field {
+                label: field.label.clone().filter(|_| form != TagForm::Jsx),
+                ..text_field(&field.name, &field.name)
+            };
             PropRow {
                 field,
-                kind: Kind::Raw { quoted },
+                kind: raw_kind(quoted),
                 declared,
             }
         });
@@ -120,13 +192,22 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
                 kind: Kind::Spread,
                 declared: None,
             });
+        } else if prop.name == CONTENT {
+            let mut field = text_field(CONTENT, "Content");
+            field.kind = "text".into();
+            rows.push(PropRow {
+                field,
+                kind: Kind::Raw { quoted: true },
+                declared: None,
+            });
         } else if !declared.iter().any(|field| field.name == prop.name) {
-            let kind = Kind::Raw {
-                quoted: prop.kind == MdxPropKind::String,
+            let label = match position(&prop.name).filter(|_| form != TagForm::Jsx) {
+                Some(at) => format!("Parameter {}", at + 1),
+                None => prop.name.clone(),
             };
             rows.push(PropRow {
-                field: text_field(&prop.name, &prop.name),
-                kind,
+                field: text_field(&prop.name, &label),
+                kind: raw_kind(prop.kind == MdxPropKind::String),
                 declared: None,
             });
         }
@@ -135,18 +216,20 @@ pub fn prop_rows(schema: Option<&ComponentFields>, props: &[MdxProp]) -> Vec<Pro
 }
 
 /// What the rows' fields show.
-pub fn prop_values(rows: &[PropRow], props: &[MdxProp]) -> Map<String, Value> {
+pub fn prop_values(rows: &[PropRow], props: &[MdxProp], form: TagForm) -> Map<String, Value> {
     let mut values = Map::new();
     for row in rows {
         let name = &row.field.name;
         let value = match row.kind {
-            Kind::Field => match find(props, name).map(prop_js_value) {
+            Kind::Field => match find(props, name).map(|prop| value_of(prop, form)) {
                 Some(PropValue::Value(value)) => value.to_json(),
                 Some(PropValue::Unparsed) => None,
                 None => boolean_default(&row.field).map(Value::Bool),
             },
             Kind::Raw { quoted: true } => find(props, name).and_then(string_value).map(Value::from),
-            Kind::Raw { quoted: false } => find(props, name).map(|prop| prop.value.clone().into()),
+            Kind::Raw { quoted: false } | Kind::Bare => {
+                find(props, name).map(|prop| prop.value.clone().into())
+            }
             Kind::Spread => name
                 .strip_prefix("spread-")
                 .and_then(|index| props.get(index.parse::<usize>().ok()?))
@@ -166,6 +249,7 @@ pub fn edited_props(
     props: &[MdxProp],
     before: &Map<String, Value>,
     after: &Map<String, Value>,
+    form: TagForm,
 ) -> Vec<MdxProp> {
     let mut edited = props.to_vec();
     for row in rows {
@@ -183,13 +267,21 @@ pub fn edited_props(
                     None
                 } else {
                     let value = value.map_or(JsValue::Undefined, JsValue::from_json);
-                    js_value_prop(
-                        name,
-                        &value,
-                        required || row.field.options.mdx_explicit == Some(true),
-                    )
+                    let explicit = required || row.field.options.mdx_explicit == Some(true);
+                    match form {
+                        TagForm::Jsx => js_value_prop(name, &value, explicit),
+                        _ => shortcode_prop(name, &value, explicit),
+                    }
                 }
             }
+            Kind::Bare => Some(MdxProp {
+                name: name.to_string(),
+                value: value
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                kind: MdxPropKind::Expression,
+            }),
             Kind::Raw { quoted } => {
                 let value = value
                     .and_then(Value::as_str)
@@ -233,10 +325,15 @@ pub fn edited_props(
 /// `props_source` as it was.
 pub fn inline_source(
     name: &str,
+    form: TagForm,
     props: Option<&[MdxProp]>,
     props_source: &str,
     children: Option<&str>,
 ) -> String {
+    if form != TagForm::Jsx {
+        // Inline, each of its tags is on its own.
+        return write_shortcode(name, form, props, props_source, false, None);
+    }
     match (props, children) {
         (Some(props), children) => serialize_jsx(name, props, children),
         (None, None) => format!("<{name}{props_source}/>"),
@@ -310,27 +407,27 @@ mod tests {
 
     fn edit(source: &str, name: &str, value: Option<Value>) -> String {
         let props = parse_props(source).expect("props");
-        let rows = prop_rows(Some(&schema()), &props);
-        let before = prop_values(&rows, &props);
+        let rows = prop_rows(Some(&schema()), &props, TagForm::Jsx);
+        let before = prop_values(&rows, &props, TagForm::Jsx);
         let mut after = before.clone();
         match value {
             Some(value) => after.insert(name.into(), value),
             None => after.remove(name),
         };
-        let props = edited_props(&rows, &props, &before, &after);
-        inline_source("Card", Some(&props), "", None)
+        let props = edited_props(&rows, &props, &before, &after, TagForm::Jsx);
+        inline_source("Card", TagForm::Jsx, Some(&props), "", None)
     }
 
     #[test]
     fn declared_props_come_first_and_spreads_stay() {
         let props = parse_props(r#" extra={1 + 1} {...rest} title="Hi""#).expect("props");
-        let rows = prop_rows(Some(&schema()), &props);
+        let rows = prop_rows(Some(&schema()), &props, TagForm::Jsx);
         let names: Vec<_> = rows.iter().map(|row| row.field.name.as_str()).collect();
         assert_eq!(names, ["title", "count", "onClick", "extra", "spread-1"]);
         assert!(rows[2].is_expression() && rows[3].is_expression());
         assert_eq!(rows[2].declared.as_deref(), Some("() => void"));
         assert!(rows[4].is_read_only());
-        let values = prop_values(&rows, &props);
+        let values = prop_values(&rows, &props, TagForm::Jsx);
         assert_eq!(
             Value::Object(values),
             json!({"title": "Hi", "extra": "1 + 1", "spread-1": "{...rest}"})
@@ -390,15 +487,15 @@ mod tests {
         let schema = json!({"fields": [field], "diagnostics": []});
         let schema: ComponentFields = serde_json::from_value(schema).expect("schema");
         let props = parse_props(source).expect("props");
-        let rows = prop_rows(Some(&schema), &props);
-        let before = prop_values(&rows, &props);
+        let rows = prop_rows(Some(&schema), &props, TagForm::Jsx);
+        let before = prop_values(&rows, &props, TagForm::Jsx);
         let mut after = before.clone();
         match value {
             Some(value) => after.insert(name, value),
             None => after.remove(&name),
         };
-        let props = edited_props(&rows, &props, &before, &after);
-        inline_source("Card", Some(&props), "", None)
+        let props = edited_props(&rows, &props, &before, &after, TagForm::Jsx);
+        inline_source("Card", TagForm::Jsx, Some(&props), "", None)
     }
 
     #[test]
@@ -407,8 +504,11 @@ mod tests {
         let props = parse_props("").expect("props");
         let schema = json!({"fields": [on], "diagnostics": []});
         let schema: ComponentFields = serde_json::from_value(schema).expect("schema");
-        let rows = prop_rows(Some(&schema), &props);
-        assert_eq!(prop_values(&rows, &props)["open"], json!(true));
+        let rows = prop_rows(Some(&schema), &props, TagForm::Jsx);
+        assert_eq!(
+            prop_values(&rows, &props, TagForm::Jsx)["open"],
+            json!(true)
+        );
 
         assert_eq!(
             edit_field(on.clone(), "", Some(json!(false))),
@@ -478,5 +578,86 @@ mod tests {
         assert_eq!(half("() => go()"), "<Card onClick={() => go()} />");
         assert_eq!(half("{a: 1}"), "<Card onClick={{a: 1}} />");
         assert_eq!(half(""), "<Card />");
+    }
+
+    fn shortcode_schema() -> ComponentFields {
+        serde_json::from_value(json!({
+            "fields": [
+                {"name": "src", "type": "string"},
+                {"name": "width", "type": "number"},
+                {"name": "lazy", "type": "boolean", "default": true, "options": {"mdxExplicit": true}},
+                {"name": "0", "type": "string", "label": "src"},
+            ],
+            "diagnostics": []
+        }))
+        .unwrap()
+    }
+
+    /// The tag after `name` is set to `value` in the form.
+    fn edit_shortcode(params: &str, name: &str, value: Value) -> String {
+        let form = TagForm::Angle;
+        let props = posto_core::shortcodes::parse_params(params, form).unwrap();
+        let rows = prop_rows(Some(&shortcode_schema()), &props, form);
+        assert!(rows.iter().any(|row| row.field.name == name), "{name}");
+        assert!(!rows.iter().any(PropRow::is_expression));
+        let before = prop_values(&rows, &props, form);
+        let mut after = before.clone();
+        after.insert(name.into(), value);
+        let props = edited_props(&rows, &props, &before, &after, form);
+        inline_source("x", form, Some(&props), "", None)
+    }
+
+    #[test]
+    fn shortcode_parameters() {
+        let edit = edit_shortcode;
+        assert_eq!(edit("", "src", json!("a b")), "{{< x src=\"a b\" >}}");
+        assert_eq!(
+            edit("src=a", "width", json!(300)),
+            "{{< x src=a width=300 >}}"
+        );
+        assert_eq!(
+            edit("lazy=true", "lazy", json!(false)),
+            "{{< x lazy=false >}}"
+        );
+        // Kept the way it was written, until that's not enough.
+        assert_eq!(
+            edit("width=\"3\"", "width", json!("4")),
+            "{{< x width=\"4\" >}}"
+        );
+        assert_eq!(edit("other=3", "other", json!("4")), "{{< x other=4 >}}");
+        assert_eq!(
+            edit("other=3", "other", json!("4 5")),
+            "{{< x other=\"4 5\" >}}"
+        );
+        assert_eq!(
+            edit("src=\"a\"", "src", json!("a\nb")),
+            "{{< x src=`a\nb` >}}"
+        );
+        // By position, there are no names.
+        assert_eq!(edit("\"a\" 2", "0", json!("b")), "{{< x \"b\" 2 >}}");
+        let rows = |params: &str| {
+            let props = posto_core::shortcodes::parse_params(params, TagForm::Angle).unwrap();
+            let rows = prop_rows(Some(&shortcode_schema()), &props, TagForm::Angle);
+            rows.into_iter()
+                .map(|row| row.field.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows("a 2"), ["0", "1"]);
+        assert_eq!(rows(""), ["src", "width", "lazy"]);
+    }
+
+    #[test]
+    fn content_that_is_not_markdown() {
+        let props = with_content(&[], Some("\na --> b\n"));
+        let rows = prop_rows(None, &props, TagForm::Angle);
+        let before = prop_values(&rows, &props, TagForm::Angle);
+        assert_eq!(before[CONTENT], json!("a --> b"));
+        let mut after = before.clone();
+        after.insert(CONTENT.into(), json!("c"));
+        let edited = edited_props(&rows, &props, &before, &after, TagForm::Angle);
+        let (props, content) = split_content(&edited, Some("\na --> b\n"));
+        assert_eq!((props.len(), content.as_deref()), (0, Some("\nc\n")));
+        assert_eq!(split_content(&edited, Some("a")).1.as_deref(), Some("c"));
+        assert_eq!(split_content(&edited, None).1, None);
     }
 }

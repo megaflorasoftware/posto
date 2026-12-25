@@ -25,7 +25,7 @@ pub struct Table {
 
 /// The table `source` describes, its cells as text without formatting.
 pub fn read_table(source: &str) -> Option<Table> {
-    let mut lexer = extensions::lexer(BodySyntax::MARKDOWN);
+    let mut lexer = extensions::lexer(&BodySyntax::MARKDOWN);
     let token = lexer
         .lex(source)
         .into_iter()

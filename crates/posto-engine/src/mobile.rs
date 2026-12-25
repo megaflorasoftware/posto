@@ -21,7 +21,8 @@ use posto_core::posto::config::{
     update_posto_index_source, PostoCollectionSettings, POSTO_DIR,
 };
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, ComponentFields, ComponentRef, InvalidationScope,
+    invalidation_scopes_for_paths, ComponentFields, ComponentRef, ComponentSchemaSource,
+    InvalidationScope,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
@@ -35,6 +36,7 @@ use posto_core::schema::matching::{
     belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
     path_in_collection, takes_entries,
 };
+use posto_core::shortcodes::TagForm;
 use posto_core::{
     Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo, SiteConfig,
 };
@@ -120,7 +122,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
             derives_collections: capabilities.derives_collections,
-            component_blocks: capabilities.component_blocks.is_some(),
+            component_blocks: imported_from(project.kind).is_some(),
             entry_ids: capabilities.entry_ids.is_some(),
         },
         frontmatter: schemas.config.frontmatter.unwrap_or_default(),
@@ -351,6 +353,13 @@ pub struct InsertableComponent {
     pub import: String,
 }
 
+/// Where a site's components are, if documents import them. Mobile's editor
+/// doesn't know shortcodes, and keeps them as they are.
+fn imported_from(project: ProjectType) -> Option<&'static dyn ComponentSchemaSource> {
+    let source = project_adapter(project).capabilities().component_blocks;
+    source.filter(|source| source.form() == TagForm::Jsx)
+}
+
 /// The components that can be inserted into a document.
 pub fn list_components(
     root: String,
@@ -366,14 +375,16 @@ pub fn list_components_from(
     document_path: &str,
     io: &dyn ProjectIo,
 ) -> Result<Vec<InsertableComponent>, String> {
-    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+    let Some(source) = imported_from(project) else {
         return Ok(Vec::new());
     };
     let components = source.list_components(root, io)?.into_iter();
     Ok(components
-        .map(|component| InsertableComponent {
-            import: source.import_for(&component, document_path, &component.name, io),
-            component,
+        .filter_map(|component| {
+            Some(InsertableComponent {
+                import: source.import_for(&component, document_path, &component.name, io)?,
+                component,
+            })
         })
         .collect())
 }
@@ -394,7 +405,7 @@ pub fn imported_components(
     document_path: String,
     statements: Vec<String>,
 ) -> BTreeMap<String, ImportedComponent> {
-    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+    let Some(source) = imported_from(project) else {
         return BTreeMap::new();
     };
     let imports = statements.iter().flat_map(|text| import_bindings(text));
@@ -427,7 +438,7 @@ pub fn component_fields_from(
     components: &[ComponentRef],
     io: &dyn ProjectIo,
 ) -> Vec<Option<ComponentFields>> {
-    let source = project_adapter(project).capabilities().component_blocks;
+    let source = imported_from(project);
     components
         .iter()
         .map(|component| {

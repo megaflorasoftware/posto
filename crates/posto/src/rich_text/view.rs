@@ -23,6 +23,7 @@ use posto_richtext::commands::keymap::{self, Direction, KeyView};
 use posto_richtext::commands::media::body_node_move_transaction;
 use posto_richtext::commands::{self, Command};
 use posto_richtext::input_rules::handle_text_input;
+use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{text, Node};
 use posto_richtext::state::{ComponentSchemas, EditorConfig, EditorState, Selection, Transaction};
 use serde_json::Value;
@@ -192,6 +193,17 @@ impl RichText {
         self.column = None;
         cx.emit(RichTextEvent::SelectionChanged);
         cx.notify();
+    }
+
+    /// [`RichText::reset`] for a document with other syntax in it.
+    pub fn reset_with(&mut self, doc: Arc<Node>, syntax: BodySyntax, cx: &mut Context<Self>) {
+        let config = EditorConfig {
+            syntax,
+            history: self.state.config.history,
+            ..EditorConfig::default()
+        };
+        self.state = EditorState::new(doc.clone(), config);
+        self.reset(doc, cx);
     }
 
     pub fn dispatch(&mut self, transaction: Transaction, cx: &mut Context<Self>) {
@@ -1191,6 +1203,10 @@ mod spelling_tests {
     struct NoNodes;
 
     impl NodeHost for NoNodes {
+        fn inline_component(&self, _: &str) -> Option<String> {
+            None
+        }
+
         fn image(&self, _: &str, _: &mut Window, _: &mut App) -> ImagePreview {
             unreachable!()
         }
@@ -1221,7 +1237,7 @@ mod spelling_tests {
         cx: &'a mut TestAppContext,
     ) -> (Entity<RichText>, &'a mut VisualTestContext, Accepted) {
         cx.update(gpui_kit::init);
-        let doc = LoadedBody::load(markdown, BodySyntax::for_path("a.md")).doc;
+        let doc = LoadedBody::load(markdown, &BodySyntax::for_path("a.md")).doc;
         let accepted = Accepted::default();
         let spelling = Spelling::fake(&["wrod", "teh"], accepted.clone());
         let (editor, cx) = cx.add_window_view(|window, cx| {

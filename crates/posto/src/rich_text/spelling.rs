@@ -192,11 +192,11 @@ mod tests {
     use std::sync::Arc;
 
     fn doc(markdown: &str) -> Arc<Node> {
-        LoadedBody::load(markdown, BodySyntax::for_path("a.mdx")).doc
+        LoadedBody::load(markdown, &BodySyntax::for_path("a.mdx")).doc
     }
 
     fn markdown(doc: &Node) -> String {
-        let mut body = LoadedBody::load("", BodySyntax::for_path("a.mdx"));
+        let mut body = LoadedBody::load("", &BodySyntax::for_path("a.mdx"));
         body.compose(doc).trim_end().to_string()
     }
 

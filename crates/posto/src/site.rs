@@ -9,7 +9,7 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter,
+    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter, SiteComponents,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
@@ -19,7 +19,7 @@ use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
 };
-use posto_core::{Diagnostic, FileGroup, ProjectIo as _};
+use posto_core::{BodySyntax, Diagnostic, FileGroup, ProjectIo as _};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::schemas::Schemas;
 use std::collections::BTreeSet;
@@ -87,6 +87,8 @@ pub struct SiteData {
     pub project: ProjectInfo,
     pub schemas: Arc<Schemas>,
     pub groups: Arc<Vec<FileGroup>>,
+    /// Those that documents don't import.
+    pub components: Arc<SiteComponents>,
     /// Which page each file makes.
     pub routes: Arc<RouteIndex>,
     /// What it's made of: what the framework's conventions say, and what the
@@ -111,6 +113,7 @@ impl SiteData {
             project,
             schemas: Arc::new(schemas),
             groups: Arc::default(),
+            components: Arc::default(),
             routes: Arc::default(),
             conventional_pages: Arc::default(),
             listed_pages: Arc::default(),
@@ -119,8 +122,21 @@ impl SiteData {
             pages_revision: 0,
         };
         data.list_files(&root)?;
+        data.read_components(&root);
         data.index_routes(&root);
         Ok(data)
+    }
+
+    fn read_components(&mut self, root: &str) {
+        let source = self.adapter().capabilities().component_blocks;
+        let components = SiteComponents::load(source, root, &self.schemas.config, &NativeIo);
+        self.components = Arc::new(components);
+    }
+
+    /// What in the body of the file at `path` isn't Markdown.
+    pub fn body_syntax(&self, path: &str) -> BodySyntax {
+        self.adapter()
+            .body_syntax(path, &self.components.shortcodes)
     }
 
     /// Lists the site's folders, then the entries of its data files.
@@ -188,6 +204,7 @@ impl SiteData {
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
             next.components_revision += 1;
+            next.read_components(&root);
         }
         if scopes.contains(&InvalidationScope::SiteUrl) {
             next.site_url_revision += 1;

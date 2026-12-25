@@ -96,7 +96,7 @@ impl EditorState {
     /// Like [`EditorState::apply`], also returning every transaction that
     /// was applied: the root first, then appended ones.
     pub fn apply_transaction(&self, root: Transaction) -> (EditorState, Vec<Transaction>) {
-        let normalizers = Normalizer::ordered(self.config.syntax.is_mdx());
+        let normalizers = Normalizer::ordered(&self.config.syntax);
         let root_info = RootInfo {
             history_redo: root.meta.history.as_ref().map(|meta| meta.redo),
             add_to_history: root.meta.add_to_history,

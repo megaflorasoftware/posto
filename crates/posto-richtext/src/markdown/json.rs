@@ -160,9 +160,10 @@ pub(crate) fn to_model(node: &JNode) -> Result<Arc<Node>, InvalidContent> {
         .map(to_model)
         .collect::<Result<Vec<_>, _>>()?;
     let mut attrs = compute_attrs(node_defaults(kind), node.attrs.as_ref());
-    let checked = node.attrs.as_ref().and_then(|given| given.get("checked"));
-    if let (NodeKind::ListItem, Some(checked)) = (kind, checked) {
-        attrs.insert("checked".into(), checked.clone());
+    for name in kind.optional_attrs() {
+        if let Some(value) = node.attrs.as_ref().and_then(|given| given.get(*name)) {
+            attrs.insert(name.to_string(), value.clone());
+        }
     }
     let mut node = Node::new(kind, attrs, content);
     node.marks = marks;

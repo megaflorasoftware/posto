@@ -120,7 +120,7 @@ pub fn scan_braces(src: &str, start: usize) -> Option<usize> {
             }
         } else if ch == b'"' || ch == b'\'' || ch == b'`' {
             quote = Some(ch);
-        } else if src[i..].starts_with("/*") {
+        } else if bytes[i..].starts_with(b"/*") {
             i += 2 + src[i + 2..].find("*/")? + 1;
         } else if ch == b'{' {
             depth += 1;
@@ -171,7 +171,9 @@ fn match_name(src: &str, pattern: NamePattern) -> Option<(&str, usize)> {
         }
         end += 1;
     }
-    if pattern == NamePattern::AnyTag && !followed_by_tag_end(src, end) {
+    // `<https://x.com/>` is an address.
+    let is_address = bytes[end - 1] == b':';
+    if pattern == NamePattern::AnyTag && (is_address || !followed_by_tag_end(src, end)) {
         return None;
     }
     Some((&src[1..end], end))
@@ -801,6 +803,14 @@ fn only_imports(source: &str) -> bool {
     let module = Module::parse(&arena, "import.ts", source);
     let mut statements = module.program.body.iter();
     module.valid && statements.all(|s| matches!(s, Statement::ImportDeclaration(_)))
+}
+
+/// The length of the import statement at the start of `source`, with the comments
+/// below it. It can go on over several lines.
+pub fn import_length(source: &str) -> usize {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let end = import_end(&lines, 0);
+    lines[..end].join("\n").len()
 }
 
 /// The line after the import statement that starts at `lines[start]`, and

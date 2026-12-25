@@ -9,6 +9,7 @@ use crate::model::{Node, NodeKind};
 use posto_core::js::ast::{Arena, Module};
 use posto_core::mdx::{import_bindings, import_info, scan_braces, split_leading_imports};
 use posto_core::project::adapter::{ComponentRef, ComponentSchemaSource};
+use posto_core::shortcodes::TagForm;
 use posto_core::ProjectIo;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -38,7 +39,7 @@ pub struct ManagedImports {
 
 impl ManagedImports {
     /// `toManagedImports(statements, body)`.
-    pub fn new(statements: &[String], body: &str, syntax: BodySyntax) -> Self {
+    pub fn new(statements: &[String], body: &str, syntax: &BodySyntax) -> Self {
         let used = used_names(body);
         let list = statements
             .iter()
@@ -65,7 +66,7 @@ impl ManagedImports {
     }
 
     /// Imports a component about to be inserted in `doc`, unless it's imported
-    /// already, and returns the name to use for it there.
+    /// already or doesn't have to be, and returns the name to use for it there.
     pub fn add_component(
         &mut self,
         component: &ComponentRef,
@@ -74,6 +75,9 @@ impl ManagedImports {
         doc: &Node,
         io: &dyn ProjectIo,
     ) -> String {
+        if source.form() != TagForm::Jsx {
+            return component.name.clone();
+        }
         let mut statements: Vec<String> =
             self.list.iter().map(|imp| imp.statement.clone()).collect();
         let mut taken: Vec<String> = RESERVED.iter().map(|name| name.to_string()).collect();
@@ -108,12 +112,14 @@ impl ManagedImports {
         let name = names
             .find(|name| !taken.contains(name))
             .unwrap_or_else(|| component.name.clone());
-        self.source = None;
-        self.list.push(ManagedImport {
-            statement: source.import_for(component, document_path, &name, io),
-            names: vec![name.clone()],
-            pinned: false,
-        });
+        if let Some(statement) = source.import_for(component, document_path, &name, io) {
+            self.source = None;
+            self.list.push(ManagedImport {
+                statement,
+                names: vec![name.clone()],
+                pinned: false,
+            });
+        }
         name
     }
 
@@ -242,7 +248,7 @@ pub struct LoadedBody {
 
 impl LoadedBody {
     /// Loads a body (the file content after its frontmatter).
-    pub fn load(value: &str, syntax: BodySyntax) -> Self {
+    pub fn load(value: &str, syntax: &BodySyntax) -> Self {
         let (statements, body) = if syntax.is_mdx() {
             let split = split_leading_imports(value);
             let blank = if split.imports.is_empty() {

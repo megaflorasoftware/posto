@@ -1,6 +1,7 @@
 //! The Jekyll adapter. Collections are the folders that Jekyll itself gives a
 //! meaning: posts, drafts, those in `_config.yml`, and the pages around them.
 
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::js::glob_match;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
@@ -21,9 +22,11 @@ use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
     folder_or, jekyll_config, jekyll_output, jekyll_server, jekyll_setting,
 };
+use crate::shortcodes::Shortcodes;
 use crate::types::{Collection, Diagnostic, Field, InheritedValues, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(crate) type Fields = Map<String, Value>;
 
@@ -627,6 +630,10 @@ impl ProjectAdapter for JekyllAdapter {
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         load_jekyll_config(root, io)
+    }
+
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        BodySyntax::for_markdown(path, TemplateSyntax::LIQUID, Some(shortcodes))
     }
 
     fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {

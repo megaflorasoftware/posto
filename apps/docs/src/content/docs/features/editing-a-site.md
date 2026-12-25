@@ -32,7 +32,7 @@ On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return f
 
 ## Working with rich content
 
-Use the body toolbar to insert images and, in MDX files, components discovered from the site. Images, components, and supported HTML blocks can be dragged to a new position. Components can also be reordered within a component slot or moved into a compatible nested slot.
+Use the body toolbar to insert images and, in MDX files, components discovered from the site. In Hugo and Eleventy sites it inserts [shortcodes](#shortcodes). Images, components, and supported HTML blocks can be dragged to a new position. Components can also be reordered within a component slot or moved into a compatible nested slot.
 
 Media can be dragged from the sidebar into the body. Dropping several items inserts them in order. You can also drop image files from your computer at a specific position; Posto imports them into the site before inserting them. See [Managing site media](/features/managing-site-media/) for the available libraries and file actions.
 
@@ -42,13 +42,31 @@ Posto only changes what you edit. The rest of a file keeps its own formatting, s
 
 Syntax that belongs to other tools is kept as it is:
 
-- **Template tags** in Markdown files — `{{ … }}`, `{% … %}`, `{# … #}`, and Hugo shortcodes such as `{{< figure >}}` — appear in the text as chips, or as a box when they're on a line of their own. You can select, move, copy, and delete them, and type or paste new ones. Click a chip to edit its source.
+- **Template tags** appear in the text as chips, or as a box when they're on a line of their own. You can select, move, copy, and delete them, and type or paste new ones. Click a chip to edit its source. Which tags there are depends on the site:
+
+  | Site     | Template tags in Markdown files         |
+  | -------- | --------------------------------------- |
+  | Astro    | None, so `{{ … }}` is text              |
+  | Hugo     | Shortcodes: `{{< … >}}` and `{{% … %}}` |
+  | Jekyll   | `{{ … }}` and `{% … %}`                 |
+  | Eleventy | `{{ … }}`, `{% … %}`, and `{# … #}`     |
+  | Others   | All of these                            |
+
 - The contents of tags such as `{% raw %}` and `{% highlight %}` stay with the tag.
 - **Other syntax**, including `[[wiki links]]`, `> [!NOTE]`, `:::note`, `[TOC]`, and `$math$`, is shown as text and saved without added backslashes.
 
 In `.mdx` files, braces are [MDX expressions](/frameworks/astro/components-and-mdx/) instead of templates.
 
 If a file has formatting that the visual editor might change around an edit, it opens as text, with a notice that says where. Choose **Edit visually anyway** to use the visual editor.
+
+### Shortcodes
+
+A Hugo or Eleventy site's shortcodes are cards in the visual editor, with a field for each parameter. The component palette lists them, and inserting one doesn't add an import. What's between the tags of a paired shortcode can be edited in the card.
+
+- **Hugo:** Posto lists the shortcodes in `layouts/_shortcodes`, `layouts/shortcodes`, and the site's themes, and the ones that come with Hugo. The fields are the parameters their templates read, such as `.Get "src"` and `.Get 0`.
+- **Eleventy:** Posto lists the shortcodes that the Eleventy config, or a plugin in the site's own files, adds with methods such as `addShortcode` and `addPairedShortcode`. The fields are the parameters of their functions. Shortcodes from packages aren't listed.
+
+A shortcode that Posto doesn't find, or whose parameters it can't read, stays a template tag, as do tags such as `{% if %}` and `{% for %}`. On mobile, all shortcodes are kept as they're written.
 
 ## Files that change elsewhere
 

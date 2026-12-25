@@ -763,6 +763,13 @@ mod tests {
         ) -> Result<Option<posto_core::project::adapter::DerivedConfig>, String> {
             Ok(None)
         }
+        fn body_syntax(
+            &self,
+            path: &str,
+            shortcodes: &std::sync::Arc<posto_core::shortcodes::Shortcodes>,
+        ) -> posto_core::BodySyntax {
+            GENERIC_ADAPTER.body_syntax(path, shortcodes)
+        }
         fn schema_sources(
             &self,
             _: &str,

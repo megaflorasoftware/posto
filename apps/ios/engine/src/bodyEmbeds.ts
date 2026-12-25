@@ -232,7 +232,8 @@ function scanInline(scan: Scan, from: number, to: number, out: BodyEmbed[]): num
         continue;
       }
     }
-    if (ch === "<") {
+    // `{{<note>}}` is one of Hugo's shortcodes.
+    if (ch === "<" && (mdx || !text.endsWith("{{", i))) {
       const next = text[i + 1] ?? "";
       if (mdx && /[A-Z]/.test(next)) {
         const block = scan.element(i, true);
