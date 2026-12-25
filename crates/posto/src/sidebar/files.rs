@@ -8,9 +8,9 @@ use gpui_kit::{prelude::*, *};
 use posto_core::project::layout::SiteLayout;
 use posto_core::{Collection, Diagnostic, FileEntry, FileGroup, SiteConfig};
 use posto_engine::sidebar_tree::{
-    can_create_file_in_group, menu_rows, orderable_collections, sidebar_display_tree, tree_cursor,
-    tree_step, visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey,
-    TreeRow, TreeRowContent, TreeStep,
+    can_create_file_in_group, menu_rows, orderable_collections, tree_cursor, tree_step,
+    visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey, TreeRow,
+    TreeRowContent, TreeStep,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -32,7 +32,7 @@ pub enum FilesEvent {
 pub struct FilesSidebar {
     root: String,
     layout: SiteLayout,
-    tree: Vec<DisplayGroupNode>,
+    tree: Arc<Vec<DisplayGroupNode>>,
     open: OpenFolders,
     rows: Rc<Vec<TreeRow>>,
     /// Key of the file being edited.
@@ -68,7 +68,7 @@ impl FilesSidebar {
         Self {
             root: String::new(),
             layout: SiteLayout::default(),
-            tree: Vec::new(),
+            tree: Arc::default(),
             open: OpenFolders::default(),
             rows: Rc::default(),
             active: None,
@@ -86,19 +86,17 @@ impl FilesSidebar {
     pub fn set_files(
         &mut self,
         root: &str,
-        groups: &[FileGroup],
-        config: Option<&SiteConfig>,
+        tree: Arc<Vec<DisplayGroupNode>>,
+        config: &SiteConfig,
         cx: &mut Context<Self>,
     ) {
         if self.root != root {
             self.root = root.to_string();
             self.open = OpenFolders::default();
         }
-        self.layout = config
-            .map(|config| config.layout.clone())
-            .unwrap_or_default();
-        self.tree = sidebar_display_tree(groups, config, root);
-        self.orderable = orderable_collections(config).len();
+        self.layout = config.layout.clone();
+        self.tree = tree;
+        self.orderable = orderable_collections(Some(config)).len();
         self.refresh_rows(cx);
     }
 

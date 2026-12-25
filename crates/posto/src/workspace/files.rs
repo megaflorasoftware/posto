@@ -4,7 +4,7 @@ use super::unsaved::confirm_loss;
 use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
-use crate::media::LibraryEvent;
+use crate::media::{EntryEvent, LibraryEvent, MediaIndex};
 use crate::sidebar::FilesEvent;
 use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::button::ButtonVariant;
@@ -14,11 +14,13 @@ use gpui_kit::{prelude::*, *};
 use posto_core::project::routes::FileRoute;
 use posto_core::{FileEntry, FileGroup};
 use posto_engine::current_file::{CloseOutcome, FileEvent};
-use posto_engine::entry_files::{deletion, rename_entry, translation_renames, Deletion};
+use posto_engine::entry_files::{deletion, rename_entries, translation_renames, Deletion};
 use posto_engine::file_actions::{
     create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
+use posto_engine::file_paths::moved_path;
+use std::rc::Rc;
 use std::time::Instant;
 
 impl Workspace {
@@ -132,16 +134,19 @@ impl Workspace {
             }
             FileEvent::OpenFailed { path, error, file } => {
                 self.file_over_library = false;
-                let file = file.clone();
-                let file = file.unwrap_or_else(|| self.listed_file(path, cx));
                 // An entry that isn't there any more is only listed until then.
-                if file.data_entry.is_some() {
+                if file.as_ref().is_some_and(|file| file.data_entry.is_some()) {
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([path.clone()], cx));
                     }
                     self.reload_open_file(cx);
                 }
-                self.history.remove(&Place::File(file));
+                // It's there, unless it's the open file that wouldn't close.
+                if !session.read(cx).file().could_not_save() {
+                    let file = file.clone();
+                    let file = file.unwrap_or_else(|| self.listed_file(path, cx));
+                    self.history.remove(&Place::File(file));
+                }
                 let editor = self.editor.read(cx);
                 let shown = editor.library_place(cx);
                 let shown = shown.or_else(|| self.open_entry(cx).map(Place::File));
@@ -158,16 +163,30 @@ impl Workspace {
                     .update(cx, |preview, cx| preview.file_saved(cx));
                 self.rename_for_template(path, content, window, cx);
             }
+            FileEvent::Moved { from, to } => {
+                self.history.moved(from, to);
+                if let Some((file, _)) = &mut self.followed {
+                    if let Some(moved) = moved_path(file, from, to) {
+                        *file = moved;
+                    }
+                }
+                if let Some(site) = &self.site {
+                    let media = site.read(cx).media.clone();
+                    media.update(cx, |media, _| media.moved(from, to));
+                }
+            }
             FileEvent::RenameFinished {
                 from, to, result, ..
             } => match result {
                 Ok(()) => {
-                    self.history.file_renamed(from, to);
                     self.rename_translations(from, to, window, cx);
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
                     }
-                    self.show_page_for(to.clone(), window, cx);
+                    // Another may have been opened while it was renamed.
+                    if session.read(cx).file().file_path() == Some(to) {
+                        self.show_page_for(to.clone(), window, cx);
+                    }
                 }
                 Err(_) => {
                     let name = to.rsplit('/').next().unwrap_or(to);
@@ -332,7 +351,6 @@ impl Workspace {
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }
             LibraryEvent::Shown => self.visit_library(cx),
-            LibraryEvent::Renamed { from, to } => self.history.media_renamed(from, to),
             LibraryEvent::Gone(file) => {
                 if let Some(Place::Library { library, .. }) = self.editor.read(cx).library_place(cx)
                 {
@@ -450,7 +468,7 @@ impl Workspace {
         .detach();
     }
 
-    fn listed_file(&self, path: &str, cx: &App) -> FileEntry {
+    pub(super) fn listed_file(&self, path: &str, cx: &App) -> FileEntry {
         let groups = self
             .site
             .as_ref()
@@ -489,10 +507,7 @@ impl Workspace {
         }
         let changed: Vec<_> = renames.iter().map(|(_, to)| to.clone()).collect();
         let renamed = self.session.update(cx, |session, cx| {
-            session.change_files(cx, move |_| {
-                let mut renames = renames.iter();
-                renames.try_for_each(|(from, to)| rename_entry(from, to))
-            })
+            session.move_files(cx, move |_| rename_entries(&renames))
         });
         cx.spawn_in(window, async move |_, cx| {
             let result = renamed.await;
@@ -575,36 +590,76 @@ impl Workspace {
     /// The file changed on disk in the lines being edited, so only one version
     /// of them can stay.
     fn settle_conflict(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let settle = move |path: &str, keep_ours: bool, cx: &mut App| {
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |file| file.resolve_conflict(path, keep_ours));
+            });
+        };
+        Self::ask_which_version(path, "lines", settle, window, cx);
+    }
+
+    /// The same for the details of a library image.
+    pub(super) fn on_entry_event(
+        &mut self,
+        index: &Entity<MediaIndex>,
+        event: &EntryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EntryEvent::Failed(error) => notify_error(error.clone(), window, cx),
+            EntryEvent::Conflict(path) => {
+                let index = index.clone();
+                let settle = move |path: &str, keep_ours: bool, cx: &mut App| {
+                    index.update(cx, |index, cx| index.resolve_conflict(path, keep_ours, cx));
+                };
+                Self::ask_which_version(path, "values", settle, window, cx);
+            }
+        }
+    }
+
+    /// `parts` is what the versions are compared by.
+    fn ask_which_version(
+        path: &str,
+        parts: &'static str,
+        settle: impl Fn(&str, bool, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let name = path.rsplit('/').next().unwrap_or(path);
         let title = format!("{name} changed on disk");
+        let description = format!(
+            "Some {parts} you edited were also changed outside this window. Keep your \
+             version of those {parts}, along with other changes on disk, or use the \
+             version on disk and lose all your unsaved edits."
+        );
         let path = path.to_string();
-        let session = self.session.clone();
+        let settle = Rc::new(settle);
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let settle = |keep_ours: bool| {
-                let (session, path) = (session.clone(), path.clone());
+                let (settle, path) = (settle.clone(), path.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    session.update(cx, |session, cx| {
-                        session.update_file(cx, |file| file.resolve_conflict(&path, keep_ours));
-                    });
+                    settle(&path, keep_ours, cx);
                     true
                 }
             };
             dialog
                 .title(title.clone())
-                .description(
-                    "The lines you edited were also changed outside this window. Keep your \
-                     version, or use the one on disk and lose your unsaved edits.",
-                )
+                .description(description.clone())
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)
-                        .cancel_text("Use version on disk")
-                        .ok_text("Keep my version"),
+                        // The first gets the keyboard, maybe while the user types.
+                        .cancel_text("Keep my version")
+                        .cancel_variant(ButtonVariant::Primary)
+                        .ok_text("Use version on disk")
+                        .ok_variant(ButtonVariant::Default),
                 )
                 // Escape would have to choose one of them.
                 .keyboard(false)
-                .on_ok(settle(true))
-                .on_cancel(settle(false))
+                .on_ok(settle(false))
+                .on_cancel(settle(true))
         });
     }
 

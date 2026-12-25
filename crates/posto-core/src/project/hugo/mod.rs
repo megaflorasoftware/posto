@@ -1,0 +1,263 @@
+//! The adapter for Hugo. A site is usable without any `.posto/` files: its
+//! sections are collections, and their fields what its pages have.
+
+pub(crate) mod archetype;
+mod cascade;
+pub(crate) mod config;
+mod content;
+mod shortcodes;
+
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::project::adapter::{
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
+    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
+};
+use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
+use crate::project::dev_server::{FrameworkServer, Tool};
+use crate::project::entry_ids::EntryIdSource;
+use crate::project::generic::project_type_rules;
+use crate::project::layout::{hugo_layout, SiteLayout};
+use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::serving::{base_path, folder_or, with_output};
+use crate::shortcodes::Shortcodes;
+use crate::types::{ProjectIo, SiteConfig};
+use archetype::{render, Archetype, Page, BUILT_IN};
+use config::{HugoConfig, DEVELOPMENT, PRODUCTION};
+use shortcodes::HUGO_SHORTCODES;
+use std::sync::Arc;
+
+static HUGO: Tool = Tool {
+    program: "hugo",
+    label: "Hugo",
+    // It has no --version.
+    version_argument: "version",
+    missing: "Not found. Install it as described at gohugo.io/installation \
+              (on a Mac: brew install hugo), then retry.",
+    packages: None,
+};
+
+pub struct HugoAdapter;
+
+pub static HUGO_ADAPTER: HugoAdapter = HugoAdapter;
+
+/// Hugo knows a page by its place in the content, and a term by its name,
+/// which is also that of the folder with its page.
+#[derive(Debug)]
+struct HugoEntryIds;
+
+impl EntryIdSource for HugoEntryIds {
+    fn derive(&self, rel_path: &str, _slug: Option<&str>) -> String {
+        let (folder, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+        let name = name.split_once('.').map_or(name, |(name, _)| name);
+        match name {
+            "index" | "_index" => folder.to_string(),
+            name if folder.is_empty() => name.to_string(),
+            name => format!("{folder}/{name}"),
+        }
+    }
+}
+
+fn read_config(root: &str, io: &dyn ProjectIo) -> HugoConfig {
+    HugoConfig::read(root, DEVELOPMENT, io)
+}
+
+impl ProjectAdapter for HugoAdapter {
+    fn kind(&self) -> ProjectType {
+        ProjectType::Hugo
+    }
+
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        let base = self.dev_server(root, io).map(|server| server.base_path);
+        hugo_layout(
+            root,
+            &read_config(root, io),
+            base.unwrap_or_default(),
+            io,
+            &self.output_paths(root, io),
+        )
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        content::derived_config(root, &read_config(root, io), io).map(Some)
+    }
+
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        BodySyntax::for_markdown(path, TemplateSyntax::HUGO, Some(shortcodes))
+    }
+
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
+        None
+    }
+
+    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let globs = |paths: &[&str]| -> Vec<_> {
+            let paths = paths.iter();
+            paths
+                .map(|path| PathMatcher::glob(format!("{root}/{path}")))
+                .collect()
+        };
+        let settings = [
+            globs(&marker_paths(ProjectEvidence::HugoConfig)),
+            globs(&["config.*", "config/**"]),
+        ]
+        .concat();
+        // The fields of a collection are what its entries have, and a new
+        // folder can be a section.
+        let mut described = globs(&["content/**", "**archetypes/**"]);
+        let collections = config.into_iter().flat_map(|config| &config.content);
+        for entry in collections {
+            let place = entry
+                .data_file
+                .as_ref()
+                .map_or(&entry.path, |file| &file.path);
+            if !place.is_empty() {
+                described.push(PathMatcher::prefix(format!("{root}/{place}")));
+            }
+        }
+        let folders = config.into_iter().flat_map(|config| &config.languages);
+        let folders = folders.filter_map(|language| language.folder.as_deref());
+        described.extend(folders.map(|path| PathMatcher::prefix(format!("{root}/{path}/"))));
+        described.extend(globs(&["data/**"]));
+        let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
+        rules.extend([
+            InvalidationRule {
+                paths: [globs(&["package.json", "**CNAME"]), settings.clone()].concat(),
+                refresh: InvalidationScope::SiteUrl,
+            },
+            InvalidationRule {
+                paths: [settings.clone(), described].concat(),
+                refresh: InvalidationScope::DerivedConfig,
+            },
+            // Pages count too, but only when their fields change. Listing the
+            // files finds that out.
+            InvalidationRule {
+                paths: [settings.clone(), globs(&["**.html"])].concat(),
+                refresh: InvalidationScope::Routes,
+            },
+            // The config says which themes have more shortcodes.
+            InvalidationRule {
+                paths: [settings, globs(&["**shortcodes/**", "_vendor/modules.txt"])].concat(),
+                refresh: InvalidationScope::ComponentSchemas,
+            },
+        ]);
+        rules
+    }
+
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
+        hugo_routes(site, &read_config(site.root, site.io))
+    }
+
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
+        Some(hugo_page_list(root, io))
+    }
+
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        HugoConfig::read(root, PRODUCTION, io).text("baseURL")
+    }
+
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+        Ok(FrameworkServer {
+            // From memory, or it would leave pages that link to localhost in
+            // public/.
+            command: Some(
+                "hugo server --port {port} --renderToMemory --buildDrafts --buildFuture".into(),
+            ),
+            plain_files: false,
+            tool: Some(&HUGO),
+            single: None,
+            base_path: base_path(read_config(root, io).text("baseURL")),
+        })
+    }
+
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        with_output(
+            folder_or(read_config(root, io).text("publishDir"), "public"),
+            &["resources", ".hugo_build.lock"],
+        )
+    }
+
+    fn watch_ignores(&self) -> Vec<IgnoreRule> {
+        Vec::new()
+    }
+
+    fn starting_content(
+        &self,
+        entry: &NewEntry,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<StartingContent>, String> {
+        let config = read_config(entry.root, io);
+        let folders = config.content_folders();
+        let found = folders.iter().find_map(|folder| {
+            let inside = entry.path.strip_prefix(&folder.path)?;
+            let inside = inside.strip_prefix('/')?;
+            Some(match folder.section.as_str() {
+                "" => inside.to_string(),
+                section => format!("{section}/{inside}"),
+            })
+        });
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        let section = path.split_once('/').map_or("", |(section, _)| section);
+        let folder = entry.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let is_folder = entry
+            .path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("index."));
+        // A page at the top that's a folder has no section either.
+        let section = match is_folder && path.matches('/').count() == 1 {
+            true => "",
+            false => section,
+        };
+        let found = Archetype::find(entry.root, &config, section, is_folder, io);
+        let (source, files) = match found {
+            Some(archetype) => (archetype.source, archetype.files),
+            None => (BUILT_IN.to_string(), Vec::new()),
+        };
+        let rendered = render(
+            &source,
+            &Page {
+                config: &config,
+                path: &path,
+                now: entry.now,
+            },
+        );
+        let prefix = format!("{}/", entry.root);
+        let notices = (!rendered.left_out.is_empty()).then(|| {
+            format!(
+                "Posto left out of the new file what it can't work out from the site's \
+                 archetype: {}.",
+                rendered.left_out.join(", ")
+            )
+        });
+        Ok(Some(StartingContent {
+            content: rendered.content,
+            files: files
+                .into_iter()
+                .map(|(from, inside)| {
+                    let from = from.strip_prefix(&prefix).unwrap_or(&from).to_string();
+                    (from, format!("{folder}/{inside}"))
+                })
+                .collect(),
+            notices: notices.into_iter().collect(),
+        }))
+    }
+
+    fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        vec![read_config(root, io).themes_folder()]
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            derives_collections: true,
+            component_blocks: Some(&HUGO_SHORTCODES),
+            entry_ids: Some(&HugoEntryIds),
+        }
+    }
+}

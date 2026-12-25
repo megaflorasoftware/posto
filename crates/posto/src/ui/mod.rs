@@ -1,5 +1,6 @@
 //! Small controls shared by every screen.
 
+pub mod dialog;
 mod frame;
 mod glide;
 mod header;

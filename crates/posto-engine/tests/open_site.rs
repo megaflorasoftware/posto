@@ -9,10 +9,47 @@ use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::SiteFiles;
+use posto_core::SiteConfig;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::schemas::Schemas;
-use posto_engine::sidebar_tree::sidebar_display_tree;
+use posto_engine::sidebar_tree::{sidebar_display_tree, visible_rows, OpenFolders};
 use std::time::Instant;
+
+/// What the site is made of, with `POSTO_SHOW` set.
+fn show(config: &SiteConfig) {
+    let languages: Vec<_> = config.languages.iter().map(|known| &known.code).collect();
+    println!("  languages: {languages:?}");
+    for entry in &config.content {
+        let fields: Vec<_> = entry
+            .fields
+            .iter()
+            .map(|field| {
+                let list = if field.is_list() { "[]" } else { "" };
+                let known = field.options.suggestions.as_ref().map_or(0, Vec::len);
+                let known = (known > 0).then(|| format!("({known})"));
+                format!(
+                    "{}:{}{list}{}",
+                    field.name,
+                    field.kind,
+                    known.unwrap_or_default()
+                )
+            })
+            .collect();
+        println!(
+            "  {} \"{}\" at {:?}, new: {:?}, include {:?}, {} excluded\n    {}",
+            entry.name,
+            entry.label.as_deref().unwrap_or_default(),
+            entry.path,
+            entry.filename_fallback,
+            entry.include,
+            entry.exclude.as_ref().map_or(0, Vec::len),
+            fields.join(" ")
+        );
+    }
+    for notice in config.diagnostics.iter().flatten() {
+        println!("  notice: {}", notice.message);
+    }
+}
 
 #[test]
 fn reads_real_sites() {
@@ -52,6 +89,13 @@ fn reads_real_sites() {
                 schemas.config.content.len(),
                 tree.len(),
             );
+            if pass == "open" && std::env::var_os("POSTO_SHOW").is_some() {
+                show(&schemas.config);
+                let rows = visible_rows(&tree, &OpenFolders::default());
+                for row in rows.iter().take(60) {
+                    println!("  | {}{}", "  ".repeat(row.depth), row.label);
+                }
+            }
             previous = Some(schemas);
         }
     }

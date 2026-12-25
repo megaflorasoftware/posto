@@ -19,7 +19,9 @@ use crate::proxy::{connect_localhost, dechunk, header, lock, PreviewProxy};
 use crate::static_files::StaticServer;
 use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
-use posto_core::project::dev_server::{dev_server, DevServer as Serving, SingleServer};
+use posto_core::project::dev_server::{
+    dev_server, DevServer as Serving, ServerFailure, SingleServer, Tool,
+};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::without_base;
 
@@ -52,6 +54,7 @@ struct ServerProcess {
     child: Child,
     port: u16,
     pid_file: Option<PathBuf>,
+    tool: Option<&'static Tool>,
     single: Option<&'static SingleServer>,
     /// Read its output, and end with it.
     readers: Vec<JoinHandle<()>>,
@@ -78,6 +81,9 @@ pub struct DevServerSession {
     /// The path the site's pages are under: `/docs`, or nothing. Routes are
     /// without it everywhere else.
     base_path: Mutex<String>,
+    /// The site being served, and why its server ended by itself.
+    root: Mutex<String>,
+    failure: Mutex<Option<ServerFailure>>,
 }
 
 /// A page as the dev server renders it.
@@ -107,6 +113,8 @@ impl DevServerSession {
             logs: Arc::default(),
             proxy: PreviewProxy::default(),
             base_path: Mutex::default(),
+            root: Mutex::default(),
+            failure: Mutex::default(),
         }
     }
 
@@ -117,6 +125,8 @@ impl DevServerSession {
     /// the server itself stays internal. Use [`Self::ping_dev_server`] to learn
     /// when it's up.
     pub fn start_dev_server(&self, root: String) -> Result<u16, String> {
+        *lock(&self.failure) = None;
+        lock(&self.root).clone_from(&root);
         let root_path = Path::new(&root);
         let serving = serving(&root)?;
         if serving.needs_node && needs_install(&root) {
@@ -129,7 +139,7 @@ impl DevServerSession {
         let server = match serving.command(port, free_port()?) {
             Some(command) => {
                 let command = site_command(&command, root_path, &setup_path(&self.backend));
-                DevServer::Process(self.launch(command, port, serving.single)?)
+                DevServer::Process(self.launch(command, port, &serving)?)
             }
             None => {
                 lock(&self.logs).clear();
@@ -159,7 +169,7 @@ impl DevServerSession {
         &self,
         mut cmd: Command,
         port: u16,
-        single: Option<&'static SingleServer>,
+        serving: &Serving,
     ) -> Result<ServerProcess, String> {
         // For a script that takes its port from there rather than from --port.
         cmd.env("PORT", port.to_string())
@@ -184,7 +194,8 @@ impl DevServerSession {
             child,
             port,
             pid_file,
-            single,
+            tool: serving.tool,
+            single: serving.single,
             readers,
         })
     }
@@ -199,6 +210,11 @@ impl DevServerSession {
     /// developers" panel shown when the server fails to start.
     pub fn get_dev_server_logs(&self) -> Vec<String> {
         lock(&self.logs).clone()
+    }
+
+    /// The file, relative to the site, that kept the server from starting.
+    pub fn failed_file(&self) -> Option<String> {
+        lock(&self.failure).as_ref()?.file.clone()
     }
 
     /// Stops this session's server, if one is running, with its process tree.
@@ -229,13 +245,23 @@ impl DevServerSession {
         };
         if !up {
             if let Ok(Some(status)) = process.child.try_wait() {
-                let (single, readers) = (process.single, std::mem::take(&mut process.readers));
+                let (tool, single) = (process.tool, process.single);
+                let readers = std::mem::take(&mut process.readers);
                 if let Some(server) = guard.take() {
                     kill_server(server);
                 }
                 wait_for_output(&readers);
-                let refused = single.and_then(|single| single.refused(&lock(&self.logs)));
-                return Err(refused.unwrap_or(format!("Dev server exited early ({status})")));
+                let logs = lock(&self.logs);
+                let known = single
+                    .and_then(|single| single.refused(&logs))
+                    .or_else(|| tool?.lacks_packages(&logs));
+                if let Some(known) = known {
+                    return Err(known);
+                }
+                let failure = ServerFailure::find(&lock(&self.root), &logs);
+                let message = failure.as_ref().map(|failure| failure.message.clone());
+                *lock(&self.failure) = failure;
+                return Err(message.unwrap_or(format!("Dev server exited early ({status})")));
             }
         }
         Ok(up)

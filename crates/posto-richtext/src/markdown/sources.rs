@@ -12,6 +12,17 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Sources(Vec<String>);
 
+/// What's written as its source rather than as text.
+pub(super) struct Write<'a> {
+    /// How long the part of a text is that starts here, if it does.
+    pub length: &'a dyn Fn(&str) -> Option<usize>,
+    /// The Markdown for an image or the like that's in a link or in bold text,
+    /// for it to be written as part of that.
+    pub atom: &'a dyn Fn(&Node) -> String,
+    /// The Markdown for a text that is its own link, given what's after it.
+    pub address: &'a dyn Fn(&Node, Option<&Node>) -> Option<String>,
+}
+
 /// Entities use the private characters before these.
 const FIRST: u32 = 0x10_0000;
 const COUNT: u32 = 0xFFFE;
@@ -55,16 +66,8 @@ impl Sources {
         }
     }
 
-    /// `node` with stand-ins for its templates, and for the parts of its text
-    /// that start where `length` says how long they are. `None` if it has none.
-    /// So do images and the like that are in a link or in bold text, for them
-    /// to be written as part of it. `atom` has the Markdown for those.
-    pub fn mask(
-        &mut self,
-        node: &Node,
-        length: &dyn Fn(&str) -> Option<usize>,
-        atom: &dyn Fn(&Node) -> String,
-    ) -> Option<Node> {
+    /// `node` with stand-ins for what's written as it is. `None` if it has none.
+    pub fn mask(&mut self, node: &Node, write: &Write) -> Option<Node> {
         if node.kind == NodeKind::CodeBlock {
             return None;
         }
@@ -73,13 +76,13 @@ impl Sources {
             let source = node.attrs.get("source").and_then(Value::as_str);
             return (!node.marks.is_empty() || source.is_some_and(is_template)).then(|| {
                 let mut text = String::new();
-                self.stand_in_lines(&atom(node), &mut text);
+                self.stand_in_lines(&(write.atom)(node), &mut text);
                 Node::text(text, node.marks.clone())
             });
         }
         if let Some(text) = &node.text {
             if !node.marks.iter().any(|mark| mark.kind == MarkKind::Code) {
-                let masked = self.mask_text(text, length);
+                let masked = self.mask_text(text, write.length);
                 return masked.map(|text| Node::text(text, node.marks.clone()));
             }
             // Formatting has to go around code, as there's none inside of it.
@@ -93,7 +96,33 @@ impl Sources {
         }
         let mut masked: Option<Node> = None;
         for (index, child) in node.content.iter().enumerate() {
-            if let Some(child) = self.mask(child, length, atom) {
+            let next = node.content.get(index + 1).map(Arc::as_ref);
+            let before = index.checked_sub(1).map(|index| &node.content[index]);
+            let link = |node: &Node| {
+                node.marks
+                    .iter()
+                    .find(|mark| mark.kind == MarkKind::Link)
+                    .cloned()
+            };
+            let alone = [before.map(Arc::as_ref), next]
+                .into_iter()
+                .flatten()
+                .all(|other| link(other) != link(child));
+            let address = if alone {
+                (write.address)(child, next)
+            } else {
+                None
+            };
+            let address = address
+                .and_then(|address| self.stand_in(&address))
+                .map(|text| {
+                    let marks = child
+                        .marks
+                        .iter()
+                        .filter(|mark| mark.kind != MarkKind::Link);
+                    Node::text(text.to_string(), marks.cloned().collect())
+                });
+            if let Some(child) = address.or_else(|| self.mask(child, write)) {
                 masked.get_or_insert_with(|| node.clone()).content[index] = Arc::new(child);
             }
         }

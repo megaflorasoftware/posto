@@ -63,7 +63,9 @@ Some mentions can't be updated safely, such as a filename that a template puts a
 
 Updating library alt text also updates direct Markdown image references to that asset.
 
-Check where an item is used before deleting it. Deletion removes the selected files and folders but does not repair references that now point to a missing item.
+Check where an item is used before deleting it. Deletion removes the selected files and folders but does not repair references that now point to a missing item. It can't be undone in Posto.
+
+On sites that serve their whole folder, such as Jekyll's, a folder can hold pages beside its images. Posto names the files that aren't media before it deletes a folder with any, and doesn't list folders that have no media at all.
 
 ## Using media in content
 

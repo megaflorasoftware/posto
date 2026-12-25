@@ -7,7 +7,7 @@
 
 use crate::date_values::js_trim;
 use crate::form_model::writable;
-use posto_backend::save::{merge, save_text_file, SaveOutcome};
+use posto_backend::save::{merge, merge_over, save_text_file, SaveOutcome};
 use posto_core::document::EditableDoc;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
@@ -212,8 +212,18 @@ pub fn create_data_document_entry(
     }
     let source = fs::read_text_file(path.to_string())?;
     let (entry, content) = add_data_entry(&source, collection, draft)?;
-    fs::write_text_file(path.to_string(), content)?;
+    replace_document(path, &source, &content)?;
     Ok(entry)
+}
+
+/// Writes a document that was just read, unless it's another by now. Merging
+/// lines could put what's written in another entry.
+pub(crate) fn replace_document(path: &str, source: &str, content: &str) -> Result<(), String> {
+    use posto_backend::fs;
+    if fs::read_text_file(path.to_string())? != source {
+        return Err(format!("{path} changed in the meantime. Try again."));
+    }
+    fs::write_text_file(path.to_string(), content.to_string())
 }
 
 /// The data document without `file`'s entry, wherever that is in it now.
@@ -256,7 +266,7 @@ pub fn delete_data_document_entry(file: &FileEntry) -> Result<(), String> {
     }
     let source = fs::read_text_file(file.path.clone())?;
     let content = remove_data_entry_from(&source, file)?;
-    fs::write_text_file(file.path.clone(), content)
+    replace_document(&file.path, &source, &content)
 }
 
 /// Saves a data document edited from `base`, as [`save_text_file`] does. Entries
@@ -287,6 +297,21 @@ pub fn save_data_document(
         SaveOutcome::Saved => SaveOutcome::Merged(merged),
         other => other,
     })
+}
+
+/// The same, when there's no one to ask. Blocks.
+pub fn save_data_document_over(
+    path: &str,
+    base: &str,
+    content: &str,
+    entry: &DataEntryRef,
+) -> Result<(), String> {
+    match save_data_document(path, base, content, entry)? {
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+        SaveOutcome::Conflict(disk) => {
+            replace_document(path, &disk, &merge_over(base, content, &disk))
+        }
+    }
 }
 
 #[cfg(test)]

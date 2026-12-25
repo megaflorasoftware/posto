@@ -6,6 +6,7 @@
 
 use super::dom::{DomNode, Element};
 use super::linkify::is_js_space;
+use super::schema_dom::PastedComponents;
 use super::schema_dom::{match_style, match_tag, RuleTarget, StyleEffect, MATCHED_STYLES};
 use crate::model::{fragment, Attrs, ContentMatch, Mark, Node, NodeKind, ResolvedPos, Slice};
 use std::sync::Arc;
@@ -70,7 +71,7 @@ pub(crate) struct ParseOptions<'a> {
     /// inline formatting) is dropped.
     pub ignore_trailing_br: bool,
     /// Whether the schema has the MDX nodes.
-    pub mdx: bool,
+    pub components: PastedComponents,
 }
 
 fn ws_options_for(kind: Option<NodeKind>, preserve: Option<PreserveWs>, base: u8) -> u8 {
@@ -337,7 +338,7 @@ impl<'a> ParseContext<'a> {
         let rule = if ignored_br {
             None
         } else {
-            match_tag(dom, self.options.mdx)
+            match_tag(dom, self.options.components)
         };
         if ignored_br || (rule.is_none() && IGNORE_TAGS.contains(&dom.name.as_str())) {
             self.ignore_fallback(dom, marks);
@@ -751,7 +752,7 @@ mod tests {
                 preserve_whitespace: None,
                 context: None,
                 ignore_trailing_br: false,
-                mdx: false,
+                components: PastedComponents::None,
             },
         )
     }

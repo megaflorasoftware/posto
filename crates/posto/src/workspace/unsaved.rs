@@ -1,5 +1,5 @@
-//! Asking before a window closes on values that couldn't be saved. Everything
-//! else is saved on the way out.
+//! Asking before a window closes on what couldn't be saved. Everything else is
+//! saved on the way out.
 
 use super::Workspace;
 use gpui_kit::component::button::ButtonVariant;
@@ -7,6 +7,7 @@ use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
 use posto_engine::editor_pane::lost_notice;
+use posto_engine::form::Unsaved;
 use std::rc::Rc;
 
 /// Every window's workspace, to ask on quitting.
@@ -25,15 +26,16 @@ pub fn quit_with(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
         .into_iter()
         .filter_map(|(window, workspace)| {
             let workspace = workspace.upgrade()?;
-            let files = workspace.read(cx).editor.read(cx).unsaved(cx);
-            (!files.is_empty()).then_some((window, workspace, files))
+            let losses = workspace.read(cx).losses(cx);
+            (!losses.is_empty()).then_some((window, workspace, losses))
         })
         .collect();
-    let files: Vec<_> = losing
-        .iter()
-        .flat_map(|(_, _, files)| files.clone())
-        .collect();
-    let (Some(notice), Some((window, workspace, _))) = (lost_notice(&files), losing.first()) else {
+    let mut all = Losses::default();
+    for (_, _, losses) in &losing {
+        all.values.extend(losses.values.clone());
+        all.unwritten.extend(losses.unwritten.clone());
+    }
+    let (Some(notice), Some((window, workspace, _))) = (all.notice(), losing.first()) else {
         return quit(cx);
     };
     cx.activate(true);
@@ -59,7 +61,83 @@ pub fn quit(cx: &mut App) {
     quit_with(cx, |cx| cx.quit());
 }
 
+/// What would be gone with a window.
+#[derive(Default)]
+struct Losses {
+    /// By file, those that couldn't be saved.
+    values: Vec<(String, Vec<Unsaved>)>,
+    /// Files that couldn't be written, such as read-only ones.
+    unwritten: Vec<String>,
+}
+
+impl Losses {
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.unwritten.is_empty()
+    }
+
+    fn notice(&self) -> Option<String> {
+        lost_notice(&self.values, &self.unwritten)
+    }
+}
+
 impl Workspace {
+    fn losses(&self, cx: &App) -> Losses {
+        let file = self.session.read(cx).file();
+        let unwritten = file.file_path().filter(|_| file.could_not_save());
+        Losses {
+            values: self.editor.read(cx).unsaved(cx),
+            unwritten: unwritten
+                .map(str::to_string)
+                .into_iter()
+                .chain(self.unwritten_entries(cx))
+                .collect(),
+        }
+    }
+
+    fn unwritten_entries(&self, cx: &App) -> Vec<String> {
+        let site = self.site.as_ref();
+        site.map(|site| site.read(cx).media.read(cx).unwritten())
+            .unwrap_or_default()
+    }
+
+    /// Goes on to another site, or to none. Edits are saved first, and if some
+    /// can't be, the user is asked before they're lost.
+    pub(super) fn leave_site(
+        &mut self,
+        go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = &self.site else {
+            return go(self, window, cx);
+        };
+        let media = site.read(cx).media.clone();
+        media.update(cx, |media, cx| media.save_entries(cx));
+        let saved = self.session.update(cx, |session, cx| session.flush(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            saved.await;
+            this.update_in(cx, |this, window, cx| {
+                let losses = Losses {
+                    values: this.editor.read(cx).unsaved_in_site(cx),
+                    unwritten: this.losses(cx).unwritten,
+                };
+                let Some(notice) = losses.notice() else {
+                    return go(this, window, cx);
+                };
+                let workspace = cx.weak_entity();
+                let go = std::cell::Cell::new(Some(go));
+                let leave = move |window: &mut Window, cx: &mut App| {
+                    if let Some(go) = go.take() {
+                        workspace.update(cx, |this, cx| go(this, window, cx)).ok();
+                    }
+                };
+                this.ask_to_lose(notice, "Discard and leave", leave, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks for this window too when the app quits, or its close button is
     /// pressed.
     pub(super) fn watch_closing(window: &mut Window, cx: &mut Context<Self>) {
@@ -82,7 +160,7 @@ impl Workspace {
     /// Whether nothing would be lost with the window. If something would, asks,
     /// and closes it when that's all right.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(notice) = lost_notice(&self.editor.read(cx).unsaved(cx)) else {
+        let Some(notice) = self.losses(cx).notice() else {
             return true;
         };
         let close = |window: &mut Window, _: &mut App| window.remove_window();
@@ -145,7 +223,10 @@ pub(super) fn confirm_loss(
 mod tests {
     use super::confirm_loss;
     use gpui_kit::component::{Root, WindowExt as _};
-    use gpui_kit::{div, prelude::*, App, Context, IntoElement, Render, TestAppContext, Window};
+    use gpui_kit::{
+        div, prelude::*, App, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext,
+        Window,
+    };
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -157,10 +238,13 @@ mod tests {
         }
     }
 
-    /// Asks, presses a key, and says what ran: the discarding, and the end of
-    /// the question.
-    fn answer(key: &str, cx: &mut TestAppContext) -> (bool, bool) {
-        cx.update(gpui_kit::init);
+    /// Asks, presses keys, and says what ran: the discarding, and the end of the
+    /// question.
+    fn answer(keys: &'static str, cx: &mut TestAppContext) -> (bool, bool) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::dialog::init(cx);
+        });
         let (_, cx) = cx.add_window_view(|window, cx| {
             let blank = cx.new(|_| Blank);
             Root::new(blank, window, cx)
@@ -174,14 +258,21 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-        cx.simulate_keystrokes(key);
-        cx.run_until_parked();
+        for key in keys.split(' ') {
+            // A button is pressed when the key comes up again.
+            cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        }
         (discarded.get(), asked.get())
     }
 
     #[gpui_kit::test]
     fn values_are_only_lost_when_the_user_says_so(cx: &mut TestAppContext) {
         assert_eq!(answer("escape", cx), (false, true));
-        assert_eq!(answer("enter", cx), (true, true));
+        // "Keep editing" has the keyboard.
+        assert_eq!(answer("enter", cx), (false, true));
+        assert_eq!(answer("tab enter", cx), (true, true));
     }
 }

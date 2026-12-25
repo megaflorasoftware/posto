@@ -40,8 +40,10 @@ differs, the code is what's left to change.
 - `include` / `exclude`: globs relative to `path`. Without `include`, every
   content file belongs. Matching a file, listing the sidebar, media references
   and publishing all use one membership function.
-- `layout`: `file` (one file per entry) or `bundle` (`<entry>/index.md` with its
-  images beside it). `dataFile` remains for many entries in one file.
+- `layout`: `file` (one file per entry), `bundle` (`<entry>/index.md` with its
+  images beside it) or `mixed` (either, as in Hugo). An entry that is a folder
+  is one row in the sidebar, and is renamed and deleted as one
+  (`matching::bundle_folder`, `posto_engine::entry_files`). `dataFile` remains for many entries in one file.
 - When two collections could hold a file, the more specific one wins: a single
   file, then explicit globs over a whole folder, then the longer base. A glob is
   explicit when it names a folder or a file (`blog/**/*.md`, `**/_index.md`).
@@ -105,7 +107,21 @@ entries either.
 **Guessed collections** (`guessed`) follow from a site's folders, for want of a
 config that names them. They have fields marked `inferred`, which are never
 required and never limit a value. A place in `.posto/` replaces whatever was
-guessed for it.
+guessed for it, and what it says of an inferred field goes over all of the
+guess.
+
+`schema::usage` makes those fields. `FieldUsage` counts what a sample of at most
+300 entries has under each key, and a key becomes a field if a template for new
+entries has it, the framework knows it, or more than one in ten entries use it.
+`fields_in` then fits the fields to one file: a value of another kind gets a
+field of its own kind, or an `unsupported` one, and so does a key that only this
+file has.
+
+**Suggestions.** `options.suggestions` are values other entries have, such as
+tags. Any other is valid too, unlike in a `select`.
+
+**Languages.** `SiteConfig.languages` has the site's languages, each with its
+folder if it has one. Translations stay together in the sidebar and on renames.
 
 ## `.posto/`
 
@@ -186,6 +202,9 @@ exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+- **Components:** the ones a site has, with their fields. Astro's come from
+  component files, Hugo's from shortcode templates, and Eleventy's from the
+  functions its config adds. Posto reads these and never runs them.
 - **Routes:** which page each file makes, by the framework's conventions
   (`file_routes`), and the command with which the framework lists its pages
   itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
@@ -193,6 +212,16 @@ exist today:
   once the dev server has served it.
 - **Address:** what the config says the site's public address is, and the static
   folders, which can have a `CNAME`.
+
+- **New entries:** a collection's filename template says where they go, which
+  can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
+  `entry_name` can keep a part of a name that means something.
+- **Packages:** folders with themes and the like (`package_folders`). What's in
+  a repository of its own, or ignored by the site's, isn't listed.
+
+`ProjectIo::front_matter` is how adapters read entries. The desktop remembers
+what it read until the file changes, so deriving fields, listing files and
+finding routes parse each file once.
 
 Detection markers and skipped folders have one definition, in `posto-core`,
 which the backend uses too.
@@ -209,6 +238,18 @@ Posto doesn't run the config. That would only add what depends on the
 environment or on a loader Posto doesn't know, would execute the site's code to
 show a form, and couldn't work on mobile. A `path` in `.posto/` says where such a
 collection is.
+
+## Hugo
+
+`project::hugo` reads the config as Hugo merges it, and derives a collection for
+each section, the pages in none (`_pages`), the pages of sections (`_index`),
+terms and data files. Text files beside a bundle's index are part of its
+section, though Hugo calls them resources: people edit them.
+
+Archetypes are evaluated in Rust (`hugo::archetype`), not with `hugo new
+content`. That fails when any page of the site has an error, and leaves a
+placeholder in the content folder when it does. Its tests compare with what Hugo
+0.173 makes of the same template.
 
 ## Eleventy and Jekyll
 

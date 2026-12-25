@@ -18,15 +18,14 @@
 //! form.sync(file.content());
 //! ```
 
-use crate::collection_prefs::apply_collection_prefs;
 use crate::data_entries::{document_format, entry_title, write_fields};
 use crate::date_values::{
     date_control_value, date_time_control_value, date_time_value_from_control,
     date_value_from_control, has_time_of_day,
 };
 use crate::form_model::{
-    apply_controlled_templates, as_string, field_for, new_item_value, reference_options,
-    select_value, select_values, write_nulls, SelectValue,
+    apply_controlled_templates, as_string, field_for, new_item_value, select_value, select_values,
+    write_nulls, SelectValue,
 };
 use crate::media::files::Reference;
 use crate::select_options::suggestions;
@@ -45,29 +44,30 @@ use posto_core::project::entry_identity::{entry_at, find_entry, follow_entry, En
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::infer::infer_fields;
-use posto_core::schema::matching::{
-    collection_files, new_entry_extension, new_entry_folder, takes_entries,
-};
+use posto_core::schema::matching::{new_entry_extension, new_entry_folder, takes_entries};
 use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme,
-    Inherited, Label, ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
-    TemplateEditBehavior, UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileGroup, IdScheme, Inherited, Label,
+    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
+    UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+mod choices;
 mod held;
 mod left;
 
-use held::Held;
+use choices::reference_choices;
+pub use choices::ReferenceChoices;
 pub use held::{named_error, Unsaved};
-pub use left::LeftForms;
+use held::{Held, REFUSED};
+pub use left::{unsaved_in, LeftForms};
 
 /// What an edit produced: the file's new text, which can always be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +134,8 @@ pub struct FormContext<'a> {
     pub entry_ids: Option<&'a dyn EntryIdSource>,
     /// Shows the controls that write `.posto` settings.
     pub developer_mode: bool,
+    /// Those worked out before for the same site. `None` starts anew.
+    pub choices: Option<&'a ReferenceChoices>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,14 +183,14 @@ pub enum Control {
     },
     Select {
         value: Option<String>,
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
         clearable: bool,
     },
     Image(ImageControl),
     Reference {
         value: Option<String>,
         /// A stored value no file matches comes first, labeled `(missing)`.
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
         clearable: bool,
         placeholder: Option<String>,
     },
@@ -298,6 +300,37 @@ pub struct FieldRow {
     pub locked: bool,
     pub actions: Vec<FieldAction>,
     pub control: Control,
+}
+
+impl FieldRow {
+    /// This row or the first one in it for which `is` holds, as they're drawn.
+    fn find(&self, is: &impl Fn(&FieldRow) -> bool) -> Option<&FieldRow> {
+        if is(self) {
+            return Some(self);
+        }
+        match &self.control {
+            Control::Object { children } => children.iter().find_map(|row| row.find(is)),
+            Control::List(list) => {
+                let mut rows = list.items.iter().filter_map(|item| item.row.as_ref());
+                rows.find_map(|row| row.find(is))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The first field whose value isn't in the file, by its key.
+pub fn first_unsaved(rows: &[FieldRow]) -> Option<&str> {
+    let found = rows.iter().find_map(|row| row.find(&|row| row.unsaved))?;
+    Some(&found.key)
+}
+
+/// Whether the rows send the user to the raw file for some value.
+pub fn needs_raw(rows: &[FieldRow]) -> bool {
+    let needs = |row: &FieldRow| {
+        matches!(row.control, Control::Unsupported { .. }) || row.error.as_deref() == Some(REFUSED)
+    };
+    rows.iter().any(|row| row.find(&needs).is_some())
 }
 
 #[derive(Clone, Debug)]
@@ -578,30 +611,12 @@ fn descendant_string(value: &Value, path: &[String]) -> Option<String> {
     }
 }
 
-/// What a reference field offers: its collection's entries, labeled and in the
-/// order the sidebar has them.
-fn reference_choices(field: &Field, context: &FormContext) -> Vec<SelectValue> {
-    let Some(collection) = reference_collection(context.config, field) else {
-        return Vec::new();
-    };
-    let files: Vec<FileEntry> = collection_files(collection, context.root, context.groups)
-        .cloned()
-        .collect();
-    reference_options(
-        &apply_collection_prefs(&files, collection),
-        field,
-        Some(collection),
-        context.root,
-        context.entry_ids,
-    )
-}
-
 /// A stored reference's label, or the stored value when no entry matches.
 fn reference_label(context: &FormContext, field: &Field, value: &str) -> String {
     reference_choices(field, context)
-        .into_iter()
+        .iter()
         .find(|option| option.value == value)
-        .map_or_else(|| value.to_string(), |option| option.label)
+        .map_or_else(|| value.to_string(), |option| option.label.clone())
 }
 
 fn reference_collection<'a>(config: &'a SiteConfig, field: &Field) -> Option<&'a Collection> {
@@ -826,6 +841,18 @@ impl Form {
     /// The file was renamed.
     pub fn set_path(&mut self, path: &str) {
         self.path = path.to_string();
+    }
+
+    /// The fields of a record are others now.
+    pub fn set_record_fields(&mut self, next: Vec<Field>) {
+        if let Document::Draft {
+            fields: Some(fields),
+            ..
+        } = &mut self.document
+        {
+            *fields = next;
+            self.refresh();
+        }
     }
 
     /// The schema changed.
@@ -1825,7 +1852,7 @@ impl Form {
             },
             "select" => Control::Select {
                 value: (!text.is_empty()).then_some(text),
-                options: select_values(field),
+                options: Arc::new(select_values(field)),
                 clearable: field.required != Some(true),
             },
             "image" => Control::Image(self.image_control(field, &text, context)),
@@ -1907,7 +1934,7 @@ impl Form {
         let collection = reference_collection(context.config, field);
         let mut options = reference_choices(field, context);
         if !value.is_empty() && !options.iter().any(|option| option.value == value) {
-            options.insert(
+            Arc::make_mut(&mut options).insert(
                 0,
                 SelectValue {
                     value: value.to_string(),
@@ -2165,6 +2192,7 @@ mod tests {
             groups: &[],
             entry_ids: None,
             developer_mode: true,
+            choices: None,
         }
     }
 
@@ -2248,6 +2276,48 @@ mod tests {
             form.value(&[key("links"), 0.into(), key("label")]),
             Some(json!("C"))
         );
+    }
+
+    #[test]
+    fn finds_the_first_unsaved_field_inside_of_closed_items() {
+        let entry = Collection {
+            fields: fields(json!([
+                {"name": "zoo", "type": "string"},
+                {"name": "links", "type": "object", "list": true, "fields": [
+                    {"name": "url", "type": "number", "options": {"max": 5}}
+                ]},
+                {"name": "age", "type": "number", "options": {"max": 5}}
+            ])),
+            ..Collection::default()
+        };
+        let content = "---\nzoo: a\nlinks:\n  - url: 1\n  - url: 2\nage: 3\n---\n";
+        let mut form = Form::frontmatter("/site/a.md", content, Some(entry));
+        let config = SiteConfig::default();
+        assert_eq!(first_unsaved(&form.rows(&context(&config))), None);
+        let url: Vec<PathSegment> = vec!["links".into(), 1.into(), "url".into()];
+        form.set_number(&["age".into()], Some(9.0));
+        form.set_number(&url, Some(9.0));
+        assert_eq!(first_unsaved(&form.rows(&context(&config))), Some("age"));
+        form.open_unsaved();
+        let rows = form.rows(&context(&config));
+        assert_eq!(first_unsaved(&rows), Some("links.1.url"));
+    }
+
+    #[test]
+    fn only_values_without_a_control_need_the_raw_file() {
+        let needs = |kind: &str| {
+            let entry = Collection {
+                fields: fields(json!([
+                    {"name": "seo", "type": "object", "fields": [{"name": "meta", "type": kind}]}
+                ])),
+                ..Collection::default()
+            };
+            let content = "---\nseo:\n  meta: a\n---\n";
+            let form = Form::frontmatter("/site/a.md", content, Some(entry));
+            needs_raw(&form.rows(&context(&SiteConfig::default())))
+        };
+        assert!(needs(UNSUPPORTED));
+        assert!(!needs("string"));
     }
 
     #[test]

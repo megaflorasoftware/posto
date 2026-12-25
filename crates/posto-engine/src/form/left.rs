@@ -1,6 +1,7 @@
 //! Forms of files that were closed with values that couldn't be saved.
 
 use super::{Form, Unsaved};
+use crate::file_paths::{is_at_or_below, moved_path};
 use posto_core::{DataEntryRef, FileEntry};
 
 /// Kept until the file, or the entry of a data document, is opened again. An
@@ -57,27 +58,61 @@ impl LeftForms {
             .for_each(|form| form.sync(content));
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(Form::path)
+    }
+
+    /// A file or folder has another path now.
+    pub fn moved(&mut self, from: &str, to: &str) {
+        for form in &mut self.0 {
+            if let Some(path) = moved_path(form.path(), from, to) {
+                form.set_path(&path);
+            }
+        }
+    }
+
+    /// Files that are gone can't be opened again.
+    pub fn forget_files(&mut self, gone: impl Fn(&str) -> bool) {
+        self.0.retain(|form| !gone(form.path()));
+    }
+
     /// The file or entry was deleted, and what was left of it goes along.
     pub fn forget(&mut self, file: &FileEntry) {
         self.0.retain(|form| {
-            let same = match (form.data_entry(), &file.data_entry) {
+            let gone = match (form.data_entry(), &file.data_entry) {
                 (Some(left), Some(gone)) => {
-                    left.collection == gone.collection && left.identity.is_same(&gone.identity)
+                    form.path() == file.path
+                        && left.collection == gone.collection
+                        && left.identity.is_same(&gone.identity)
                 }
-                (None, None) => true,
-                _ => false,
+                (_, Some(_)) => false,
+                (_, None) => {
+                    let gone = file.folder.as_ref().unwrap_or(&file.path);
+                    is_at_or_below(form.path(), gone)
+                }
             };
-            form.path() != file.path || !same
+            !gone
         });
     }
 
     /// What isn't in the files, by path.
     pub fn unsaved(&self) -> Vec<(String, Vec<Unsaved>)> {
-        let forms = self.0.iter();
-        let mut files: Vec<_> = forms
-            .map(|form| (form.path().to_string(), form.unsaved()))
-            .collect();
+        let mut files: Vec<_> = self.0.iter().map(unsaved_in).collect();
         files.sort_by(|(a, _), (b, _)| a.cmp(b));
         files
     }
+}
+
+/// What isn't in a form's file, and where that is. An entry of a data file is
+/// as if in a folder of that name.
+pub fn unsaved_in(form: &Form) -> (String, Vec<Unsaved>) {
+    let path = match form.data_entry() {
+        Some(entry) => format!("{}/{}", form.path(), entry.id),
+        None => form.path().to_string(),
+    };
+    (path, form.unsaved())
 }

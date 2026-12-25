@@ -5,6 +5,7 @@ use crate::astro::collections::build_astro_config;
 use crate::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
 use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
 use crate::js::modules::Modules;
@@ -26,9 +27,11 @@ use crate::project::layout::{astro_layout, SiteLayout};
 use crate::project::routes::astro::astro_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{astro_config, astro_output, astro_server};
+use crate::shortcodes::{Shortcodes, TagForm};
 use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub struct AstroComponentBlocks;
 
@@ -136,6 +139,10 @@ fn component_dirs(root: &str, io: &dyn ProjectIo) -> Vec<String> {
 }
 
 impl ComponentSchemaSource for AstroComponentBlocks {
+    fn form(&self) -> TagForm {
+        TagForm::Jsx
+    }
+
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
         let arena = Arena::default();
         let modules = Modules::new(&arena, io);
@@ -179,8 +186,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                     "component-not-found",
                     format!("Component source not found: {}", component.path),
                 )],
-                slots: None,
-                has_default_slot: None,
+                ..ComponentFields::default()
             }));
         };
         let empty = SiteConfig::default();
@@ -251,6 +257,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             diagnostics,
             slots: Some(slots.named),
             has_default_slot: Some(slots.has_default),
+            verbatim_content: false,
         }))
     }
 
@@ -260,7 +267,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         document_path: &str,
         local: &str,
         io: &dyn ProjectIo,
-    ) -> String {
+    ) -> Option<String> {
         let binding = match component.export.as_deref() {
             None => local.to_string(),
             Some(name) if name == local => format!("{{ {name} }}"),
@@ -280,10 +287,10 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             }
         }
         // A quote in a folder's name would end the string.
-        match path.contains('\'') {
+        Some(match path.contains('\'') {
             true => format!("import {binding} from {};", Value::String(path)),
             false => format!("import {binding} from '{path}';"),
-        }
+        })
     }
 
     fn imported_component(
@@ -380,6 +387,11 @@ impl ProjectAdapter for AstroAdapter {
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         load_astro_derived_config(root, io)
+    }
+
+    fn body_syntax(&self, path: &str, _: &Arc<Shortcodes>) -> BodySyntax {
+        // Braces are only text in its Markdown.
+        BodySyntax::for_markdown(path, TemplateSyntax::NONE, None)
     }
 
     fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources> {

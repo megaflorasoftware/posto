@@ -71,6 +71,7 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         groups: &[],
         entry_ids: None,
         developer_mode: false,
+        choices: None,
     })
 }
 
@@ -314,6 +315,7 @@ fn entries_are_created_only_where_the_collection_takes_them() {
         groups: &[],
         entry_ids: None,
         developer_mode: false,
+        choices: None,
     });
     let offered: Vec<bool> = rows
         .iter()

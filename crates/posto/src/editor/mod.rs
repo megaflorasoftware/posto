@@ -38,8 +38,11 @@ use posto_engine::editor_pane::{
     EditorHeader, PaneContent,
 };
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
-use posto_engine::form::{Form, FormChange, FormNotice, LeftForms, Unsaved};
+use posto_engine::file_paths::moved_path;
+use posto_engine::form::{unsaved_in, Form, FormChange, FormNotice, LeftForms, Unsaved};
 use props::DocumentContext;
+use std::collections::HashSet;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub enum EditorEvent {
@@ -117,6 +120,13 @@ struct OpenFile {
     raw: Option<Entity<EditorState>>,
 }
 
+impl OpenFile {
+    /// Whether everyone can edit it as text, not only developers.
+    fn offers_raw(&self, cx: &App) -> bool {
+        self.raw_for_all || self.fields.read(cx).needs_raw()
+    }
+}
+
 enum Body {
     Formatted(Entity<BodyEditor>),
     Plain(Entity<TextareaState>),
@@ -136,16 +146,8 @@ impl EditorPane {
                     file,
                 } => this.show(path, content, file.as_ref(), window, cx),
                 FileEvent::Reloaded { .. } => this.show_content(window, cx),
-                FileEvent::RenameFinished {
-                    result: Ok(()),
-                    from,
-                    to,
-                    ..
-                } => {
-                    if this.path() == Some(from) {
-                        this.renamed(to, cx);
-                    }
-                }
+                FileEvent::Moved { from, to } => this.moved(from, to, cx),
+                FileEvent::RenameFinished { result: Ok(()), .. } => {}
                 FileEvent::RenameFinished { .. } => this.filename.update(cx, Filename::reset),
                 FileEvent::DeleteFinished {
                     file,
@@ -197,6 +199,7 @@ impl EditorPane {
         self._site = Some(cx.subscribe(&site, |this, _, event, cx| {
             if let SiteEvent::Refreshed = event {
                 this.refresh_schema(cx);
+                this.forget_deleted(cx);
             }
         }));
         self.site = Some(site);
@@ -345,14 +348,50 @@ impl EditorPane {
         Some(notice)
     }
 
-    /// The values typed in this window that couldn't be saved, by file.
+    /// Forgets the values of files that are gone, which can't be opened again.
+    fn forget_deleted(&mut self, cx: &mut Context<Self>) {
+        if self.left.is_empty() {
+            return;
+        }
+        let paths: HashSet<_> = self.left.paths().map(str::to_string).collect();
+        let gone = cx.background_executor().spawn(async move {
+            let gone = paths.into_iter().filter(|path| !Path::new(path).exists());
+            gone.collect::<HashSet<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let gone = gone.await;
+            this.update(cx, |this, _| {
+                this.left.forget_files(|path| gone.contains(path));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The values typed in this window that couldn't be saved, by file. An
+    /// entry in a data file is as if in a folder of that name.
     pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
         let mut files = self.left.unsaved();
         if let Some(file) = &self.file {
-            files.extend(file.fields.read(cx).unsaved(&file.path, cx));
+            files.push(unsaved_in(file.fields.read(cx).form()));
+        }
+        files.retain(|(_, unsaved)| !unsaved.is_empty());
+        files.extend(self.unsaved_in_site(cx));
+        files
+    }
+
+    /// Those that would be lost with the site: about its library images. What's
+    /// typed in a file is kept until the site is opened again.
+    pub fn unsaved_in_site(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let mut files = Vec::new();
+        if let Some(file) = &self.file {
+            files.extend(file.fields.read(cx).unsaved_details(cx));
         }
         if let Some(library) = &self.library {
             files.extend(library.read(cx).unsaved(cx));
+        }
+        if let Some(site) = &self.site {
+            files.extend(site.read(cx).media.read(cx).unsaved());
         }
         files.retain(|(_, unsaved)| !unsaved.is_empty());
         files
@@ -516,11 +555,9 @@ impl EditorPane {
         });
         cx.subscribe(&raw, |this, raw, event, cx| {
             if let InputEvent::Change = event {
-                let change = FormChange {
-                    content: raw.read(cx).value().to_string(),
-                    entry: None,
-                };
-                this.save(change, cx);
+                let content = raw.read(cx).value().to_string();
+                this.session
+                    .update(cx, |session, cx| session.edit(content, cx));
             }
         })
         .detach();
@@ -573,7 +610,7 @@ impl EditorPane {
 
     /// Leaving developer mode leaves the raw view, as the Tauri app did.
     fn developer_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw_for_all = self.file.as_ref().is_some_and(|file| file.raw_for_all);
+        let raw_for_all = self.file.as_ref().is_some_and(|file| file.offers_raw(cx));
         if !developer_mode(cx) && !raw_for_all && self.tab != EditorTab::Content {
             self.tab = EditorTab::Content;
             let raw = self.header(cx).content == PaneContent::Raw;
@@ -585,10 +622,16 @@ impl EditorPane {
         cx.notify();
     }
 
-    fn renamed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let entry = self.matching_entry(path, None, cx);
+    /// Follows a file or folder that has another path now.
+    fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.left.moved(from, to);
+        let Some(file) = &self.file else { return };
+        let Some(path) = moved_path(&file.path, from, to) else {
+            return;
+        };
+        let entry = self.matching_entry(&path, file.data_entry.as_ref(), cx);
         let Some(file) = &mut self.file else { return };
-        file.path = path.to_string();
+        file.path = path;
         file.entry = entry;
         self.update_form(cx);
     }
@@ -746,7 +789,7 @@ impl EditorPane {
 
     fn save(&mut self, change: FormChange, cx: &mut Context<Self>) {
         self.session
-            .update(cx, |session, cx| session.edit(change, cx));
+            .update(cx, |session, cx| session.edit_form(change, cx));
     }
 
     fn header(&self, cx: &App) -> EditorHeader {
@@ -760,7 +803,8 @@ impl EditorPane {
             self.session.read(cx).file().data_entry(),
             self.tab,
             developer_mode(cx),
-            file.is_some_and(|file| file.raw_for_all),
+            // Or there would be no way back from it.
+            file.is_some_and(|file| file.raw.is_some() || file.offers_raw(cx)),
         )
     }
 
@@ -980,7 +1024,9 @@ impl EditorPane {
             .text_color(warning)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.set_tab(EditorTab::Content, window, cx);
-                this.scroll.scroll_to_top_of_item(0);
+                let Some(file) = &this.file else { return };
+                file.fields
+                    .update(cx, |fields, cx| fields.show_unsaved(&this.scroll, cx));
             }));
         Some(button)
     }

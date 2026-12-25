@@ -17,7 +17,7 @@ pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use grid::file_icon;
 pub use import::{import_chosen, import_dropped};
-pub use index::MediaIndex;
+pub use index::{EntryEvent, MediaIndex};
 pub use library_pane::{LibraryEvent, LibraryPane, Wanted};
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
 pub use sidebar::{MediaFile, MediaSidebar};
@@ -32,6 +32,8 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::Backend;
 use posto_core::project::entry_ids::{EntryIdSource, PATH_ENTRY_IDS};
 use posto_core::{FileGroup, SiteConfig};
+use posto_engine::current_file::FileChanges;
+use posto_engine::media::image_library_references::MediaOutcome;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -74,23 +76,37 @@ impl MediaContext {
     /// Runs work that moves, renames or deletes media, which can rewrite the
     /// documents that mention it. Open edits are saved first so none are lost,
     /// and everything is read again after.
+    ///
+    /// The work says which files it moved or removed.
     pub fn change<T: Send + 'static>(
         &self,
-        work: impl FnOnce(Backend) -> T + Send + 'static,
+        work: impl FnOnce(Backend) -> (T, FileChanges) + Send + 'static,
         cx: &mut App,
     ) -> Task<Option<T>> {
         let index = self.index(cx);
-        index.update(cx, |index, cx| index.save_entries(cx));
+        index.update(cx, |index, cx| index.hold(cx));
         let work = self
             .session
-            .update(cx, |session, cx| session.change_files(cx, work));
+            .update(cx, |session, cx| session.move_files(cx, work));
         let context = self.clone();
         cx.spawn(async move |cx| {
             let result = work.await;
-            cx.update(|cx| context.refresh(cx));
+            cx.update(|cx| {
+                index.update(cx, |index, cx| index.release(cx));
+                context.refresh(cx)
+            });
             result
         })
     }
+}
+
+/// The result of moving media, with what moved.
+fn with_changes(
+    result: Result<MediaOutcome, String>,
+) -> (Result<MediaOutcome, String>, FileChanges) {
+    let changes = result.as_ref().map(MediaOutcome::changes);
+    let changes = changes.unwrap_or_default();
+    (result, changes)
 }
 
 /// Asks for files to bring into the site.

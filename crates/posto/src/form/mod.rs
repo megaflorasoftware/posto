@@ -11,5 +11,5 @@ mod lists;
 mod number;
 
 pub use fields::{
-    FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget, MediaReference,
+    init, FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget, MediaReference,
 };

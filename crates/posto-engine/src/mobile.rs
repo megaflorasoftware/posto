@@ -5,6 +5,7 @@
 //! `src-tauri` and `apps/ios/native` expose these functions as commands of the
 //! same names. All of them block.
 
+use crate::file_actions::folder_on_disk;
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
@@ -20,7 +21,8 @@ use posto_core::posto::config::{
     update_posto_index_source, PostoCollectionSettings, POSTO_DIR,
 };
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, ComponentFields, ComponentRef, InvalidationScope,
+    invalidation_scopes_for_paths, ComponentFields, ComponentRef, ComponentSchemaSource,
+    InvalidationScope,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
@@ -34,6 +36,7 @@ use posto_core::schema::matching::{
     belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
     path_in_collection, takes_entries,
 };
+use posto_core::shortcodes::TagForm;
 use posto_core::{
     Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo, SiteConfig,
 };
@@ -119,7 +122,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
             derives_collections: capabilities.derives_collections,
-            component_blocks: capabilities.component_blocks.is_some(),
+            component_blocks: imported_from(project.kind).is_some(),
             entry_ids: capabilities.entry_ids.is_some(),
         },
         frontmatter: schemas.config.frontmatter.unwrap_or_default(),
@@ -350,6 +353,13 @@ pub struct InsertableComponent {
     pub import: String,
 }
 
+/// Where a site's components are, if documents import them. Mobile's editor
+/// doesn't know shortcodes, and keeps them as they are.
+fn imported_from(project: ProjectType) -> Option<&'static dyn ComponentSchemaSource> {
+    let source = project_adapter(project).capabilities().component_blocks;
+    source.filter(|source| source.form() == TagForm::Jsx)
+}
+
 /// The components that can be inserted into a document.
 pub fn list_components(
     root: String,
@@ -365,14 +375,16 @@ pub fn list_components_from(
     document_path: &str,
     io: &dyn ProjectIo,
 ) -> Result<Vec<InsertableComponent>, String> {
-    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+    let Some(source) = imported_from(project) else {
         return Ok(Vec::new());
     };
     let components = source.list_components(root, io)?.into_iter();
     Ok(components
-        .map(|component| InsertableComponent {
-            import: source.import_for(&component, document_path, &component.name, io),
-            component,
+        .filter_map(|component| {
+            Some(InsertableComponent {
+                import: source.import_for(&component, document_path, &component.name, io)?,
+                component,
+            })
         })
         .collect())
 }
@@ -393,7 +405,7 @@ pub fn imported_components(
     document_path: String,
     statements: Vec<String>,
 ) -> BTreeMap<String, ImportedComponent> {
-    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+    let Some(source) = imported_from(project) else {
         return BTreeMap::new();
     };
     let imports = statements.iter().flat_map(|text| import_bindings(text));
@@ -426,7 +438,7 @@ pub fn component_fields_from(
     components: &[ComponentRef],
     io: &dyn ProjectIo,
 ) -> Vec<Option<ComponentFields>> {
-    let source = project_adapter(project).capabilities().component_blocks;
+    let source = imported_from(project);
     components
         .iter()
         .map(|component| {
@@ -461,11 +473,7 @@ pub fn plan_new_file(
     config: SiteConfig,
     group: FileGroup,
 ) -> Result<PlannedFile, String> {
-    let folder = new_file_folder(&root, &group.path, &config);
-    let group = match folder == group.path {
-        true => group,
-        false => listed_group(folder),
-    };
+    let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
     let format = new_file_format(&root, &group.path, &config);
     let site = NewFileSite {
         root: &root,
@@ -490,7 +498,7 @@ pub fn plan_new_entry(
         .filter(|entry| entry.data_file.is_none() && takes_entries(entry))
         .ok_or_else(|| format!("{collection} takes no new files"))?;
     let folder = new_entry_folder(entry).unwrap_or_default();
-    let group = listed_group(format!("{root}/{folder}").trim_end_matches('/').to_string());
+    let group = folder_on_disk(format!("{root}/{folder}").trim_end_matches('/').to_string());
     let format = collection_format(&root, entry, &config);
     let site = NewFileSite {
         root: &root,
@@ -499,24 +507,6 @@ pub fn plan_new_entry(
         io: &NativeIo,
     };
     build_filled_file(site, entry, &group, &values, format).map(PlannedFile::from)
-}
-
-/// A folder with the files in it, which a new name has to differ from.
-fn listed_group(path: String) -> FileGroup {
-    let files = posto_backend::fs::list_dir_files(path.clone(), Vec::new()).unwrap_or_default();
-    FileGroup {
-        files: files
-            .into_iter()
-            .filter(|file| file.path == format!("{path}/{}", file.name))
-            .map(|file| FileEntry {
-                name: file.name,
-                path: file.path,
-                ..FileEntry::default()
-            })
-            .collect(),
-        path,
-        ..FileGroup::default()
-    }
 }
 
 /// Where a saved file moves to when its name follows its fields.

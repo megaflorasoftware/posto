@@ -16,6 +16,7 @@ use posto_engine::reference_entry::create_reference_entry;
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::{sidebar_display_tree, visible_rows, OpenFolders};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 struct Site {
     dir: tempfile::TempDir,
@@ -93,6 +94,7 @@ fn context<'a>(site: &'a Site, groups: &'a [FileGroup]) -> FormContext<'a> {
         groups,
         entry_ids: Some(&PATH_ENTRY_IDS),
         developer_mode: false,
+        choices: None,
     }
 }
 
@@ -318,21 +320,20 @@ fn posto_describes_a_site_of_any_framework() {
         let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
         assert_eq!(schemas.config.diagnostics, None);
         site.config = (*schemas.config).clone();
+        // Hugo has a collection for the pages of sections, and one for pages in
+        // none, which is where the first of those can be made.
+        let sections = match kind {
+            ProjectType::Hugo => vec!["Pages", "Section pages", "  posts", "content", "  posts"],
+            _ => vec!["content", "  posts", "    _index.md"],
+        };
         assert_eq!(
             site.sidebar(),
             [
-                "Posts",
-                "  trip",
-                "Home",
-                "Authors",
-                "  ada",
-                "  bob",
-                "content",
-                "  posts",
-                "    _index.md",
-                "    trip",
-                "      notes.md",
+                vec!["Posts", "  trip", "Home", "Authors", "  ada", "  bob"],
+                sections,
+                vec!["    trip", "      notes.md"],
             ]
+            .concat()
         );
 
         // An entry of a document goes by its ID; the path is the document's.
@@ -418,5 +419,181 @@ fn new_files_have_the_frontmatter_the_site_is_set_to() {
     };
     create_new_file(&site.root, &group, &site.config, adapter).expect("created");
     let content = site.read("content/untitled.md");
-    assert_eq!(content, "+++\ntitle = \"Untitled\"\n+++\n");
+    // What Hugo starts new pages with, but not as it writes it.
+    let start = "+++\ntitle = \"Untitled\"\ndate = 20";
+    assert!(
+        content.starts_with(start) && content.ends_with("draft = true\n+++\n"),
+        "{content}"
+    );
+}
+
+/// A Hugo site without any `.posto/`.
+fn hugo_site(files: &[(&str, &str)]) -> (Site, Arc<Schemas>) {
+    let mut site = Site::new(json!({}), files);
+    let adapter = project_adapter(ProjectType::Hugo);
+    let schemas = Arc::new(Schemas::load(&site.root, adapter, &NativeIo, None));
+    assert_eq!(schemas.error, None);
+    site.config = (*schemas.config).clone();
+    (site, schemas)
+}
+
+const PAGE: &str = "---\ntitle: A\ntags: [go]\n---\nText\n";
+
+#[test]
+fn entries_that_are_folders_are_one_row_with_their_translations_beside_them() {
+    let (site, _) = hugo_site(&[
+        ("hugo.toml", "[languages.en]\n[languages.fr]\n"),
+        ("content/_index.md", PAGE),
+        ("content/posts/_index.md", PAGE),
+        ("content/posts/zoo.md", PAGE),
+        ("content/posts/zoo.fr.md", "---\ntitle: Le zoo\n---\n"),
+        ("content/posts/trip/index.md", "---\ntitle: Trip\n---\n"),
+        (
+            "content/posts/trip/index.fr.md",
+            "---\ntitle: Voyage\n---\n",
+        ),
+        ("content/posts/trip/notes.md", "Notes"),
+        ("content/posts/trip/cover.jpg", ""),
+        ("content/posts/2024/old/index.md", PAGE),
+    ]);
+    assert_eq!(
+        site.sidebar(),
+        [
+            "Pages",
+            "Posts",
+            "  zoo.md",
+            "  zoo.fr.md",
+            "  trip",
+            "  trip (fr)",
+            "  2024",
+            "    old",
+            "  trip",
+            "    notes.md",
+            "Section pages",
+            "  Home",
+            "  posts",
+        ]
+    );
+}
+
+#[test]
+fn a_language_with_a_folder_is_one_step_in_the_sidebar() {
+    let (site, _) = hugo_site(&[
+        (
+            "hugo.toml",
+            "[languages.en]\ncontentDir = 'content/en'\n[languages.fr]\ncontentDir = 'content/fr'\n",
+        ),
+        ("content/en/docs/a.md", PAGE),
+        ("content/en/docs/more/b.md", PAGE),
+        ("content/fr/docs/a.md", PAGE),
+    ]);
+    assert_eq!(
+        site.sidebar(),
+        [
+            "Docs",
+            "  en",
+            "    a.md",
+            "    more",
+            "      b.md",
+            "  fr",
+            "    a.md",
+            "Pages",
+            "  en"
+        ]
+    );
+}
+
+#[test]
+fn a_first_page_can_be_made_in_an_empty_site() {
+    let (site, schemas) = hugo_site(&[("hugo.toml", "")]);
+    assert_eq!(site.sidebar(), ["Pages"]);
+    let groups = site.groups();
+    let tree = sidebar_display_tree(&groups, Some(&site.config), &site.root);
+    let adapter = project_adapter(ProjectType::Hugo);
+    let made = create_new_file(&site.root, &tree[0].display.group, &site.config, adapter);
+    let Ok(Some(CreatedFile::File { path, .. })) = made else {
+        panic!("{made:?}");
+    };
+    assert_eq!(path, format!("{}/content/untitled.md", site.root));
+    assert!(site.read("content/untitled.md").contains("draft: true"));
+
+    // It's known by now, and what it says next changes nothing.
+    let known = schemas.reload(&site.root, adapter, &NativeIo);
+    let content = site
+        .read("content/untitled.md")
+        .replace("Untitled", "Hello");
+    std::fs::write(&path, content).unwrap();
+    let again = known.reload(&site.root, adapter, &NativeIo);
+    assert!(Arc::ptr_eq(&known, &again));
+}
+
+#[test]
+fn a_form_offers_the_terms_of_the_site() {
+    let (site, _) = hugo_site(&[
+        ("hugo.toml", ""),
+        ("content/posts/a.md", PAGE),
+        (
+            "content/posts/b.md",
+            "---\ntitle: B\ntags: [go, css]\n---\n",
+        ),
+        (
+            "content/posts/c.md",
+            "---\ntitle: C\ntags: [css, \"\"]\nmood: odd\n---\n",
+        ),
+    ]);
+    let groups = site.groups();
+    let mut form = site.form("content/posts/c.md");
+    let suggested = |form: &Form| {
+        let rows = form.rows(&context(&site, &groups));
+        let tags = rows.iter().find(|row| row.key == "tags").expect("tags");
+        let Control::List(list) = &tags.control else {
+            panic!("{tags:?}");
+        };
+        match &list.items[1].row.as_ref().expect("an item").control {
+            Control::Text { suggestions, .. } => suggestions.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Not the one the page has already.
+    assert_eq!(suggested(&form), ["go"]);
+    let change = form
+        .set_text(&["tags".into(), 1.into()], "new")
+        .expect("a change");
+    assert!(form.is_valid(), "{:?}", form.errors());
+    assert!(
+        change.content.contains("tags: [css, \"new\"]"),
+        "{}",
+        change.content
+    );
+    // What only this page has can be edited too.
+    assert!(form.set_text(&["mood".into()], "fine").is_some());
+}
+
+/// Finding F12: a reference stored a file's path, which Hugo can't use.
+#[test]
+fn a_reference_in_a_hugo_site_is_an_entrys_name() {
+    let (site, _) = hugo_site(&[
+        ("hugo.toml", "[taxonomies]\nauthor = 'authors'\n"),
+        ("content/authors/ada/_index.md", "---\ntitle: Ada\n---\n"),
+        ("content/posts/a.md", PAGE),
+        (
+            ".posto/collections/posts.json",
+            r#"{ "fields": { "lead": { "type": "reference", "options": { "collection": "authors" } } } }"#,
+        ),
+    ]);
+    let groups = site.groups();
+    let adapter = project_adapter(ProjectType::Hugo);
+    let rows = site.form("content/posts/a.md").rows(&FormContext {
+        entry_ids: adapter.capabilities().entry_ids,
+        ..context(&site, &groups)
+    });
+    let lead = rows.iter().find(|row| row.key == "lead").expect("lead");
+    let Control::Reference { options, .. } = &lead.control else {
+        panic!("{lead:?}");
+    };
+    let options: Vec<_> = options
+        .iter()
+        .map(|option| (option.value.as_str(), option.label.as_str()))
+        .collect();
+    assert_eq!(options, [("ada", "Ada")]);
 }

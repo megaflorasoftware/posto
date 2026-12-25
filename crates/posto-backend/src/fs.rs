@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use crate::front_matter::front_matter;
+use crate::front_matter::{front_matter, prepare};
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
@@ -83,6 +83,38 @@ fn output_paths(root: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What in the site isn't its own, as full paths: what its framework writes
+/// when it builds, and packages it fetched.
+fn foreign_paths(root: &str) -> Vec<PathBuf> {
+    let mut paths = output_paths(root);
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return paths;
+    };
+    let adapter = project_adapter(project.kind);
+    for folder in adapter.package_folders(root, &NativeIo) {
+        paths.extend(fetched_packages(root, &Path::new(root).join(folder)));
+    }
+    paths
+}
+
+/// The packages in a folder that git doesn't keep with the site: they have a
+/// repository of their own, as submodules do, or are ignored. The others are
+/// part of the site, so whoever edits it may well edit them.
+fn fetched_packages(root: &str, folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let packages = entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir());
+    let (mut fetched, kept): (Vec<_>, Vec<_>) =
+        packages.partition(|path| path.join(".git").exists());
+    if !kept.is_empty() {
+        let kept = kept.iter().map(|path| path.to_text()).collect();
+        let ignored = crate::git::ignored_paths(root.to_string(), kept);
+        fetched.extend(ignored.unwrap_or_default().into_iter().map(PathBuf::from));
+    }
+    fetched
+}
+
 fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<FileGroup>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -106,10 +138,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .unwrap_or_default();
             // Code (.ts, .css, config files, …) isn't content.
             if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path.to_text());
                 files.push(FileEntry {
-                    title: frontmatter_title(frontmatter.as_ref()),
-                    frontmatter,
                     name,
                     path: path.to_text(),
                     ..FileEntry::default()
@@ -118,8 +147,6 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
         }
     }
     if !files.is_empty() {
-        // Sort by what the sidebar displays: frontmatter title, else filename.
-        files.sort_by_key(|f| f.title.as_ref().unwrap_or(&f.name).to_lowercase());
         groups.push(FileGroup {
             label: dir.strip_prefix(root).unwrap_or(dir).to_text(),
             path: dir.to_text(),
@@ -135,7 +162,8 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
 
 /// The sidebar: one flat group per folder under `root` that directly holds
 /// text files (each `label` is the folder relative to `root`, "" for the
-/// root itself), leaving out what its framework's builds write, sorted by
+/// root itself), leaving out what its framework's builds write and packages
+/// it fetched, sorted by
 /// label, then one `kind: "styles"` group with every
 /// stylesheet. Files sort by frontmatter title, else name.
 pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
@@ -144,8 +172,20 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
         return Err(format!("Not a directory: {root}"));
     }
     let mut groups = Vec::new();
-    let output = output_paths(&root);
+    let output = foreign_paths(&root);
     collect_groups(path, path, &output, &mut groups);
+    let files = groups.iter().flat_map(|group| &group.files);
+    prepare(&files.map(|file| file.path.clone()).collect::<Vec<_>>());
+    for group in &mut groups {
+        for file in &mut group.files {
+            file.frontmatter = frontmatter_scalars(&file.path);
+            file.title = frontmatter_title(file.frontmatter.as_ref());
+        }
+        // Sort by what the sidebar displays: frontmatter title, else filename.
+        group
+            .files
+            .sort_by_cached_key(|file| file.title.as_ref().unwrap_or(&file.name).to_lowercase());
+    }
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
     // All stylesheets in the tree form one flat "Styles" section, appended
@@ -476,8 +516,19 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
     Ok(directories)
 }
 
+/// Why a file couldn't be read, for the user.
+fn read_error(path: &str, error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::InvalidData => format!(
+            "{path} isn't UTF-8 text, which is all Posto can read. \
+             Another app may have saved it in another encoding."
+        ),
+        _ => format!("Failed to read {path}: {error}"),
+    }
+}
+
 pub fn read_text_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {path}: {e}"))
+    std::fs::read_to_string(&path).map_err(|error| read_error(&path, error))
 }
 
 /// Reads a UTF-8 text file when present. Absence is expected; all other I/O
@@ -486,16 +537,41 @@ pub fn read_text_file_optional(path: String) -> Result<Option<String>, String> {
     match std::fs::read_to_string(&path) {
         Ok(content) => Ok(Some(content)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Failed to read {path}: {error}")),
+        Err(error) => Err(read_error(&path, error)),
     }
 }
 
+/// The file that `path` stands for, if it's a link: also when that is gone.
+pub(crate) fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    // As many as Linux follows.
+    const MOST: usize = 40;
+    let mut path = path.to_path_buf();
+    for _ in 0..MOST {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = std::fs::read_link(&path)?;
+                path = path.parent().unwrap_or(Path::new("")).join(target);
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other("its links lead in a circle"))
+}
+
+/// Writes a file in one step. A link stays one, and its file is written. A
+/// file that may not be written to is left alone, and others keep their
+/// permissions.
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     // Write to a sibling temp file and rename it over the target so file
     // watchers (e.g. the site's dev server) see one atomic change instead of
     // a truncate followed by a write — a truncate-then-write can trigger two
     // hot reloads in a row.
-    let target = Path::new(&path);
+    let target =
+        &link_target(Path::new(&path)).map_err(|e| format!("Failed to write {path}: {e}"))?;
+    let permissions = writable_permissions(target).map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("{path} is read-only, so it wasn't saved."),
+        _ => format!("Failed to write {path}: {error}"),
+    })?;
     // Settings writes target files in directories that may not exist yet
     // (`.posto/collections/…`); create them rather than failing.
     if let Some(dir) = target.parent() {
@@ -506,11 +582,31 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
         .ok_or_else(|| format!("Invalid path: {path}"))?
         .to_string_lossy();
     let tmp = target.with_file_name(format!(".{file_name}.posto-tmp"));
-    std::fs::write(&tmp, content).map_err(|e| format!("Failed to write {path}: {e}"))?;
-    std::fs::rename(&tmp, target).map_err(|e| {
+    let written = std::fs::write(&tmp, content)
+        .and_then(|()| match permissions {
+            Some(permissions) => std::fs::set_permissions(&tmp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&tmp, target));
+    written.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to write {path}: {e}")
     })
+}
+
+/// The permissions of a file that's to be replaced, if it's there. Replacing
+/// it takes none, so this asks whether writing to it would do.
+fn writable_permissions(path: &Path) -> std::io::Result<Option<std::fs::Permissions>> {
+    let permissions = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if permissions.readonly() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    std::fs::OpenOptions::new().write(true).open(path)?;
+    Ok(Some(permissions))
 }
 
 /// The sidebar hides dotfiles, so creating one (e.g. a filename template
@@ -551,13 +647,40 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
 pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
     reject_hidden(to)?;
-    if Path::new(to).exists() {
-        return Err(format!("File already exists: {to}"));
-    }
     if let Some(dir) = Path::new(to).parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    std::fs::copy(from, to).map(|_| ()).map_err(failed)
+    let mut source = std::fs::File::open(from).map_err(failed)?;
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to);
+    let mut copy = created.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("File already exists: {to}"),
+        _ => failed(error),
+    })?;
+    std::io::copy(&mut source, &mut copy).map_err(|error| {
+        let _ = std::fs::remove_file(to);
+        failed(error)
+    })?;
+    Ok(())
+}
+
+/// Where to keep the user's version of a file beside another one:
+/// `post (yours).md` for `post.md`.
+pub(crate) fn path_for_yours(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
+        Some(dot) => name.split_at(dot),
+        None => (&*name, ""),
+    };
+    let numbered = |number: usize| match number {
+        1 => format!("{stem} (yours){extension}"),
+        _ => format!("{stem} (yours {number}){extension}"),
+    };
+    let mut paths = (1..).map(|number| path.with_file_name(numbered(number)));
+    let free = paths.find(|path| std::fs::symlink_metadata(path).is_err());
+    free.unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The names of what's directly in a folder: files and folders. Empty when
@@ -569,9 +692,43 @@ pub fn names_in(dir: &str) -> Vec<String> {
         .collect()
 }
 
-/// Moves a folder with all that's in it, failing when the target exists.
-pub fn rename_folder(from: &str, to: &str) -> Result<(), String> {
-    rename_file(from.to_string(), to.to_string())
+/// Every file in a folder at any depth, hidden ones too, by its path in it.
+/// Links aren't followed, and a folder that can't be read counts as a file.
+/// Finder's own files are nobody's.
+pub fn everything_in(dir: &str) -> Vec<String> {
+    fn collect(dir: &Path, inside: &str, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            found.push(inside.to_string());
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                collect(&entry.path(), &format!("{inside}{name}/"), found);
+            } else if name != ".DS_Store" {
+                found.push(format!("{inside}{name}"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(Path::new(dir), "", &mut found);
+    found.sort();
+    found
+}
+
+/// Whether something other than `from` has the name `to`. A disk that ignores
+/// case or how accents are written finds `from` by both.
+fn is_taken(from: &Path, to: &Path) -> bool {
+    if std::fs::symlink_metadata(to).is_err() {
+        return false;
+    }
+    let same_file = || Some(from.canonical().ok()? == to.canonical().ok()?);
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return true;
+    };
+    let has_exactly = std::fs::read_dir(folder)
+        .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name));
+    has_exactly || same_file() != Some(true)
 }
 
 /// Deletes the folder that is all of an entry, given the entry's file in it.
@@ -582,13 +739,13 @@ pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
     std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
 }
 
-/// Moves a file, failing when the target already exists — the auto-rename
+/// Moves a file or folder, failing when the target already exists — the auto-rename
 /// flow (filenames derived from frontmatter) must never clobber another
 /// entry.
 pub fn rename_file(from: String, to: String) -> Result<(), String> {
     reject_hidden(&to)?;
     let target = Path::new(&to);
-    if target.exists() {
+    if is_taken(Path::new(&from), target) {
         return Err(format!("File already exists: {to}"));
     }
     std::fs::rename(&from, target).map_err(|e| format!("Failed to rename {from}: {e}"))
@@ -816,7 +973,7 @@ pub fn rename_image_library_asset(
     if image == target_image || metadata == target_metadata {
         return Err("Choose a different filename".to_string());
     }
-    if target_image.exists() || target_metadata.exists() {
+    if is_taken(&image, &target_image) || is_taken(&metadata, &target_metadata) {
         return Err("An image-library destination already exists".to_string());
     }
 
@@ -876,7 +1033,7 @@ pub fn rename_media_file(
     if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
         return Err("Invalid media file".to_string());
     }
-    if target.exists() {
+    if is_taken(&canonical_file, &target) {
         return Err(format!("File already exists: {}", target.display()));
     }
     std::fs::rename(&canonical_file, &target)
@@ -1460,6 +1617,31 @@ mod tests {
             None
         );
         assert!(read_text_file_optional(temp.path().to_text()).is_err());
+    }
+
+    #[test]
+    fn a_fetched_theme_is_not_part_of_the_site() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git2::Repository::init(root).unwrap();
+        write("hugo.toml", "theme = 'mine'");
+        write("content/a.md", "A");
+        write(".gitignore", "themes/downloaded/\n");
+        for theme in ["mine", "submodule", "downloaded"] {
+            write(&format!("themes/{theme}/README.md"), "Theme");
+            write(&format!("themes/{theme}/assets/{theme}.css"), "");
+        }
+        write("themes/submodule/.git", "gitdir: ../../.git/modules/x");
+        let groups = list_files(root.to_text()).unwrap();
+        let labels: Vec<_> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["content", "themes/mine", "Styles"]);
+        let styles: Vec<_> = groups[2].files.iter().map(|file| &*file.name).collect();
+        assert_eq!(styles, ["mine.css"]);
     }
 
     #[test]

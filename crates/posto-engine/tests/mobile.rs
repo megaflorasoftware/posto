@@ -221,7 +221,7 @@ fn a_site_comes_with_everything_it_defines() {
     let project = mobile::load_project(site.root.clone()).expect("project");
     assert_eq!(project.project.kind, ProjectType::Hugo);
     assert_eq!(project.config.content[0].name, "posts");
-    assert!(!project.has_derived);
+    assert!(project.has_derived);
     assert!(!project.capabilities.component_blocks);
     let json = serde_json::to_value(&project).expect("json");
     assert_eq!(json["frontmatter"], "toml");
@@ -290,7 +290,7 @@ fn files_come_with_the_collection_they_belong_to() {
         .map(|entry| (entry.file.name.as_str(), entry.collection.as_deref()))
         .collect();
     assert_eq!(owners["one.md"], Some("posts"));
-    assert_eq!(owners["_index.md"], None);
+    assert_eq!(owners["_index.md"], Some("_index"));
     let data = group("data/authors.yaml");
     assert_eq!(data.data_collection.as_deref(), Some("authors"));
     assert_eq!(data.files[0].file.title.as_deref(), Some("Ada"));
@@ -298,7 +298,8 @@ fn files_come_with_the_collection_they_belong_to() {
 
     let paths = vec![site.at("content/posts/new.md"), site.at("content/new.md")];
     let matches = mobile::match_files(site.root.clone(), project.config, paths);
-    assert_eq!(matches, [Some("posts".to_string()), None]);
+    let expected = ["posts", "_pages"].map(|name| Some(name.to_string()));
+    assert_eq!(matches, expected);
 }
 
 #[test]
@@ -314,7 +315,10 @@ fn a_changed_file_says_what_to_read_again() {
         [InvalidationScope::DerivedConfig]
     );
     assert!(affected("hugo.toml").contains(&InvalidationScope::ProjectType));
-    assert_eq!(affected("content/posts/one.md"), []);
+    // Its fields are part of what the section's are taken from.
+    let fields = [InvalidationScope::DerivedConfig];
+    assert_eq!(affected("content/posts/one.md"), fields);
+    assert_eq!(affected("static/a.jpg"), []);
 }
 
 #[test]
@@ -341,6 +345,41 @@ fn a_documents_components_are_found_through_its_imports() {
         assert_eq!(component.path, site.at("src/components/Card.astro"));
         let schema = component.schema.as_ref().expect("schema");
         assert_eq!(schema.fields[0].name, "title");
+    }
+}
+
+/// They're nothing to import, and mobile's editor keeps them as they are.
+#[test]
+fn shortcodes_are_not_components_there() {
+    let hugo = Site::new(&[
+        ("hugo.toml", "title = 'x'"),
+        (
+            "layouts/_shortcodes/note.html",
+            "{{ .Get \"kind\" }}{{ .Inner }}",
+        ),
+    ]);
+    let config = "export default (c) => { c.addShortcode('user', (name) => name); };";
+    let eleventy = Site::new(&[("eleventy.config.js", config)]);
+    for (site, kind) in [(hugo, ProjectType::Hugo), (eleventy, ProjectType::Eleventy)] {
+        let project = mobile::load_project(site.root.clone()).expect("project");
+        assert_eq!(project.project.kind, kind);
+        assert!(!project.capabilities.component_blocks);
+        let document = site.at("content/a.md");
+        let listed = mobile::list_components(site.root.clone(), kind, document.clone());
+        assert_eq!(listed.expect("components"), []);
+        let statements = vec!["import note from './note';".to_string()];
+        let config = SiteConfig::default();
+        let imported = mobile::imported_components(kind, config.clone(), document, statements);
+        assert!(imported.is_empty());
+        let shortcode = ComponentRef {
+            name: "figure".into(),
+            path: String::new(),
+            export: None,
+        };
+        assert_eq!(
+            mobile::component_fields(kind, config, vec![shortcode]),
+            [None]
+        );
     }
 }
 
@@ -389,7 +428,10 @@ fn new_files_have_the_sites_frontmatter() {
     };
     let file = mobile::plan_new_file(site.root.clone(), config.clone(), group).expect("a file");
     assert_eq!(file.path, site.at("content/posts/untitled.md"));
-    assert_eq!(file.content, "+++\ntitle = \"Untitled\"\n+++\n");
+    // What Hugo starts a page with, in the site's format.
+    let start = "+++\ntitle = \"Untitled\"\ndate = 20";
+    assert!(file.content.starts_with(start), "{}", file.content);
+    assert!(file.content.ends_with("draft = true\n+++\n"));
 
     let values = json!({ "title": "One" })
         .as_object()

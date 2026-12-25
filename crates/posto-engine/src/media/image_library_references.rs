@@ -9,10 +9,13 @@ use super::addresses::{is_prose, Found, Moves, Syntax};
 use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
+use crate::current_file::FileChanges;
+use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
-use posto_core::media::paths::{resolve_media_for_value, resolve_relative_media_path};
+use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relative_media_path};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
@@ -85,10 +88,27 @@ pub enum LeftBehind {
 /// What became of a change to media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaOutcome {
-    Done(ImageLibraryReferenceUpdatePlan),
+    Done {
+        plan: ImageLibraryReferenceUpdatePlan,
+        /// Files and folders, by their old and new paths.
+        moved: Vec<(String, String)>,
+    },
     /// Nothing changed yet: these files, relative to the site, seem to mention
     /// the media and would keep its old address.
     Asks(Vec<String>),
+}
+
+impl MediaOutcome {
+    /// What an open file has to follow.
+    pub fn changes(&self) -> FileChanges {
+        FileChanges {
+            moved: match self {
+                Self::Done { moved, .. } => moved.clone(),
+                Self::Asks(_) => Vec::new(),
+            },
+            removed: Vec::new(),
+        }
+    }
 }
 
 /// The question about files that would keep a file's old address.
@@ -578,12 +598,14 @@ impl Planner<'_> {
 
     /// Whether the text could need a change, so that it's worth parsing.
     fn concerns(&self, text: &str) -> bool {
+        let text = &composed(text);
         self.moves.named_in(text)
             || self.relocations().iter().any(|moved| {
-                let name = moved.old_image_path.rsplit('/').next().unwrap_or_default();
-                (moved.old_entry_id != moved.new_entry_id && text.contains(&moved.old_entry_id))
+                let name = &composed(moved.old_image_path.rsplit('/').next().unwrap_or_default());
+                let id = composed(&moved.old_entry_id);
+                (moved.old_entry_id != moved.new_entry_id && text.contains(id.as_ref()))
                     || (moved.new_alt.is_some()
-                        && (text.contains(name) || text.contains(&encode_path(name))))
+                        && (text.contains(name.as_ref()) || text.contains(&encode_path(name))))
             })
     }
 
@@ -654,7 +676,8 @@ impl Planner<'_> {
 
     fn update_data(&self, path: &str, previous: &str, format: DocumentFormat) -> Updated {
         let entry = match_entry(self.change.config, self.change.root, path);
-        let entry = entry.filter(|entry| entry.data_file.is_some());
+        // Without fields, a collection says no more of it than its text does.
+        let entry = entry.filter(|entry| entry.data_file.is_some() && !entry.fields.is_empty());
         let mut parsed = parse_data_document(previous, format);
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
@@ -778,11 +801,12 @@ impl Planner<'_> {
             return address == image;
         }
         let decoded = decode_uri_component(address).unwrap_or_else(|| address.to_string());
-        resolve_relative_media_path(document, address).as_deref() == Some(image)
+        let is_image = |file: &str| composed(file) == composed(image);
+        resolve_relative_media_path(document, address).is_some_and(|file| is_image(&file))
             || self
                 .moves
                 .files_at(&decoded, values)
-                .any(|file| file == image)
+                .any(|file| is_image(&file))
     }
 
     /// The changes to an entry's image fields and to its references to the
@@ -809,7 +833,7 @@ impl Planner<'_> {
                     // Later relocations of one entry win.
                     let mut relocations = self.relocations().iter().rev();
                     relocations
-                        .find(|moved| moved.old_entry_id == value)
+                        .find(|moved| composed(&moved.old_entry_id) == composed(value))
                         .map(|moved| moved.new_entry_id.clone())
                 } else if is_image_value_field(field) && self.moves.named_in(value) {
                     let media = resolve_media_for_value(self.change.config, field, value, values);
@@ -940,14 +964,15 @@ pub(super) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Writes a file that was read before, if it's still as it was then: in a data
-/// file, what was to change can be in another entry by now.
-pub(super) fn write_as_planned(path: &str, previous: &str, content: &str) -> Result<(), String> {
-    if posto_backend::fs::read_text_file(path.to_string())? != previous {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        return Err(format!("{name} changed at the same time. Try again."));
+/// Replaces a file's text, unless it isn't what was planned for any more.
+fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
+    if data_document_format(path).is_some() {
+        return replace_document(path, before, after);
     }
-    posto_backend::fs::write_text_file(path.to_string(), content.to_string())
+    match save_text_file(path, before, after)? {
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+    }
 }
 
 /// Applies preplanned writes and restores earlier files if a later write fails.
@@ -955,10 +980,9 @@ pub fn apply_image_library_reference_updates(
     plan: &ImageLibraryReferenceUpdatePlan,
 ) -> Result<(), String> {
     for (index, write) in plan.writes.iter().enumerate() {
-        if let Err(error) = write_as_planned(&write.path, &write.previous, &write.content) {
+        if let Err(error) = replace(&write.path, &write.previous, &write.content) {
             for done in &plan.writes[..index] {
-                let _ =
-                    posto_backend::fs::write_text_file(done.path.clone(), done.previous.clone());
+                let _ = replace(&done.path, &done.content, &done.previous);
             }
             return Err(error);
         }
@@ -998,7 +1022,10 @@ mod tests {
         };
         assert_eq!(
             apply_image_library_reference_updates(&plan),
-            Err("nav.yml changed at the same time. Try again.".into())
+            Err(format!(
+                "{} changed in the meantime. Try again.",
+                changed.path
+            ))
         );
         let read = |write: &PlannedWrite| std::fs::read_to_string(&write.path).expect("read");
         assert_eq!(read(&changed), "- src: /b.png\n");

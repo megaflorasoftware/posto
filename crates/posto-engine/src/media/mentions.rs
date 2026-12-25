@@ -4,6 +4,7 @@
 //! a component, only show it once they're rendered.
 
 use posto_core::frontmatter::{can_have_frontmatter, parse_file};
+use posto_core::media::paths::composed;
 use posto_core::project::layout::SiteLayout;
 use posto_core::project::routes::{FileRoute, RouteIndex};
 use posto_core::FileGroup;
@@ -11,6 +12,7 @@ use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 use super::site_text::list_site;
+use posto_backend::paths::PathExt as _;
 
 /// An image, by everything that can refer to it.
 #[derive(Clone, Debug, Default)]
@@ -32,16 +34,17 @@ impl MentionedImage {
     /// or a component's props.
     pub fn in_document(&self, document: &str, text: &str) -> bool {
         let text = &decoded(text);
+        let text = &composed(text);
         if self.url.as_ref().is_some_and(|url| text.contains(url)) {
             return true;
         }
         let id = self.entry_id.as_deref().filter(|id| !id.is_empty());
-        if id.is_some_and(|id| has_value(document, text, id)) {
+        if id.is_some_and(|id| has_value(document, text, &composed(id))) {
             return true;
         }
         let Some(path) = &self.path else { return false };
-        let name = path.rsplit('/').next().unwrap_or(path);
-        text.match_indices(name).any(|(start, _)| {
+        let name = &composed(path.rsplit('/').next().unwrap_or(path));
+        text.match_indices(name.as_ref()).any(|(start, _)| {
             let ends = text[start + name.len()..]
                 .chars()
                 .next()
@@ -58,8 +61,9 @@ impl MentionedImage {
     /// Whether `reference`, in that document, leads to its file.
     fn is_at(&self, document: &str, reference: &str) -> bool {
         let Some(path) = &self.path else { return false };
+        let same = |file: &str| composed(file) == composed(path);
         let folder = Path::new(document).parent().unwrap_or(Path::new(""));
-        if normalized(&folder.join(reference)) == Path::new(path) {
+        if same(&normalized(&folder.join(reference)).to_text()) {
             return true;
         }
         if reference.starts_with('.') {
@@ -71,14 +75,14 @@ impl MentionedImage {
             .layout
             .files_at(&self.root, &format!("/{absolute}"))
             .into_iter();
-        if files.any(|file| file == *path) {
+        if files.any(|file| same(&file)) {
             return true;
         }
         let aliased = match absolute.split_once('/') {
             Some((alias, rest)) if alias.starts_with(['@', '~', '#']) => rest,
             _ => absolute,
         };
-        aliased.contains('/') && path.ends_with(&format!("/{aliased}"))
+        aliased.contains('/') && composed(path).ends_with(&*composed(&format!("/{aliased}")))
     }
 
     /// Whether a page, as [`decoded`], shows it.
@@ -222,6 +226,11 @@ mod tests {
         assert!(has("![Sea](../../media/north/fjord.png \"Title\")"));
         assert!(has("import sea from '@/media/north/fjord.png';"));
         assert!(has("cover: /src/media/north/fjord.png"));
+        let accents = MentionedImage {
+            path: Some("/site/src/cafe\u{301}.png".into()),
+            ..image()
+        };
+        assert!(accents.in_document("/site/src/a.md", "![](./caf\u{e9}.png)"));
         // Another folder's, and another file's.
         assert!(!has("![Sea](../../media/south/fjord.png)"));
         assert!(!has("![Sea](./fjord.png)"));

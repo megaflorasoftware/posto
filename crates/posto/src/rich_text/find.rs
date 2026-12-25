@@ -63,7 +63,7 @@ mod tests {
     use posto_richtext::markdown::BodySyntax;
 
     fn load(body: &str) -> LoadedBody {
-        LoadedBody::load(body, BodySyntax::for_path("a.md"))
+        LoadedBody::load(body, &BodySyntax::for_path("a.md"))
     }
 
     #[test]

@@ -153,6 +153,13 @@ impl Trail {
         }
     }
 
+    /// Files have other paths now.
+    pub fn moved(&mut self, renamed: impl Fn(String) -> String) {
+        for (path, ..) in &mut self.0 {
+            *path = renamed(std::mem::take(path));
+        }
+    }
+
     /// The entry as the last save that edited it left it. Only for one seen in
     /// the very file that a save started from, so it can't be another that
     /// looked like it.

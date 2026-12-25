@@ -34,6 +34,16 @@ const GOLDEN: &str = include_str!("golden/media.json");
 /// Each is (case, file, why).
 const KNOWN_DIFFERENCES: &[(&str, &str, &str)] = &[
     (
+        "changing alt text rewrites the entry and its images",
+        "public/images/old/photo.yml",
+        "The TypeScript drops the entry's comments.",
+    ),
+    (
+        "renaming a relative library image",
+        "src/content/photos/trips/port.yaml",
+        "The TypeScript drops the entry's comments.",
+    ),
+    (
         "*",
         "src/content/posts/crlf-body.md",
         "the closing fence keeps its own line break",
@@ -406,7 +416,7 @@ fn run(case: &Case) -> Result<Value, String> {
                 filename: input["filename"].as_str().unwrap_or_default(),
                 left_behind: LeftBehind::Leave,
             })?;
-            let MediaOutcome::Done(plan) = saved else {
+            let MediaOutcome::Done { plan, .. } = saved else {
                 return Err("nothing was saved".to_string());
             };
             Ok(if plan.writes.is_empty() && plan.replacements == 0 {

@@ -4,12 +4,14 @@
 //! more than that, such as a condition or a loop, has no answer.
 
 use super::ast::ast::{
-    Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, BinaryOperator,
-    BindingPattern, ChainElement, Declaration, ExportDefaultDeclarationKind, Expression,
-    ForStatementLeft, FormalParameters, LogicalOperator, ObjectPropertyKind, RegExpLiteral,
-    Statement, StaticMemberExpression, VariableDeclaration,
+    self, Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, BinaryOperator,
+    BindingPattern, CallExpression, ChainElement, Declaration, ExportDefaultDeclarationKind,
+    Expression, ForStatementLeft, FormalParameters, LogicalOperator, ObjectPropertyKind,
+    RegExpLiteral, Statement, StaticMemberExpression, VariableDeclaration,
 };
-use super::ast::{binding_names, property_name, ExportName, Module, Visit};
+use super::ast::{
+    binding_names, property_name, string_value, ExportName, Module, Parameter, Visit,
+};
 use super::modules::{join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
@@ -110,6 +112,10 @@ pub struct Function<'a> {
 impl<'a> Function<'a> {
     pub fn takes_arguments(&self) -> bool {
         !self.params.items.is_empty()
+    }
+
+    pub fn parameters(&self) -> Vec<Parameter> {
+        self.scope.module.parameters(self.params)
     }
 
     pub fn module(&self) -> Module<'a> {
@@ -338,22 +344,33 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 scope: scope.clone(),
             }));
         }
-        scope.module.declarations().find_map(|declaration| {
-            let function = match declaration {
-                Declaration::FunctionDeclaration(function) => function,
-                Declaration::VariableDeclaration(variables) => {
-                    return self.variable(name, variables, scope);
+        scope
+            .module
+            .declarations()
+            .find_map(|declaration| match declaration {
+                Declaration::FunctionDeclaration(function) => {
+                    self.named_function(name, function, scope)
                 }
-                _ => return None,
-            };
-            let id = function.id.as_ref()?;
-            (id.name == name).then_some(())?;
-            Some(Value::Function(Function {
-                params: &function.params,
-                body: Body::Statements(&function.body.as_ref()?.statements),
-                scope: scope.clone(),
-            }))
-        })
+                Declaration::VariableDeclaration(variables) => {
+                    self.variable(name, variables, scope)
+                }
+                _ => None,
+            })
+    }
+
+    /// The function, if it's the one of this name.
+    fn named_function(
+        &self,
+        name: &str,
+        function: &'a ast::Function<'a>,
+        scope: &Rc<Scope<'a>>,
+    ) -> Option<Value<'a>> {
+        (function.id.as_ref()?.name == name).then_some(())?;
+        Some(Value::Function(Function {
+            params: &function.params,
+            body: Body::Statements(&function.body.as_ref()?.statements),
+            scope: scope.clone(),
+        }))
     }
 
     /// The value of a name if these variables declare it.
@@ -386,6 +403,9 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         if let Some(call) = &scope.function {
             let local = call.body.iter().find_map(|statement| match statement {
                 Statement::VariableDeclaration(variables) => self.variable(name, variables, scope),
+                Statement::FunctionDeclaration(function) => {
+                    self.named_function(name, function, scope)
+                }
                 _ => None,
             });
             if let Some(local) = local {
@@ -465,6 +485,9 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 },
                 Expression::CallExpression(call) => {
                     let args = self.arguments(&call.arguments, &node.scope);
+                    if let Some(required) = self.required(call, &node.scope) {
+                        return required;
+                    }
                     match self.value(&at(&call.callee)) {
                         Value::External(external) => Value::Call(external, args),
                         Value::Given => Value::GivenCall,
@@ -493,6 +516,35 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 expression => Value::Node(at(expression)),
             }
         })
+    }
+
+    /// What `require('./file')` gives.
+    fn required(&self, call: &CallExpression<'a>, scope: &Scope<'a>) -> Option<Value<'a>> {
+        let Expression::Identifier(callee) = &call.callee else {
+            return None;
+        };
+        let Some(Argument::StringLiteral(spec)) = call.arguments.first() else {
+            return None;
+        };
+        let path = (callee.name == "require")
+            .then(|| self.modules.resolve(&scope.path, &string_value(spec)))??;
+        self.common_js_export(&path, &ExportName::Default)
+    }
+
+    /// The function that the node calls with [`Value::Given`] first.
+    pub fn called_with_given(&self, node: &Node<'a>) -> Option<Function<'a>> {
+        let Expression::CallExpression(call) = node.expression.get_inner_expression() else {
+            return None;
+        };
+        let at = |expression| Node {
+            expression,
+            scope: node.scope.clone(),
+        };
+        let given = call.arguments.first()?.as_expression()?;
+        match (self.value(&at(given)), self.value(&at(&call.callee))) {
+            (Value::Given, Value::Function(function)) => Some(function),
+            _ => None,
+        }
     }
 
     fn member_value(&self, member: &'a StaticMemberExpression<'a>, node: &Node<'a>) -> Value<'a> {

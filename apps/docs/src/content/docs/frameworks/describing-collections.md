@@ -14,7 +14,7 @@ Commit both, so everyone who edits the site gets the same forms.
 
 ## An example
 
-A Hugo site has posts, a home page, and a data file of authors:
+A Hugo site has posts, a home page, and a data file of authors. Posto lists all of them [without any setup](/frameworks/hugo/), but guesses their fields. Describing the collections says what they are:
 
 ```
 content/
@@ -108,7 +108,7 @@ These narrow down a `path`:
 
 - **`include`** — globs for the files that belong, relative to `path`. Without it, every text file in the folder and its subfolders does. Use `["*.md"]` to leave out subfolders.
 - **`exclude`** — globs for files that don't belong.
-- **`layout`** — `"bundle"` when an entry can be a folder with an `index.md` and its images. Other files in such a folder aren't entries. The default, `"file"`, makes each file an entry.
+- **`layout`** — `"bundle"` when an entry can be a folder with an `index.md` and its images. Other files in such a folder aren't entries. `"mixed"` is for a collection that has such folders beside single files. The default, `"file"`, makes each file an entry.
 
 Files in no collection stay in the sidebar, in their folder.
 
@@ -138,7 +138,7 @@ Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file
 | `reference` | Entry of another collection | `collection`; `value` and `label` templates            |
 | `object`    | Group of its own `fields`   |                                                        |
 
-A reference stores the entry's path from the root of the site, or its ID for an entry of a data file. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
+A reference stores the ID of an entry of a data file, and in a Hugo site the name of the entry, such as `ada` for `authors/ada/_index.md`. Otherwise it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
 
 Any field also takes:
 
@@ -148,7 +148,7 @@ Any field also takes:
 - **`template`** and **`editBehavior`** — fill a string from other fields, such as `{fields.title|slug}`. `"controlled"` keeps it in step, and `"manual"` waits for the refresh button.
 - **`rows`** — lines the text box shows.
 
-`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language.
+`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language. The extension is only for new entries: renaming an `.mdx` file leaves it an `.mdx` file.
 
 ## Collections that the framework defines
 

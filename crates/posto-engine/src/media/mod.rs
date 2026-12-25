@@ -5,6 +5,7 @@
 
 mod addresses;
 pub mod dropped_images;
+pub mod entry_save;
 pub mod files;
 pub mod image_library_assets;
 pub mod image_library_import;

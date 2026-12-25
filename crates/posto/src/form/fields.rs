@@ -19,12 +19,25 @@ use gpui_kit::{prelude::*, *};
 use posto_core::media::paths::media_output_path;
 use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
-    Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext, ImageControl,
-    Unsaved,
+    first_unsaved, needs_raw, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,
+    FormContext, ImageControl, Unsaved,
 };
 use posto_engine::media::files::page_media;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+
+actions!(posto, [NextSuggestion, PreviousSuggestion]);
+
+/// A field whose suggestions are shown.
+const SUGGESTIONS: &str = "Suggestions";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextSuggestion, Some(SUGGESTIONS)),
+        KeyBinding::new("shift-tab", PreviousSuggestion, Some(SUGGESTIONS)),
+    ]);
+}
 
 pub enum FormEvent {
     Changed(FormChange),
@@ -96,10 +109,19 @@ pub struct FieldForm {
     only_editable: bool,
     /// Whether images can be shown in their library from here.
     opens_media: bool,
+    /// A field to scroll to once it's drawn, by its key, and what scrolls.
+    showing: Option<(String, ScrollHandle)>,
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
     _site: Subscription,
+}
+
+/// Where Tab stops at a field with suggestions.
+struct SuggestionStops {
+    /// All of it.
+    group: FocusHandle,
+    buttons: Vec<FocusHandle>,
 }
 
 impl EventEmitter<FormEvent> for FieldForm {}
@@ -127,6 +149,7 @@ impl FieldForm {
             hints: HashMap::new(),
             only_editable: false,
             opens_media: false,
+            showing: None,
             controls: HashMap::new(),
             previous: HashMap::new(),
             _site: subscription,
@@ -154,10 +177,29 @@ impl FieldForm {
     /// The values here that couldn't be saved, by file: this form's, called
     /// `name`, and those of the library images its fields show.
     pub fn unsaved(&self, name: &str, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
-        let libraries = self.controls.values().filter_map(ControlState::library);
         let mut files = vec![(name.to_string(), self.form.unsaved())];
-        files.extend(libraries.filter_map(|library| library.read(cx).unsaved(cx)));
+        files.extend(self.unsaved_details(cx));
         files
+    }
+
+    /// Those of the library images alone.
+    pub fn unsaved_details(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let libraries = self.controls.values().filter_map(ControlState::library);
+        libraries
+            .filter_map(|library| library.read(cx).unsaved(cx))
+            .collect()
+    }
+
+    /// Whether a value here can only be changed in the raw file.
+    pub fn needs_raw(&self) -> bool {
+        needs_raw(&self.rows)
+    }
+
+    /// Scrolls to the first field whose value isn't in the file.
+    pub fn show_unsaved(&mut self, scroll: &ScrollHandle, cx: &mut Context<Self>) {
+        self.update_form(cx, Form::open_unsaved);
+        let field = first_unsaved(&self.rows).map(str::to_string);
+        self.showing = field.map(|field| (field, scroll.clone()));
     }
 
     /// Changes the form because of something other than its own controls, and
@@ -215,6 +257,7 @@ impl FieldForm {
             groups: &data.groups,
             entry_ids: data.adapter().capabilities().entry_ids,
             developer_mode: crate::preferences::developer_mode(cx),
+            choices: Some(&data.choices),
         };
         self.rows = self.form.rows(&context).into();
         cx.notify();
@@ -237,9 +280,13 @@ impl FieldForm {
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
+        let shown = self.showing.take_if(|(key, _)| *key == row.key);
         let theme = cx.theme();
         v_flex()
             .gap_1()
+            .when_some(shown, |shell, (_, scroll)| {
+                shell.relative().child(scroll_here(scroll))
+            })
             .map(|shell| match self.layout {
                 FormLayout::Card if !wide && row.path.len() == 1 => shell.flex_1().min_w(px(180.)),
                 _ => shell.w_full(),
@@ -576,7 +623,7 @@ impl FieldForm {
         slot: Slot,
         label: SharedString,
         value: &Option<String>,
-        options: &[posto_engine::form_model::SelectValue],
+        options: &Arc<Vec<posto_engine::form_model::SelectValue>>,
         clearable: bool,
         placeholder: Option<String>,
         window: &mut Window,
@@ -612,16 +659,27 @@ impl FieldForm {
         if suggestions.is_empty() {
             return field.into_any_element();
         }
-        let group = window.use_keyed_state(
+        let stops = window.use_keyed_state(
             SharedString::from(format!("suggestions-{}", slot.id)),
             cx,
-            |_, cx| cx.focus_handle(),
+            |_, cx| SuggestionStops {
+                group: cx.focus_handle(),
+                buttons: Vec::new(),
+            },
         );
-        let group = group.read(cx).clone();
+        let (group, buttons) = stops.update(cx, |stops, cx| {
+            let count = suggestions.len().max(stops.buttons.len());
+            stops.buttons.resize_with(count, || cx.focus_handle());
+            (
+                stops.group.clone(),
+                stops.buttons[..suggestions.len()].to_vec(),
+            )
+        });
         // Tab goes on to the suggestions, which stay while one has the focus.
         let shown = group.contains_focused(window, cx);
         let focus = input.focus_handle(cx);
-        let buttons = suggestions.iter().enumerate().map(|(index, value)| {
+        let choices = suggestions.iter().zip(&buttons).enumerate();
+        let choices = choices.map(|(index, (value, stop))| {
             let (path, value) = (slot.path.clone(), value.clone());
             let (label, input) = (SharedString::from(value.clone()), focus.clone());
             Button::new(SharedString::from(format!(
@@ -630,6 +688,7 @@ impl FieldForm {
             )))
             .outline()
             .xsmall()
+            .track_focus(stop)
             .label(label.clone())
             .accessibility_label(format!("Use {label}"))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -637,14 +696,59 @@ impl FieldForm {
                 input.focus(window, cx);
             }))
         });
-        v_flex()
+        let theme = cx.theme();
+        // Over the page: it would move otherwise, also under a click on it,
+        // which ends the suggestions.
+        let menu = shown.then(|| {
+            let menu = h_flex()
+                .absolute()
+                .top_full()
+                .left_0()
+                .mt_1()
+                .p_1()
+                .max_w_full()
+                .flex_wrap()
+                .gap_1()
+                .occlude()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(theme.radius)
+                .shadow_md()
+                .children(choices);
+            deferred(menu)
+        });
+        // What's drawn over the page comes last in it for Tab.
+        let stops: Vec<_> = std::iter::once(focus.clone()).chain(buttons).collect();
+        let step = move |forward: bool, window: &mut Window, cx: &mut App| {
+            let at = stops.iter().position(|stop| stop.is_focused(window));
+            let next = match (at, forward) {
+                (Some(at), true) => stops.get(at + 1),
+                (Some(at), false) => at.checked_sub(1).map(|before| &stops[before]),
+                (None, _) => None,
+            };
+            match next {
+                Some(stop) => stop.focus(window, cx),
+                None => {
+                    // On from the field itself.
+                    stops[0].focus(window, cx);
+                    cx.propagate();
+                }
+            }
+        };
+        let back = step.clone();
+        div()
+            .relative()
             .w_full()
-            .gap_1()
             .track_focus(&group)
-            .child(field)
             .when(shown, |field| {
-                field.child(h_flex().flex_wrap().gap_1().children(buttons))
+                field
+                    .key_context(SUGGESTIONS)
+                    .on_action(move |_: &NextSuggestion, window, cx| step(true, window, cx))
+                    .on_action(move |_: &PreviousSuggestion, window, cx| back(false, window, cx))
             })
+            .child(field)
+            .children(menu)
             .into_any_element()
     }
 
@@ -769,6 +873,19 @@ impl Render for FieldForm {
                 .children(children),
         }
     }
+}
+
+/// Scrolls to where it's drawn, a little below the top.
+fn scroll_here(scroll: ScrollHandle) -> impl IntoElement {
+    const ABOVE: Pixels = px(12.);
+    let measure = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let mut offset = scroll.offset();
+        offset.y -= bounds.top() - scroll.bounds().top() - ABOVE;
+        offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(offset);
+        window.request_animation_frame();
+    };
+    canvas(measure, |_, _, _, _| {}).absolute().size_full()
 }
 
 /// Whether a field can't be changed, unless something is wrong with it, which

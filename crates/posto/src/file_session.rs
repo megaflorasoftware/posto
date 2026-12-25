@@ -3,16 +3,25 @@
 use crate::backend::run;
 use gpui_kit::{Context, EventEmitter, Task};
 use posto_backend::fs::write_text_file;
-use posto_backend::save::SaveOutcome;
 use posto_backend::Backend;
 use posto_engine::current_file::{
-    save, AutosaveToken, CurrentFile, FileEvent, RequestId, Step, StepKind, StepOutput, Unwritten,
-    AUTOSAVE_DELAY,
+    save_over, AutosaveToken, CurrentFile, FileChanges, FileEvent, RequestId, Step, StepKind,
+    StepOutput, StepResult, Unwritten, AUTOSAVE_DELAY,
 };
 use posto_engine::form::FormChange;
 use std::sync::{Arc, Mutex, PoisonError};
 
-type Work = Box<dyn FnOnce(Backend) + Send>;
+type Work = Box<dyn FnOnce(Backend) -> FileChanges + Send>;
+
+/// The session's hold on the disk, for one step at a time.
+struct Disk {
+    /// False once the session has written its last, so a step that starts late
+    /// can't put back something older.
+    open: bool,
+    /// The last step and what came of it, which may not have been reported yet
+    /// when the app quits.
+    done: Option<(RequestId, StepResult)>,
+}
 
 pub struct FileSession {
     file: CurrentFile,
@@ -21,9 +30,8 @@ pub struct FileSession {
     exclusive: Vec<(RequestId, Work)>,
     /// Told when everything queued before a request is done.
     flushes: Vec<(RequestId, async_channel::Sender<()>)>,
-    /// Held while a step runs. False once the session has written its last,
-    /// so a step that starts late can't put back something older.
-    disk: Arc<Mutex<bool>>,
+    /// Held while a step runs.
+    disk: Arc<Mutex<Disk>>,
 }
 
 impl EventEmitter<FileEvent> for FileSession {}
@@ -41,7 +49,10 @@ impl FileSession {
             autosave: None,
             exclusive: Vec::new(),
             flushes: Vec::new(),
-            disk: Arc::new(Mutex::new(true)),
+            disk: Arc::new(Mutex::new(Disk {
+                open: true,
+                done: None,
+            })),
         }
     }
 
@@ -61,8 +72,14 @@ impl FileSession {
         result
     }
 
-    /// Takes an edit, to be saved once typing pauses.
-    pub fn edit(&mut self, change: FormChange, cx: &mut Context<Self>) {
+    /// Takes an edit of the file's text, to be saved once typing pauses.
+    pub fn edit(&mut self, content: String, cx: &mut Context<Self>) {
+        let entry = None;
+        self.edit_form(FormChange { content, entry }, cx);
+    }
+
+    /// The same for an edit by a form.
+    pub fn edit_form(&mut self, change: FormChange, cx: &mut Context<Self>) {
         // What the form keeps to itself, as it can't be saved, isn't one.
         if change.content == self.file.content() {
             return;
@@ -82,23 +99,35 @@ impl FileSession {
     }
 
     /// Runs work on files the editor may be saving, such as reverting them.
-    /// It starts after earlier saves, and later ones wait for it.
+    /// It starts after earlier saves, and later ones wait for it. The work
+    /// says which files it moved or removed, for the open one to follow.
     pub fn run_exclusive<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(Backend) -> T + Send + 'static,
+        work: impl FnOnce(Backend) -> (T, FileChanges) + Send + 'static,
     ) -> Task<Option<T>> {
         let (sender, receiver) = async_channel::bounded(1);
         let id = self.file.run_exclusive();
         self.exclusive.push((
             id,
             Box::new(move |backend| {
-                sender.try_send(work(backend)).ok();
+                let (result, changes) = work(backend);
+                sender.try_send(result).ok();
+                changes
             }),
         ));
         self.advance(cx);
         cx.background_executor()
             .spawn(async move { receiver.recv().await.ok() })
+    }
+
+    /// Saves what it can, and is done once that's tried.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.update_file(cx, |file| file.retry_failed_save());
+        let saved = self.change_files(cx, |_| ());
+        cx.spawn(async move |_, _| {
+            saved.await;
+        })
     }
 
     /// Runs work that may rewrite the open file. Edits are saved before it,
@@ -107,6 +136,15 @@ impl FileSession {
         &mut self,
         cx: &mut Context<Self>,
         work: impl FnOnce(Backend) -> T + Send + 'static,
+    ) -> Task<Option<T>> {
+        self.move_files(cx, |backend| (work(backend), FileChanges::default()))
+    }
+
+    /// The same for work that also moves or removes files.
+    pub fn move_files<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Backend) -> (T, FileChanges) + Send + 'static,
     ) -> Task<Option<T>> {
         self.update_file(cx, |file| file.flush_pending_save());
         let work = self.run_exclusive(cx, work);
@@ -148,17 +186,16 @@ impl FileSession {
             .map(|index| self.exclusive.swap_remove(index).1);
         let disk = self.disk.clone();
         let result = run(cx, move |backend| {
-            let open = disk.lock().unwrap_or_else(PoisonError::into_inner);
-            if !*open {
+            let mut disk = disk.lock().unwrap_or_else(PoisonError::into_inner);
+            if !disk.open {
                 return Err("The window closed.".to_string());
             }
-            match work {
-                Some(work) => {
-                    work(backend);
-                    Ok(StepOutput::Done)
-                }
+            let result = match work {
+                Some(work) => Ok(StepOutput::Changed(work(backend))),
                 None => step.run(),
-            }
+            };
+            disk.done = Some((id, result.clone()));
+            result
         });
         cx.spawn(async move |this, cx| {
             let result = result.await;
@@ -174,9 +211,13 @@ impl FileSession {
     /// later to save it in.
     fn save_now(&mut self) {
         self.autosave = None;
-        let mut open = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
-        if !std::mem::replace(&mut *open, false) {
+        let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if !std::mem::replace(&mut disk.open, false) {
             return;
+        }
+        // Such as a rename, after which there's another path to save to.
+        if let Some((id, result)) = disk.done.take() {
+            self.file.finish(id, result);
         }
         for write in self.file.unwritten() {
             let Unwritten {
@@ -185,20 +226,85 @@ impl FileSession {
                 base,
                 entry,
             } = write;
+            // There is no one left to ask, and what was typed here exists
+            // nowhere else.
             let saved = match &base {
-                Some(base) => save(&path, base, &content, entry.as_ref()),
-                None => Ok(SaveOutcome::Conflict(String::new())),
-            };
-            let saved = match saved {
-                // There is no one left to ask, and what was typed here exists
-                // nowhere else.
-                Ok(SaveOutcome::Conflict(_)) => write_text_file(path.clone(), content),
-                Ok(_) => Ok(()),
-                Err(error) => Err(error),
+                Some(base) => save_over(&path, base, &content, entry.as_ref()),
+                None => write_text_file(path.clone(), content),
             };
             if let Err(error) = saved {
                 log::error!("could not save {path}: {error}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{prelude::*, Entity, TestAppContext};
+    use std::path::Path;
+
+    /// A session with `posts/trip/index.md` open, in a folder of its own.
+    fn session(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<FileSession>) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("trip")).expect("folder");
+        std::fs::write(dir.path().join("trip/index.md"), "One.\n").expect("file");
+        cx.update(|cx| crate::backend::init_in(dir.path(), cx));
+        let session = cx.new(FileSession::new);
+        let path = path(dir.path(), "trip/index.md");
+        session.update(cx, |session, cx| {
+            session.update_file(cx, |file| file.open_file(path));
+        });
+        cx.run_until_parked();
+        (dir, session)
+    }
+
+    fn path(root: &Path, file: &str) -> String {
+        format!("{}/{file}", root.to_string_lossy())
+    }
+
+    #[gpui_kit::test]
+    fn quitting_while_a_folder_is_renamed_leaves_one(cx: &mut TestAppContext) {
+        // Before the rename has run, and when only its result is still to come.
+        for renamed in [false, true] {
+            let (dir, session) = session(cx);
+            let root = dir.path();
+            let (from, to) = (path(root, "trip/index.md"), path(root, "tour/index.md"));
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |file| file.rename_open_file(&from, &to));
+                session.edit("Two.\n".into(), cx);
+            });
+            while renamed && !root.join("tour").exists() {
+                assert!(cx.executor().tick(), "the rename runs");
+            }
+            session.update(cx, |session, _| {
+                assert_eq!(session.file().file_path(), Some(&*from), "not known yet");
+                session.save_now();
+            });
+            cx.run_until_parked();
+            let (kept, other) = if renamed { (&to, &from) } else { (&from, &to) };
+            assert_eq!(std::fs::read_to_string(kept).expect("kept"), "Two.\n");
+            assert!(!Path::new(other).exists(), "there's only one");
+        }
+    }
+
+    /// As before another site is opened, which would drop them.
+    #[gpui_kit::test]
+    fn edits_that_failed_are_tried_again_before_leaving(cx: &mut TestAppContext) {
+        let (dir, session) = session(cx);
+        let file = dir.path().join("trip/index.md");
+        std::fs::write(&file, b"Caf\xe9\n").expect("another editor");
+        session.update(cx, |session, cx| session.edit("Two.\n".into(), cx));
+        let flush = |cx: &mut TestAppContext| {
+            let flushed = session.update(cx, |session, cx| session.flush(cx));
+            cx.run_until_parked();
+            drop(flushed);
+            session.read_with(cx, |session, _| session.file().could_not_save())
+        };
+        assert!(flush(cx), "there's something to ask about");
+        std::fs::write(&file, "One.\n").expect("fixed");
+        assert!(!flush(cx));
+        assert_eq!(std::fs::read_to_string(&file).expect("file"), "Two.\n");
     }
 }

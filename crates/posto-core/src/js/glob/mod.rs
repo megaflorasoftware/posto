@@ -13,6 +13,7 @@ mod chars;
 mod extglob;
 mod parse;
 mod regex_js;
+mod simple;
 
 use fancy_regex::Regex;
 use std::collections::HashMap;
@@ -65,6 +66,9 @@ pub fn is_match(pattern: &str, path: &str) -> bool {
     // picomatch accepts an exact string match before trying the regex.
     if path == pattern {
         return true;
+    }
+    if let Some(matches) = simple::is_match(pattern, path) {
+        return matches;
     }
     match compiled(pattern) {
         Some(regex) => regex.is_match(&regex_js::code_units(path)).unwrap_or(false),

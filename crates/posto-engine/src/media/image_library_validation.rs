@@ -5,8 +5,8 @@
 //! writes the same files and reports in the same order.
 
 use crate::media::image_library_metadata::value_at_path;
-use crate::media::image_library_references::write_as_planned;
 use crate::media::media_io::{DerivedSizes, MediaCredential, MediaIo, RemoteDeriveRequest};
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::SetOptions;
 use posto_core::media::sources::{cdn_object_for_url, derived_image_sizes, srcset_for};
 use posto_core::posto::annotations::{image_fields, AnnotatedField, FieldDefault};
@@ -199,7 +199,9 @@ fn validate_one(
     }
     let format = data_document_format(&asset.metadata_path)
         .ok_or_else(|| "Its metadata format isn't supported.".to_string())?;
-    let mut parsed = parse_data_document(&asset.metadata_source, format);
+    // Its details may have taken a while to get.
+    let source = posto_backend::fs::read_text_file(asset.metadata_path.clone())?;
+    let mut parsed = parse_data_document(&source, format);
     if let Some(error) = &parsed.error {
         return Err(error.clone());
     }
@@ -214,12 +216,14 @@ fn validate_one(
         };
         set_data_value(&mut parsed, &path, &change.value, options);
     }
-    write_as_planned(
+    match save_text_file(
         &asset.metadata_path,
-        &asset.metadata_source,
+        &source,
         &serialize_data_document(&parsed),
-    )?;
-    Ok(Outcome::Updated)
+    )? {
+        SaveOutcome::Conflict(_) => Err("It changed in the meantime. Try again.".to_string()),
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(Outcome::Updated),
+    }
 }
 
 /// Brings entries up to date with their schema after it changes: sets every

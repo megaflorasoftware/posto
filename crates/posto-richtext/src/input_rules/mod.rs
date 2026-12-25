@@ -63,12 +63,13 @@ impl RuleGroup {
 
     /// The rules the extension registers, in its order. HtmlNodes.tsx asks
     /// whether the MDX nodes are loaded; that is the state's syntax.
-    pub fn rules(self, syntax: BodySyntax) -> Vec<InputRule> {
+    pub fn rules(self, syntax: &BodySyntax) -> Vec<InputRule> {
         let mdx = syntax.is_mdx();
+        let templates = syntax.templates;
         match self {
             RuleGroup::Template => vec![source_rule(
                 NodeKind::RawInline,
-                Box::new(move |text| finders::template(text, syntax.templates)),
+                Box::new(move |text| finders::template(text, templates)),
             )],
             RuleGroup::HtmlInline => vec![html_rule(NodeKind::HtmlInline, false, mdx)],
             RuleGroup::HtmlBlock => vec![html_rule(NodeKind::HtmlBlock, true, mdx)],
@@ -303,7 +304,7 @@ pub fn run_group(
     to: usize,
     text: &str,
 ) -> Option<Transaction> {
-    run(state, &group.rules(state.config.syntax), from, to, text)
+    run(state, &group.rules(&state.config.syntax), from, to, text)
 }
 
 /// Whether a template is being typed, in which nothing else means anything.

@@ -4,7 +4,7 @@ mod project_support;
 
 use posto_core::project::adapter::IgnoreRule;
 use posto_core::project::detect::{detect_project, ProjectType};
-use posto_core::project::dev_server::{dev_server, DevServer};
+use posto_core::project::dev_server::{dev_server, DevServer, ServerFailure};
 use posto_core::project::folders::{is_unwatched, unpublished, watch_ignores};
 use posto_core::project::registry::project_adapter;
 use project_support::MemoryIo;
@@ -122,6 +122,24 @@ fn a_refused_server_says_where_the_other_one_is() {
         "{told}"
     );
     assert_eq!(single.refused(&lines("SyntaxError: URL: x")), None);
+}
+
+#[test]
+fn missing_gems_are_told_from_other_failures() {
+    let tool = serve(&[("_config.yml", ""), ("Gemfile", "")]).unwrap().tool;
+    let told = |printed: &str| {
+        let lines: Vec<_> = printed.lines().map(str::to_string).collect();
+        tool.unwrap().lacks_packages(&lines)
+    };
+    // Without any gems, and without one of them.
+    for printed in [
+        "bundler: command not found: jekyll\nInstall missing gem executables with `bundle install`",
+        "Could not find gem 'jekyll' in locally installed gems.\n\
+         Run `bundle install` to install missing gems.",
+    ] {
+        assert!(told(printed).unwrap().contains("Run \"bundle install\""));
+    }
+    assert_eq!(told("Liquid Exception: Liquid syntax error"), None);
 }
 
 #[test]
@@ -281,4 +299,56 @@ fn a_site_does_not_publish_what_its_tools_write() {
     assert!(!has(&astro, "public"));
     let dist = astro.iter().filter(|rule| rule.path == "dist");
     assert_eq!(dist.count(), 1);
+}
+
+/// The last lines that Hugo 0.173, Jekyll 4.4 and Astro 7 print.
+#[test]
+fn the_last_error_says_which_file_is_wrong() {
+    let find = |lines: &[&str]| {
+        let lines: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+        let found = ServerFailure::find("/my site", &lines)?;
+        Some((found.message, found.file.unwrap_or_default()))
+    };
+    let says = |message: &str, file: &str| Some((message.to_string(), file.to_string()));
+    assert_eq!(
+        find(&[
+            "Built in 3 ms",
+            "ERROR error building site: assemble: failed to create page from pageMetaSource /posts/script: \"/my site/content/posts/script.md:2:1\": [1:1] unexpected key name",
+            ">  1 | :: bad",
+            "       ^",
+        ]),
+        says(
+            "content/posts/script.md:2:1: [1:1] unexpected key name",
+            "content/posts/script.md"
+        )
+    );
+    assert_eq!(
+        find(&[
+            "ERROR an older one",
+            "ERROR error building site: render: failed to render pages: render of \"/my site/content/a.md\" failed: \"/my site/layouts/single.html:1:3\": execute of template failed: can't evaluate field Nope",
+        ]),
+        says(
+            "layouts/single.html:1:3: execute of template failed: can't evaluate field Nope",
+            "layouts/single.html"
+        )
+    );
+    assert_eq!(
+        find(&["\u{1b}[31m  Liquid Exception: Liquid syntax error (line 4): Unknown tag 'nope' in /my site/index.md\u{1b}[0m"]),
+        says(
+            "Liquid syntax error (line 4): Unknown tag 'nope' in index.md",
+            "index.md"
+        )
+    );
+    assert_eq!(
+        find(&[
+            "jekyll 4.4.1 | Error:  could not read the config",
+            "    at x (y.js:1:2)"
+        ]),
+        says("could not read the config", "")
+    );
+    assert_eq!(
+        find(&["[ERROR] [vite] x", "  at /my site/src/a.ts"]),
+        says("[vite] x", "")
+    );
+    assert_eq!(find(&["Built in 3 ms", "0 errors: fine"]), None);
 }

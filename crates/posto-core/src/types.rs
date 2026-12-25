@@ -722,6 +722,9 @@ pub trait ProjectIo: Send + Sync {
         let source = self.read_text_file_optional(path).ok()??;
         FrontMatter::read(&source).map(Arc::new)
     }
+    /// The frontmatter of all these files is going to be asked for, so it can
+    /// be read at once.
+    fn prepare_front_matter(&self, _paths: &[String]) {}
     /// `None` when the directory doesn't exist. `extensions` have no dot.
     fn list_dir_files_optional(
         &self,

@@ -6,9 +6,10 @@ use crate::astro::config_source::source_folder;
 use crate::js::{decode_uri_component, JsValue};
 use crate::media::paths::{normalize_path, relative_media_path};
 use crate::project::folders::{is_skipped_folder, is_within};
+use crate::project::hugo::config::HugoConfig;
 use crate::project::serving::{
-    astro_config, astro_server, data_setting, eleventy_config, eleventy_input, eleventy_server,
-    folder_or, hugo_server, hugo_value, jekyll_config, jekyll_server, value_of,
+    astro_config, astro_server, eleventy_config, eleventy_input, eleventy_server, folder_or,
+    jekyll_config, jekyll_server,
 };
 use crate::types::{MediaEntry, PathKind, ProjectIo};
 use serde::{Deserialize, Serialize};
@@ -390,54 +391,24 @@ pub(crate) fn astro_layout(root: &str, io: &dyn ProjectIo, output: &[String]) ->
     .outside(output)
 }
 
-/// The folders that Hugo mounts in place of its own, and where.
-fn hugo_mounts(root: &str, io: &dyn ProjectIo) -> Vec<(String, String)> {
-    let mounts = hugo_value(root, "module", io)
-        .and_then(|module| value_of(module.as_object()?, "mounts").cloned())
-        .or_else(|| {
-            // It can have a file of its own.
-            let files = ["toml", "yaml", "yml", "json"]
-                .map(|extension| format!("config/_default/module.{extension}"));
-            data_setting(root, files, io, |settings| {
-                value_of(settings, "mounts").cloned()
-            })
-        });
-    let mounts = mounts.as_ref().and_then(Value::as_array);
-    let text = |mount: &Value, name| {
-        let value = value_of(mount.as_object()?, name)?;
-        value.as_str().map(str::to_string)
-    };
-    mounts
-        .into_iter()
-        .flatten()
-        .filter_map(|mount| Some((text(mount, "source")?, text(mount, "target")?)))
-        .collect()
-}
-
-pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let mounts = hugo_mounts(root, io);
-    // `static/img` for the target of one of its component folders.
+pub(crate) fn hugo_layout(
+    root: &str,
+    config: &HugoConfig,
+    base: String,
+    io: &dyn ProjectIo,
+    output: &[String],
+) -> SiteLayout {
     let mounted = |component: &str| -> Vec<(String, String)> {
-        mounts
-            .iter()
-            .filter_map(|(source, target)| {
-                let target = target.trim_matches('/');
-                let url = match target == component {
-                    true => "",
-                    false => target.strip_prefix(component)?.strip_prefix('/')?,
-                };
-                let source = folder_or(Some(source.clone()), "");
-                (!source.is_empty()).then(|| (source, mounted_at(url)))
-            })
-            .collect()
+        let mounts = config.mounts(component).into_iter();
+        mounts.map(|(path, url)| (path, mounted_at(&url))).collect()
     };
     let mut folders: Vec<_> = mounted("static")
         .iter()
         .map(|(path, url)| StaticFolder::at(path, url))
         .collect();
     if folders.is_empty() {
-        let configured = match hugo_value(root, "staticDir", io) {
-            Some(Value::String(path)) => vec![path],
+        let configured = match config.get(&["staticDir"]) {
+            Some(Value::String(path)) => vec![path.clone()],
             Some(Value::Array(paths)) => {
                 let paths = paths.iter().filter_map(Value::as_str);
                 paths.map(str::to_string).collect()
@@ -453,9 +424,7 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
     }
     let mut sources = mounted("assets");
     if sources.is_empty() {
-        let path = hugo_value(root, "assetDir", io);
-        let path = path.and_then(|path| path.as_str().map(str::to_string));
-        sources.push((folder_or(path, "assets"), String::new()));
+        sources.push((folder_or(config.text("assetDir"), "assets"), String::new()));
     }
     SiteLayout {
         source_folders: sources
@@ -466,7 +435,7 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
                 url: Some(url),
             })
             .collect(),
-        base: hugo_server(root, io).base_path,
+        base,
         page_files: true,
         ..SiteLayout::of(folders)
     }

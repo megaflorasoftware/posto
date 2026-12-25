@@ -1,6 +1,8 @@
 //! What belongs to an entry besides its own file: the folder it's all of, and
 //! the same entry in the site's other languages.
 
+use crate::current_file::FileChanges;
+use crate::file_paths::names_for_question;
 use crate::new_file::EntryName;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileEntry, FileGroup, Language, SiteConfig};
@@ -110,15 +112,31 @@ pub fn translation_renames(
         .collect()
 }
 
+/// What moves when an entry does, from where and to where: its file, or the
+/// folder that is all of it.
+pub fn moves_with<'a>(from: &'a str, to: &'a str) -> (&'a str, &'a str) {
+    match from.rsplit_once('/').zip(to.rsplit_once('/')) {
+        Some(((from, name), (to, new))) if name == new && from != to => (from, to),
+        _ => (from, to),
+    }
+}
+
 /// Moves an entry, with the folder that is all of it. Blocks.
 pub fn rename_entry(from: &str, to: &str) -> Result<(), String> {
-    use posto_backend::fs;
-    let (from_dir, from_name) = from.rsplit_once('/').unwrap_or(("", from));
-    let (to_dir, to_name) = to.rsplit_once('/').unwrap_or(("", to));
-    if from_name == to_name && from_dir != to_dir {
-        return fs::rename_folder(from_dir, to_dir);
-    }
-    fs::rename_file(from.to_string(), to.to_string())
+    let (from, to) = moves_with(from, to);
+    posto_backend::fs::rename_file(from.to_string(), to.to_string())
+}
+
+/// Moves entries until one can't be. Says which files are elsewhere. Blocks.
+pub fn rename_entries(renames: &[(String, String)]) -> (Result<(), String>, FileChanges) {
+    let mut changes = FileChanges::default();
+    let result = renames.iter().try_for_each(|(from, to)| {
+        rename_entry(from, to)?;
+        let (from, to) = moves_with(from, to);
+        changes.moved.push((from.to_string(), to.to_string()));
+        Ok(())
+    });
+    (result, changes)
 }
 
 /// What deleting an entry takes with it.
@@ -137,13 +155,7 @@ impl Deletion {
         if self.others.is_empty() {
             return None;
         }
-        const SHOWN: usize = 6;
         let name = folder.rsplit('/').next().unwrap_or(folder);
-        let shown: Vec<_> = self.others.iter().take(SHOWN).map(String::as_str).collect();
-        let more = match self.others.len() - shown.len() {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
         let count = match self.others.len() {
             1 => "another file".to_string(),
             count => format!("{count} other files"),
@@ -151,8 +163,8 @@ impl Deletion {
         Some((
             format!("Delete {name}?"),
             format!(
-                "Its folder has {count}, which will be deleted too: {}{more}.",
-                shown.join(", ")
+                "Its folder has {count}, which will be deleted too: {}. This can't be undone.",
+                names_for_question(&self.others)
             ),
         ))
     }
@@ -183,13 +195,8 @@ pub fn deletion(root: &str, config: &SiteConfig, file: &FileEntry) -> Deletion {
     {
         return found;
     }
-    let files = posto_backend::fs::list_dir_files(folder.clone(), Vec::new());
-    let prefix = format!("{folder}/");
-    let others = files.into_iter().flatten().filter_map(|file| {
-        let path = file.path.strip_prefix(&prefix)?;
-        (path != own).then(|| path.to_string())
-    });
-    found.others = others.collect();
+    found.others = posto_backend::fs::everything_in(&folder);
+    found.others.retain(|path| path != own);
     found.file.folder = Some(folder);
     found
 }
@@ -322,7 +329,7 @@ mod tests {
         assert_eq!(title, "Delete trip?");
         assert_eq!(
             question,
-            "Its folder has 3 other files, which will be deleted too: cover.jpg, index.fr.md, more/b.jpg."
+            "Its folder has 3 other files, which will be deleted too: cover.jpg, index.fr.md, more/b.jpg. This can't be undone."
         );
 
         let french = deletion(&root, &config, &file("content/trip/index.fr.md"));

@@ -49,7 +49,7 @@ fn detects_every_place_hugo_reads_its_config() {
     ] {
         let info = detect(&[(&format!("/site/{config}"), "")]);
         assert_eq!(info.kind, ProjectType::Hugo, "{config}");
-        assert!(info.diagnostic.unwrap().contains("Hugo"));
+        assert_eq!(info.diagnostic, None);
     }
     for config in ["config.toml", "config.yaml", "config.yml", "config.json"] {
         let config = format!("/site/{config}");
@@ -133,13 +133,7 @@ fn posto_can_override_detection_to_any_registered_project_type() {
     ]);
     assert_eq!(info.kind, ProjectType::Hugo);
     assert_eq!(info.signals, ["overridden via .posto"]);
-    assert_eq!(
-        info.diagnostic.as_deref(),
-        Some(
-            "Posto doesn't fully support Hugo yet. Fields come from each file's own values, \
-             and the preview doesn't follow the open file."
-        )
-    );
+    assert_eq!(info.diagnostic, None);
 }
 
 #[test]

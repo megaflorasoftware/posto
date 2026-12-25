@@ -235,7 +235,12 @@ impl FileMediaMove {
                 );
             }
         }
-        result.map(|()| MediaOutcome::Done(plan))
+        let moved = self.files.iter().chain(&self.directories);
+        let moved = moved.map(|operation| (operation.from.clone(), operation.to.clone()));
+        result.map(|()| MediaOutcome::Done {
+            plan,
+            moved: moved.collect(),
+        })
     }
 }
 
@@ -491,6 +496,24 @@ impl ImageLibraryMove {
                 );
             }
         }
-        result.map(|()| MediaOutcome::Done(plan))
+        let assets = self.assets.iter().flat_map(|operation| {
+            let AssetTarget {
+                asset,
+                image_path,
+                metadata_path,
+            } = operation;
+            let image = asset.image_path.clone();
+            let image = image.map(|from| (from, image_path.clone()));
+            image
+                .into_iter()
+                .chain([(asset.metadata_path.clone(), metadata_path.clone())])
+        });
+        let directories = self.directories.iter();
+        let directories = directories
+            .map(|operation| (operation.directory_path.clone(), operation.target.clone()));
+        result.map(|()| MediaOutcome::Done {
+            plan,
+            moved: assets.chain(directories).collect(),
+        })
     }
 }

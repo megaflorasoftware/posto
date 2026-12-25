@@ -8,7 +8,8 @@ use posto_core::project::adapter::{
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::project::eleventy::ELEVENTY_ADAPTER;
-use posto_core::project::generic::{GENERIC_ADAPTER, HUGO_ADAPTER};
+use posto_core::project::generic::GENERIC_ADAPTER;
+use posto_core::project::hugo::HUGO_ADAPTER;
 use posto_core::project::jekyll::JEKYLL_ADAPTER;
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
@@ -62,7 +63,12 @@ fn invalidations_return_only_affected_refresh_scopes() {
         let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
         assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
         assert_eq!(of(template), [Routes], "{template}");
-        assert_eq!(of("content/a.md"), [], "{settings}");
+        // Hugo's fields come from its pages.
+        let content = match settings.starts_with("config/") {
+            true => vec![DerivedConfig],
+            false => Vec::new(),
+        };
+        assert_eq!(of("content/a.md"), content, "{settings}");
     }
     // A folder's data says what its entries inherit.
     let data = "/site/src/posts/posts.json";
@@ -168,7 +174,9 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout", &io),
+        source
+            .import_for(&refs[0], "/site/src/content/post.mdx", "Callout", &io)
+            .unwrap(),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(
@@ -200,4 +208,206 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         "component-props-not-found"
     );
     assert_eq!(without_props.diagnostics[0].feature, "component-blocks");
+}
+
+#[test]
+fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
+    use posto_core::project::adapter::SiteComponents;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::registry::project_adapter;
+    use posto_core::shortcodes::{Content, TagForm};
+    use posto_core::ComponentSyntax;
+    let io = MemoryIo::new([
+        ("/site/hugo.toml", "theme = [\"b\", \"a\"]"),
+        (
+            "/site/layouts/shortcodes/note.html",
+            "{{ .Inner | markdownify }}{{ .Get 0 }}",
+        ),
+        (
+            "/site/layouts/_shortcodes/ui/card.html",
+            "{{ .Get \"title\" }}",
+        ),
+        (
+            "/site/layouts/_shortcodes/figure.html",
+            "{{ .Get \"file\" }}",
+        ),
+        (
+            "/site/themes/a/layouts/shortcodes/note.html",
+            "{{ .Get \"not-this\" }}",
+        ),
+        (
+            "/site/themes/a/layouts/shortcodes/code.en.html",
+            "{{ .Inner }}",
+        ),
+        ("/site/themes/unused/layouts/shortcodes/other.html", ""),
+        ("/site/_vendor/modules.txt", "# example.org/m v1.0.0"),
+        (
+            "/site/_vendor/example.org/m/layouts/_shortcodes/mod.html",
+            "",
+        ),
+    ]);
+    let adapter = project_adapter(ProjectType::Hugo);
+    let source = adapter.capabilities().component_blocks.unwrap();
+    assert_eq!(source.form(), TagForm::Angle);
+    let site = SiteComponents::load(Some(source), "/site", &SiteConfig::default(), &io);
+    let names = |name: &str| -> Vec<&str> {
+        let fields = site.fields[name].fields.iter();
+        fields.map(|field| field.name.as_str()).collect()
+    };
+    assert_eq!(names("note"), ["0"]);
+    assert_eq!(names("ui/card"), ["title"]);
+    assert_eq!(names("figure"), ["file"]);
+    assert!(names("youtube").contains(&"id"));
+    assert!(site.fields.contains_key("mod") && !site.fields.contains_key("other"));
+
+    let content = |source: &str| site.shortcodes.scan(source).map(|tag| tag.content);
+    assert_eq!(
+        content("{{< note >}}a{{< /note >}}"),
+        Some(Content::Markdown)
+    );
+    assert_eq!(
+        content("{{< code >}}a{{< /code >}}"),
+        Some(Content::Verbatim)
+    );
+    assert_eq!(content("{{< figure >}}"), Some(Content::None));
+
+    let syntax = |kind, path| project_adapter(kind).body_syntax(path, &site.shortcodes);
+    let hugo = syntax(ProjectType::Hugo, "/site/content/a.md");
+    assert!(matches!(hugo.components, ComponentSyntax::Shortcodes(_)));
+    assert!(!hugo.templates.output && hugo.templates.shortcodes);
+    let astro = syntax(ProjectType::Astro, "/site/a.md");
+    assert!(astro.templates.is_none() && !astro.has_components());
+    assert!(syntax(ProjectType::Astro, "/site/a.mdx").is_mdx());
+    assert!(syntax(ProjectType::Jekyll, "/site/a.md").templates.tags);
+}
+
+#[test]
+fn eleventy_shortcodes_come_from_the_config_and_what_it_imports() {
+    use posto_core::project::adapter::SiteComponents;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::registry::project_adapter;
+    use posto_core::shortcodes::{Content, TagForm};
+    use posto_core::Label;
+    let load = |files: &[(&str, &str)]| {
+        let io = MemoryIo::new(files.iter().copied());
+        let source = project_adapter(ProjectType::Eleventy)
+            .capabilities()
+            .component_blocks;
+        SiteComponents::load(source, "/site", &SiteConfig::default(), &io)
+    };
+    let labels = |site: &SiteComponents, name: &str| -> Vec<(String, String)> {
+        let fields = site.fields[name].fields.iter().map(|field| {
+            let Some(Label::Text(label)) = &field.label else {
+                panic!("no label");
+            };
+            (label.clone(), field.kind.clone())
+        });
+        fields.collect()
+    };
+    let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+    let site = load(&[
+        (
+            "/site/eleventy.config.js",
+            r#"
+import { avatar } from "./config/shortcodes.js";
+import * as all from "./config/shortcodes.js";
+import tabs from "./config/tabs.js";
+import plugin from "@11ty/something";
+export default function (config) {
+  const local = (a) => a;
+  config.addPlugin(plugin);
+  config.addPlugin(tabs);
+  config.addShortcode("user", function (name, wide = false, size = 3) {});
+  config.addShortcode("avatar", avatar);
+  config.addAsyncShortcode("other", all.other);
+  config.addShortcode("local", local);
+  config.addPairedShortcode("callout", (content, level = "info", { a }) => content);
+  config.addPairedShortcode("highlight", (code, language) => code);
+  config.addFilter("notThis", (a) => a);
+  config.addShortcode(name, (a) => a);
+  if (process.env.X) config.addShortcode("sometimes", (when) => when);
+}
+"#,
+        ),
+        (
+            "/site/config/shortcodes.js",
+            "export function avatar(slug) {}\nexport const other = async (x, y) => {};",
+        ),
+        (
+            "/site/config/tabs.js",
+            "export default (config) => { config.addPairedShortcode(\"tabs\", (content, id) => {}) }",
+        ),
+    ]);
+    assert_eq!(
+        labels(&site, "user"),
+        [
+            row("name", "string"),
+            row("wide", "boolean"),
+            row("size", "number")
+        ]
+    );
+    assert_eq!(labels(&site, "avatar"), [row("slug", "string")]);
+    assert_eq!(
+        labels(&site, "other"),
+        [row("x", "string"), row("y", "string")]
+    );
+    assert_eq!(labels(&site, "local"), [row("a", "string")]);
+    assert_eq!(
+        labels(&site, "callout"),
+        [row("level", "string"), row("Parameter 2", "string")]
+    );
+    assert_eq!(labels(&site, "tabs"), [row("id", "string")]);
+    assert_eq!(labels(&site, "sometimes"), [row("when", "string")]);
+    assert_eq!(site.fields.len(), 8);
+    let content = |source: &str| {
+        let tag = site.shortcodes.scan(source)?;
+        Some((tag.form, tag.content))
+    };
+    let callout = "{% callout %}a{% endcallout %}";
+    assert_eq!(content(callout), Some((TagForm::Tag, Content::Markdown)));
+    let code = "{% highlight \"js\" %}a{% endhighlight %}";
+    assert_eq!(content(code), Some((TagForm::Tag, Content::Verbatim)));
+    for source in [
+        "{% if user %}",
+        "{% for a in b %}",
+        "{% endcallout %}",
+        "{% user | x %}",
+    ] {
+        let read = site.shortcodes.scan(source);
+        assert!(read.is_none() || source.contains('|'), "{source}");
+    }
+
+    let site = load(&[
+        (
+            "/site/.eleventy.js",
+            "const { g } = require('./functions');\n\
+         module.exports = function (c) { require('./more.js')(c); c.addShortcode('a', inner);\n\
+         c.addShortcode('g', g); function inner(b) { return b; } };",
+        ),
+        (
+            "/site/more.js",
+            "module.exports = (c) => c.addPairedShortcode('d', (e, f) => e);",
+        ),
+        ("/site/functions.js", "module.exports = { g: (h) => h };"),
+    ]);
+    assert_eq!(labels(&site, "a"), [row("b", "string")]);
+    assert_eq!(labels(&site, "d"), [row("f", "string")]);
+    assert_eq!(labels(&site, "g"), [row("h", "string")]);
+}
+
+/// A pull can change thousands of files, and every glob was compiled for each.
+#[test]
+fn many_changed_paths_are_matched_quickly() {
+    let paths: Vec<_> = (0..5000)
+        .map(|n| format!("/site/src/content/posts/{n}.md"))
+        .collect();
+    let started = std::time::Instant::now();
+    for adapter in [&ASTRO_ADAPTER as &dyn ProjectAdapter, &ELEVENTY_ADAPTER] {
+        assert_eq!(
+            invalidation_scopes_for_paths(adapter, "/site", &paths, None),
+            []
+        );
+    }
+    // It took minutes.
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
