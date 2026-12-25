@@ -353,9 +353,9 @@ describe("useCurrentFile concurrency", () => {
   function disk(files: Record<string, string>) {
     invokeMock.mockImplementation(async (command, args) => {
       const { path, content } = args as { path: string; content: string };
-      if (command === "write_text_file") files[path] = content;
-      else if (path in files) return files[path];
-      else throw new Error("No such file");
+      if (command !== "read_text_file") return (files[path] = content);
+      if (path in files) return files[path];
+      throw new Error("No such file");
     });
     return files;
   }
