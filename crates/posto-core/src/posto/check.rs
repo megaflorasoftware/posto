@@ -6,7 +6,7 @@
 
 use super::config::{POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH};
 use super::definition::{
-    data_format, field_option_applies, media_folder, site_path, takes_children,
+    data_format, field_option_applies, is_negated, media_folder, site_path, takes_children,
 };
 use crate::jsext::parse_json;
 use crate::media::sources::parse_cdn_sources;
@@ -189,6 +189,8 @@ fn check_place(doc: &Map<String, Value>, report: &mut Report) {
                 .filter(|extension| extension.chars().all(|c| c.is_ascii_alphanumeric()));
             if glob.starts_with('/') || glob.split('/').any(|segment| segment == "..") {
                 report.add("bad-glob", &key, "must be relative to path, and in it");
+            } else if is_negated(glob) {
+                report.add("bad-glob", &key, "can't start with !. Use \"exclude\"");
             } else if !crate::js::glob_compiles(glob) {
                 report.add("bad-glob", &key, "isn't a valid glob");
             } else if key.starts_with("include")

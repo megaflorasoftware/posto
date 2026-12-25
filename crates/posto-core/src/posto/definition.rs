@@ -73,6 +73,12 @@ pub(super) fn data_format(path: &str) -> Option<DataFormat> {
     }
 }
 
+/// Whether a glob is for what it doesn't match, which one among others can't
+/// say.
+pub(super) fn is_negated(glob: &str) -> bool {
+    glob.starts_with('!') && !glob.starts_with("!(")
+}
+
 /// One of `media.folders`.
 pub(super) fn media_folder(value: &Value) -> Option<MediaEntry> {
     let text = |key: &str| {
@@ -127,6 +133,7 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
             .as_array()?
             .iter()
             .filter_map(Value::as_str)
+            .filter(|glob| !is_negated(glob))
             .map(|glob| glob.strip_prefix("./").unwrap_or(glob).to_string())
             .collect();
         (!globs.is_empty()).then_some(globs)
@@ -229,6 +236,23 @@ impl Definition {
     /// Adjusts a collection the framework defines.
     pub(super) fn adjust(&self, collection: &mut Collection, report: &mut Report) {
         self.locate(collection);
+        if self.place.is_none()
+            && (collection.kind == EntryType::File || collection.data_file.is_some())
+        {
+            for (key, given) in [
+                ("include", self.include.is_some()),
+                ("exclude", self.exclude.is_some()),
+                ("layout", self.layout.is_some()),
+            ] {
+                if given {
+                    report.add(
+                        "unused-key",
+                        key,
+                        "isn't used: the collection is a single file",
+                    );
+                }
+            }
+        }
         adjust_fields(&mut collection.fields, &self.fields, "fields", report);
     }
 

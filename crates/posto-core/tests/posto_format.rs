@@ -216,6 +216,18 @@ fn settings_can_move_a_frameworks_collection() {
     assert_eq!(config.content[0].unresolved, None);
 }
 
+#[test]
+fn a_document_takes_no_globs() {
+    let derived = json!({ "content": [{ "name": "authors", "path": "a.json",
+        "dataFile": { "format": "json", "path": "a.json" }, "fields": [] }] });
+    let (_, problems) = merged(derived, &[("authors", json!({ "exclude": ["a"] }))]);
+    let expected = "exclude isn't used: the collection is a single file";
+    assert_eq!(
+        problems,
+        [format!(".posto/collections/authors.json: {expected}")]
+    );
+}
+
 fn only_message(found: &[Diagnostic], context: &Value) -> String {
     let messages: Vec<_> = found.iter().map(|found| &found.message).collect();
     assert_eq!(found.len(), 1, "{context}: {messages:?}");
@@ -239,6 +251,7 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "path": "posts", "include": [] }), "include is empty"),
         (json!({ "path": "posts", "include": "**/*.md" }), "include must be a list"),
         (json!({ "path": "posts", "include": ["*.md", "/a.md"] }), "include[1] must be relative to path, and in it"),
+        (json!({ "path": "posts", "include": ["*.md", "!a.md"] }), "include[1] can't start with !. Use \"exclude\""),
         (json!({ "path": "posts", "include": ["**/*.json"] }), "include[0] matches nothing: an entry is a Markdown or other text file. For a file that holds many, use \"dataFile\""),
         (json!({ "path": "posts", "fields": [] }), "fields must be an object"),
         (field(json!("string")), "fields.x must be an object or null"),
