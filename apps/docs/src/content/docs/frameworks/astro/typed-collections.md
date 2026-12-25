@@ -67,7 +67,7 @@ If a schema comes from a package or depends on running code, these fields fall b
 
 ## Not supported
 
-Posto has no control for these values. It shows them read-only, keeps them as they are in the file, and never blocks a save because of them. Edit them in the raw file.
+Posto has no control for these values. It shows them read-only, keeps them as they are in the file, and never blocks a save because of them. Edit them in the raw file, which **Show raw file** above the fields opens. You don't need developer mode for that.
 
 - **Records and tuples**, e.g. `z.record(...)` and `z.tuple([...])`.
 - **Arrays of arrays.**

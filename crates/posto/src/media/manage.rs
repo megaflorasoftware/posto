@@ -423,23 +423,13 @@ pub fn confirm_delete(
         dialog.find_others(cx);
         dialog
     });
-    let delete = button.clone();
     window.open_dialog(cx, move |frame, _, _| {
-        let (confirmed, delete) = (dialog.clone(), delete.clone());
         let before = before.clone();
         frame
             .title(title.clone())
             .w(px(380.))
             .child(dialog.clone())
-            // Enter comes here whatever button has the keyboard.
-            .on_ok(move |_, window, cx| {
-                if !delete.is_focused(window) {
-                    return true;
-                }
-                confirmed.update(cx, |dialog, cx| dialog.delete(window, cx));
-                false
-            })
-            // Which doesn't find the way back by itself after the Tab key.
+            // The keyboard doesn't find the way back by itself after Tab.
             .on_close(move |_, window, cx| {
                 let before = before.clone();
                 window.defer(cx, move |window, cx| {
@@ -962,7 +952,7 @@ impl Render for EditDialog {
         v_flex()
             .gap_3()
             .children(self.error.clone().map(|error| problem("edit-error", error)))
-            .child(beside_preview(preview_box(preview, cx), form))
+            .child(beside_preview(preview_box(preview, cx), form, None))
     }
 }
 
@@ -993,19 +983,28 @@ pub fn preview_box(path: Option<String>, cx: &App) -> Div {
         })
 }
 
-pub fn beside_preview(preview: impl IntoElement, form: impl IntoElement) -> impl IntoElement {
+/// `end` stays below the form while that scrolls.
+pub fn beside_preview(
+    preview: impl IntoElement,
+    form: impl IntoElement,
+    end: Option<AnyElement>,
+) -> impl IntoElement {
+    let form = div()
+        .id("item-details")
+        .max_h(px(480.))
+        .overflow_y_scroll()
+        .child(form);
     h_flex()
         .items_start()
         .gap_5()
         .child(div().flex_1().min_w_0().child(preview))
         .child(
-            div()
-                .id("item-details")
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .max_h(px(480.))
-                .overflow_y_scroll()
-                .child(form),
+                .gap_3()
+                .child(form)
+                .children(end),
         )
 }
 

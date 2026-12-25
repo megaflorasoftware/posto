@@ -24,7 +24,8 @@ use posto_core::{MediaLibrary, MetadataExtension};
 use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_import::{
-    details_for, draft_problems, DraftProblems, ImageLibraryImport, ImageLibraryImportDraft,
+    details_for, draft_problems, shared_problems, DraftProblems, ImageLibraryImport,
+    ImageLibraryImportDraft,
 };
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::media_browser::{media_tabs, CardModes, MediaTab};
@@ -306,18 +307,22 @@ impl ImportDialog {
 
     /// What's wrong with the drafts, naming the image when there are several.
     fn problems(&self, cx: &App) -> DraftProblems {
-        let mut all = DraftProblems::default();
-        let several = self.import.drafts.len() > 1;
-        for draft in &self.import.drafts {
-            let found = draft_problems(&self.import.library, draft, &self.unsaved(draft, cx));
-            let named = |problem: String| match several {
-                true => format!("{}: {problem}", draft.filename),
-                false => problem,
-            };
-            all.blocking.extend(found.blocking.into_iter().map(named));
-            all.left_out.extend(found.left_out.into_iter().map(named));
+        let of = |draft| draft_problems(&self.import.library, draft, &self.unsaved(draft, cx));
+        let drafts = &self.import.drafts;
+        if let [draft] = &drafts[..] {
+            return of(draft);
         }
-        all
+        let (mut blocking, mut left_out) = (Vec::new(), Vec::new());
+        for draft in drafts {
+            let found = of(draft);
+            let named = |problem| (draft.filename.as_str(), problem);
+            blocking.extend(found.blocking.into_iter().map(named));
+            left_out.extend(found.left_out.into_iter().map(named));
+        }
+        DraftProblems {
+            blocking: shared_problems(&blocking),
+            left_out: shared_problems(&left_out),
+        }
     }
 
     fn title(&self, cx: &App) -> String {
@@ -803,7 +808,10 @@ impl ImportDialog {
                 let choices = h_flex().gap_1().children(choices.collect::<Vec<_>>());
                 form.child(labeled("Metadata format", choices, None, cx))
             })
-            .child(self.fields.clone())
+            .child(self.fields.clone());
+        // Stays in view however long the form is.
+        let end = v_flex()
+            .gap_3()
             .when(!problems.blocking.is_empty(), |form| {
                 let needed = problems.blocking.join("; ");
                 let message = format!("The site needs these before it can build: {needed}.");
@@ -826,7 +834,7 @@ impl ImportDialog {
                     .disabled(!ready)
                     .on_click(cx.listener(|this, _, window, cx| this.import_all(window, cx))),
             );
-        beside_preview(preview, form).into_any_element()
+        beside_preview(preview, form, Some(end.into_any_element())).into_any_element()
     }
 }
 

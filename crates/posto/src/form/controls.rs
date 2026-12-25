@@ -11,6 +11,7 @@ use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{prelude::*, *};
 use posto_core::{MediaLibrary, ValuePath};
 use posto_engine::form_model::SelectValue;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Choice(SelectValue);
@@ -59,7 +60,7 @@ enum Kind {
     },
     Select {
         state: Entity<Choices>,
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
     },
     Library(Entity<LibraryField>),
 }
@@ -316,7 +317,7 @@ impl FieldForm {
         &mut self,
         slot: Slot,
         value: Option<&str>,
-        options: &[SelectValue],
+        options: &Arc<Vec<SelectValue>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Choices> {
@@ -335,7 +336,7 @@ impl FieldForm {
                 },
                 shown,
             )) => {
-                let stale = current != options;
+                let stale = current != *options;
                 if stale || shown != value.unwrap_or_default() {
                     state.update(cx, |state, cx| {
                         if stale {
@@ -344,7 +345,7 @@ impl FieldForm {
                         select(state, window, cx);
                     });
                 }
-                (state, if stale { options.to_vec() } else { current })
+                (state, options.clone())
             }
             _ => {
                 let state = cx.new(|cx| {
@@ -360,7 +361,7 @@ impl FieldForm {
                     });
                 })
                 .detach();
-                (state, options.to_vec())
+                (state, options.clone())
             }
         };
         self.keep(

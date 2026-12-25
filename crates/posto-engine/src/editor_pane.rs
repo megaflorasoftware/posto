@@ -218,9 +218,29 @@ pub fn unsaved_notice(unsaved: &[Unsaved]) -> Option<String> {
     unsaved_list(unsaved).map(|fields| format!("Not saved: {fields}"))
 }
 
+/// What to call the file at `path` beside those at `others`: its name, with as
+/// many of its folders as tell it from them. The name of an index says nothing
+/// without its folder.
+fn name_among<'a>(path: &'a str, others: &[&str]) -> &'a str {
+    let ends: Vec<_> = path.rmatch_indices('/').map(|(at, _)| at + 1).collect();
+    let file = &path[ends.first().copied().unwrap_or(0)..];
+    let index = file.starts_with("index.") || file.starts_with("_index.");
+    let names = ends.iter().skip(usize::from(index)).map(|at| &path[*at..]);
+    let is_shared = |name: &str| {
+        let mut others = others.iter().filter(|other| **other != path);
+        others.any(|other| {
+            other
+                .strip_suffix(name)
+                .is_some_and(|folder| folder.ends_with('/'))
+        })
+    };
+    let mut names = names.filter(|name| !is_shared(name));
+    names.next().unwrap_or(path)
+}
+
 /// The same once the file at `path` is no longer shown.
 pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name_among(path, &[]);
     let fields = unsaved_list(unsaved)?;
     Some(format!(
         "Not saved in {name}: {fields}. Open it again before you quit Posto to finish."
@@ -230,18 +250,22 @@ pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
 /// What would be lost with a window: for each file, by its path, the values
 /// that couldn't be saved, and the files that couldn't be written.
 pub fn lost_notice(files: &[(String, Vec<Unsaved>)], unwritten: &[String]) -> Option<String> {
-    let name_of = |path: &String| path.rsplit('/').next().unwrap_or(path).to_string();
-    let unwritten: Vec<_> = unwritten.iter().map(name_of).collect();
-    let unwritten = (!unwritten.is_empty()).then(|| {
+    let paths = files.iter().map(|(path, _)| path).chain(unwritten);
+    let paths: Vec<_> = paths.map(String::as_str).collect();
+    let names: Vec<_> = unwritten
+        .iter()
+        .map(|path| name_among(path, &paths))
+        .collect();
+    let unwritten = (!names.is_empty()).then(|| {
         format!(
             "Saving failed, so your last edits aren't in {}.",
-            unwritten.join(", ")
+            names.join(", ")
         )
     });
     let lines: Vec<_> = files
         .iter()
         .filter_map(|(path, unsaved)| {
-            let name = path.rsplit('/').next().unwrap_or(path);
+            let name = name_among(path, &paths);
             Some(format!("{name}: {}.", unsaved_list(unsaved)?))
         })
         .collect();
@@ -295,6 +319,33 @@ mod tests {
             lost_notice(&files[1..], &["/site/b.md".into()]).as_deref(),
             Some("Saving failed, so your last edits aren't in b.md.")
         );
+    }
+
+    #[test]
+    fn files_are_named_so_that_they_can_be_told_apart() {
+        let paths = [
+            "/site/posts/one/index.md",
+            "/site/posts/two/index.md",
+            "/site/pages/two/index.md",
+            "/site/posts/a.md",
+            "/site/pages/a.md",
+            "/site/pages/b.md",
+            // An entry of a data file.
+            "/site/data/people.json/ada",
+        ];
+        assert_eq!(
+            paths.map(|path| name_among(path, &paths)),
+            [
+                "one/index.md",
+                "posts/two/index.md",
+                "pages/two/index.md",
+                "posts/a.md",
+                "pages/a.md",
+                "b.md",
+                "ada"
+            ]
+        );
+        assert_eq!(name_among("index.md", &paths), "index.md");
     }
 
     #[test]

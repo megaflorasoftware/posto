@@ -111,6 +111,23 @@ pub fn draft_problems(
     }
 }
 
+/// Says each problem once, with the drafts that have it, by their names: those
+/// of many images are usually the same.
+pub fn shared_problems(problems: &[(&str, String)]) -> Vec<String> {
+    let mut shared: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (name, problem) in problems {
+        match shared.iter_mut().find(|(known, _)| known == problem) {
+            Some((_, names)) => names.push(name),
+            None => shared.push((problem, vec![name])),
+        }
+    }
+    let said = |(problem, names): (&str, Vec<&str>)| match names[..] {
+        [name] => format!("{name}: {problem}"),
+        _ => format!("{problem} ({} images)", names.len()),
+    };
+    shared.into_iter().map(said).collect()
+}
+
 /// Reads the image's details when the library's schema takes values from it.
 /// A file that can't be read leaves those fields to the schema's validation.
 pub fn details_for(
