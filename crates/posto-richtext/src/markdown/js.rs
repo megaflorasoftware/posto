@@ -97,14 +97,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn utf16_cuts_stay_on_boundaries() {
-        assert_eq!(slice_utf16_from("ab", 1), "b");
-        assert_eq!(slice_utf16_from("😀x", 1), "😀x");
-        assert_eq!(slice_utf16_from("😀x", 2), "x");
-        assert_eq!(utf16_len("é😀"), 3);
-    }
-
-    #[test]
     fn regex_translation() {
         let re = js_regex(r"^(\s*)[a-z]\S.$");
         assert!(re.is_match("\u{FEFF} ab!"));

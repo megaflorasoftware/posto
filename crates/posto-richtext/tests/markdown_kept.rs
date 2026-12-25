@@ -1,14 +1,14 @@
 //! Markdown that the TypeScript editor damages on save and this one keeps.
 
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::{normalize, round_trip, serialize, MarkdownOptions};
+use posto_richtext::markdown::{normalize, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, MarkKind, NodeKind};
 
-const MARKDOWN: MarkdownOptions = MarkdownOptions::MARKDOWN;
+const MARKDOWN: BodySyntax = BodySyntax::MARKDOWN;
 
 #[track_caller]
 fn keeps(markdown: &str) {
-    for options in [MARKDOWN, MarkdownOptions::MDX] {
+    for options in [MARKDOWN, BodySyntax::MDX] {
         let report = round_trip(markdown, options);
         assert_eq!(report.output.trim_end(), markdown);
         assert!(!report.loses_content, "{:?}", report.reasons);
@@ -141,8 +141,11 @@ fn footnotes() {
     keeps("Text[^1].\n\n[^1]: One\n    - a\n    - b\n\nAfter");
     // Files where the TypeScript editor escaped them work again.
     becomes("Text\\[^1\\].\n\n\\[^1\\]: One", "Text[^1].\n\n[^1]: One");
-    // Other brackets stay escaped.
-    keeps("\\[a\\] and \\[^\\] and \\[^a\\](/b)");
+    // Other brackets are escaped where they'd make a link.
+    becomes(
+        "\\[a\\] and \\[^\\] and \\[^a\\](/b)",
+        "[a] and [^] and \\[^a\\](/b)",
+    );
 }
 
 #[test]
@@ -158,7 +161,7 @@ fn entities() {
     keeps("&#123;a&#125; &lbrace;");
     keeps("&amp;copy; is how to write &copy;");
     becomes("&quot;a&quot; &#39;b&#39;", "\"a\" 'b'");
-    becomes("&#42;a&#42; &notit;", "\\*a\\* &amp;notit;");
+    becomes("&#42;a&#42; &notit;", "\\*a\\* &notit;");
 }
 
 #[test]
@@ -176,9 +179,14 @@ fn text_that_looks_like_other_blocks() {
     keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
 }
 
+#[test]
+fn headings_of_several_lines() {
+    becomes("a\nb\n===", "# a b");
+}
+
 #[track_caller]
 fn keeps_mdx(markdown: &str) {
-    let report = round_trip(markdown, MarkdownOptions::MDX);
+    let report = round_trip(markdown, BodySyntax::MDX);
     assert_eq!(report.output.trim_end(), markdown);
     assert!(!report.loses_content, "{:?}", report.reasons);
 }
@@ -207,10 +215,10 @@ fn expressions() {
     keeps_mdx("[^1]: a\n\n    b {a +\n  c_d} e\n\nf");
     keeps_mdx("{/* block */}\n\n{\n  a_b\n}\n\nafter");
     // Markdown has text there.
-    becomes("{a_b} {c < d}", "{a\\_b} {c &lt; d}");
+    keeps("Use {a_b} and {c}.");
     // Braces that don't close are text, for the page being typed in.
-    assert_eq!(normalize("a { b_c", MarkdownOptions::MDX), "a { b\\_c");
+    assert_eq!(normalize("a { b_c", BodySyntax::MDX), "a { b_c");
 
-    let doc = LoadedBody::load("- {a}\n\n1. {b}", MarkdownOptions::MDX).doc;
+    let doc = LoadedBody::load("- {a}\n\n1. {b}", BodySyntax::MDX).doc;
     check(&doc).unwrap();
 }

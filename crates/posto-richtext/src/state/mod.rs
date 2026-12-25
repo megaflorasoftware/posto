@@ -18,6 +18,7 @@ pub use transaction::{now_ms, HistoryMeta, InputRuleUndo, Meta, Transaction, UiE
 
 use crate::history::{self, HistoryOptions, HistoryState, RootInfo};
 use crate::model::{Mark, Node, NodeKind};
+use posto_core::BodySyntax;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -33,9 +34,9 @@ pub type ComponentSchemas = BTreeMap<String, ComponentSlots>;
 
 #[derive(Clone, Debug, Default)]
 pub struct EditorConfig {
-    /// MDX files get the MDX normalizers; Markdown files never contain MDX
-    /// nodes, so the same schema serves both.
-    pub mdx: bool,
+    /// MDX files get the MDX normalizers. Markdown files never contain
+    /// components, so the same schema serves both.
+    pub syntax: BodySyntax,
     pub component_schemas: Arc<ComponentSchemas>,
     pub history: HistoryOptions,
 }
@@ -95,7 +96,7 @@ impl EditorState {
     /// Like [`EditorState::apply`], also returning every transaction that
     /// was applied: the root first, then appended ones.
     pub fn apply_transaction(&self, root: Transaction) -> (EditorState, Vec<Transaction>) {
-        let normalizers = Normalizer::ordered(self.config.mdx);
+        let normalizers = Normalizer::ordered(self.config.syntax.is_mdx());
         let root_info = RootInfo {
             history_redo: root.meta.history.as_ref().map(|meta| meta.redo),
             add_to_history: root.meta.add_to_history,

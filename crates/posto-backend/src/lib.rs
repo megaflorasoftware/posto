@@ -52,7 +52,8 @@
 //! - `desktop` feature: `devserver::DevServerSession` (one per window: the
 //!   dev server, its log and the preview proxy; dropping it kills the
 //!   server's process tree; `devserver::kill_stale_servers` at startup and
-//!   `devserver::kill_all_servers` at quit), `watch::WatchSession` (one per
+//!   `devserver::kill_all_servers` at quit), `pages::list_pages` (what a
+//!   framework says its pages are), `watch::WatchSession` (one per
 //!   window), `env` (Node and package-manager checks and installs, and
 //!   `env::fix_path_env` to call first thing at startup).
 //! - `mobile` feature: `repos`, repositories cloned into app data.
@@ -95,7 +96,11 @@ pub mod devserver;
 #[cfg(feature = "desktop")]
 pub mod env;
 #[cfg(feature = "desktop")]
+pub mod pages;
+#[cfg(feature = "desktop")]
 mod proxy;
+#[cfg(feature = "desktop")]
+mod static_files;
 #[cfg(feature = "desktop")]
 pub mod watch;
 

@@ -52,6 +52,12 @@ pub(crate) fn decode_text(text: &str) -> String {
         .into_owned()
 }
 
+/// Whether `text` starts with an entity.
+pub(crate) fn is_entity(text: &str) -> bool {
+    let found = entity_regex().find(text).filter(|m| m.start() == 0);
+    found.is_some_and(|found| !matches!(meaning(found.as_str()), Meaning::Text))
+}
+
 /// The length of the entity `text` starts with, if the document keeps its
 /// source.
 pub(crate) fn source_length(text: &str) -> Option<usize> {
@@ -112,7 +118,7 @@ impl Entities {
 
 /// `node` with its text outside of code replaced by what `map` returns, or
 /// `None` if that changes nothing.
-pub(super) fn map_text(node: &Node, map: &mut impl FnMut(&str) -> Option<String>) -> Option<Node> {
+fn map_text(node: &Node, map: &mut impl FnMut(&str) -> Option<String>) -> Option<Node> {
     if node.kind == NodeKind::CodeBlock {
         return None;
     }

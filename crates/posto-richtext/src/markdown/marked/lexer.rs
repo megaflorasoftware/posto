@@ -10,6 +10,9 @@ use super::helpers::{advance, byte16, len16};
 use super::jsregex::JsRegex;
 use super::rules::RULES;
 use super::token::{TableCell, Token};
+use crate::markdown::sources::Sources;
+use crate::markdown::templates;
+use posto_core::TemplateSyntax;
 
 /// Which loop an extension's tokenizer runs in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,7 +83,13 @@ const LONE_SURROGATE: char = '\u{FFFF}';
 /// no `breaks`).
 pub struct Lexer {
     pub state: LexerState,
+    /// Template syntax to read as the `template` tokens marked doesn't have.
+    pub(crate) templates: TemplateSyntax,
+    /// Leave the empty lines below a definition that turns out to be text.
+    pub(crate) keeps_empty_lines: bool,
     pub(super) links: HashMap<String, LinkDef>,
+    /// Definitions from elsewhere, for when the source is part of a longer one.
+    pub(crate) known_links: Arc<HashMap<String, LinkDef>>,
     /// Block tokenizers newest first, as marked unshifts them.
     block_exts: Vec<Arc<dyn TokenizerExtension>>,
     inline_exts: Vec<Arc<dyn TokenizerExtension>>,
@@ -106,7 +115,10 @@ impl Lexer {
         let inline_starts = of_level(Level::Inline);
         Lexer {
             state: LexerState::default(),
+            templates: TemplateSyntax::NONE,
+            keeps_empty_lines: false,
             links: HashMap::new(),
+            known_links: Arc::default(),
             block_exts: block_starts.iter().rev().cloned().collect(),
             inline_exts: inline_starts.iter().rev().cloned().collect(),
             block_starts,
@@ -137,6 +149,12 @@ impl Lexer {
         &self.links
     }
 
+    pub(super) fn link(&self, label: &str) -> Option<&LinkDef> {
+        self.links
+            .get(label)
+            .or_else(|| self.known_links.get(label))
+    }
+
     /// `lexer.blockTokens(src)` with a fresh token list. Inline lexing of the
     /// result is deferred to the end of `lex`, as marked's `inlineQueue`
     /// does: until then, lists awaiting it hold a placeholder token
@@ -149,6 +167,17 @@ impl Lexer {
 
     /// `lexer.inlineTokens(src)`, run immediately.
     pub fn inline_tokens(&mut self, src: &str) -> Vec<Token> {
+        let mut sources = Sources::default();
+        let Some(masked) = templates::mask(src, self.templates, &mut sources) else {
+            return self.nested_inline_tokens(src);
+        };
+        let mut tokens = self.nested_inline_tokens(&masked);
+        templates::unmask(&mut tokens, &sources);
+        tokens
+    }
+
+    /// The same for part of a text whose templates are out of the way.
+    pub(super) fn nested_inline_tokens(&mut self, src: &str) -> Vec<Token> {
         let mut tokens = Vec::new();
         self.inline_tokens_into(src, &mut tokens);
         tokens
@@ -235,6 +264,11 @@ impl Lexer {
         }
         let first = src.chars().next().map_or(0, char::len_utf8);
         let temp = &src[first..];
+        // A paragraph never goes past an empty line, so neither does this.
+        let temp = match level {
+            Level::Block => &temp[..temp.find("\n\n").map_or(temp.len(), |end| end + 1)],
+            Level::Inline => temp,
+        };
         let start = starts.iter().filter_map(|ext| ext.start(temp)).min();
         match start {
             Some(index) => {
@@ -328,7 +362,15 @@ impl Lexer {
                 continue;
             }
 
-            if let Some(token) = self.tok_def(src) {
+            if let Some(mut token) = self.tok_def(src) {
+                // Below text it's only more text. marked also takes the empty
+                // line after it, and what comes next with that.
+                let in_text = tokens
+                    .last()
+                    .is_some_and(|last| last.kind == "paragraph" || last.kind == "text");
+                if in_text && self.keeps_empty_lines {
+                    token.raw.truncate(token.raw.trim_end_matches('\n').len());
+                }
                 src = advance(src, token.raw.len());
                 match tokens.last_mut() {
                     Some(last) if last.kind == "paragraph" || last.kind == "text" => {
@@ -512,7 +554,7 @@ impl Lexer {
             }
         }
 
-        if !self.links.is_empty() {
+        if !self.links.is_empty() || !self.known_links.is_empty() {
             let mut pos = 0;
             while let Some(m) = inline.reflink_search.exec_at(&masked, pos) {
                 let whole = m.whole();
@@ -521,7 +563,7 @@ impl Lexer {
                 let label = whole
                     .get(label_start..whole.len().saturating_sub(1))
                     .unwrap_or("");
-                if self.links.contains_key(label) {
+                if self.link(label).is_some() {
                     let fill = len16(whole).saturating_sub(2);
                     masked = format!(
                         "{}[{}]{}",

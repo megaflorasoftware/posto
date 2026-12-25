@@ -3,8 +3,9 @@
 
 use super::extensions;
 use super::json::JNode;
-use super::marked::{Lexer, TableCell};
+use super::marked::TableCell;
 use super::parse::Parser;
+use posto_core::BodySyntax;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub struct Table {
 
 /// The table `source` describes, its cells as text without formatting.
 pub fn read_table(source: &str) -> Option<Table> {
-    let mut lexer = Lexer::new(extensions::registered(false));
+    let mut lexer = extensions::lexer(BodySyntax::MARKDOWN);
     let token = lexer
         .lex(source)
         .into_iter()

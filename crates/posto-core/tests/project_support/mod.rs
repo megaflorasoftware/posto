@@ -2,6 +2,8 @@
 //! and fixture paths. Each test binary uses part of it.
 #![allow(dead_code)]
 
+use posto_core::astro::config_source::load_content_config;
+use posto_core::astro::content_config::ContentConfig;
 use posto_core::{DirFile, Field, PathKind, ProjectIo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,9 +51,9 @@ impl ProjectIo for MemoryIo {
             .files
             .keys()
             .filter_map(|path| {
-                let name = path.strip_prefix(&prefix)?;
+                let name = path.strip_prefix(&prefix)?.rsplit('/').next()?;
                 let extension = name.rsplit_once('.')?.1;
-                (!name.contains('/') && extensions.contains(&extension)).then(|| DirFile {
+                extensions.contains(&extension).then(|| DirFile {
                     name: name.to_string(),
                     path: path.clone(),
                 })
@@ -131,4 +133,23 @@ pub fn field(name: &str, kind: &str) -> Field {
 
 pub fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
+}
+
+/// Fields of generated schemas, as `build_astro_config` takes them.
+pub fn schemas<const N: usize>(
+    schemas: [(&str, Vec<Field>); N],
+) -> BTreeMap<String, Option<Vec<Field>>> {
+    schemas
+        .into_iter()
+        .map(|(name, fields)| (name.to_string(), Some(fields)))
+        .collect()
+}
+
+/// What a site whose content config is `source` says.
+pub fn content_config(source: &str) -> ContentConfig {
+    content_config_of([("/site/src/content.config.ts", source)])
+}
+
+pub fn content_config_of<const N: usize>(files: [(&str, &str); N]) -> ContentConfig {
+    load_content_config("/site", &MemoryIo::new(files)).unwrap()
 }

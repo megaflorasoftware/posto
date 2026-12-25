@@ -3,12 +3,14 @@
 //! desktop editor registers. It renders what `editor.getJSON()` holds, so
 //! empty content and empty mark lists count as absent, as in that JSON.
 
-use super::braces::{has_wrapped_source, Sources};
-use super::entities::{self, Entities};
+use super::braces;
+use super::escape::{destination, escape};
 use super::extensions::list_marker;
 use super::js::{js_re, js_trim};
 use super::parse::attrs_equal;
-use super::MarkdownOptions;
+use super::sources::{has_wrapped_source, Sources};
+use super::templates::{self, is_template};
+use super::{BodySyntax, Style};
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
 use posto_core::mdx::{scan_any_element, serialize_jsx, slot_attr, MdxProp};
 use serde_json::{Map, Value};
@@ -16,18 +18,30 @@ use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node, options: MarkdownOptions, entities: &Entities) -> String {
-    let mut sources = Sources::default();
-    let without_braces = if options.mdx { sources.mask(doc) } else { None };
-    let doc = without_braces.as_ref().unwrap_or(doc);
-    let masked = entities.mask(doc);
-    let result = entities.unmask(render_node(masked.as_ref().unwrap_or(doc), None, 0, 0));
-    let result = sources.unmask(result);
+pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
+    let result = render(doc, syntax, style);
     if is_empty_output(&result) {
         String::new()
     } else {
         result
     }
+}
+
+pub(super) fn render(node: &Node, syntax: BodySyntax, style: &Style) -> String {
+    let mut sources = Sources::default();
+    let length = |text: &str| match syntax.is_mdx() {
+        true => braces::source_length(text),
+        false => templates::template_length(text, syntax.templates),
+    };
+    let atom = |node: &Node| Renderer { syntax }.node(node, None, 0, 0);
+    let masked = sources.mask(node, &length, &atom);
+    let node = masked.as_ref().unwrap_or(node);
+    let masked = style.entities.mask(node);
+    let node = masked.as_ref().unwrap_or(node);
+    let escaped = escape(node, None, syntax.is_mdx(), style);
+    let node = escaped.as_ref().unwrap_or(node);
+    let result = Renderer { syntax }.node(node, None, 0, 0);
+    sources.unmask(style.entities.unmask(result))
 }
 
 /// Only white space, `&nbsp;` and NBSPs: an empty document.
@@ -42,108 +56,6 @@ fn is_empty_output(markdown: &str) -> bool {
 
 fn is_indenting(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::BulletList | NodeKind::OrderedList)
-}
-
-/// Text inside a code block or a code mark isn't escaped.
-fn in_code(node: &Node, parent: Option<&Node>) -> bool {
-    parent.is_some_and(|p| p.kind == NodeKind::CodeBlock)
-        || node.marks.iter().any(|m| m.kind == MarkKind::Code)
-}
-
-fn encode_text(node: &Node, parent: Option<&Node>, line_start: Option<LineStart>) -> String {
-    let mut line_start = line_start;
-    let text = node.text.as_deref().unwrap_or("");
-    if in_code(node, parent) {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(ch) = rest.chars().next() {
-        if let Some(escape) = line_start.take().and_then(|at| line_start_escape(rest, at)) {
-            out.push_str(&rest[..escape]);
-            out.push('\\');
-            out.push_str(&rest[escape..escape + 1]);
-            rest = &rest[escape + 1..];
-            continue;
-        }
-        // These are markdown the document holds as text.
-        let source = match ch {
-            '&' => entities::source_length(rest),
-            '[' => footnote_length(rest),
-            _ => None,
-        };
-        if let Some(length) = source {
-            out.push_str(&rest[..length]);
-            rest = &rest[length..];
-            continue;
-        }
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\\' | '`' | '*' | '_' | '[' | ']' | '~' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '\n' => {
-                line_start = Some(LineStart::Line);
-                out.push(ch);
-            }
-            _ => out.push(ch),
-        }
-        rest = &rest[ch.len_utf8()..];
-    }
-    out
-}
-
-/// The length of the `[^label]` that `text` starts with. TypeScript escapes
-/// its brackets, and the footnote no longer works.
-fn footnote_length(text: &str) -> Option<usize> {
-    let end = js_re!(r"^\[\^[^\s\[\]&<>\\`]+\]").find(text)?.end();
-    (!text[end..].starts_with('(')).then_some(end)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum LineStart {
-    /// The first line of a paragraph.
-    Block,
-    /// A later one, where less can interrupt it.
-    Line,
-}
-
-/// Whether the text at `index` starts a line, with nothing before it there.
-fn line_start(nodes: &[Arc<Node>], index: usize, parent: Option<&Node>) -> Option<LineStart> {
-    let node = &nodes[index];
-    if !node.marks.is_empty() {
-        return None;
-    }
-    let Some(before) = index.checked_sub(1).map(|index| &nodes[index]) else {
-        // `nodes` can be the part of the paragraph after a link.
-        let first = parent.and_then(|parent| parent.content.first())?;
-        return (Arc::ptr_eq(first, node) && parent?.kind == NodeKind::Paragraph)
-            .then_some(LineStart::Block);
-    };
-    let breaks = before.kind == NodeKind::HardBreak
-        || before
-            .text
-            .as_deref()
-            .is_some_and(|text| text.ends_with('\n'));
-    breaks.then_some(LineStart::Line)
-}
-
-/// Where a backslash goes in the line `text` starts, if it would otherwise
-/// start a heading or list. TypeScript drops it.
-fn line_start_escape(text: &str, at: LineStart) -> Option<usize> {
-    let line = text.split('\n').next().unwrap_or("");
-    let pattern = match at {
-        LineStart::Block => {
-            js_re!(r"^ {0,3}(?:(#{1,6}|[-+])(?:\s|$)|(-)[- ]*$|\d{1,9}([.)])(?:\s|$))")
-        }
-        LineStart::Line => js_re!(r"^ {0,3}(?:(#{1,6}|[-+])(?:\s|$)|([-=])[-= ]*$|1([.)])\s)"),
-    };
-    let caps = pattern.captures(line)?;
-    let found = caps.get(1).or(caps.get(2)).or(caps.get(3))?;
-    Some(found.start())
 }
 
 /// `String(value)` for attribute values.
@@ -211,170 +123,34 @@ pub(crate) fn js_number_string(n: f64) -> String {
     format!("{sign}{body}")
 }
 
-/// `renderNodeToMarkdown(node, parentNode, index, level)`.
-fn render_node(node: &Node, parent: Option<&Node>, index: usize, level: usize) -> String {
-    if node.kind == NodeKind::Text {
-        return encode_text(node, parent, None);
+/// Inline code, with more backticks around it than are in it.
+pub(super) fn code_span(code: &str) -> String {
+    let runs = code.split(|ch| ch != '`').map(str::len);
+    let ticks = "`".repeat(runs.max().unwrap_or(0) + 1);
+    let spaced = code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty();
+    match spaced || code.starts_with('`') || code.ends_with('`') {
+        true => format!("{ticks} {code} {ticks}"),
+        false => format!("{ticks}{code}{ticks}"),
     }
-    let previous = parent
-        .filter(|_| index > 0)
-        .and_then(|p| p.content.get(index - 1))
-        .map(Arc::as_ref);
-    let child_level = if is_indenting(node.kind) {
-        level + 1
-    } else {
-        level
-    };
-    let children = |nodes: &[Arc<Node>], separator: &str| {
-        render_nodes(nodes, Some(node), separator, child_level)
-    };
-    let child = |c: &Node, i: usize| render_node(c, Some(node), i, child_level);
-    let attrs = &node.attrs;
-    match node.kind {
-        NodeKind::Doc => children(&node.content, "\n\n"),
-        NodeKind::Paragraph => {
-            if node.content.is_empty() {
-                // The second and later empty paragraphs in a run emit
-                // `&nbsp;` so the blank lines survive a reload.
-                let previous_empty =
-                    previous.is_some_and(|p| p.kind == NodeKind::Paragraph && p.content.is_empty());
-                return if previous_empty {
-                    EMPTY_PARAGRAPH_MARKDOWN.into()
-                } else {
-                    String::new()
-                };
-            }
-            children(&node.content, "")
-        }
-        NodeKind::Heading => {
-            if node.content.is_empty() {
-                return String::new();
-            }
-            let level = attrs.get("level").and_then(Value::as_f64).unwrap_or(1.0);
-            let level = if level >= 1.0 { level as usize } else { 1 };
-            format!("{} {}", "#".repeat(level), children(&node.content, ""))
-        }
-        NodeKind::Blockquote => {
-            if node.content.is_empty() {
-                return String::new();
-            }
-            let parts: Vec<String> = node
-                .content
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    child(c, i)
-                        .split('\n')
-                        .map(|line| {
-                            if js_trim(line).is_empty() {
-                                ">".to_string()
-                            } else {
-                                format!("> {line}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .collect();
-            parts.join("\n>\n")
-        }
-        NodeKind::BulletList | NodeKind::OrderedList => {
-            if node.content.is_empty() {
-                return String::new();
-            }
-            children(&node.content, "\n")
-        }
-        NodeKind::ListItem => {
-            let numbered = parent.is_some_and(|list| list.kind == NodeKind::OrderedList);
-            let block_first = matches!(&node.content[..], [text, block, ..]
-                if text.kind == NodeKind::Paragraph
-                    && text.content.is_empty()
-                    && (block.kind == NodeKind::OrderedList
-                        || numbered && goes_beside_marker(block.kind)));
-            // The text an item needs in the editor isn't there in the file.
-            let content = &node.content[usize::from(block_first)..];
-            let Some((first, rest)) = content.split_first() else {
-                return String::new();
-            };
-            let prefix = list_item_prefix(parent, index);
-            let mut main = children(std::slice::from_ref(first), "");
-            // Only what lines up with the item's text belongs to it. Differs
-            // from the TypeScript, which always used two spaces: too few
-            // under a number.
-            let indent = " ".repeat(prefix.len());
-            // Lines of text continue the item wherever they start. Lines of
-            // code or HTML would end it.
-            let only_text = first.kind == NodeKind::Paragraph
-                && !first
-                    .content
-                    .iter()
-                    .any(|node| matches!(node.kind, NodeKind::HtmlInline | NodeKind::MdxRawInline));
-            if !only_text || has_wrapped_source(&main) {
-                main = main
-                    .replace('\n', &format!("\n{indent}"))
-                    .replace(&format!("\n{indent}\n"), "\n\n");
-            }
-            // Without text, the brackets would read as text.
-            let checkbox = match node.attrs.get("checked") {
-                Some(Value::Bool(_)) if main.is_empty() || block_first => "",
-                Some(Value::Bool(true)) => "[x] ",
-                Some(Value::Bool(false)) => "[ ] ",
-                _ => "",
-            };
-            let mut output = format!("{prefix}{checkbox}{main}");
-            let mut previous = first;
-            for (i, item) in rest.iter().enumerate() {
-                let indented = child(item, i + 1)
-                    .split('\n')
-                    .map(|line| match line {
-                        "" if item.kind != NodeKind::Paragraph => String::new(),
-                        _ => format!("{indent}{line}"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                output.push_str(if needs_blank_line(previous, item) {
-                    "\n\n"
-                } else {
-                    "\n"
-                });
-                output.push_str(&indented);
-                previous = item;
-            }
-            output
-        }
-        NodeKind::CodeBlock => {
-            let language = match attrs.get("language") {
-                None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
-                Some(Value::String(s)) => s.clone(),
-                Some(other) => js_string(other),
-            };
-            if node.content.is_empty() {
-                return format!("```{language}\n\n```");
-            }
-            format!("```{language}\n{}\n```", children(&node.content, ""))
-        }
-        NodeKind::HorizontalRule => "---".into(),
-        NodeKind::HardBreak => "  \n".into(),
-        NodeKind::Image | NodeKind::BlockImage => {
-            let src = attr_string(attrs, "src");
-            let alt = attr_string(attrs, "alt");
-            let title = attr_string(attrs, "title");
-            if title.is_empty() {
-                format!("![{alt}]({src})")
-            } else {
-                format!("![{alt}]({src} \"{title}\")")
-            }
-        }
-        NodeKind::HtmlBlock
-        | NodeKind::HtmlInline
-        | NodeKind::MarkdownBlock
-        | NodeKind::MdxRawBlock
-        | NodeKind::MdxRawInline => attr_string(attrs, "source"),
-        NodeKind::MdxImport => attr_string(attrs, "statement"),
-        NodeKind::MdxSlot => children(&node.content, "\n\n"),
-        NodeKind::MdxComponent => render_component(node, child_level),
-        NodeKind::Text => String::new(),
-    }
+}
+
+/// How many backticks go around code: more than it has at the start of a line.
+fn fence_length(code: &str) -> usize {
+    let runs = code.lines().map(|line| {
+        let line = line.trim_start();
+        line.len() - line.trim_start_matches('`').len()
+    });
+    runs.max().map_or(3, |longest| (longest + 1).max(3))
+}
+
+/// Whether `node` is a template tag, which isn't there any more when Markdown
+/// is read.
+fn is_tag(node: &Node) -> bool {
+    node.kind == NodeKind::RawBlock && is_template(&attr_string(&node.attrs, "source"))
+}
+
+pub(super) fn is_empty_paragraph(node: &Node) -> bool {
+    node.kind == NodeKind::Paragraph && node.content.is_empty()
 }
 
 fn goes_beside_marker(kind: NodeKind) -> bool {
@@ -385,6 +161,11 @@ fn goes_beside_marker(kind: NodeKind) -> bool {
             | NodeKind::Blockquote
             | NodeKind::BulletList
             | NodeKind::OrderedList
+            | NodeKind::HorizontalRule
+            | NodeKind::HtmlBlock
+            | NodeKind::BlockImage
+            | NodeKind::MarkdownBlock
+            | NodeKind::MdxComponent
     )
 }
 
@@ -398,7 +179,7 @@ fn needs_blank_line(previous: &Node, node: &Node) -> bool {
         | NodeKind::BlockImage
         | NodeKind::HtmlBlock
         | NodeKind::MdxComponent
-        | NodeKind::MdxRawBlock => true,
+        | NodeKind::RawBlock => !is_tag(previous) && !is_tag(node),
         NodeKind::Blockquote if previous.kind == NodeKind::Blockquote => true,
         NodeKind::Blockquote | NodeKind::BulletList | NodeKind::OrderedList
             if starts_with_late_number(node) =>
@@ -439,7 +220,7 @@ fn list_item_prefix(parent: Option<&Node>, index: usize) -> String {
         .attrs
         .get("start")
         .and_then(Value::as_f64)
-        .filter(|&s| s != 0.0 && !s.is_nan())
+        .filter(|s| !s.is_nan())
         .unwrap_or(1.0);
     let kind = list
         .attrs
@@ -447,62 +228,6 @@ fn list_item_prefix(parent: Option<&Node>, index: usize) -> String {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     list_marker(kind, start - 1.0 + index as f64)
-}
-
-fn render_component(node: &Node, child_level: usize) -> String {
-    let attrs = &node.attrs;
-    if let Some(Value::String(raw)) = attrs.get("raw") {
-        return raw.clone();
-    }
-    let mut parts: Vec<String> = Vec::new();
-    for slot in &node.content {
-        if slot.kind != NodeKind::MdxSlot {
-            continue;
-        }
-        // `renderChildren(slot.content, "\n\n")`: rendered with the
-        // component as their parent.
-        let rendered = render_nodes(&slot.content, Some(node), "\n\n", child_level);
-        let rendered = js_trim(&rendered).to_string();
-        if is_empty_output(&rendered) {
-            continue;
-        }
-        let Some(slot_name) = slot.attrs.get("slot").and_then(Value::as_str) else {
-            parts.push(rendered);
-            continue;
-        };
-        let keeps_own_slot = scan_any_element(&rendered).is_some_and(|el| {
-            el.raw == rendered && slot_attr(&el.props_source).as_deref() == Some(slot_name)
-        });
-        if keeps_own_slot {
-            parts.push(rendered);
-        } else {
-            parts.push(format!(
-                "<Fragment slot=\"{slot_name}\">\n{rendered}\n</Fragment>"
-            ));
-        }
-    }
-    let children = (!parts.is_empty()).then(|| format!("\n{}\n", parts.join("\n\n")));
-    let name = attrs
-        .get("name")
-        .map_or_else(|| "undefined".into(), js_string);
-    match attrs.get("props") {
-        Some(Value::Null) => {
-            // Unparseable props: reassemble around the original tag source.
-            let props_source = attrs
-                .get("propsSource")
-                .map_or_else(|| "undefined".into(), js_string);
-            match children {
-                None => format!("<{name}{props_source}/>"),
-                Some(children) => format!("<{name}{props_source}>{children}</{name}>"),
-            }
-        }
-        props => {
-            let props: Vec<MdxProp> = props
-                .and_then(|p| serde_json::from_value(p.clone()).ok())
-                .unwrap_or_default();
-            serialize_jsx(&name, &props, children.as_deref())
-        }
-    }
 }
 
 /// Marks keyed by type in insertion order, like a JavaScript `Map`.
@@ -599,27 +324,6 @@ fn mark_opening(mark: &Mark, mode: Opening) -> String {
     .into()
 }
 
-fn mark_closing(mark: &Mark, mode: Opening) -> String {
-    if mode == Opening::Html {
-        return html_reopen(mark.kind).map_or(String::new(), |(_, close)| close.into());
-    }
-    match mark.kind {
-        MarkKind::Bold => "**".into(),
-        MarkKind::Italic => "*".into(),
-        MarkKind::Strike => "~~".into(),
-        MarkKind::Code => "`".into(),
-        MarkKind::Link => {
-            let href = attr_string(&mark.attrs, "href");
-            let title = attr_string(&mark.attrs, "title");
-            if title.is_empty() {
-                format!("]({href})")
-            } else {
-                format!("]({href} \"{title}\")")
-            }
-        }
-    }
-}
-
 fn next_has(next: Option<&Node>, mark: &Mark) -> bool {
     next.is_some_and(|n| n.marks.iter().any(|m| same_mark(m, mark)))
 }
@@ -709,178 +413,404 @@ fn split_leading_space(text: &mut String) -> String {
     }
 }
 
-fn link(node: &Node) -> Option<&Mark> {
-    node.marks.iter().find(|mark| mark.kind == MarkKind::Link)
+/// A link's or image's title.
+fn quoted(title: &str) -> String {
+    let escaped =
+        js_re!(r#"\\.|""#).replace_all(title, |found: &regex::Captures| match &found[0] {
+            "\"" => "\\\"".to_string(),
+            pair => pair.to_string(),
+        });
+    format!("\"{escaped}\"")
 }
 
-/// Links around images and other inline atoms. The TypeScript only writes
-/// links around text, so here the nodes that share a link are written
-/// without it and it goes around the result. Returns `None` when no link
-/// holds anything but text.
-fn render_linked_atoms(nodes: &[Arc<Node>], parent: Option<&Node>, level: usize) -> Option<String> {
-    let same_link = |a: &Arc<Node>, b: &Arc<Node>| match (link(a), link(b)) {
-        (Some(a), Some(b)) => same_mark(a, b),
-        (None, None) => true,
-        _ => false,
-    };
-    let holds_atom = |run: &[Arc<Node>]| {
-        link(&run[0]).is_some() && run.iter().any(|node| node.kind != NodeKind::Text)
-    };
-    if !nodes.chunk_by(same_link).any(holds_atom) {
-        return None;
+/// An image's description. It's kept as its Markdown, so only a bracket that
+/// would end it is escaped.
+fn alternative(alt: &str) -> String {
+    let mut depth = 0i32;
+    let mut balanced = true;
+    for ch in alt.chars() {
+        depth += i32::from(ch == '[') - i32::from(ch == ']');
+        balanced &= (0..=1).contains(&depth);
     }
-    let mut result = String::new();
-    // Runs without such a link stay together, as marks can span them.
-    let mut plain = 0;
-    let mut at = 0;
-    for run in nodes.chunk_by(same_link) {
-        if holds_atom(run) {
-            result.push_str(&render_nodes(&nodes[plain..at], parent, "", level));
-            let inside: Vec<Arc<Node>> = run
-                .iter()
-                .map(|node| {
-                    let mut node = Node::clone(node);
-                    node.marks.retain(|mark| mark.kind != MarkKind::Link);
-                    Arc::new(node)
-                })
-                .collect();
-            let mark = link(&run[0])?;
-            result.push_str(&mark_opening(mark, Opening::Markdown));
-            result.push_str(&render_nodes(&inside, parent, "", level));
-            result.push_str(&mark_closing(mark, Opening::Markdown));
-            plain = at + run.len();
-        }
-        at += run.len();
+    match balanced && depth == 0 {
+        true => alt.to_string(),
+        false => js_re!(r"\\?([\[\]])").replace_all(alt, r"\$1").into_owned(),
     }
-    result.push_str(&render_nodes(&nodes[plain..], parent, "", level));
-    Some(result)
 }
 
-/// `renderNodesWithMarkBoundaries`.
-fn render_nodes(
-    nodes: &[Arc<Node>],
-    parent: Option<&Node>,
-    separator: &str,
-    level: usize,
-) -> String {
-    if let Some(linked) = render_linked_atoms(nodes, parent, level) {
-        return linked;
+#[derive(Clone, Copy)]
+struct Renderer {
+    syntax: BodySyntax,
+}
+
+impl Renderer {
+    /// `renderNodeToMarkdown(node, parentNode, index, level)`.
+    fn node(&self, node: &Node, parent: Option<&Node>, index: usize, level: usize) -> String {
+        if node.kind == NodeKind::Text {
+            return node.text_str().to_string();
+        }
+        let previous = parent
+            .filter(|_| index > 0)
+            .and_then(|p| p.content.get(index - 1))
+            .map(Arc::as_ref);
+        let child_level = if is_indenting(node.kind) {
+            level + 1
+        } else {
+            level
+        };
+        let children = |nodes: &[Arc<Node>], separator: &str| {
+            self.nodes(nodes, Some(node), separator, child_level)
+        };
+        let child = |c: &Node, i: usize| self.node(c, Some(node), i, child_level);
+        let attrs = &node.attrs;
+        match node.kind {
+            NodeKind::Doc => children(&node.content, "\n\n"),
+            NodeKind::Paragraph => {
+                if node.content.is_empty() {
+                    // The second and later empty paragraphs in a run emit
+                    // `&nbsp;` so the blank lines survive a reload.
+                    let previous_empty = previous
+                        .is_some_and(|p| p.kind == NodeKind::Paragraph && p.content.is_empty());
+                    return if previous_empty {
+                        EMPTY_PARAGRAPH_MARKDOWN.into()
+                    } else {
+                        String::new()
+                    };
+                }
+                // Space at its start isn't part of a text, and makes code of it
+                // or puts it in the list above.
+                let text = children(&node.content, "");
+                text.trim_start_matches(' ').to_string()
+            }
+            NodeKind::Heading => {
+                if node.content.is_empty() {
+                    return String::new();
+                }
+                let level = attrs.get("level").and_then(Value::as_f64).unwrap_or(1.0);
+                let level = if level >= 1.0 { level as usize } else { 1 };
+                // Underlined headings can have several lines.
+                let text = children(&node.content, "").replace('\n', " ");
+                format!("{} {text}", "#".repeat(level))
+            }
+            NodeKind::Blockquote => {
+                if node.content.is_empty() {
+                    return String::new();
+                }
+                let parts: Vec<String> = node
+                    .content
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        child(c, i)
+                            .split('\n')
+                            .map(|line| {
+                                if js_trim(line).is_empty() {
+                                    ">".to_string()
+                                } else {
+                                    format!("> {line}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .collect();
+                parts.join("\n>\n")
+            }
+            NodeKind::BulletList | NodeKind::OrderedList => {
+                if node.content.is_empty() {
+                    return String::new();
+                }
+                children(&node.content, "\n")
+            }
+            NodeKind::ListItem => {
+                let block_first = matches!(&node.content[..], [text, block, ..]
+                    if is_empty_paragraph(text) && goes_beside_marker(block.kind));
+                // The text an item needs in the editor isn't there in the file.
+                let content = &node.content[usize::from(block_first)..];
+                let Some((first, rest)) = content.split_first() else {
+                    return String::new();
+                };
+                let prefix = list_item_prefix(parent, index);
+                let mut main = children(std::slice::from_ref(first), "");
+                // Only what lines up with the item's text belongs to it. Differs
+                // from the TypeScript, which always used two spaces: too few
+                // under a number.
+                let indent = " ".repeat(prefix.len());
+                // Lines of text continue the item wherever they start. Lines of
+                // code or HTML would end it.
+                let only_text = first.kind == NodeKind::Paragraph
+                    && !first.content.iter().any(|node| {
+                        matches!(node.kind, NodeKind::HtmlInline | NodeKind::RawInline)
+                    });
+                if !only_text || has_wrapped_source(&main) {
+                    main = main
+                        .replace('\n', &format!("\n{indent}"))
+                        .replace(&format!("\n{indent}\n"), "\n\n");
+                }
+                // Without text, the brackets would read as text.
+                let checkbox = match node.attrs.get("checked") {
+                    Some(Value::Bool(_)) if main.is_empty() || block_first => "",
+                    Some(Value::Bool(true)) => "[x] ",
+                    Some(Value::Bool(false)) => "[ ] ",
+                    _ => "",
+                };
+                let mut output = format!("{prefix}{checkbox}{main}");
+                let mut previous = first;
+                for (i, item) in rest.iter().enumerate() {
+                    let indented = child(item, i + 1)
+                        .split('\n')
+                        .map(|line| match line {
+                            "" if item.kind != NodeKind::Paragraph => String::new(),
+                            _ => format!("{indent}{line}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    output.push_str(if needs_blank_line(previous, item) {
+                        "\n\n"
+                    } else {
+                        "\n"
+                    });
+                    output.push_str(&indented);
+                    previous = item;
+                }
+                output
+            }
+            NodeKind::CodeBlock => {
+                let language = match attrs.get("language") {
+                    None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => js_string(other),
+                };
+                let code = children(&node.content, "");
+                let fence = "`".repeat(fence_length(&code));
+                format!("{fence}{language}\n{code}\n{fence}")
+            }
+            NodeKind::HorizontalRule => "---".into(),
+            NodeKind::HardBreak => "  \n".into(),
+            NodeKind::Image | NodeKind::BlockImage => {
+                let src = attr_string(attrs, "src");
+                let src = destination(&src, self.syntax.templates);
+                let alt = alternative(&attr_string(attrs, "alt"));
+                let title = attr_string(attrs, "title");
+                if title.is_empty() {
+                    format!("![{alt}]({src})")
+                } else {
+                    format!("![{alt}]({src} {})", quoted(&title))
+                }
+            }
+            NodeKind::HtmlBlock
+            | NodeKind::HtmlInline
+            | NodeKind::MarkdownBlock
+            | NodeKind::RawBlock
+            | NodeKind::RawInline => attr_string(attrs, "source"),
+            NodeKind::MdxImport => attr_string(attrs, "statement"),
+            NodeKind::MdxSlot => children(&node.content, "\n\n"),
+            NodeKind::MdxComponent => self.component(node, child_level),
+            NodeKind::Text => String::new(),
+        }
     }
-    let mut result: Vec<String> = Vec::with_capacity(nodes.len());
-    let mut active = MarkMap::default();
-    let mut reopen_with_html: Vec<MarkKind> = Vec::new();
-    let mut modes = Modes::default();
 
-    for (i, node) in nodes.iter().enumerate() {
-        let next = nodes.get(i + 1).map(Arc::as_ref);
-        if node.kind != NodeKind::Text {
-            // Close every open mark around the node and reopen the ones the
-            // node itself carries (never after a hard break).
-            let mut reopen: Vec<(Mark, Opening)> = Vec::new();
-            for (kind, mark) in &active.0 {
-                if node.marks.iter().any(|m| m.kind == *kind) {
-                    reopen.push((mark.clone(), modes.get(*kind)));
-                }
-            }
-            let mut before = String::new();
-            for (kind, mark) in active.0.iter().rev() {
-                before = mark_closing(mark, modes.get(*kind)) + &before;
-            }
-            active = MarkMap::default();
-            modes = Modes::default();
-            let content = render_node(node, parent, i, level);
-            let mut after = String::new();
-            if node.kind != NodeKind::HardBreak {
-                for (mark, mode) in reopen {
-                    modes.set(mark.kind, mode);
-                    after.push_str(&mark_opening(&mark, mode));
-                    active.set(mark);
-                }
-            }
-            result.push(before + &content + &after);
-            continue;
+    fn component(&self, node: &Node, child_level: usize) -> String {
+        let attrs = &node.attrs;
+        if let Some(Value::String(raw)) = attrs.get("raw") {
+            return raw.clone();
         }
-
-        let mut text = encode_text(node, parent, line_start(nodes, i, parent));
-        let current = MarkMap::from_marks(&node.marks);
-        let opening = marks_to_open(&active, &current, next);
-        let closing = marks_to_close(&current, next);
-        let closing_here: Vec<MarkKind> =
-            closing.iter().copied().filter(|k| active.has(*k)).collect();
-        let crossed = !closing_here.is_empty() && !opening.is_empty();
-
-        let mut middle_trailing = String::new();
-        if !closing.is_empty() && !crossed {
-            middle_trailing = split_trailing_space(&mut text);
+        let mut parts: Vec<String> = Vec::new();
+        for slot in &node.content {
+            if slot.kind != NodeKind::MdxSlot {
+                continue;
+            }
+            // `renderChildren(slot.content, "\n\n")`: rendered with the
+            // component as their parent.
+            let rendered = self.nodes(&slot.content, Some(node), "\n\n", child_level);
+            let rendered = js_trim(&rendered).to_string();
+            if is_empty_output(&rendered) {
+                continue;
+            }
+            let Some(slot_name) = slot.attrs.get("slot").and_then(Value::as_str) else {
+                parts.push(rendered);
+                continue;
+            };
+            let keeps_own_slot = scan_any_element(&rendered).is_some_and(|el| {
+                el.raw == rendered && slot_attr(&el.props_source).as_deref() == Some(slot_name)
+            });
+            if keeps_own_slot {
+                parts.push(rendered);
+            } else {
+                parts.push(format!(
+                    "<Fragment slot=\"{slot_name}\">\n{rendered}\n</Fragment>"
+                ));
+            }
         }
-        if !crossed {
-            for kind in closing.iter().rev() {
-                if !active.has(*kind) {
-                    continue;
+        let children = (!parts.is_empty()).then(|| format!("\n{}\n", parts.join("\n\n")));
+        let name = attrs
+            .get("name")
+            .map_or_else(|| "undefined".into(), js_string);
+        match attrs.get("props") {
+            Some(Value::Null) => {
+                // Unparseable props: reassemble around the original tag source.
+                let props_source = attrs
+                    .get("propsSource")
+                    .map_or_else(|| "undefined".into(), js_string);
+                match children {
+                    None => format!("<{name}{props_source}/>"),
+                    Some(children) => format!("<{name}{props_source}>{children}</{name}>"),
                 }
-                if let Some(mark) = current.get(*kind) {
-                    text.push_str(&mark_closing(mark, modes.get(*kind)));
+            }
+            props => {
+                let props: Vec<MdxProp> = props
+                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+                    .unwrap_or_default();
+                serialize_jsx(&name, &props, children.as_deref())
+            }
+        }
+    }
+
+    /// `renderNodesWithMarkBoundaries`.
+    fn nodes(
+        &self,
+        nodes: &[Arc<Node>],
+        parent: Option<&Node>,
+        separator: &str,
+        level: usize,
+    ) -> String {
+        let mut result: Vec<String> = Vec::with_capacity(nodes.len());
+        let mut active = MarkMap::default();
+        let mut reopen_with_html: Vec<MarkKind> = Vec::new();
+        let mut modes = Modes::default();
+
+        for (i, node) in nodes.iter().enumerate() {
+            let next = nodes.get(i + 1).map(Arc::as_ref);
+            if node.kind != NodeKind::Text {
+                // Close every open mark around the node and reopen the ones the
+                // node itself carries (never after a hard break).
+                let mut reopen: Vec<(Mark, Opening)> = Vec::new();
+                for (kind, mark) in &active.0 {
+                    if node.marks.iter().any(|m| m.kind == *kind) {
+                        reopen.push((mark.clone(), modes.get(*kind)));
+                    }
+                }
+                let mut before = String::new();
+                for (kind, mark) in active.0.iter().rev() {
+                    before = self.mark_closing(mark, modes.get(*kind)) + &before;
+                }
+                active = MarkMap::default();
+                modes = Modes::default();
+                let content = self.node(node, parent, i, level);
+                let mut after = String::new();
+                if node.kind != NodeKind::HardBreak {
+                    for (mark, mode) in reopen {
+                        modes.set(mark.kind, mode);
+                        after.push_str(&mark_opening(&mark, mode));
+                        active.set(mark);
+                    }
+                }
+                result.push(before + &content + &after);
+                continue;
+            }
+
+            let mut text = node.text_str().to_string();
+            let current = MarkMap::from_marks(&node.marks);
+            let opening = marks_to_open(&active, &current, next);
+            let closing = marks_to_close(&current, next);
+            let closing_here: Vec<MarkKind> =
+                closing.iter().copied().filter(|k| active.has(*k)).collect();
+            let crossed = !closing_here.is_empty() && !opening.is_empty();
+
+            let mut middle_trailing = String::new();
+            if !closing.is_empty() && !crossed {
+                middle_trailing = split_trailing_space(&mut text);
+            }
+            if !crossed {
+                for kind in closing.iter().rev() {
+                    if !active.has(*kind) {
+                        continue;
+                    }
+                    if let Some(mark) = current.get(*kind) {
+                        text.push_str(&self.mark_closing(mark, modes.get(*kind)));
+                    }
+                    active.delete(*kind);
+                    modes.delete(*kind);
+                }
+            }
+
+            let mut leading = String::new();
+            if !opening.is_empty() {
+                leading = split_leading_space(&mut text);
+            }
+            for mark in &opening {
+                let mode = if reopen_with_html.contains(&mark.kind) {
+                    Opening::Html
+                } else {
+                    Opening::Markdown
+                };
+                text = mark_opening(mark, mode) + &text;
+                modes.set(mark.kind, mode);
+                reopen_with_html.retain(|k| *k != mark.kind);
+            }
+            if !crossed {
+                for mark in opening.iter().rev() {
+                    active.set(mark.clone());
+                }
+            }
+            text = leading + &text;
+
+            let closing_at_end: Vec<MarkKind> = if crossed {
+                for mark in &opening {
+                    let continues =
+                        next.is_some_and(|n| n.marks.iter().any(|m| m.kind == mark.kind));
+                    if continues
+                        && html_reopen(mark.kind).is_some()
+                        && !reopen_with_html.contains(&mark.kind)
+                    {
+                        reopen_with_html.push(mark.kind);
+                    }
+                }
+                let order = active.keys();
+                let position =
+                    |k: &MarkKind| order.iter().position(|o| o == k).map_or(-1, |p| p as i64);
+                let mut lifo = closing_here.clone();
+                lifo.sort_by_key(|k| std::cmp::Reverse(position(k)));
+                opening.iter().map(|m| m.kind).chain(lifo).collect()
+            } else {
+                marks_to_close_at_end(&active, &current, next)
+            };
+
+            let mut trailing = String::new();
+            if !closing_at_end.is_empty() {
+                trailing = split_trailing_space(&mut text);
+            }
+            for kind in &closing_at_end {
+                if let Some(mark) = active.get(*kind).or_else(|| current.get(*kind)) {
+                    text.push_str(&self.mark_closing(mark, modes.get(*kind)));
                 }
                 active.delete(*kind);
                 modes.delete(*kind);
             }
+            text.push_str(&trailing);
+            text.push_str(&middle_trailing);
+            result.push(text);
         }
-
-        let mut leading = String::new();
-        if !opening.is_empty() {
-            leading = split_leading_space(&mut text);
+        result.join(separator)
+    }
+    fn mark_closing(&self, mark: &Mark, mode: Opening) -> String {
+        if mode == Opening::Html {
+            return html_reopen(mark.kind).map_or(String::new(), |(_, close)| close.into());
         }
-        for mark in &opening {
-            let mode = if reopen_with_html.contains(&mark.kind) {
-                Opening::Html
-            } else {
-                Opening::Markdown
-            };
-            text = mark_opening(mark, mode) + &text;
-            modes.set(mark.kind, mode);
-            reopen_with_html.retain(|k| *k != mark.kind);
-        }
-        if !crossed {
-            for mark in opening.iter().rev() {
-                active.set(mark.clone());
-            }
-        }
-        text = leading + &text;
-
-        let closing_at_end: Vec<MarkKind> = if crossed {
-            for mark in &opening {
-                let continues = next.is_some_and(|n| n.marks.iter().any(|m| m.kind == mark.kind));
-                if continues
-                    && html_reopen(mark.kind).is_some()
-                    && !reopen_with_html.contains(&mark.kind)
-                {
-                    reopen_with_html.push(mark.kind);
+        match mark.kind {
+            MarkKind::Bold => "**".into(),
+            MarkKind::Italic => "*".into(),
+            MarkKind::Strike => "~~".into(),
+            MarkKind::Code => "`".into(),
+            MarkKind::Link => {
+                let href = destination(&attr_string(&mark.attrs, "href"), self.syntax.templates);
+                let title = attr_string(&mark.attrs, "title");
+                if title.is_empty() {
+                    format!("]({href})")
+                } else {
+                    format!("]({href} {})", quoted(&title))
                 }
             }
-            let order = active.keys();
-            let position =
-                |k: &MarkKind| order.iter().position(|o| o == k).map_or(-1, |p| p as i64);
-            let mut lifo = closing_here.clone();
-            lifo.sort_by_key(|k| std::cmp::Reverse(position(k)));
-            opening.iter().map(|m| m.kind).chain(lifo).collect()
-        } else {
-            marks_to_close_at_end(&active, &current, next)
-        };
-
-        let mut trailing = String::new();
-        if !closing_at_end.is_empty() {
-            trailing = split_trailing_space(&mut text);
         }
-        for kind in &closing_at_end {
-            if let Some(mark) = active.get(*kind).or_else(|| current.get(*kind)) {
-                text.push_str(&mark_closing(mark, modes.get(*kind)));
-            }
-            active.delete(*kind);
-            modes.delete(*kind);
-        }
-        text.push_str(&trailing);
-        text.push_str(&middle_trailing);
-        result.push(text);
     }
-    result.join(separator)
 }

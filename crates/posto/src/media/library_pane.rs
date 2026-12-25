@@ -24,8 +24,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
-use posto_core::project::adapter::routes_equal;
 use posto_core::project::media_library::serialize_image_library_metadata;
+use posto_core::project::routes::{readable_route, routes_equal};
 use posto_core::MediaLibrary;
 use posto_engine::form::Form;
 use posto_engine::media::image_library_metadata::{
@@ -37,7 +37,7 @@ use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
 use posto_engine::media::media_manage::{
     filename_error, library_filename_error, rename_file_media_item, save_library_edit, LibraryEdit,
 };
-use posto_engine::media::mentions::{decoded, document_routes, static_routes, MentionedImage};
+use posto_engine::media::mentions::{decoded, document_routes, pages_to_search, MentionedImage};
 use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -322,7 +322,7 @@ impl LibraryPane {
             return;
         }
         let site = self.context.site.read(cx);
-        let (root, adapter) = (site.root(), site.data.adapter());
+        let (root, routes) = (site.root(), site.data.routes.clone());
         let groups = self.context.groups(cx);
         let (entry_id, url) = match &details.entry.item {
             MediaItem::Asset(asset) => (Some(asset.entry_id.clone()), asset.image_url.clone()),
@@ -340,7 +340,7 @@ impl LibraryPane {
             cx.background_executor().timer(PAGES_DELAY).await;
             let (found, pages) = async_channel::unbounded();
             let looking = cx.background_executor().spawn(async move {
-                for route in document_routes(&image, &groups, adapter) {
+                for route in document_routes(&image, &groups, &routes) {
                     if found.is_closed() {
                         return;
                     }
@@ -348,7 +348,7 @@ impl LibraryPane {
                         found.try_send(route.route).ok();
                     }
                 }
-                for route in static_routes(&image.root, adapter) {
+                for route in pages_to_search(&routes) {
                     if found.is_closed() {
                         return;
                     }
@@ -1684,10 +1684,11 @@ impl LibraryPane {
             let page = self.page.as_ref();
             let shown = page.is_some_and(|page| routes_equal(page, route));
             let open = route.clone();
+            let label = SharedString::from(readable_route(route));
             div()
                 .id(("media-page", index))
                 .role(Role::Link)
-                .aria_label(route.clone())
+                .aria_label(label.clone())
                 .max_w_full()
                 .truncate()
                 .px_2()
@@ -1699,7 +1700,7 @@ impl LibraryPane {
                     true => badge.bg(here).text_color(link),
                     false => badge.bg(plain).hover(move |badge| badge.bg(here)),
                 })
-                .child(route.clone())
+                .child(label)
                 .on_click(
                     cx.listener(move |_, _, _, cx| cx.emit(LibraryEvent::OpenPage(open.clone()))),
                 )

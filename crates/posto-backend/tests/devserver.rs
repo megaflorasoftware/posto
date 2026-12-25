@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use posto_backend::devserver::{kill_all_servers, kill_stale_servers, DevServerSession};
+use posto_backend::pages::list_pages;
 use posto_backend::{AppDirs, Backend};
 
 /// One test at a time: `kill_all_servers` reaches every session in the
@@ -110,6 +111,65 @@ fn sessions_kill_their_process_tree_when_dropped() {
 }
 
 #[test]
+fn a_site_that_is_served_already_says_so() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("node_modules/.bin")).unwrap();
+    std::fs::write(site.join("astro.config.mjs"), "").unwrap();
+    let refusal = "printf 'Another astro dev server is already running.\\n\\n  \
+                   URL:  http://localhost:4321\\n' >&2; false";
+    let package = serde_json::json!({ "scripts": { "dev": refusal } });
+    std::fs::write(site.join("package.json"), package.to_string()).unwrap();
+
+    let session = DevServerSession::new(&backend);
+    session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    let mut ended = None;
+    assert!(wait_for(|| {
+        ended = session.ping_dev_server().err();
+        ended.is_some()
+    }));
+    let ended = ended.unwrap();
+    assert!(ended.contains("at http://localhost:4321."), "{ended}");
+}
+
+#[test]
+fn a_plain_html_site_is_served_without_a_process() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("blog")).unwrap();
+    std::fs::write(site.join("index.html"), "<title>Home</title>").unwrap();
+    std::fs::write(site.join("blog/index.html"), "<title>Blog</title>").unwrap();
+
+    let session = DevServerSession::new(&backend);
+    let proxy = session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    assert_eq!(session.ping_dev_server(), Ok(true));
+    assert!(session.serves_files() && pid_files(&backend).is_empty());
+    let page = session.fetch_page("/blog".to_string()).unwrap();
+    assert_eq!(
+        (&*page.route, &*page.html),
+        ("/blog/", "<title>Blog</title>")
+    );
+
+    // Through the proxy, a page says where it is.
+    let url = session.page_url(proxy, "/");
+    let read = Command::new("curl").args(["-s", &url]).output().unwrap();
+    let read = String::from_utf8(read.stdout).unwrap();
+    assert!(read.contains("/__posto_route") && read.contains("Home"));
+
+    session.stop_dev_server();
+    assert!(!session.serves_files());
+    assert!(session.fetch_page("/".to_string()).is_err());
+}
+
+#[test]
 fn quitting_kills_every_session_server() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
@@ -181,4 +241,40 @@ fn a_damaged_pid_file_kills_nothing() {
 
     kill_stale_servers(&backend);
     assert!(pid_files(&backend).is_empty());
+}
+
+#[test]
+fn a_framework_lists_its_pages_without_writing_in_the_site() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    let programs = site.join("node_modules/.bin");
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::write(site.join("eleventy.config.js"), "").unwrap();
+    let root = site.to_string_lossy().into_owned();
+    // It isn't installed.
+    assert_eq!(list_pages(&backend, &root), None);
+
+    let eleventy = programs.join("eleventy");
+    let script = "#!/bin/sh\necho \"$@\" > ../arguments\necho ready\necho loud >&2\n\
+                  echo '[{\"url\":\"/b/\",\"inputPath\":\"./a.md\"},{\"url\":\"/_site/\",\"inputPath\":\"./_site/index.html\"}]'\n";
+    std::fs::write(&eleventy, script).unwrap();
+    std::fs::set_permissions(&eleventy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pages = list_pages(&backend, &root).unwrap();
+    let pages: Vec<_> = pages
+        .iter()
+        .map(|page| (&*page.file, &*page.route))
+        .collect();
+    assert_eq!(pages, [(&*format!("{root}/a.md"), "/b/")]);
+    let arguments = std::fs::read_to_string(dir.path().join("arguments")).unwrap();
+    let output = arguments.trim().split("--output=").nth(1).unwrap();
+    assert!(
+        !output.starts_with(&root) && !Path::new(output).exists(),
+        "{output}"
+    );
+
+    std::fs::write(&eleventy, format!("{script}exit 1\n")).unwrap();
+    assert_eq!(list_pages(&backend, &root), None);
 }

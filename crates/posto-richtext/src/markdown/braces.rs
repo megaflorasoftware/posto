@@ -3,10 +3,8 @@
 //! TypeScript drops the backslash, which makes an expression of the text
 //! after it, and escapes markdown inside of expressions, which breaks them.
 
-use super::entities::map_text;
 use super::js::{is_js_space, js_re};
 use super::marked::{Level, Lexer, Token, TokenizerExtension};
-use crate::model::Node;
 use std::ops::Range;
 
 /// The length of the expression `src` starts with.
@@ -94,7 +92,7 @@ pub(super) fn block_expression_length(src: &str) -> Option<usize> {
 }
 
 /// The length of the escaped brace or expression that `text` starts with.
-fn source_length(text: &str) -> Option<usize> {
+pub(super) fn source_length(text: &str) -> Option<usize> {
     let slashes = text.len() - text.trim_start_matches('\\').len();
     match text.as_bytes().get(slashes)? {
         b'{' | b'}' if slashes % 2 == 1 => Some(slashes + 1),
@@ -150,70 +148,4 @@ impl TokenizerExtension for MdxBraces {
         }
         ranges
     }
-}
-
-/// Whether an expression in `masked` goes on over several lines. MDX takes
-/// those only if every line is indented like the list item it's in.
-pub(super) fn has_wrapped_source(masked: &str) -> bool {
-    js_re!(r"[\u{100000}-\u{10FFFD}]\n[\u{100000}-\u{10FFFD}]").is_match(masked)
-}
-
-/// The sources taken out of a document while it's written.
-#[derive(Default)]
-pub(super) struct Sources(Vec<String>);
-
-impl Sources {
-    /// `doc` with placeholders for escaped braces and expressions.
-    pub(super) fn mask(&mut self, doc: &Node) -> Option<Node> {
-        map_text(doc, &mut |text| {
-            let mut out = String::new();
-            let mut rest = text;
-            while let Some(ch) = rest.chars().next() {
-                let length = source_length(rest).unwrap_or(0);
-                if length == 0 {
-                    out.push(ch);
-                    rest = &rest[ch.len_utf8()..];
-                    continue;
-                }
-                // Line breaks stay, for the lines after them to be indented.
-                for (index, line) in rest[..length].split('\n').enumerate() {
-                    if index > 0 {
-                        out.push('\n');
-                    }
-                    match placeholder(self.0.len()) {
-                        Some(stand_in) if !line.is_empty() => {
-                            out.push(stand_in);
-                            self.0.push(line.to_string());
-                        }
-                        _ => out.push_str(line),
-                    }
-                }
-                rest = &rest[length..];
-            }
-            (out != text).then_some(out)
-        })
-    }
-
-    pub(super) fn unmask(&self, markdown: String) -> String {
-        if self.0.is_empty() {
-            return markdown;
-        }
-        let mut out = String::with_capacity(markdown.len());
-        for ch in markdown.chars() {
-            let index = (ch as usize).checked_sub(FIRST_PLACEHOLDER as usize);
-            match index.and_then(|index| self.0.get(index)) {
-                Some(source) => out.push_str(source),
-                None => out.push(ch),
-            }
-        }
-        out
-    }
-}
-
-/// Entities use the private characters before these.
-const FIRST_PLACEHOLDER: u32 = 0x10_0000;
-
-fn placeholder(index: usize) -> Option<char> {
-    let index = u32::try_from(index).ok().filter(|index| *index < 0xFFFE)?;
-    char::from_u32(FIRST_PLACEHOLDER + index)
 }

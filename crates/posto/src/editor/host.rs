@@ -2,12 +2,13 @@
 //! are, and which props its components take.
 
 use super::body::{BodyEditor, BodyEvent};
+use super::components::unknown_fields;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
-use posto_core::mdx::MdxProp;
+use posto_core::mdx::{scan_jsx_block, MdxProp};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::adapter::ComponentFields;
 use posto_core::Field;
@@ -91,8 +92,8 @@ impl NodeHost for BodyHost {
         }
     }
 
-    fn knows_fields(&self, component: &str, _: &App) -> bool {
-        self.components.borrow().contains_key(component)
+    fn unknown_fields(&self, component: &str, _: &App) -> Option<SharedString> {
+        unknown_fields(self.components.borrow().get(component))
     }
 
     fn card_form(
@@ -167,18 +168,13 @@ impl NodeHost for BodyHost {
         if let Some(chip) = existing.filter(|chip| chip.read(cx).is_for(source)) {
             return chip.into_any_element();
         }
-        let chip = if matches!(node.kind, NodeKind::MdxRawInline) {
-            let name = posto_core::mdx::scan_jsx_block(source).map(|block| block.name);
+        let component = scan_jsx_block(source).filter(|_| node.kind == NodeKind::RawInline);
+        let chip = component.and_then(|component| {
             let components = self.components();
-            let schema = name.and_then(|name| components.get(&name));
-            let document = self.document.borrow();
-            match ChipForm::component(&document, schema, source, window, cx) {
-                Some(chip) => chip,
-                None => return div().into_any_element(),
-            }
-        } else {
-            cx.new(|cx| ChipForm::html(source, window, cx))
-        };
+            let schema = components.get(&component.name);
+            ChipForm::component(&self.document.borrow(), schema, source, window, cx)
+        });
+        let chip = chip.unwrap_or_else(|| cx.new(|cx| ChipForm::source(source, window, cx)));
         let body = self.body.clone();
         let id = target.id;
         cx.subscribe(&chip, move |_, event, cx| match event {

@@ -10,12 +10,14 @@ pub mod builders;
 pub mod finders;
 pub mod rule;
 
+use crate::markdown::templates::is_unclosed;
 use crate::model::{Attrs, MarkKind, NodeKind};
 use crate::state::{EditorState, InputRuleUndo, Transaction};
 use builders::{
     mark_input_rule, node_input_rule, textblock_type_input_rule, wrapping_input_rule, GetAttributes,
 };
-use rule::{InputRule, Range, RuleMatch};
+use posto_core::BodySyntax;
+use rule::{Finder, InputRule, Range, RuleMatch};
 use serde_json::{Number, Value};
 use std::sync::Arc;
 
@@ -23,6 +25,8 @@ use std::sync::Arc;
 /// plugins (extensions reversed, then sorted by priority).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleGroup {
+    /// A template tag. TypeScript doesn't have this one.
+    Template,
     HtmlInline,
     HtmlBlock,
     Image,
@@ -58,9 +62,14 @@ impl RuleGroup {
     ];
 
     /// The rules the extension registers, in its order. HtmlNodes.tsx asks
-    /// whether the MDX nodes are loaded; that is the state's `mdx` flag.
-    pub fn rules(self, mdx: bool) -> Vec<InputRule> {
+    /// whether the MDX nodes are loaded; that is the state's syntax.
+    pub fn rules(self, syntax: BodySyntax) -> Vec<InputRule> {
+        let mdx = syntax.is_mdx();
         match self {
+            RuleGroup::Template => vec![source_rule(
+                NodeKind::RawInline,
+                Box::new(move |text| finders::template(text, syntax.templates)),
+            )],
             RuleGroup::HtmlInline => vec![html_rule(NodeKind::HtmlInline, false, mdx)],
             RuleGroup::HtmlBlock => vec![html_rule(NodeKind::HtmlBlock, true, mdx)],
             RuleGroup::Image => vec![image_rule(NodeKind::Image)],
@@ -205,8 +214,13 @@ fn image_rule(kind: NodeKind) -> InputRule {
 /// HtmlNodes.tsx's rule: a finished element becomes an HTML node keeping
 /// its source.
 fn html_rule(kind: NodeKind, block: bool, mdx: bool) -> InputRule {
+    source_rule(kind, Box::new(move |text| finders::html(text, block, mdx)))
+}
+
+/// Makes what `find` finds a node that keeps it as its source.
+fn source_rule(kind: NodeKind, find: Finder) -> InputRule {
     node_input_rule(
-        Box::new(move |text| finders::html(text, block, mdx)),
+        find,
         kind,
         Some(Box::new(|matched: &RuleMatch| {
             let source = matched.data_source.as_deref().unwrap_or(matched.full());
@@ -289,7 +303,14 @@ pub fn run_group(
     to: usize,
     text: &str,
 ) -> Option<Transaction> {
-    run(state, &group.rules(state.config.mdx), from, to, text)
+    run(state, &group.rules(state.config.syntax), from, to, text)
+}
+
+/// Whether a template is being typed, in which nothing else means anything.
+fn in_template(state: &EditorState, from: usize) -> bool {
+    let syntax = state.config.syntax.templates;
+    let before = state.doc.resolve(from).ok();
+    before.is_some_and(|before| is_unclosed(&rule::text_before(&before), syntax))
 }
 
 /// `handleTextInput` across every rule group in plugin order.
@@ -299,6 +320,10 @@ pub fn handle_text_input(
     to: usize,
     text: &str,
 ) -> Option<Transaction> {
+    let template = run_group(state, RuleGroup::Template, from, to, text);
+    if template.is_some() || in_template(state, from) {
+        return template;
+    }
     RuleGroup::ORDER
         .iter()
         .find_map(|group| run_group(state, *group, from, to, text))

@@ -26,7 +26,7 @@ For a Markdown or MDX file, the visual editor places frontmatter controls above 
 - **Frontmatter fields** use the site's schema to choose the right control: text or number input, toggle, date picker, dropdown, image picker, nested field group, or repeatable list.
 - **Body content** uses a rich-text editor with headings, emphasis, lists, links, blockquotes, code, horizontal rules, images, and supported embedded media.
 
-Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If the frontmatter has a syntax error or is in a format Posto can't read, Posto also opens the raw source and says why.
+Posto chooses the starting view from the file type. Files without a visual editor open as raw text. If the frontmatter has a syntax error or is in a format Posto can't read, Posto also opens the raw source and says why. It does the same for the few files whose [formatting it might not keep](#template-syntax-and-formatting).
 
 On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return for the next match and Shift + Return for the previous one.
 
@@ -35,6 +35,20 @@ On desktop, **Edit → Find** (`Cmd/Ctrl + F`) searches the body. Press Return f
 Use the body toolbar to insert images and, in MDX files, components discovered from the site. Images, components, and supported HTML blocks can be dragged to a new position. Components can also be reordered within a component slot or moved into a compatible nested slot.
 
 Media can be dragged from the sidebar into the body. Dropping several items inserts them in order. You can also drop image files from your computer at a specific position; Posto imports them into the site before inserting them. See [Managing site media](/features/managing-site-media/) for the available libraries and file actions.
+
+## Template syntax and formatting
+
+Posto only changes what you edit. The rest of a file keeps its own formatting, such as `*` bullets, blank lines, reference links, and line endings.
+
+Syntax that belongs to other tools is kept as it is:
+
+- **Template tags** in Markdown files — `{{ … }}`, `{% … %}`, `{# … #}`, and Hugo shortcodes such as `{{< figure >}}` — appear in the text as chips, or as a box when they're on a line of their own. You can select, move, copy, and delete them, and type or paste new ones. Click a chip to edit its source.
+- The contents of tags such as `{% raw %}` and `{% highlight %}` stay with the tag.
+- **Other syntax**, including `[[wiki links]]`, `> [!NOTE]`, `:::note`, `[TOC]`, and `$math$`, is shown as text and saved without added backslashes.
+
+In `.mdx` files, braces are [MDX expressions](/frameworks/astro/components-and-mdx/) instead of templates.
+
+If a file has formatting that the visual editor might change around an edit, it opens as text, with a notice that says where. Choose **Edit visually anyway** to use the visual editor.
 
 ## Files that change elsewhere
 

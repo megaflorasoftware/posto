@@ -228,7 +228,8 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
         return Ok(Vec::new());
     }
     let project = detect_project(context.root, &NativeIo)?;
-    let Some(schemas) = project_adapter(project.kind).schema_sources() else {
+    let Some(schemas) = project_adapter(project.kind).schema_sources(context.root, &NativeIo)
+    else {
         return Ok(Vec::new());
     };
     for path in schemas.definitions {

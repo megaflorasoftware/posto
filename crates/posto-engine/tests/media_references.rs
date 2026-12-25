@@ -250,7 +250,7 @@ fn files_never_land_in_what_the_build_writes() {
     let dirs = posto_backend::AppDirs::in_root(std::path::Path::new(&app.root));
     let backend = posto_backend::Backend::new(dirs);
     let config = config(&site);
-    let mut import = |folder: &MediaFolder, directory: &str| {
+    let import = |folder: &MediaFolder, directory: &str| {
         let files = [from.abs("new.png")];
         import_media_files(&backend, &site.root, folder, directory, &files, &mut |_| {})
     };

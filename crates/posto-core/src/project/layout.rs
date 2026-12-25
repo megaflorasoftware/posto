@@ -2,16 +2,13 @@
 //! served at, read from the framework's config as far as that can be done
 //! without running it.
 
-use crate::js::ast::ast::{Argument, CallExpression, Expression};
-use crate::js::ast::{walk, Arena, GetSpan, Module, Visit};
-use crate::js::modules::Modules;
+use crate::astro::config_source::source_folder;
 use crate::js::{decode_uri_component, JsValue};
 use crate::media::paths::{normalize_path, relative_media_path};
-use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::folders::{is_skipped_folder, is_within};
 use crate::project::serving::{
-    astro_server, astro_setting, data_value, eleventy_input, eleventy_server, hugo_server,
-    hugo_value, jekyll_server, jekyll_value, site_folder,
+    astro_config, astro_server, data_setting, eleventy_config, eleventy_input, eleventy_server,
+    folder_or, hugo_server, hugo_value, jekyll_config, jekyll_server, value_of,
 };
 use crate::types::{MediaEntry, PathKind, ProjectIo};
 use serde::{Deserialize, Serialize};
@@ -34,6 +31,14 @@ pub struct StaticFolder {
     pub skips_underscored: bool,
 }
 
+/// A file that the site serves as it is, by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StaticFile {
+    pub path: String,
+    pub url: String,
+}
+
 /// A folder of images that the framework takes from there when it builds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -51,6 +56,8 @@ pub struct SiteLayout {
     /// New files go in the first, so there always is one. Of two folders with
     /// a file for the same address, the later serves it.
     pub static_folders: Vec<StaticFolder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<StaticFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_folders: Vec<SourceFolder>,
     /// What the text of a page has to put before the address of a static file:
@@ -157,6 +164,7 @@ impl SiteLayout {
     fn of(static_folders: Vec<StaticFolder>) -> Self {
         Self {
             static_folders,
+            files: Vec::new(),
             source_folders: Vec::new(),
             base: String::new(),
             page_files: false,
@@ -177,6 +185,9 @@ impl SiteLayout {
     pub fn url_of(&self, root: &str, file: &str) -> Option<String> {
         let (root, file) = (root.replace('\\', "/"), file.replace('\\', "/"));
         let path = relative_to_site(root.trim_end_matches('/'), &file)?;
+        if let Some(file) = self.files.iter().find(|file| file.path == path) {
+            return Some(format!("{}{}", self.base, encode_path(&file.url)));
+        }
         // Windows also finds the folder in another case.
         let in_other_case = |folder: &&StaticFolder| {
             let start = path.get(..folder.path.len()).unwrap_or_default();
@@ -265,6 +276,8 @@ impl SiteLayout {
         );
         let mut files: Vec<String> = Vec::new();
         for address in &addresses {
+            let own = self.files.iter().filter(|file| file.url == *address);
+            files.extend(own.map(|file| format!("{root}/{}", file.path)));
             for (folder, url) in &folders {
                 let Some(inner) = address.strip_prefix(url).filter(|i| i.starts_with('/')) else {
                     continue;
@@ -360,49 +373,41 @@ fn is_folder(root: &str, path: &str, io: &dyn ProjectIo) -> bool {
 }
 
 pub(crate) fn astro_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let folder = |setting, default| site_folder(astro_setting(root, setting, io), default);
+    let public = astro_config(root, io).text(&["publicDir"]);
     SiteLayout {
         source_folders: vec![SourceFolder {
-            path: folder("srcDir", "src"),
+            path: source_folder(root, io).unwrap_or_else(|| "src".into()),
             url: None,
         }],
         base: astro_server(root, io).base_path,
         page_files: true,
-        ..SiteLayout::of(vec![StaticFolder::at_top(&folder("publicDir", "public"))])
+        ..SiteLayout::of(vec![StaticFolder::at_top(&folder_or(public, "public"))])
     }
     .outside(output)
-}
-
-/// A member of a config's object, whose keys come in any case.
-fn member<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
-    let members = value.as_object()?;
-    let mut members = members.iter();
-    members
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value)
 }
 
 /// The folders that Hugo mounts in place of its own, and where.
 fn hugo_mounts(root: &str, io: &dyn ProjectIo) -> Vec<(String, String)> {
     let mounts = hugo_value(root, "module", io)
-        .and_then(|module| member(&module, "mounts").cloned())
+        .and_then(|module| value_of(module.as_object()?, "mounts").cloned())
         .or_else(|| {
             // It can have a file of its own.
-            hugo_value_in(root, "module", "mounts", io)
+            let files = ["toml", "yaml", "yml", "json"]
+                .map(|extension| format!("config/_default/module.{extension}"));
+            data_setting(root, files, io, |settings| {
+                value_of(settings, "mounts").cloned()
+            })
         });
     let mounts = mounts.as_ref().and_then(Value::as_array);
-    let text = |mount: &Value, name| member(mount, name)?.as_str().map(str::to_string);
+    let text = |mount: &Value, name| {
+        let value = value_of(mount.as_object()?, name)?;
+        value.as_str().map(str::to_string)
+    };
     mounts
         .into_iter()
         .flatten()
         .filter_map(|mount| Some((text(mount, "source")?, text(mount, "target")?)))
         .collect()
-}
-
-fn hugo_value_in(root: &str, file: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
-    let paths = ["toml", "yaml", "yml", "json"]
-        .map(|extension| format!("config/_default/{file}.{extension}"));
-    data_value(root, paths, key, io)
 }
 
 pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
@@ -417,7 +422,7 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
                     true => "",
                     false => target.strip_prefix(component)?.strip_prefix('/')?,
                 };
-                let source = site_folder(Some(source.clone()), "");
+                let source = folder_or(Some(source.clone()), "");
                 (!source.is_empty()).then(|| (source, mounted_at(url)))
             })
             .collect()
@@ -437,7 +442,7 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
         };
         folders = configured
             .into_iter()
-            .map(|path| site_folder(Some(path), ""))
+            .map(|path| folder_or(Some(path), ""))
             .filter(|path| !path.is_empty())
             .map(|path| StaticFolder::at_top(&path))
             .collect();
@@ -446,7 +451,7 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
     if sources.is_empty() {
         let path = hugo_value(root, "assetDir", io);
         let path = path.and_then(|path| path.as_str().map(str::to_string));
-        sources.push((site_folder(path, "assets"), String::new()));
+        sources.push((folder_or(path, "assets"), String::new()));
     }
     SiteLayout {
         source_folders: sources
@@ -464,60 +469,19 @@ pub(crate) fn hugo_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> 
     .outside(output)
 }
 
-/// What an Eleventy config asks to be copied, and what else is told in calls.
-#[derive(Default)]
-struct EleventyCalls {
-    /// A path, and where it's copied to if that says.
-    copies: Vec<(String, Option<String>)>,
-    /// Whether the site's base path is added to addresses in its pages.
-    adds_base: bool,
+enum Copied {
+    Folder(StaticFolder),
+    File(StaticFile),
 }
 
-struct EleventyVisit<'a> {
-    module: Module<'a>,
-    calls: EleventyCalls,
-}
-
-impl<'a> Visit<'a> for EleventyVisit<'a> {
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        // The calls of a chain are inside the last one.
-        walk::walk_call_expression(self, call);
-        let Expression::StaticMemberExpression(method) = &call.callee else {
-            return;
-        };
-        let Some(first) = call.arguments.first().and_then(Argument::as_expression) else {
-            return;
-        };
-        match method.property.name.as_str() {
-            "addPassthroughCopy" => match self.module.literal(first) {
-                Some(JsValue::String(path)) => self.calls.copies.push((path, None)),
-                Some(JsValue::Object(paths)) => {
-                    let copies = paths.into_iter().filter_map(|(path, to)| match to {
-                        JsValue::String(to) => Some((path, Some(to))),
-                        _ => None,
-                    });
-                    self.calls.copies.extend(copies);
-                }
-                _ => {}
-            },
-            "addPlugin" => {
-                let name = self.module.text(first.span());
-                self.calls.adds_base |= name.ends_with("HtmlBasePlugin");
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The folder a copied path is, and where its files are served: `src/img/**`
-/// is `src/img`.
+/// What a copied path is, and where it's served: `src/img/**` is `src/img`.
 fn eleventy_copy(
     root: &str,
     input: &str,
     path: &str,
     to: Option<&str>,
     io: &dyn ProjectIo,
-) -> Option<StaticFolder> {
+) -> Option<Copied> {
     let path = path.trim_start_matches("./");
     let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
     let fixed = parts
@@ -529,14 +493,19 @@ fn eleventy_copy(
         return None;
     }
     if fixed == parts.len() {
-        // A single file, or a package's.
         let is_file = io.path_exists(&format!("{root}/{folder}"), Some(PathKind::File));
         let named_as_file = || {
             let name = parts.last().copied().unwrap_or_default();
             name.contains('.') && !is_folder(root, &folder, io)
         };
         if is_file.unwrap_or(false) || named_as_file() {
-            return None;
+            let name = parts.last()?;
+            let url = match to {
+                Some(to) if to.ends_with('/') => mounted_at(&format!("{to}{name}")),
+                Some(to) => mounted_at(to),
+                None => mounted_at(below(input, &folder).unwrap_or(&folder)),
+            };
+            return Some(Copied::File(StaticFile { path: folder, url }));
         }
     } else if to.is_some() && path.contains("**") {
         // These are all copied into the same folder, whatever theirs is.
@@ -551,28 +520,31 @@ fn eleventy_copy(
         None if folder == input => "",
         None => below(input, &folder).unwrap_or(&folder),
     };
-    Some(StaticFolder::at(&folder, url))
+    Some(Copied::Folder(StaticFolder::at(&folder, url)))
 }
 
 pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let arena = Arena::default();
-    let modules = Modules::new(&arena, io);
-    let mut paths = marker_paths(ProjectEvidence::EleventyConfig).into_iter();
-    let module = paths.find_map(|path| modules.module(&format!("{root}/{path}")));
-    let calls = module.map(|module| {
-        let mut visit = EleventyVisit {
-            module,
-            calls: EleventyCalls::default(),
-        };
-        visit.visit_program(module.program);
-        visit.calls
-    });
-    let calls = calls.unwrap_or_default();
-    let input = site_folder(eleventy_input(root, io), "");
+    let config = eleventy_config(root, io);
+    let input = eleventy_input(root, io);
     let mut folders: Vec<StaticFolder> = Vec::new();
-    for (path, to) in &calls.copies {
-        let folder = eleventy_copy(root, &input, path, to.as_deref(), io);
-        folders.extend(folder.filter(|folder| !folders.contains(folder)));
+    let mut files: Vec<StaticFile> = Vec::new();
+    let mut copy = |path: &str, to: Option<&str>| match eleventy_copy(root, &input, path, to, io) {
+        Some(Copied::Folder(folder)) if !folders.contains(&folder) => folders.push(folder),
+        Some(Copied::File(file)) => files.push(file),
+        _ => {}
+    };
+    for given in config.all_given("addPassthroughCopy") {
+        match given {
+            JsValue::String(path) => copy(path, None),
+            JsValue::Object(paths) => {
+                for (path, to) in paths {
+                    if let JsValue::String(to) = to {
+                        copy(path, Some(to));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     // New files go where the others of their kind are.
     let rank = |folder: &StaticFolder| {
@@ -586,12 +558,13 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
         }
     };
     folders.sort_by_key(rank);
-    let base = match calls.adds_base {
-        true => String::new(),
-        false => eleventy_server(root, io).base_path,
-    };
     SiteLayout {
-        base,
+        base: match config.has_plugin("HtmlBasePlugin") {
+            // It adds the base path to addresses in pages.
+            true => String::new(),
+            false => eleventy_server(root, io).base_path,
+        },
+        files,
         ..SiteLayout::of(folders)
     }
     .outside(output)
@@ -599,10 +572,10 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
 
 /// Jekyll serves the site's folder, but for what it keeps to itself.
 pub(crate) fn jekyll_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let source = jekyll_value(root, "source", io);
-    let source = source.and_then(|source| source.as_str().map(str::to_string));
-    let excluded = jekyll_value(root, "exclude", io);
-    let excluded = excluded.iter().filter_map(Value::as_array).flatten();
+    let config = jekyll_config(root, io).unwrap_or_default();
+    let source = config.get("source").and_then(Value::as_str);
+    let excluded = config.get("exclude").and_then(Value::as_array);
+    let excluded = excluded.into_iter().flatten();
     let except = excluded
         .filter_map(Value::as_str)
         .chain(["vendor", "node_modules"])
@@ -611,7 +584,7 @@ pub(crate) fn jekyll_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -
     let folder = StaticFolder {
         except,
         skips_underscored: true,
-        ..StaticFolder::at_top(&site_folder(source, ""))
+        ..StaticFolder::at_top(&folder_or(source.map(str::to_string), ""))
     };
     SiteLayout {
         base: jekyll_server(root, io)

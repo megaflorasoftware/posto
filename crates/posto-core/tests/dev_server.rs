@@ -29,7 +29,7 @@ fn serve(files: Files) -> Result<DevServer, String> {
 fn needs(files: Files) -> (String, bool, Option<&'static str>) {
     let server = serve(files).unwrap();
     let tool = server.tool.map(|tool| tool.program);
-    (server.command(4000, 4001), server.needs_node, tool)
+    (server.command(4000, 4001).unwrap(), server.needs_node, tool)
 }
 
 const HUGO: &str = "hugo server --port 4000 --renderToMemory --buildDrafts --buildFuture";
@@ -37,7 +37,10 @@ const HUGO: &str = "hugo server --port 4000 --renderToMemory --buildDrafts --bui
 #[test]
 fn each_framework_has_its_own_command() {
     let astro = needs(&[("astro.config.mjs", ""), ("package.json", "{}")]);
-    assert_eq!(astro, ("npx astro dev --port 4000".into(), true, None));
+    assert_eq!(
+        astro,
+        ("npx astro dev --ignore-lock --port 4000".into(), true, None)
+    );
     let eleventy = needs(&[("eleventy.config.js", "")]);
     let command = "npx @11ty/eleventy --serve --port 4000";
     assert_eq!(eleventy, (command.into(), true, None));
@@ -81,6 +84,47 @@ fn a_sites_own_script_wins_over_its_framework() {
 }
 
 #[test]
+fn astro_runs_beside_a_server_the_user_started() {
+    let command = |script: &str| {
+        let package = serde_json::json!({ "scripts": { "dev": script } }).to_string();
+        needs(&[("astro.config.mjs", ""), ("package.json", &package)]).0
+    };
+    for (script, expected) in [
+        ("astro dev", "astro dev --ignore-lock --port 4000"),
+        (
+            "node sync.js && bunx --bun astro dev --host",
+            "node sync.js && bunx --bun astro dev --host --ignore-lock --port 4000",
+        ),
+        // It would stop the other server.
+        (
+            "./node_modules/.bin/astro dev --force --open",
+            "./node_modules/.bin/astro dev --open --ignore-lock --port 4000",
+        ),
+        // Another program would get the argument.
+        ("astro dev & vite", "astro dev & vite --port 4000"),
+        ("vite", "vite --port 4000"),
+    ] {
+        assert_eq!(command(script), expected);
+    }
+}
+
+#[test]
+fn a_refused_server_says_where_the_other_one_is() {
+    let single = serve(&[("astro.config.mjs", "")]).unwrap().single.unwrap();
+    let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+    // As Astro 7.0.0 prints it.
+    let refusal =
+        "Another astro dev server is already running.\n\n  URL:  http://localhost:4321\n  \
+                   PID:  93168\n\nRun `astro dev stop` to stop it.";
+    let told = single.refused(&lines(refusal)).unwrap();
+    assert!(
+        told.starts_with("Astro is already serving this site at http://localhost:4321. Stop it"),
+        "{told}"
+    );
+    assert_eq!(single.refused(&lines("SyntaxError: URL: x")), None);
+}
+
+#[test]
 fn a_configured_command_wins_over_everything() {
     let index = r#"{"dev":{"command":"make preview PORT={port}"}}"#;
     let command = "make preview PORT=4000".to_string();
@@ -91,11 +135,28 @@ fn a_configured_command_wins_over_everything() {
     ];
     assert_eq!(needs(&files), (command.clone(), false, None));
     assert_eq!(needs(&files[..1]), (command, false, None));
+    let bun = r#"{"dev":{"command":"bunx --bun vite --port {port}"}}"#;
+    assert!(needs(&[(".posto/index.json", bun)]).1);
+}
+
+#[test]
+fn plain_html_is_served_as_it_is() {
+    let plain = |files| serve(files).unwrap();
+    let server = plain(&[("index.html", "")]);
+    assert_eq!((server.command(1, 2), server.needs_node), (None, false));
+    // Only for formatting, say.
+    let tools = r#"{"devDependencies":{"prettier":"3"}}"#;
+    let server = plain(&[("index.html", ""), ("package.json", tools)]);
+    assert_eq!((server.command(1, 2), server.needs_node), (None, false));
+    // Vite's sites have one too.
+    let vite = r#"{"scripts":{"dev":"vite"}}"#;
+    let (command, ..) = needs(&[("index.html", ""), ("package.json", vite)]);
+    assert_eq!(command, "vite --port 4000");
 }
 
 #[test]
 fn an_unknown_site_says_what_to_add() {
-    let error = serve(&[("index.html", "")]).unwrap_err();
+    let error = serve(&[("about.html", "")]).unwrap_err();
     assert!(error.contains(".posto/index.json"), "{error}");
     let error = serve(&[("package.json", "{"), ("astro.config.mjs", "")]).unwrap_err();
     assert!(error.starts_with("Invalid package.json"), "{error}");
@@ -112,27 +173,27 @@ fn pages_can_be_under_a_path() {
         ),
         (
             "astro.config.ts",
-            "defineConfig({\n  base: \"docs\",\n})",
+            "export default defineConfig({\n  base: \"docs\",\n})",
             "/docs",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({\n  // base: '/docs',\n})",
+            "export default defineConfig({\n  // base: '/docs',\n})",
             "",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({ base: process.env.BASE })",
+            "export default defineConfig({ base: process.env.BASE })",
             "",
         ),
         (
             "astro.config.mjs",
-            "defineConfig({ database: '/docs' })",
+            "export default defineConfig({ database: '/docs' })",
             "",
         ),
         (
             "eleventy.config.js",
-            "return { pathPrefix: \"/repo/\" }",
+            "module.exports = () => { return { pathPrefix: \"/repo/\" } }",
             "/repo",
         ),
         (
@@ -157,10 +218,14 @@ fn builds_write_where_the_config_says() {
         let (kind, io) = site(&[(path, source)]);
         project_adapter(kind).output_paths("/site", &io)[0].clone()
     };
-    let folders = "return { dir: { input: 'src', output: 'public' } }";
+    let folders = "export default () => { return { dir: { input: 'src', output: 'public' } } }";
     for (path, source, expected) in [
         ("astro.config.mjs", "", "dist"),
-        ("astro.config.mjs", "{ outDir: './www/' }", "www"),
+        (
+            "astro.config.mjs",
+            "export default { outDir: './www/' }",
+            "www",
+        ),
         ("eleventy.config.js", "", "_site"),
         ("eleventy.config.js", folders, "public"),
         ("eleventy.config.js", "c.setOutputDirectory('www')", "www"),

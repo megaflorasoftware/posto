@@ -1,0 +1,33 @@
+import { Image } from 'astro:assets';
+import Card from '../components/Card.astro';
+
+import office from '../assets/our office.jpg';
+export const team_size = 12;
+
+# Hello {frontmatter.title}
+
+We are {team_size} people, {/* not_shown */} and style={{ color: "red" }} is an object.
+
+<Image src={office} alt="Our office" />
+
+<Card title="A [title]" tags={["a_b", "c_d"]}>
+  Some *text* with a [link][docs].
+
+  * one
+  * two
+</Card>
+<Card
+  title="Second"
+  onClick={() => go_to("x")}
+/>
+
+{items.map((item_1) => (
+  <li key={item_1.id}>{item_1.name}</li>
+))}
+
+* `a_b` & more
+* 1 \< 2 \{ok\}
+
+<div style={{ margin: 0 }}>inline</div>
+
+[docs]: /docs_1

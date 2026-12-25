@@ -152,7 +152,7 @@ fn open_tag(text: &str) -> Option<usize> {
             next.is_some_and(|c| c.is_ascii_alphabetic() || c == '!')
         })
         .map(|(at, _)| (at, ">"))
-        .last();
+        .next_back();
     let code = [("{{", "}}"), ("{%", "%}")]
         .into_iter()
         .filter_map(|(open, close)| Some((near.rfind(open)?, close)));
@@ -300,7 +300,7 @@ impl<'a> Moves<'a> {
     /// The address of a file that a build puts at the top, as others in the
     /// same place refer to it: `../images/a.png` in a stylesheet that's served
     /// from `/css/`.
-    fn from_served(&self, document: &str, address: &str) -> Option<Found> {
+    fn served_beside(&self, document: &str, address: &str) -> Option<Found> {
         let layout = &self.config.layout;
         let served = layout.static_folders.iter().map(|f| (&f.path, &f.url));
         let sources = layout.source_folders.iter();
@@ -348,7 +348,7 @@ impl<'a> Moves<'a> {
                     return Found::Other;
                 }
             }
-            if let Some(found) = self.from_served(document, &plain) {
+            if let Some(found) = self.served_beside(document, &plain) {
                 return found;
             }
             if plain.starts_with("../") {
@@ -667,6 +667,7 @@ mod tests {
                 }],
                 base: "/docs".into(),
                 page_files: true,
+                ..SiteLayout::default()
             },
             ..SiteConfig::default()
         }

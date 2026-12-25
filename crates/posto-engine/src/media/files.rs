@@ -112,6 +112,7 @@ mod tests {
             }],
             base: "/docs".into(),
             page_files: true,
+            ..SiteLayout::default()
         };
         SiteConfig {
             media: layout.media(),

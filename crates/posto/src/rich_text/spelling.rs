@@ -184,7 +184,7 @@ mod tests {
     use super::{block_text, replace_word, word_in_block, Misspellings};
     use posto_richtext::commands::{self, Command};
     use posto_richtext::document::LoadedBody;
-    use posto_richtext::markdown::MarkdownOptions;
+    use posto_richtext::markdown::BodySyntax;
     use posto_richtext::model::Node;
     use posto_richtext::state::{EditorConfig, EditorState};
     use std::cell::RefCell;
@@ -192,11 +192,11 @@ mod tests {
     use std::sync::Arc;
 
     fn doc(markdown: &str) -> Arc<Node> {
-        LoadedBody::load(markdown, MarkdownOptions::for_path("a.mdx")).doc
+        LoadedBody::load(markdown, BodySyntax::for_path("a.mdx")).doc
     }
 
     fn markdown(doc: &Node) -> String {
-        let mut body = LoadedBody::load("", MarkdownOptions::for_path("a.mdx"));
+        let mut body = LoadedBody::load("", BodySyntax::for_path("a.mdx"));
         body.compose(doc).trim_end().to_string()
     }
 

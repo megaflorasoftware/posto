@@ -519,6 +519,30 @@ impl FieldForm {
                     .into_any_element()
             }
             Control::List(list) => self.list(row, id, list, window, cx),
+            Control::Unsupported { value } => {
+                let theme = cx.theme();
+                let lines = value.lines().map(|line| div().child(line.to_string()));
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .when(!value.is_empty(), |shown| {
+                        shown.child(
+                            v_flex()
+                                .id(SharedString::from(format!("unsupported-{id}")))
+                                .p_2()
+                                .max_h(px(160.))
+                                .overflow_y_scroll()
+                                .bg(theme.muted)
+                                .rounded(theme.radius)
+                                .font_family(theme.mono_font_family.clone())
+                                .children(lines),
+                        )
+                    })
+                    .child("Posto has no control for this kind of value. Edit it in the raw file.")
+                    .into_any_element()
+            }
         }
     }
 
@@ -680,6 +704,7 @@ fn is_fixed(row: &FieldRow) -> bool {
         Control::Text { disabled, .. }
         | Control::Number { disabled, .. }
         | Control::Date { disabled, .. } => *disabled,
+        Control::Unsupported { .. } => true,
         _ => false,
     };
     disabled && row.error.is_none()

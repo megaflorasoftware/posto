@@ -61,6 +61,13 @@ read-only, never as an empty text box, and is kept as it is in the file.
 
 **References** are resolved by field path, not field name.
 
+**Unions.** The fields of one branch carry `options.when`, a sibling field and
+the values that pick the branch. Two branches may have a field of the same name,
+so look fields up with the record they're in (`field_applies`).
+
+**Defaults.** `default` is written into files. A default the framework's build
+applies is `options.buildDefault`: the form shows it and never writes it.
+
 ## `.posto/`
 
 JSON, tolerant of mistakes, unknown keys preserved on write.
@@ -121,8 +128,8 @@ parser reads every key they offer.
 
 ## What an adapter provides
 
-Beyond detection, derived config, routes, invalidation, site URL sources,
-components and entry IDs, which exist today:
+Beyond detection, derived config, invalidation, components and entry IDs, which
+exist today:
 
 - **Layout:** the static folder and its public URL (Astro `public/`, Hugo
   `static/`), folders the build writes (skipped when listing and watching, and
@@ -135,6 +142,13 @@ components and entry IDs, which exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+- **Routes:** which page each file makes, by the framework's conventions
+  (`file_routes`), and the command with which the framework lists its pages
+  itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
+  up pages by file and files by page. A route that isn't certain is only used
+  once the dev server has served it.
+- **Address:** what the config says the site's public address is, and the static
+  folders, which can have a `CNAME`.
 
 Detection markers and skipped folders have one definition, in `posto-core`,
 which the backend uses too.
@@ -142,12 +156,12 @@ which the backend uses too.
 ## Astro
 
 Field shapes come from the JSON schemas Astro generates. Those drop folders,
-reference targets and image fields. In order of preference, they come from:
+reference targets and image fields, which `posto_core::astro::config_source`
+reads from the content config's source. It follows names, imports and the
+site's own functions with `posto_core::js::eval`, and recognizes when it can't
+tell. The result is `posto_core::astro::content_config::ContentConfig`.
 
-1. **Running the site's content config** (desktop only) with stand-ins for
-   `astro:content` and `astro/loaders`, using the site's own Node modules.
-2. **Scanning the config's source**, which must recognize when it can't tell.
-
-The result of either is the same intermediate type, so the rest of the pipeline
-doesn't know which one ran. Desktop saves the evaluated result where mobile can
-read it.
+Posto doesn't run the config. That would only add what depends on the
+environment or on a loader Posto doesn't know, would execute the site's code to
+show a form, and couldn't work on mobile. A `path` in `.posto/` says where such a
+collection is.

@@ -93,8 +93,8 @@ pub(crate) fn node_defaults(kind: NodeKind) -> Attrs {
         ]),
         NodeKind::HtmlBlock
         | NodeKind::HtmlInline
-        | NodeKind::MdxRawBlock
-        | NodeKind::MdxRawInline
+        | NodeKind::RawBlock
+        | NodeKind::RawInline
         | NodeKind::MarkdownBlock => attrs(&[("source", Value::from(""))]),
         NodeKind::MdxImport => attrs(&[("statement", Value::from(""))]),
         NodeKind::MdxComponent => attrs(&[

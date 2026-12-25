@@ -9,7 +9,6 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use posto_core::{Collection, EntryType, Field, ValuePath};
 use posto_engine::form::{Form, FormContext};
-use posto_engine::form_model::field_at;
 use posto_engine::reference_entry::create_reference_entry;
 use serde_json::Value;
 
@@ -33,12 +32,11 @@ impl FieldForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fields = self.form.fields();
         let content = &self.site.read(cx).data.schemas.config.content;
         let collection = content
             .iter()
             .find(|entry| entry.kind == EntryType::Collection && entry.name == collection);
-        let (Some(collection), Some(field)) = (collection.cloned(), field_at(&fields, path)) else {
+        let (Some(collection), Some(field)) = (collection.cloned(), self.form.field(path)) else {
             return;
         };
         let title = format!(
@@ -61,7 +59,7 @@ impl FieldForm {
             ReferenceDraft {
                 site,
                 collection,
-                field: field.clone(),
+                field,
                 path: path.clone(),
                 owner,
                 fields,

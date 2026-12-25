@@ -2,24 +2,26 @@
 //! adapters built on it.
 
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SchemaSources, SiteUrlSource,
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
+    ProjectAdapter, SchemaSources,
 };
-use crate::project::detect::{ProjectType, PROJECT_MARKERS};
-use crate::project::dev_server::FrameworkServer;
+use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
+use crate::project::dev_server::{site_command, FrameworkServer};
 use crate::project::layout::{
     eleventy_layout, generic_layout, hugo_layout, jekyll_layout, SiteLayout,
 };
+use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
+use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
+use crate::project::routes::jekyll::jekyll_routes;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
-    eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
+    eleventy_output, eleventy_server, hugo_address, hugo_output, hugo_server, jekyll_output,
+    jekyll_server, jekyll_setting, plain_server,
 };
 use crate::types::{ProjectIo, SiteConfig};
-use regex::Regex;
-use std::sync::LazyLock;
 
 /// Generic behavior under one project type, which decides how the site is
-/// served and what its builds write. Eleventy adds a conservative markdown
-/// route.
+/// served, what its builds write and where its pages are.
 pub struct GenericAdapter {
     kind: ProjectType,
 }
@@ -45,28 +47,23 @@ pub(crate) fn project_type_rules(root: &str) -> impl Iterator<Item = Invalidatio
     })
 }
 
-fn eleventy_route(root: &str, path: &str) -> Option<FileRoute> {
-    static MARKDOWN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\.(?:md|markdown)$").unwrap());
-    static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
-    if !MARKDOWN.is_match(path) {
-        return None;
-    }
-    let rel = path.strip_prefix(&format!("{root}/"))?;
-    let mut rel = MARKDOWN.replace(rel, "").into_owned();
-    if rel == "index" || rel.ends_with("/index") {
-        rel.truncate(rel.len() - "index".len());
-    }
-    let route = SLASHES.replace_all(&format!("/{rel}"), "/").into_owned();
-    let route = if route == "/" {
-        route
-    } else {
-        format!("{}/", route.strip_suffix('/').unwrap_or(&route))
-    };
-    Some(FileRoute {
-        route,
-        certain: false,
-    })
+/// A site without a framework is its HTML files. When it has no server of its
+/// own either, Posto serves them, so they're sure to be there.
+fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
+    let command = site_command(site.root, site.io).ok().flatten();
+    let plain = plain_server(site.root, site.io).is_ok_and(|server| server.plain_files);
+    let certain = plain && command.is_none();
+    let pages = site
+        .entries()
+        .filter(|(_, path)| path.ends_with(".html") || path.ends_with(".htm"));
+    pages
+        .map(|(file, path)| {
+            let folder = path.strip_suffix("index.html");
+            let folder = folder.filter(|folder| folder.is_empty() || folder.ends_with('/'));
+            let page = folder.unwrap_or(path);
+            FileRoute::new(file.key(), &format!("/{page}"), certain)
+        })
+        .collect()
 }
 
 impl ProjectAdapter for GenericAdapter {
@@ -92,7 +89,7 @@ impl ProjectAdapter for GenericAdapter {
         Ok(None)
     }
 
-    fn schema_sources(&self) -> Option<SchemaSources> {
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
         None
     }
 
@@ -101,28 +98,72 @@ impl ProjectAdapter for GenericAdapter {
         rules.push(InvalidationRule {
             paths: vec![
                 PathMatcher::exact(format!("{root}/package.json")),
-                PathMatcher::exact(format!("{root}/public/CNAME")),
+                PathMatcher::glob(format!("{root}/**CNAME")),
             ],
             refresh: InvalidationScope::SiteUrl,
         });
-        if self.kind == ProjectType::Hugo {
-            rules.push(InvalidationRule {
-                paths: vec![PathMatcher::prefix(format!("{root}/config/"))],
-                refresh: InvalidationScope::DerivedConfig,
-            });
-        }
+        let (evidence, own, templates): (_, &[&str], &[&str]) = match self.kind {
+            ProjectType::Eleventy => (
+                ProjectEvidence::EleventyConfig,
+                &[],
+                &["**.njk", "**.liquid", "**.html", "**.json", "**.11tydata.*"],
+            ),
+            ProjectType::Hugo => (
+                ProjectEvidence::HugoConfig,
+                &["config.*", "config/**"],
+                &["**.html"],
+            ),
+            ProjectType::Jekyll => (ProjectEvidence::JekyllConfig, &[], &["**.html"]),
+            _ => return rules,
+        };
+        let globs = |paths: &[&str]| -> Vec<_> {
+            let paths = paths.iter();
+            paths
+                .map(|path| PathMatcher::glob(format!("{root}/{path}")))
+                .collect()
+        };
+        let settings = [globs(&marker_paths(evidence)), globs(own)].concat();
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::SiteUrl,
+        });
+        // They say where the site keeps its images.
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::DerivedConfig,
+        });
+        // Documents count too, but only when their fields change. Listing the
+        // files finds that out.
+        rules.push(InvalidationRule {
+            paths: [settings, globs(templates)].concat(),
+            refresh: InvalidationScope::Routes,
+        });
         rules
     }
 
-    fn route_for_file(&self, root: &str, path: &str, _content: &str) -> Option<FileRoute> {
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         match self.kind {
-            ProjectType::Eleventy => eleventy_route(root, path),
+            ProjectType::Eleventy => eleventy_routes(site),
+            ProjectType::Hugo => hugo_routes(site),
+            ProjectType::Jekyll => jekyll_routes(site),
+            _ => html_routes(site),
+        }
+    }
+
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
+        match self.kind {
+            ProjectType::Eleventy => Some(eleventy_page_list(root, io)),
+            ProjectType::Hugo => Some(hugo_page_list(root, io)),
             _ => None,
         }
     }
 
-    fn site_url_sources(&self, _root: &str) -> Vec<SiteUrlSource> {
-        Vec::new()
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        match self.kind {
+            ProjectType::Hugo => hugo_address(root, io),
+            ProjectType::Jekyll => jekyll_setting(root, "url", io),
+            _ => None,
+        }
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
@@ -130,7 +171,7 @@ impl ProjectAdapter for GenericAdapter {
             ProjectType::Eleventy => Ok(eleventy_server(root, io)),
             ProjectType::Hugo => Ok(hugo_server(root, io)),
             ProjectType::Jekyll => jekyll_server(root, io),
-            _ => Ok(FrameworkServer::default()),
+            _ => plain_server(root, io),
         }
     }
 

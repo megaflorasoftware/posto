@@ -5,13 +5,14 @@
 //!
 //! ```ignore
 //! let seo = parse_seo_head(&session.fetch_page(route.clone())?); // blocks
-//! let cards = SeoCards::new(&seo, &route, port);
+//! let cards = SeoCards::new(&seo, &route, port, site_url.as_deref());
 //! let image = seo_local_asset(cards.card_image.as_deref(), root, config, port, &cdn_urls);
 //! let shown = seo_image_source(&image, |path| Path::new(path).exists()); // stats a file
 //! ```
 
 use crate::media::files::Reference;
 use posto_core::media::sources::is_remote_media_url;
+use posto_core::project::routes::readable_route;
 use posto_core::seo::head::{truncate_seo_text, SeoData};
 use posto_core::{Field, SiteConfig};
 use serde_json::Map;
@@ -25,12 +26,27 @@ pub struct SeoDisplayUrl {
     pub full: String,
 }
 
-/// The page's canonical address (or `og:url`) when it has one, else the
-/// dev server's.
-pub fn seo_display_url(seo: Option<&SeoData>, route: &str, port: u16) -> SeoDisplayUrl {
+/// The page's canonical address (or `og:url`) when it has one, else where it is
+/// on the site at `address`. The dev server's when that isn't known either.
+///
+/// Hugo and Jekyll make canonical addresses of the dev server's, which don't
+/// count.
+pub fn seo_display_url(
+    seo: Option<&SeoData>,
+    route: &str,
+    port: u16,
+    address: Option<&str>,
+) -> SeoDisplayUrl {
+    let is_public = |url: &str| {
+        url::Url::parse(url)
+            .is_ok_and(|url| !matches!(url.host_str(), Some("localhost" | "127.0.0.1") | None))
+    };
+    let on_site = address.map(|address| format!("{}{route}", address.trim_end_matches('/')));
     let canonical = seo
         .and_then(|seo| seo.canonical.clone().or_else(|| seo.og_url.clone()))
-        .filter(|canonical| !canonical.is_empty());
+        .filter(|canonical| !canonical.is_empty())
+        .filter(|canonical| on_site.is_none() || is_public(canonical))
+        .or(on_site);
     if let Some(url) = canonical
         .as_deref()
         .and_then(|canonical| url::Url::parse(canonical).ok())
@@ -38,7 +54,7 @@ pub fn seo_display_url(seo: Option<&SeoData>, route: &str, port: u16) -> SeoDisp
         let host = url.host_str().unwrap_or_default().to_string();
         let path = match url.path() {
             "/" => String::new(),
-            path => breadcrumb_path(path),
+            path => breadcrumb_path(&readable_route(path)),
         };
         return SeoDisplayUrl {
             breadcrumb: format!("{host}{path}"),
@@ -49,7 +65,7 @@ pub fn seo_display_url(seo: Option<&SeoData>, route: &str, port: u16) -> SeoDisp
     let path = if route == "/" {
         String::new()
     } else {
-        breadcrumb_path(route)
+        breadcrumb_path(&readable_route(route))
     };
     SeoDisplayUrl {
         host: "localhost".to_string(),
@@ -91,8 +107,8 @@ pub const MISSING_OG_TITLE: &str = "Missing og:title";
 pub const MISSING_OG_DESCRIPTION: &str = "Missing og:description";
 
 impl SeoCards {
-    pub fn new(seo: &SeoData, route: &str, port: u16) -> Self {
-        let url = seo_display_url(Some(seo), route, port);
+    pub fn new(seo: &SeoData, route: &str, port: u16, address: Option<&str>) -> Self {
+        let url = seo_display_url(Some(seo), route, port, address);
         // `a ?? b` in the TypeScript: the first value that is there, even
         // an empty one, which then counts as missing.
         let first = |values: &[&Option<String>]| {
@@ -219,7 +235,7 @@ mod tests {
             ..SeoData::default()
         };
         assert_eq!(
-            seo_display_url(Some(&seo), "/blog/post/", 4321),
+            seo_display_url(Some(&seo), "/blog/post/", 4321, None),
             SeoDisplayUrl {
                 host: "example.com".into(),
                 breadcrumb: "example.com › blog › post › ".into(),
@@ -231,14 +247,14 @@ mod tests {
             ..SeoData::default()
         };
         assert_eq!(
-            seo_display_url(Some(&home), "/", 4321).breadcrumb,
+            seo_display_url(Some(&home), "/", 4321, None).breadcrumb,
             "example.com"
         );
     }
 
     #[test]
     fn falls_back_to_the_dev_server_address() {
-        let local = |seo: Option<&SeoData>, route| seo_display_url(seo, route, 4321);
+        let local = |seo: Option<&SeoData>, route| seo_display_url(seo, route, 4321, None);
         assert_eq!(
             local(None, "/"),
             SeoDisplayUrl {
@@ -263,6 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_the_sites_address() {
+        let full = |canonical: Option<&str>, route| {
+            let seo = SeoData {
+                canonical: canonical.map(str::to_string),
+                ..SeoData::default()
+            };
+            seo_display_url(Some(&seo), route, 4321, Some("https://me.dev/docs/"))
+        };
+        let url = full(None, "/h%C3%A9/");
+        assert_eq!(url.full, "https://me.dev/docs/h%C3%A9/");
+        assert_eq!(url.breadcrumb, "me.dev › docs › hé › ");
+        let hugo = Some("http://localhost:1313/docs/a/");
+        assert_eq!(full(hugo, "/a/").full, "https://me.dev/docs/a/");
+        let own = Some("https://other.dev/a/");
+        assert_eq!(full(own, "/a/").full, "https://other.dev/a/");
+    }
+
+    #[test]
     fn cards_pick_tags_in_each_surface_s_order() {
         let seo = SeoData {
             title: Some("Title".into()),
@@ -274,7 +308,7 @@ mod tests {
             og_image: Some("/og.png".into()),
             ..SeoData::default()
         };
-        let cards = SeoCards::new(&seo, "/", 4321);
+        let cards = SeoCards::new(&seo, "/", 4321, None);
         assert_eq!(cards.google_title.as_deref(), Some("Title"));
         assert_eq!(cards.google_description.as_deref(), Some("Description"));
         assert_eq!(cards.card_title.as_deref(), Some("Tweet title"));
@@ -292,7 +326,7 @@ mod tests {
             og_site_name: Some("My site".into()),
             ..SeoData::default()
         };
-        let cards = SeoCards::new(&large, "/", 4321);
+        let cards = SeoCards::new(&large, "/", 4321, None);
         assert_eq!(cards.twitter_card_note, None);
         assert_eq!(cards.site_name, "My site");
         assert_eq!(cards.google_title, None);
@@ -304,7 +338,7 @@ mod tests {
             title: Some("word ".repeat(20)),
             ..SeoData::default()
         };
-        let cards = SeoCards::new(&seo, "/", 4321);
+        let cards = SeoCards::new(&seo, "/", 4321, None);
         let google = cards.google_title.expect("title");
         assert!(google.ends_with('…'));
         assert_eq!(google.chars().count(), 60);

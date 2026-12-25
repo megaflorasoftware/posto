@@ -7,14 +7,10 @@ use crate::jsext::js_trim;
 use crate::schema::matching::{new_entry_extension, new_entry_folder};
 use crate::types::{
     Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
-    MediaEntry,
+    MediaEntry, UNSUPPORTED,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-
-/// A value the site's schema has and no form can edit. `.posto` can say what
-/// it is.
-const UNSUPPORTED: &str = "unsupported";
 
 const FIELD_TYPES: [&str; 9] = [
     "string",

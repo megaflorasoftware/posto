@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
+use posto_core::project::routes::readable_route;
 use posto_core::seo::head::{parse_seo_head, SeoData};
 use posto_core::SiteConfig;
 use posto_engine::seo_preview::{
@@ -37,6 +38,8 @@ pub struct SeoSite {
     pub config: Arc<SiteConfig>,
     /// Public base URLs of the site's CDN media sources.
     pub cdn_public_urls: Vec<String>,
+    /// Where the site is once published, if that's known.
+    pub address: Option<String>,
 }
 
 /// The page a fetch is for. A fetch starts when this changes.
@@ -168,7 +171,12 @@ impl SeoPreview {
     }
 
     fn render_loaded(&self, loaded: &Loaded, window: &mut Window, cx: &mut App) -> Div {
-        let cards = SeoCards::new(&loaded.seo, &loaded.route, loaded.port);
+        let cards = SeoCards::new(
+            &loaded.seo,
+            &loaded.route,
+            loaded.port,
+            self.site.address.as_deref(),
+        );
         let host = cards.url.host.clone();
         let note = cards.twitter_card_note.clone().map(|card| {
             div()
@@ -313,7 +321,7 @@ impl SeoPreview {
 fn load(session: &DevServerSession, site: &SeoSite, request: &Request) -> Result<Loaded, String> {
     let html = session.fetch_page(request.route.to_string())?.html;
     let seo = parse_seo_head(&html);
-    let cards = SeoCards::new(&seo, &request.route, request.port);
+    let cards = SeoCards::new(&seo, &request.route, request.port, site.address.as_deref());
     let resolve = |src: Option<&str>| {
         let asset = seo_local_asset(
             src,
@@ -446,7 +454,7 @@ impl Render for SeoPreview {
         let route = self
             .wanted
             .as_ref()
-            .map(|wanted| wanted.route.clone())
+            .map(|wanted| readable_route(&wanted.route))
             .unwrap_or_default();
         let loaded = self
             .loaded

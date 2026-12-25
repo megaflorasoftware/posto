@@ -641,20 +641,20 @@ pub fn with_image_details(
     next
 }
 
-fn defaults(fields: &[Field], supplied: &Map<String, Value>) -> Map<String, Value> {
-    let mut result = supplied.clone();
+/// `supplied` with the defaults of the keys it doesn't have. `None` is an
+/// object that isn't there, which only a default of its own creates.
+fn defaults(fields: &[Field], supplied: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut result = supplied.cloned().unwrap_or_default();
     for field in fields {
         if !result.contains_key(&field.name) {
             if let Some(default) = &field.default {
                 result.insert(field.name.clone(), default.clone());
+            } else if field.options.empty_as_null == Some(true) && supplied.is_some() {
+                result.insert(field.name.clone(), Value::Null);
             }
         }
         if field.kind == "object" {
-            let empty = Map::new();
-            let child = result
-                .get(&field.name)
-                .and_then(Value::as_object)
-                .unwrap_or(&empty);
+            let child = result.get(&field.name).and_then(Value::as_object);
             let with_defaults = defaults(field.fields.as_deref().unwrap_or_default(), child);
             if !with_defaults.is_empty() {
                 result.insert(field.name.clone(), Value::Object(with_defaults));
@@ -779,7 +779,7 @@ pub fn plan_media_import(input: &PlanMediaImportInput) -> Result<MediaImportPlan
     }
     let mut metadata = defaults(
         &library.fields,
-        input.metadata.as_ref().unwrap_or(&Map::new()),
+        Some(input.metadata.as_ref().unwrap_or(&Map::new())),
     );
     set_at(
         &mut metadata,
