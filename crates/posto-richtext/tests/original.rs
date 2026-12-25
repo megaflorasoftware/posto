@@ -1,8 +1,9 @@
 //! Saving changes what was edited and leaves the rest of the file alone.
 
+use posto_core::shortcodes::Content;
+use posto_core::{ComponentSyntax, TemplateSyntax};
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::parse;
-use posto_richtext::markdown::BodySyntax;
+use posto_richtext::markdown::{clear_component_raw, parse, serialize_with, BodySyntax};
 use posto_richtext::model::Node;
 use posto_richtext::state::{EditorConfig, EditorState};
 use proptest::prelude::*;
@@ -278,12 +279,30 @@ const BLOCKS: &[&str] = &[
     "[x y]: <z>\n[r]: /again",
     "&nbsp;",
     "Text[^1].\n\n[^1]: Note\n\n    more",
+    "{{< note  `a` >}}\n* x\n\n* y\n{{</note>}}",
+    "{{% note %}}z {{< figure >}}{{% /note %}}",
+    "{{<figure src=\"a\"   n=1>}}",
+    "{{< code >}}\n*d*\n\n{{< /code >}}",
 ];
 const GAPS: &[&str] = &["\n", "\n\n", "\n\n\n", "\n \n\n\n", "\n\n\n\n\n\n"];
 
+/// A Hugo site with some of the shortcodes above.
+fn hugo() -> BodySyntax {
+    let site = [
+        ("note", Content::Markdown),
+        ("figure", Content::None),
+        ("code", Content::Verbatim),
+    ];
+    let site = site.map(|(name, content)| (name.to_string(), content));
+    BodySyntax {
+        templates: TemplateSyntax::HUGO,
+        components: ComponentSyntax::Shortcodes(Arc::new(site.into_iter().collect())),
+    }
+}
+
 /// Changes a block: leaves it out, moves or repeats it, puts a new one before
 /// it, or types in it.
-fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
+fn change(doc: &Arc<Node>, syntax: &BodySyntax, kind: u8, at: usize, to: usize) -> Arc<Node> {
     let mut blocks = doc.content.clone();
     if blocks.is_empty() {
         return doc.clone();
@@ -298,7 +317,7 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
         2 => blocks.insert(to, blocks[at].clone()),
         3 => {
             let new = BLOCKS[(at * 7 + to) % 9];
-            let new = parse(new, &BodySyntax::MARKDOWN);
+            let new = parse(new, syntax);
             blocks.splice(at..at, new.content.iter().cloned());
         }
         _ => {
@@ -316,10 +335,14 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
             let Some(place) = place else {
                 return doc.clone();
             };
-            let state = EditorState::new(doc.clone(), EditorConfig::default());
+            let config = EditorConfig {
+                syntax: syntax.clone(),
+                ..EditorConfig::default()
+            };
+            let state = EditorState::new(doc.clone(), config);
             let mut tr = state.tr();
             tr.insert_text("new", Some((place, place))).unwrap();
-            return tr.doc().clone();
+            return state.apply(tr).doc;
         }
     }
     let mut doc = Node::clone(doc);
@@ -336,8 +359,9 @@ proptest! {
         blocks in proptest::collection::vec((0..BLOCKS.len(), 0..GAPS.len()), 1..7),
         changes in proptest::collection::vec((any::<u8>(), 0usize..8, 0usize..8), 0..4),
         end in 0..GAPS.len(),
+        shortcodes in any::<bool>(),
     ) {
-        let syntax = &BodySyntax::MARKDOWN;
+        let syntax = &if shortcodes { hugo() } else { BodySyntax::MARKDOWN };
         // Only definitions are shown as text, as there's nothing else to show.
         prop_assume!(blocks.iter().any(|(block, _)| !BLOCKS[*block].contains("]: ")));
         let mut markdown = String::new();
@@ -353,12 +377,13 @@ proptest! {
         prop_assert_eq!(&body.compose(&doc), &markdown);
 
         for (kind, at, to) in changes {
-            doc = change(&doc, kind, at, to);
+            doc = change(&doc, syntax, kind, at, to);
         }
         let saved = body.compose(&doc);
         let style = body.original.style().clone();
-        let anew = |doc: &Node| {
-            let text = posto_richtext::markdown::serialize_with(doc, syntax, &style);
+        let anew = |doc: &Arc<Node>| {
+            let doc = clear_component_raw(doc);
+            let text = serialize_with(&doc, syntax, &style);
             // How many empty lines there are doesn't matter here, nor does the
             // space at the ends of texts.
             let lines = text.split('\n').map(|line| if line.trim().is_empty() { "" } else { line });
