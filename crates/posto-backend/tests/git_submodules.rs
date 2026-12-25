@@ -16,6 +16,10 @@ fn open(root: &Path) -> Client {
 
 /// Has the next commit in a repository record `theme` for the submodule.
 fn record(root: &Path, theme: git2::Oid) {
+    record_at(root, THEME, theme);
+}
+
+fn record_at(root: &Path, path: &str, theme: git2::Oid) {
     let mut index = git2::Repository::open(root).unwrap().index().unwrap();
     let zero = git2::IndexTime::new(0, 0);
     index
@@ -31,7 +35,7 @@ fn record(root: &Path, theme: git2::Oid) {
             id: theme,
             flags: 0,
             flags_extended: 0,
-            path: THEME.into(),
+            path: path.into(),
         })
         .unwrap();
     index.write().unwrap();
@@ -188,4 +192,151 @@ fn an_update_that_moved_a_theme_can_be_cut_short() {
         assert_eq!(read(local, mine), "mine\n");
         assert_eq!(read(local, "themes/mine/theme.toml"), "one\n");
     }
+}
+
+/// One that nobody has.
+fn another_version() -> git2::Oid {
+    git2::Oid::from_str(&"a".repeat(40)).unwrap()
+}
+
+fn listed(status: &str, path: &str) -> (String, String) {
+    (status.into(), path.into())
+}
+
+#[test]
+fn a_version_that_was_staged_is_listed_and_published() {
+    let themed = themed(&[]);
+    let (local, [_, new]) = (&themed.f.local, themed.versions);
+    let mut client = open(local);
+    client.pull().unwrap();
+    let staged = another_version();
+    record(local, staged);
+    assert_eq!(status_pairs(&client), [listed("M", THEME)]);
+    // Reverting it is only about what's staged.
+    client.revert_file_with_status(THEME, Some("M")).unwrap();
+    assert_eq!(recorded(local), (Some(new), Some(new)));
+    assert_eq!(read(local, "themes/mine/theme.toml"), "one\n");
+    assert_eq!(status_pairs(&client), []);
+    record(local, staged);
+    client.publish("Theme").unwrap();
+    assert_eq!(recorded(local), (Some(staged), Some(staged)));
+    assert_eq!(status_pairs(&client), []);
+    // So is one that goes.
+    let mut index = git2::Repository::open(local).unwrap().index().unwrap();
+    index.remove_path(Path::new(THEME)).unwrap();
+    index.write().unwrap();
+    std::fs::remove_dir_all(local.join(THEME)).unwrap();
+    assert_eq!(status_pairs(&client), [listed("D", THEME)]);
+    client.publish("No theme").unwrap();
+    assert_eq!(recorded(local), (None, None));
+}
+
+/// Whatever way an update takes, and also when it's cut short.
+#[test]
+fn what_was_staged_stays_so_after_an_update() {
+    const OTHER: &str = "themes/other";
+    for way in ["forward", "edited", "merged", "cleared", "landed"] {
+        for removes in [false, true] {
+            let themed = themed(&[]);
+            let (local, [_, new]) = (&themed.f.local, themed.versions);
+            open(local).pull().unwrap();
+            if way == "merged" {
+                write(local, "mine.md", "mine\n");
+                commit_all(local, "mine");
+                // That staged the version in the folder.
+                record(local, new);
+                commit_all_staged(local);
+            }
+            server_change(&themed.f, "index.md", "theirs\n", "more");
+            // Git can't stash one that's new, so it isn't in there.
+            let adds = way != "cleared" && way != "landed";
+            if adds {
+                clone(&themed.theme, &local.join(OTHER), "local");
+                record_at(local, OTHER, new);
+            }
+            let staged = another_version();
+            if removes {
+                let mut index = git2::Repository::open(local).unwrap().index().unwrap();
+                index.remove_path(Path::new(THEME)).unwrap();
+                index.write().unwrap();
+                std::fs::remove_dir_all(local.join(THEME)).unwrap();
+            } else {
+                record(local, staged);
+            }
+            if way != "forward" && way != "merged" {
+                write(local, "index.md", "mine\n");
+            }
+            let mut client = open(local);
+            if !adds {
+                client.fetch_and_check_behind().unwrap();
+                let mut repo = git2::Repository::open(local).unwrap();
+                let signature = repo.signature().unwrap();
+                repo.stash_save(&signature, "posto-update", None).unwrap();
+                if way == "landed" {
+                    let upstream = repo.revparse_single("refs/remotes/origin/main").unwrap();
+                    repo.reset(&upstream, git2::ResetType::Hard, None).unwrap();
+                }
+                media_publish_recover(local.to_string_lossy().into_owned()).unwrap();
+            } else {
+                client.pull().unwrap();
+            }
+            let at = format!("{way}, {removes}");
+            let expected = if removes { None } else { Some(staged) };
+            assert_eq!(recorded(local).1, expected, "{at}");
+            let status = if removes { "D" } else { "M" };
+            let shown = status_pairs(&client);
+            assert!(shown.contains(&listed(status, THEME)), "{at}: {shown:?}");
+            if adds {
+                assert!(shown.contains(&listed("A", OTHER)), "{at}: {shown:?}");
+                assert_eq!(read(local, "themes/other/theme.toml"), "two\n", "{at}");
+            }
+        }
+    }
+}
+
+/// Commits what's staged, and nothing else.
+fn commit_all_staged(root: &Path) {
+    let repo = git2::Repository::open(root).unwrap();
+    let tree = repo.index().unwrap().write_tree().unwrap();
+    let tree = repo.find_tree(tree).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    let signature = repo.signature().unwrap();
+    let to = Some("HEAD");
+    repo.commit(to, &signature, &signature, "staged", &tree, &[&head])
+        .unwrap();
+}
+
+#[test]
+fn a_version_staged_here_and_updated_there_is_told() {
+    let themed = themed(&[]);
+    let (local, [_, new]) = (&themed.f.local, themed.versions);
+    let staged = another_version();
+    record(local, staged);
+    let mut client = open(local);
+    let message = client.pull().unwrap();
+    assert!(message.contains("still staged"), "{message}");
+    assert_eq!(recorded(local), (Some(new), Some(staged)));
+    assert_eq!(status_pairs(&client), [listed("M", THEME)]);
+
+    // Another branch with another version.
+    let repo = git2::Repository::open(local).unwrap();
+    let old = repo.head().unwrap().peel_to_commit().unwrap();
+    let old = old.parent(0).unwrap();
+    repo.branch("old", &old, false).unwrap();
+    let outcome = client.checkout_branch("old", false, false).unwrap();
+    assert_eq!(
+        (outcome.switched, outcome.conflicts),
+        (false, vec![THEME.to_string()])
+    );
+    assert_eq!(recorded(local), (Some(new), Some(staged)));
+    // And one with the same.
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch("same", &head, false).unwrap();
+    assert!(
+        client
+            .checkout_branch("same", false, false)
+            .unwrap()
+            .switched
+    );
+    assert_eq!(recorded(local), (Some(new), Some(staged)));
 }

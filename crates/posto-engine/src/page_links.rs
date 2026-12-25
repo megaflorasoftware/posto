@@ -14,7 +14,7 @@ use crate::media::image_library_references::{
     apply_image_library_reference_updates, plan_reference_updates, protected_ranges,
     ImageLibraryReferenceUpdatePlan, MediaChange, MediaRelocation, Mention, Mentions,
 };
-use crate::redirects::{purpose, Purpose};
+use crate::redirects::{purpose, Follow, HostFile, Purpose};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::page_names::PageNames;
@@ -436,6 +436,9 @@ impl Mentions for Links<'_> {
     }
 
     fn rewrite(&self, path: &str, text: &str) -> Rewritten {
+        if let Some(file) = HostFile::of(path) {
+            return file.rewrite(text, |address| self.follow(address));
+        }
         // The parts of a Markdown file that show code as it is.
         let examples = match path.rsplit_once('.') {
             Some((_, "md" | "mdx" | "markdown")) => protected_ranges(text),
@@ -469,6 +472,22 @@ impl Mentions for Links<'_> {
 }
 
 impl Links<'_> {
+    /// Where a page is that had this address, with what's after it.
+    fn follow(&self, address: &str) -> Option<Follow> {
+        let inside = address.strip_prefix(self.base).unwrap_or(address);
+        let base = &address[..address.len() - inside.len()];
+        self.moved.iter().find_map(|page| {
+            let readable = readable_route(&page.from);
+            let rest = inside
+                .strip_prefix(page.from.as_str())
+                .or_else(|| inside.strip_prefix(&*readable))?;
+            ends_page(rest).then(|| match &page.to {
+                Some(to) => Follow::Moved(format!("{base}{to}{rest}")),
+                None => Follow::Unsure,
+            })
+        })
+    }
+
     fn find_names(&self, text: &str, found: &mut Vec<(Range<usize>, Option<String>)>) {
         let Some(named) = &self.named else { return };
         for link in named.names.links.captures_iter(text) {

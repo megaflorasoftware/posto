@@ -42,6 +42,33 @@ fn asks(site: &Site, from: &str, name: &str) -> Vec<String> {
     }
 }
 
+/// The address that a redirect leads from is what others have, so it stays.
+#[test]
+fn a_redirect_follows_the_file_it_leads_to() {
+    let site = Site::new();
+    site.write("astro.config.mjs", "export default {};\n");
+    site.write("public/img/x.png", "x");
+    let redirects = "/img/x.png /other.png\n/logo v=:v /img/x.png?a=1 301\n/a /img/x.png.bak\n";
+    site.write("public/_redirects", redirects);
+    let name = "y z.png";
+    assert_eq!(asks(&site, "public/img/x.png", name), [""; 0]);
+    let expected = redirects.replace("v=:v /img/x.png?", "v=:v /img/y%20z.png?");
+    assert_eq!(site.read("public/_redirects"), expected);
+
+    let unclear = [
+        ("_redirects", "/img/n.png /img/y%20z.png\n"),
+        ("_redirects", "/a https://example.org/img/y%20z.png\n"),
+        ("_headers", "/img/y%20z.png\n  Cache-Control: no-store\n"),
+    ];
+    for (file, line) in unclear {
+        let path = format!("public/{file}");
+        site.write(&path, line);
+        assert_eq!(asks(&site, "public/img/y z.png", "n.png"), [path.as_str()]);
+        assert!(site.exists("public/img/y z.png"));
+        std::fs::remove_file(site.path(&path)).expect("removed");
+    }
+}
+
 #[test]
 fn every_kind_of_file_follows() {
     let site = Site::new();

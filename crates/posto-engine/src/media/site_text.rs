@@ -1,6 +1,7 @@
 //! Every file of a site, and those whose text can refer to its media.
 
 use super::image_library_references::group_paths;
+use crate::redirects::HostFile;
 use posto_core::FileGroup;
 use std::collections::HashSet;
 
@@ -87,11 +88,12 @@ pub struct SiteList {
 }
 
 pub fn is_site_text(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, extension)| {
+    let has_type = path.rsplit_once('.').is_some_and(|(_, extension)| {
         TEXT_EXTENSIONS
             .iter()
             .any(|known| known.eq_ignore_ascii_case(extension))
-    })
+    });
+    has_type || HostFile::of(path).is_some()
 }
 
 /// Reads the site's folders, but for what its tools install and build. The

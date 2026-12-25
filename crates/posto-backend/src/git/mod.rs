@@ -21,7 +21,7 @@ use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
 pub use left_out::LeftOut;
-use submodules::{is_submodule, submodules_in};
+use submodules::{is_submodule, restage, submodules_in};
 pub(crate) use unfinished_pull::Unfinished;
 use unfinished_pull::{in_the_way, is_folder, kept_text, STASH};
 
@@ -243,6 +243,15 @@ impl Client {
             };
             out.push(ChangedFile { status: code, path });
         }
+        for module in self.staged_submodules()? {
+            let is_listed = out.iter().any(|file| file.path == module.path);
+            if Path::new(&module.path).starts_with(&self.scope) && !is_listed {
+                out.push(ChangedFile {
+                    status: module.status().to_string(),
+                    path: module.path,
+                });
+            }
+        }
         Ok(WorkingChanges {
             changed: out,
             left_out,
@@ -320,6 +329,11 @@ impl Client {
         let tree = commit.tree().map_err(err_str)?;
         if tree.get_path(Path::new(path)).is_err() {
             return Err(format!("{path} has no committed state to revert to"));
+        }
+        // Only what's staged says so. The files in its folder stay.
+        let staged = self.staged_submodules()?;
+        if staged.iter().any(|module| module.path == path) {
+            return self.unstage(&tree, &[path.to_string()].into());
         }
         // That would delete it.
         if let Some(other) = in_the_way(self.workdir()?, path) {
@@ -515,6 +529,7 @@ impl Client {
             return Ok(Vec::new());
         }
         let upstream_commit = self.repo.find_commit(upstream_oid).map_err(err_str)?;
+        let staged = self.staged_submodules()?;
         let head = self.repo.head().map_err(err_str)?;
         let refname = head.name().map_err(err_str)?.to_string();
         if analysis.is_fast_forward() {
@@ -532,6 +547,7 @@ impl Client {
                 .map_err(err_str)?;
             let mut index = self.repo.index().map_err(err_str)?;
             index.read_tree(&tree).map_err(err_str)?;
+            restage(&mut index, &tree, &staged)?;
             index.write().map_err(err_str)?;
             return Ok(Vec::new());
         }
@@ -543,6 +559,7 @@ impl Client {
         }
         let mut index = self.repo.index().map_err(err_str)?;
         index.read_tree(&tree).map_err(err_str)?;
+        restage(&mut index, &tree, &staged)?;
         index.write().map_err(err_str)?;
         let sig = self.signature()?;
         let upstream_name = upstream
@@ -660,13 +677,31 @@ impl Client {
             // histories, conflicts -X theirs can't settle, …).
             return Err(first);
         }
-        // Uncommitted local edits block the merge: stash them around it —
-        // reapplied afterwards. Where they collide with what the server
-        // changed, the merged version stays and theirs goes beside it.
         let lost = self.lost_in_stash()?;
         if !lost.is_empty() {
             return Err(Self::in_the_way_message(&lost));
         }
+        // Git can't stash a submodule that no commit has yet.
+        let mut added = self.staged_submodules()?;
+        added.retain(|module| module.status() == "A");
+        let mut index = self.repo.index().map_err(err_str)?;
+        for module in &added {
+            let path = Path::new(&module.path);
+            index.remove(path, 0).map_err(err_str)?;
+        }
+        index.write().map_err(err_str)?;
+        let updated = self.update_around_stash();
+        let head = self.repo.head().and_then(|head| head.peel_to_tree());
+        let mut index = self.repo.index().map_err(err_str)?;
+        restage(&mut index, &head.map_err(err_str)?, &added)?;
+        index.write().map_err(err_str)?;
+        updated
+    }
+
+    /// Uncommitted local edits block a merge: stashes them around it, and
+    /// reapplies them afterwards. Where they collide with what the server
+    /// changed, the merged version stays and theirs goes beside it.
+    fn update_around_stash(&mut self) -> Result<String, String> {
         let sig = self.signature()?;
         let stash = self
             .repo
@@ -821,7 +856,12 @@ impl Client {
                 .map_err(err_str)?;
         } else {
             let tree = target.peel_to_tree().map_err(err_str)?;
-            let conflicts = self.check_out(&tree)?;
+            let mut staged = self.staged_submodules()?;
+            staged.retain(|module| module.is_outdated(&tree));
+            let conflicts = match staged.is_empty() {
+                true => self.check_out(&tree)?,
+                false => staged.into_iter().map(|module| module.path).collect(),
+            };
             if !conflicts.is_empty() {
                 return Ok(CheckoutOutcome {
                     switched: false,
