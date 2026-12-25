@@ -1,0 +1,133 @@
+# Site schemas and framework adapters
+
+How Posto learns what a site contains, and what a framework has to provide.
+This is the target design for the `astro-cleanup` branch. Where the code
+differs, the code is what's left to change.
+
+## Principles
+
+- **Posto owns its schema format.** A site's schema comes from its framework
+  and from `.posto/`. There is no `.pages.yml` support.
+- **Rust is the specification.** Schemas, detection and adapters live in
+  `posto-core`. Desktop is the primary client. iOS and Android ask Rust for the
+  resolved project instead of deriving it again in TypeScript.
+- **Say "unknown" instead of guessing.** When a folder, reference target or
+  value shape can't be determined, the model records that, a diagnostic explains
+  it, and nothing is written on the strength of a guess.
+- **Never damage a file.** Posto refuses an edit it can't write back faithfully,
+  and syntax it doesn't understand is kept byte for byte.
+- **Framework knowledge lives in adapters.** Outside `posto_core::project` (and
+  a framework's own module, such as `posto_core::astro`), no code names a
+  framework or assumes `public/`, `src/content` or Node.
+
+## Where a schema comes from
+
+1. The adapter's **derived config**: Astro's content collections. Frameworks
+   without schemas derive collections from their folder conventions.
+2. **`.posto/`**, merged on top by collection name. It adjusts derived
+   collections and defines collections the framework doesn't describe.
+3. **Inference** from the open file's own values, for files in no collection.
+
+## The model
+
+`SiteConfig` (formerly `PagesConfig`) holds `Collection`s (formerly
+`ContentEntry`). Their JSON keys stay as they are where mobile reads them.
+
+**Membership.** A collection is a base folder plus rules, not only a folder:
+
+- `path`: the base folder, relative to the site.
+- `include` / `exclude`: globs relative to `path`. Without `include`, every
+  content file belongs. Matching a file, listing the sidebar, media references
+  and publishing all use one membership function.
+- `layout`: `file` (one file per entry) or `bundle` (`<entry>/index.md` with its
+  images beside it). `dataFile` remains for many entries in one file.
+- When two collections could hold a file, the more specific one wins: explicit
+  globs over a whole folder, then the longer base.
+
+**Unresolved.** A collection whose location isn't known has no `path`. It
+matches no files, isn't given a guessed folder, and carries a diagnostic.
+
+**Fields.** Known options are typed (`FieldOptions`), and unknown keys are kept.
+A value whose shape the form can't edit has type `unsupported`: it's shown
+read-only, never as an empty text box, and is kept as it is in the file.
+
+**References** are resolved by field path, not field name.
+
+## `.posto/`
+
+JSON, tolerant of mistakes, unknown keys preserved on write.
+
+`.posto/index.json`:
+
+```json
+{
+  "version": 0,
+  "project": "hugo",
+  "collections": { "order": ["posts", "authors"] },
+  "frontmatter": "toml",
+  "dev": { "command": "hugo server --port {port}" },
+  "media": {
+    "folders": [{ "name": "photos", "input": "static/photos", "output": "/photos" }],
+    "sources": []
+  }
+}
+```
+
+`.posto/collections/<name>.json`. Every key is optional. `path` makes the file
+define a collection when the framework has none of that name:
+
+```json
+{
+  "displayName": "Posts",
+  "path": "content/posts",
+  "include": ["**/*.md"],
+  "exclude": ["**/_index.md"],
+  "layout": "bundle",
+  "fields": {
+    "title": { "type": "string", "label": "Title", "required": true },
+    "status": { "type": "select", "options": { "values": ["draft", "live"] } },
+    "seo": { "type": "object", "fields": { "title": { "type": "string" } } },
+    "slug": { "template": "{fields.title|slug}", "editBehavior": "manual" }
+  }
+}
+```
+
+`fields` is the map that already holds templates and rows, extended. On a
+derived field it changes presentation (label, description, hidden, rows,
+template, select labels) and can't loosen or change the framework's type, except
+to give a type to an `unsupported` one. A field the framework doesn't have is
+added only when it has a `type`. In a collection `.posto/` defines, `fields` is
+the whole schema. Existing files keep working unchanged.
+
+## What an adapter provides
+
+Beyond detection, derived config, routes, invalidation, site URL sources,
+components and entry IDs, which exist today:
+
+- **Layout:** the static folder and its public URL (Astro `public/`, Hugo
+  `static/`), folders the build writes (skipped when listing and watching), and
+  source media folders.
+- **Dev server:** the command and the tools it needs. Only a site whose tools
+  include Node is asked to install Node.
+- **Frontmatter:** the formats the framework reads and its default for new
+  files. Posto parses YAML (`---`), TOML (`+++`) and JSON, remembers which one a
+  file used, and writes the same one back.
+- **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
+  Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
+  MDX, shortcodes). It depends on the project as well as the file extension.
+
+Detection markers and skipped folders have one definition, in `posto-core`,
+which the backend uses too.
+
+## Astro
+
+Field shapes come from the JSON schemas Astro generates. Those drop folders,
+reference targets and image fields. In order of preference, they come from:
+
+1. **Running the site's content config** (desktop only) with stand-ins for
+   `astro:content` and `astro/loaders`, using the site's own Node modules.
+2. **Scanning the config's source**, which must recognize when it can't tell.
+
+The result of either is the same intermediate type, so the rest of the pipeline
+doesn't know which one ran. Desktop saves the evaluated result where mobile can
+read it.
