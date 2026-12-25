@@ -12,6 +12,7 @@ use super::site_text::{list_site, SiteText};
 use crate::current_file::FileChanges;
 use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
+use crate::redirects::{Follow, HostFile};
 use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
@@ -557,6 +558,16 @@ struct Updated {
     unsure: bool,
 }
 
+impl From<Rewritten> for Updated {
+    fn from(rewritten: Rewritten) -> Self {
+        Self {
+            content: (rewritten.count > 0).then_some(rewritten.text),
+            count: rewritten.count,
+            unsure: rewritten.unsure,
+        }
+    }
+}
+
 /// Plans the rewrites that keep the site's text in step with a change to its
 /// media: everything on the site that can refer to it is read. Blocks.
 pub fn plan_reference_updates(change: &MediaChange) -> ImageLibraryReferenceUpdatePlan {
@@ -685,6 +696,10 @@ impl Planner<'_> {
     }
 
     fn update(&self, path: &str, previous: &str) -> Updated {
+        if let Some(file) = HostFile::of(path) {
+            let rewritten = file.rewrite(previous, |address| self.follow(path, address));
+            return Updated::from(rewritten);
+        }
         let mut updated = match data_document_format(path) {
             Some(format) => self.update_data(path, previous, format),
             None if can_have_frontmatter(path) => self.update_document(path, previous),
@@ -700,11 +715,17 @@ impl Planner<'_> {
     }
 
     fn update_text(&self, path: &str, text: &str, syntax: Syntax) -> Updated {
-        let rewritten = self.moves.rewrite(path, text, syntax, &Map::new());
-        Updated {
-            content: (rewritten.count > 0).then_some(rewritten.text),
-            count: rewritten.count,
-            unsure: rewritten.unsure,
+        Updated::from(self.moves.rewrite(path, text, syntax, &Map::new()))
+    }
+
+    /// Where a file is that had this address in a list of redirects.
+    fn follow(&self, path: &str, address: &str) -> Option<Follow> {
+        match self.moved_value(path, address, None, &Map::new()) {
+            // A space would end it.
+            Found::Moved(next) => Some(Follow::Moved(next.replace(' ', "%20"))),
+            Found::Unsure => Some(Follow::Unsure),
+            Found::Unknown if self.moves.may_be(address) => Some(Follow::Unsure),
+            _ => None,
         }
     }
 

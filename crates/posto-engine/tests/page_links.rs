@@ -556,6 +556,68 @@ fn redirects_still_lead_from_the_old_address() {
     assert_eq!(left, Vec::<String>::new());
 }
 
+/// What Netlify and Cloudflare Pages read.
+#[test]
+fn a_line_of_redirects_follows_where_it_leads() {
+    let redirects = "# /ancient /old\n/old /elsewhere\n/ancient   /old  301!\n\
+                     /a id=:id path=/old\t/old/#more 302 Country=nl # /old\n\
+                     /b /old.html\r\n/c /older\n/d /old/more 200\n/old\n/old 404\n\
+                     /blog/* /old/:splat\n  /e /old?x=1\n/old/* /old 301";
+    let expected = "# /ancient /old\n/old /elsewhere\n/ancient   /new  301!\n\
+                    /a id=:id path=/old\t/new/#more 302 Country=nl # /old\n\
+                    /b /new.html\r\n/c /older\n/d /old/more 200\n/old\n/old 404\n\
+                    /blog/* /old/:splat\n  /e /new?x=1\n/old/* /new 301";
+    let files = [
+        ("astro.config.mjs", "export default {};"),
+        ("src/pages/old.md", PAGE),
+        ("public/_redirects", redirects),
+    ];
+    let (after, left) = renamed(&files, "src/pages/old.md", "src/pages/new.md");
+    assert_eq!(text(&after, "public/_redirects"), expected);
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[test]
+fn a_line_of_redirects_that_is_not_certain_is_told() {
+    for (path, line) in [
+        // It would lead to itself.
+        ("_redirects", "/new /old 301\n"),
+        ("_redirects", "/new/ /old\n"),
+        // That may be this site.
+        ("_redirects", "/a https://example.org/old/ 301\n"),
+        ("_headers", "/old\n  X-Robots-Tag: noindex\n"),
+        ("_headers", "/a\n  A: b\nhttps://example.org/old/\n  C: d\n"),
+    ] {
+        let path = format!("public/{path}");
+        let files = [
+            ("astro.config.mjs", "export default {};"),
+            ("src/pages/old.md", PAGE),
+            (path.as_str(), line),
+        ];
+        let (after, left) = renamed(&files, "src/pages/old.md", "src/pages/new.md");
+        assert_eq!(text(&after, &path), line);
+        assert_eq!(left, [path.as_str()], "{line}");
+    }
+    let headers = "/older\n  Link: </old>\n# /old\n/old/*\n  A: /old\n";
+    let files = [
+        ("astro.config.mjs", "export default {};"),
+        ("src/pages/old.md", PAGE),
+        ("public/_headers", headers),
+        ("public/_redirects", "/old /a\n/a https://other.org/older\n"),
+    ];
+    let (_, left) = renamed(&files, "src/pages/old.md", "src/pages/new.md");
+    assert_eq!(left, Vec::<String>::new());
+
+    // Whose new address is only known once the site is built.
+    let files = [
+        ("hugo.toml", ""),
+        ("content/old.md", PAGE),
+        ("static/_redirects", "/a /old/\n"),
+    ];
+    let (_, left) = renamed(&files, "content/old.md", "content/new.md");
+    assert_eq!(left, ["static/_redirects"]);
+}
+
 #[test]
 fn the_former_addresses_of_a_page_stay_with_it() {
     // What Jekyll's jekyll-redirect-from reads.

@@ -1,8 +1,12 @@
 //! Whether an address in a site's text is one that a redirect leads away from.
 //! Every framework, host and plugin has its own way to write those, in a config
 //! or in a page's frontmatter, so this goes by the names around the address.
+//! The `_redirects` and `_headers` files of Netlify and Cloudflare Pages have
+//! lines of addresses instead.
 
+use crate::media::addresses::Rewritten;
 use regex::Regex;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// What a page's address is there for.
@@ -209,6 +213,119 @@ pub(crate) fn purpose(before: &str, after: &str) -> Purpose {
         "route" | "path" if has(&REDIRECT) => Purpose::Former,
         _ => Purpose::Link,
     }
+}
+
+/// A file with an address or two on each line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostFile {
+    Redirects,
+    Headers,
+}
+
+/// What a line's address is after a rename.
+pub(crate) enum Follow {
+    Moved(String),
+    Unsure,
+}
+
+impl HostFile {
+    pub fn of(path: &str) -> Option<Self> {
+        match path.rsplit('/').next()? {
+            "_redirects" => Some(Self::Redirects),
+            "_headers" => Some(Self::Headers),
+            _ => None,
+        }
+    }
+
+    /// Changes where redirects lead by `follow`, which knows the addresses from
+    /// the top of the site that are about something else now. What it says of
+    /// the rest of a line is only reported.
+    pub fn rewrite(self, text: &str, follow: impl Fn(&str) -> Option<Follow>) -> Rewritten {
+        let mut rewritten = Rewritten::default();
+        let mut done = 0;
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            let words = words(line);
+            let address = match self {
+                Self::Redirects => destination(line, &words),
+                // Those with a space in front are headers.
+                Self::Headers => words.first().filter(|word| word.start == 0),
+            };
+            let at = start;
+            start += line.len();
+            let Some(address) = address else { continue };
+            let (origin, path) = split_origin(&line[address.clone()]);
+            let next = match follow(path) {
+                None => continue,
+                Some(Follow::Moved(next)) if origin.is_empty() && self == Self::Redirects => next,
+                Some(_) => {
+                    rewritten.unsure = true;
+                    continue;
+                }
+            };
+            if is_same_page(&line[words[0].clone()], &next) {
+                rewritten.unsure = true;
+                continue;
+            }
+            rewritten.text.push_str(&text[done..at + address.start]);
+            rewritten.text.push_str(&next);
+            rewritten.count += 1;
+            done = at + address.end;
+        }
+        rewritten.text.push_str(&text[done..]);
+        rewritten
+    }
+}
+
+/// The words of a line before any comment.
+fn words(line: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut end = 0;
+    for word in line.split_whitespace() {
+        let start = end + line[end..].find(word).unwrap_or(0);
+        end = start + word.len();
+        if word.starts_with('#') {
+            break;
+        }
+        words.push(start..end);
+    }
+    words
+}
+
+/// Where a redirect leads: the first address after the one it leads from. What
+/// can be in between are parameters, such as `id=:id`.
+fn destination<'w>(line: &str, words: &'w [Range<usize>]) -> Option<&'w Range<usize>> {
+    let is_address = |word: &&Range<usize>| {
+        let (origin, path) = split_origin(&line[(*word).clone()]);
+        !origin.is_empty() || path.starts_with('/')
+    };
+    words.iter().skip(1).find(is_address)
+}
+
+/// `https://example.org` and `/first/` of `https://example.org/first/`.
+fn split_origin(address: &str) -> (&str, &str) {
+    let is_url = address.starts_with("http://") || address.starts_with("https://");
+    let host = address.find("://").filter(|_| is_url).map(|at| at + 3);
+    let end = host.map_or(0, |host| {
+        address[host..]
+            .find('/')
+            .map_or(address.len(), |end| host + end)
+    });
+    address.split_at(end)
+}
+
+/// Whether a redirect from `from` to `to` would lead to itself.
+fn is_same_page(from: &str, to: &str) -> bool {
+    let page = |address: &str| {
+        let end = address.find(['?', '#']).unwrap_or(address.len());
+        let address = address[..end].trim_end_matches('*').trim_end_matches('/');
+        let address = address.strip_suffix(".html").unwrap_or(address);
+        address
+            .strip_suffix("/index")
+            .unwrap_or(address)
+            .to_string()
+    };
+    page(from) == page(to)
 }
 
 #[cfg(test)]
