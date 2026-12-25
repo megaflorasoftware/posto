@@ -59,6 +59,7 @@ pub struct MenuState {
 pub fn init(cx: &mut App) {
     theme::init(cx);
     rich_text::init(cx);
+    crate::ui::dialog::init(cx);
 
     cx.bind_keys([
         KeyBinding::new(shortcut!(","), OpenSettings, None),

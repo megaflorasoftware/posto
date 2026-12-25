@@ -563,13 +563,16 @@ impl Workspace {
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)
-                        .cancel_text("Use version on disk")
-                        .ok_text("Keep my version"),
+                        // The first gets the keyboard, maybe while the user types.
+                        .cancel_text("Keep my version")
+                        .cancel_variant(ButtonVariant::Primary)
+                        .ok_text("Use version on disk")
+                        .ok_variant(ButtonVariant::Default),
                 )
                 // Escape would have to choose one of them.
                 .keyboard(false)
-                .on_ok(settle(true))
-                .on_cancel(settle(false))
+                .on_ok(settle(false))
+                .on_cancel(settle(true))
         });
     }
 

@@ -413,23 +413,13 @@ pub fn confirm_delete(
         error: None,
         busy: false,
     });
-    let delete = button.clone();
     window.open_dialog(cx, move |frame, _, _| {
-        let (confirmed, delete) = (dialog.clone(), delete.clone());
         let before = before.clone();
         frame
             .title(title.clone())
             .w(px(380.))
             .child(dialog.clone())
-            // Enter comes here whatever button has the keyboard.
-            .on_ok(move |_, window, cx| {
-                if !delete.is_focused(window) {
-                    return true;
-                }
-                confirmed.update(cx, |dialog, cx| dialog.delete(window, cx));
-                false
-            })
-            // Which doesn't find the way back by itself after the Tab key.
+            // The keyboard doesn't find the way back by itself after Tab.
             .on_close(move |_, window, cx| {
                 let before = before.clone();
                 window.defer(cx, move |window, cx| {
