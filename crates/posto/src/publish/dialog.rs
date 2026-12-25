@@ -408,7 +408,8 @@ fn fold(id: &'static str, label: String, open: bool) -> Button {
         .ghost()
         .small()
         .px_0()
-        .justify_start()
+        // As wide as its label, or that would be in the middle of the dialog.
+        .self_start()
         .icon(Icon::new(if open {
             IconName::ChevronDown
         } else {
