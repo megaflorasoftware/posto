@@ -2,6 +2,7 @@
 //! are, and which props its components take.
 
 use super::body::{BodyEditor, BodyEvent};
+use super::components::unknown_fields;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
@@ -114,8 +115,8 @@ impl NodeHost for BodyHost {
         }
     }
 
-    fn knows_fields(&self, component: &str, _: &App) -> bool {
-        self.components.borrow().contains_key(component)
+    fn unknown_fields(&self, component: &str, _: &App) -> Option<SharedString> {
+        unknown_fields(self.components.borrow().get(component))
     }
 
     fn card_form(

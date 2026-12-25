@@ -230,22 +230,22 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         None
     );
 
-    let empty = MemoryIo::new([(
-        "/site/src/components/empty.astro",
-        "---\nconst title = 'hello';\n---\n<div>{title}</div>",
-    )]);
-    let without_props = source
-        .component_fields(
-            &ComponentRef {
-                name: "Empty".into(),
-                path: "/site/src/components/empty.astro".into(),
-                export: None,
-            },
-            &empty,
-            None,
-        )
-        .unwrap()
-        .unwrap();
+    let without_props = |script: &str| {
+        let path = "/site/src/components/empty.astro";
+        let file = format!("---\n{script}\n---\n<div>{{title}}</div>");
+        let component = ComponentRef {
+            name: "Empty".into(),
+            path: path.into(),
+            export: None,
+        };
+        source
+            .component_fields(&component, &MemoryIo::new([(path, file.as_str())]), None)
+            .unwrap()
+            .unwrap()
+    };
+    // It takes none, so there's nothing to say.
+    assert_eq!(without_props("const title = 'hello';").diagnostics, []);
+    let without_props = without_props("const { title } = Astro.props;");
     assert_eq!(without_props.diagnostics.len(), 1);
     assert_eq!(
         without_props.diagnostics[0].code,

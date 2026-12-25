@@ -217,32 +217,30 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                 }
             }
         }
-        let path = &component.path;
+        let name = &component.name;
         let mut diagnostics = Vec::new();
         if declared.invalid {
             diagnostics.push(component_diagnostic(
                 "component-not-parsed",
-                format!("{path} has a syntax error, so its props couldn't all be read."),
+                format!("{name} has a syntax error, so its props couldn't all be read."),
             ));
-        } else if !declared.declared {
+        } else if !declared.declared && source.contains("Astro.props") {
             diagnostics.push(component_diagnostic(
                 "component-props-not-found",
-                format!(
-                    "Props interface not found in {path}; existing props remain editable as text."
-                ),
+                format!("{name} doesn't declare its props. Those it's given are edited as text."),
             ));
         }
         if !declared.unresolved.is_empty() {
             let names = declared.unresolved.join(", ");
             diagnostics.push(component_diagnostic(
                 "component-type-not-found",
-                format!("Types used by the props of {path} weren't found: {names}. Props with these types are edited as text."),
+                format!("Types used by the props of {name} weren't found: {names}. Props with these types are edited as text."),
             ));
         }
         if declared.partial {
             diagnostics.push(component_diagnostic(
                 "component-props-partial",
-                format!("Part of the Props type of {path} couldn't be read. Props from it are only shown once they're used."),
+                format!("Part of the Props type of {name} couldn't be read. Props from it are only shown once they're used."),
             ));
         }
         let slots = parse_astro_slots(&source);

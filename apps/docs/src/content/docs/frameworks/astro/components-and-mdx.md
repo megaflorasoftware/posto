@@ -50,4 +50,4 @@ Some prop types do not have a dedicated form control:
 - **Types that can't be found**, such as those from packages, are edited as text. If the prop already holds an expression, it stays one.
 - **`HTMLAttributes`** and other types from packages that `Props` extends: their props appear once they're used on the component.
 
-Posto parses the component's TypeScript but doesn't type-check it. A declaration it can't work out falls back to a text or expression input without preventing the component from being edited.
+Posto parses the component's TypeScript but doesn't type-check it. A declaration it can't work out falls back to a text or expression input without preventing the component from being edited. Hover over the icon beside the component's name to see why: a check mark means every prop was recognized.
