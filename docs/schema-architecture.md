@@ -149,15 +149,12 @@ which the backend uses too.
 ## Astro
 
 Field shapes come from the JSON schemas Astro generates. Those drop folders,
-reference targets and image fields. In order of preference, they come from:
+reference targets and image fields, which `posto_core::astro::config_source`
+reads from the content config's source. It follows names, imports and the
+site's own functions with `posto_core::js::eval`, and recognizes when it can't
+tell. The result is `posto_core::astro::content_config::ContentConfig`.
 
-1. **Running the site's content config** (desktop only) with stand-ins for
-   `astro:content` and `astro/loaders`, using the site's own Node modules.
-2. **Reading the config's source** (`posto_core::astro::config_source`), which
-   follows names, imports and the site's own functions with
-   `posto_core::js::eval`, and recognizes when it can't tell.
-
-The result of either is the same intermediate type
-(`posto_core::astro::content_config::ContentConfig`), so the rest of the
-pipeline doesn't know which one ran. Desktop saves the evaluated result where mobile can
-read it.
+Posto doesn't run the config. That would only add what depends on the
+environment or on a loader Posto doesn't know, would execute the site's code to
+show a form, and couldn't work on mobile. A `path` in `.posto/` says where such a
+collection is.

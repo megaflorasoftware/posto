@@ -81,9 +81,7 @@ static/
   "collections": { "order": ["home", "posts", "authors"] },
   "frontmatter": "toml",
   "media": {
-    "folders": [
-      { "name": "images", "input": "static/images", "output": "/images" }
-    ]
+    "folders": [{ "name": "images", "input": "static/images", "output": "/images" }]
   }
 }
 ```
@@ -96,10 +94,10 @@ An Eleventy site is described the same way. Paths start at the root of the site,
 
 A collection is in one place, named by one of these keys. All paths are relative to the site.
 
-| Key        | The collection is                                                             |
-| ---------- | ----------------------------------------------------------------------------- |
-| `path`     | A folder of Markdown or other text files, one per entry. `"."` is the site.   |
-| `dataFile` | One JSON, YAML, or TOML file with many entries.                               |
+| Key        | The collection is                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| `path`     | A folder of Markdown or other text files, one per entry. `"."` is the site.              |
+| `dataFile` | One JSON, YAML, or TOML file with many entries.                                          |
 | `file`     | One file and nothing else, such as a home page, `src/_data/site.json`, or `_config.yml`. |
 
 A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key.
@@ -118,17 +116,17 @@ When a file fits several collections, it belongs to the most specific one: a `fi
 
 `fields` lists what the form shows, in order. Leave it out to have Posto infer fields from each entry's frontmatter. Values in a file that `fields` doesn't mention are kept.
 
-| Type        | Control                   | Options                                                 |
-| ----------- | ------------------------- | ------------------------------------------------------- |
-| `string`    | One line of text          | `minlength`, `maxlength`                                |
-| `text`      | Several lines             | `minlength`, `maxlength`                                |
-| `number`    | Number                    | `min`, `max`                                            |
-| `boolean`   | Switch                    |                                                         |
-| `date`      | Date picker               | `time` to add a time, `quoted` to save it as text       |
-| `select`    | Dropdown                  | `values`: plain values, or `{ "value", "label" }`       |
-| `image`     | Image picker              | `media`, a folder by name; `mediaSource`, a CDN source  |
-| `reference` | Entry of another collection | `collection`; `value` and `label` templates           |
-| `object`    | Group of its own `fields` |                                                         |
+| Type        | Control                     | Options                                                |
+| ----------- | --------------------------- | ------------------------------------------------------ |
+| `string`    | One line of text            | `minlength`, `maxlength`                               |
+| `text`      | Several lines               | `minlength`, `maxlength`                               |
+| `number`    | Number                      | `min`, `max`                                           |
+| `boolean`   | Switch                      |                                                        |
+| `date`      | Date picker                 | `time` to add a time, `quoted` to save it as text      |
+| `select`    | Dropdown                    | `values`: plain values, or `{ "value", "label" }`      |
+| `image`     | Image picker                | `media`, a folder by name; `mediaSource`, a CDN source |
+| `reference` | Entry of another collection | `collection`; `value` and `label` templates            |
+| `object`    | Group of its own `fields`   |                                                        |
 
 A reference stores the entry's path from the root of the site, or its ID for an entry of a data file. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
 
@@ -168,14 +166,14 @@ Two things can be added to Astro's schema:
 
 ## Site settings
 
-| Key                 | Meaning                                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, or `generic`, for a site Posto doesn't recognize.                    |
-| `collections.order` | Collection names in sidebar order.                                                                          |
-| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                                          |
-| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                                          |
-| `media.folders`     | Folders that images are picked from. The first is the default.                                              |
-| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                            |
+| Key                 | Meaning                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, or `generic`, for a site Posto doesn't recognize. |
+| `collections.order` | Collection names in sidebar order.                                                       |
+| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                       |
+| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                       |
+| `media.folders`     | Folders that images are picked from. The first is the default.                           |
+| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                         |
 
 Without `frontmatter`, a new file gets the format that most files in its collection have. Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
 
