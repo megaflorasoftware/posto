@@ -440,6 +440,58 @@ impl EditableDoc {
         }
     }
 
+    /// Whether the text at `path` is written as a date.
+    fn is_date(&self, path: &[PathSegment]) -> bool {
+        match self {
+            Self::Yaml(doc) => {
+                let text = doc.get(path);
+                let text = text.as_ref().and_then(Value::as_str);
+                doc.is_plain(path) && text.is_some_and(is_date_text)
+            }
+            Self::Toml(doc) => doc.is_date(path),
+            Self::Json(_) => false,
+        }
+    }
+
+    /// Writes what another document of the same format has at `source`, or
+    /// removes it here too. Dates stay dates.
+    pub fn copy_value(&mut self, path: &[PathSegment], from: &Self, source: &[PathSegment]) {
+        let Some(value) = from.get(source) else {
+            return self.delete(path);
+        };
+        let date_field = from.is_date(source);
+        self.set(path, &value, SetOptions { date_field });
+        self.copy_dates(path, from, source, &value);
+    }
+
+    fn copy_dates(
+        &mut self,
+        path: &[PathSegment],
+        from: &Self,
+        source: &[PathSegment],
+        value: &Value,
+    ) {
+        let mut inside = |segment: PathSegment, value: &Value| {
+            let [path, source] =
+                [path, source].map(|at| [at, std::slice::from_ref(&segment)].concat());
+            match value.as_str() {
+                Some(text) if from.is_date(&source) => self.set_date(&path, text),
+                _ => self.copy_dates(&path, from, &source, value),
+            }
+        };
+        match value {
+            Value::Array(items) => {
+                let items = items.iter().enumerate();
+                items.for_each(|(index, item)| inside(index.into(), item));
+            }
+            Value::Object(map) => {
+                let items = map.iter();
+                items.for_each(|(key, item)| inside(key.as_str().into(), item));
+            }
+            _ => {}
+        }
+    }
+
     /// Makes the text at `path` a date, if it can be one.
     fn set_date(&mut self, path: &[PathSegment], text: &str) {
         let _ = match self {

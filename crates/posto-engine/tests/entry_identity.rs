@@ -3,7 +3,7 @@
 
 use posto_backend::paths::PathExt as _;
 use posto_core::{Collection, FileEntry, PathSegment};
-use posto_engine::current_file::{CurrentFile, FileEvent};
+use posto_engine::current_file::{save_over, CurrentFile, FileEvent};
 use posto_engine::data_entries::create_data_document_entry;
 use posto_engine::file_groups::data_group;
 use posto_engine::form::{Form, FormChange, LeftForms};
@@ -458,6 +458,81 @@ fn a_merge_keeps_an_edit_in_its_entry() {
     }
 }
 
+/// The user is asked when both changed the same value, and keeps theirs. What
+/// others did to other entries stays.
+#[test]
+fn keeping_ones_own_version_keeps_what_happened_to_other_entries() {
+    let ours = |window: &mut Window| {
+        window.open(window.row("About"));
+        assert!(window.type_text("url", "/ours"));
+    };
+    let mut window = nav();
+    ours(&mut window);
+    let shop = "- label: Shop\n  url: /shop # new\n";
+    let theirs = NAV
+        .replace("/about", "/theirs")
+        .replace("- label: Blog\n  url: /blog\n", shop);
+    window.write(&theirs);
+    window.save();
+    assert_eq!((window.conflicts, window.read()), (1, theirs.clone()));
+    let path = window.path();
+    window.session.resolve_conflict(&path, true);
+    window.settle();
+    assert_eq!(window.read(), theirs.replace("/theirs", "\"/ours\""));
+    assert_eq!(window.session.content(), window.read());
+    assert!(window.type_text("label", "Us"));
+    window.save();
+    assert!(window
+        .read()
+        .contains("- label: \"Us\"\n  url: \"/ours\"\n- label: Shop"));
+
+    // The entry itself was removed, and stays that way. What was typed is shown.
+    let mut window = nav();
+    ours(&mut window);
+    window.write(&NAV.replace(HOME, "").replace(ABOUT, ""));
+    window.save();
+    assert_eq!(window.conflicts, 1);
+    let path = window.path();
+    window.session.resolve_conflict(&path, true);
+    window.settle();
+    assert_eq!(window.read(), NAV.replace(HOME, "").replace(ABOUT, ""));
+    assert!(window.notice().is_some());
+    assert_eq!(
+        window.form().left_over().as_deref(),
+        Some("label: About\nurl: /ours")
+    );
+    assert!(window.errors.is_empty() && !window.session.has_unsaved_changes());
+
+    // Left for another one before the answer, there's no form to tell it.
+    let mut window = nav();
+    ours(&mut window);
+    window.write(&NAV.replace(ABOUT, ""));
+    window.open(window.row("Blog"));
+    let path = window.path();
+    window.session.resolve_conflict(&path, true);
+    window.settle();
+    assert_eq!(window.read(), NAV.replace(ABOUT, ""));
+    assert_eq!(window.shown("label"), Some(json!("Blog")));
+    assert_eq!(
+        window.errors,
+        ["An entry you edited isn't in nav.yml any more, so that edit wasn't saved."]
+    );
+}
+
+#[test]
+fn quitting_saves_an_edit_in_its_entry_too() {
+    let mut window = nav();
+    window.open(window.row("About"));
+    assert!(window.type_text("url", "/ours"));
+    let theirs = NAV.replace(HOME, "").replace("/about", "/theirs");
+    window.write(&theirs);
+    for write in window.session.unwritten() {
+        let base = write.base.expect("a base");
+        save_over(&write.path, &base, &write.content, write.entry.as_ref()).expect("saved");
+    }
+    assert_eq!(window.read(), theirs.replace("/theirs", "\"/ours\""));
+}
+
 /// Renaming an image or publishing it changes many entries at once.
 #[test]
 fn an_open_entry_is_followed_when_all_of_them_change() {
@@ -745,11 +820,21 @@ mod random {
             self.window.save();
             self.saved();
             if self.window.conflicts > conflicts {
-                // The user takes what's on disk.
                 let path = self.window.path();
-                self.window.session.resolve_conflict(&path, false);
+                let keep = self.rng.below(2) == 0;
+                self.note(format!("keep: {keep}"));
+                self.window.session.resolve_conflict(&path, keep);
                 self.window.settle();
-                self.typed.clear();
+                let open = self.open;
+                let entry = self.truth.iter_mut().find(|(id, _)| Some(*id) == open);
+                let typed = self.typed.drain(..);
+                if let (true, Some((_, entry))) = (keep, entry) {
+                    // One that can't be told from others stays as it is.
+                    let missing = self.window.session.found_entry();
+                    if matches!(missing, Some(Ok(_))) {
+                        typed.for_each(|(field, _, value)| entry[field] = value);
+                    }
+                }
             }
         }
 

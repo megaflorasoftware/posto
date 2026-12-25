@@ -39,14 +39,16 @@
 //! ```
 
 use crate::data_entries::{
-    delete_data_document_entry, save_data_document, save_data_document_over,
+    delete_data_document_entry, gone_message, merge_data_documents, save_data_document,
+    save_data_document_over, MergedDocument,
 };
 use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
 use crate::form::FormChange;
 use entry::{OpenEntry, Trail};
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
 use posto_core::project::entry_identity::EntryProblem;
+use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -690,10 +692,49 @@ impl CurrentFile {
                 };
                 let base = self.bases.insert(path.to_string(), disk.clone());
                 let base = base.unwrap_or_default();
-                let content = posto_backend::save::merge_over(&base, &ours, &disk);
+                let merged = match &entry {
+                    Some(entry) => {
+                        let both = Both::KeepOurs;
+                        merge_data_documents(&base, &ours, &disk, entry, both)
+                    }
+                    None => Some(MergedDocument {
+                        text: merge_over(&base, &ours, &disk),
+                        gone: false,
+                    }),
+                };
+                let failed = |error| FileEvent::SaveFailed {
+                    path: path.to_string(),
+                    error,
+                };
+                let Some(MergedDocument {
+                    text: content,
+                    gone,
+                }) = merged
+                else {
+                    self.bases.insert(path.to_string(), base);
+                    let error = format!("{path} can't take these edits.");
+                    return self.events.push(failed(error));
+                };
+                let kept = |mut open: OpenEntry| {
+                    open.kept(&base, &disk, &content);
+                    open
+                };
+                let mut entry = entry;
                 if current {
                     self.autosave = None;
+                    self.entry = self.entry.take().map(kept);
+                    entry = self.data_entry().cloned();
+                    self.follow_key();
                     self.show(content.clone());
+                } else if let Some(entry) = &mut entry {
+                    if let Ok(open) = OpenEntry::find(&ours, entry) {
+                        *entry = kept(open).entry().clone();
+                    }
+                }
+                // The form says so if it's the one that's open.
+                let told = current && matches!(self.found_entry(), Some(Err(_)));
+                if gone && !told {
+                    self.events.push(failed(gone_message(path)));
                 }
                 self.enqueue(Op::Save {
                     path: path.to_string(),

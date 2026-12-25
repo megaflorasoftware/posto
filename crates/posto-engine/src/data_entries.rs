@@ -15,7 +15,8 @@ use posto_core::project::data_document::{
     parse_data_document, remove_data_entry, serialize_data_document, DataEntryLocator,
     DocumentFormat, ParsedDataDocument,
 };
-use posto_core::project::entry_identity::{find_entry, identify, merged_rightly, NAMES};
+use posto_core::project::entry_identity::{find_entry, identify, NAMES};
+use posto_core::project::entry_merge::{entry_edits, Both};
 use posto_core::schema::filename::new_entry_values;
 use posto_core::{Collection, DataEntryRef, DataFormat, Field, FileEntry, PathSegment};
 use serde_json::{Map, Value};
@@ -269,9 +270,57 @@ pub fn delete_data_document_entry(file: &FileEntry) -> Result<(), String> {
     replace_document(&file.path, &source, &content)
 }
 
-/// Saves a data document edited from `base`, as [`save_text_file`] does. Entries
-/// have lines alike, so changes made elsewhere are only merged if every edit
-/// stays in the entry it was made in. Blocks.
+/// A data document with changes from both sides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedDocument {
+    pub text: String,
+    /// An edited entry isn't in the file any more, so that edit isn't either.
+    pub gone: bool,
+}
+
+/// What `disk` has, with the edits that made `ours` of `base` in the entries
+/// they were made in. `None` when there's something to ask.
+pub fn merge_data_documents(
+    base: &str,
+    ours: &str,
+    disk: &str,
+    entry: &DataEntryRef,
+    both: Both,
+) -> Option<MergedDocument> {
+    let parse = |text: &str| parse_data_document(text, document_format(entry.format));
+    let [old, new, there] = [base, ours, disk].map(parse);
+    let lines = match both {
+        Both::Ask => merge(base, ours, disk),
+        Both::KeepOurs => Some(merge_over(base, ours, disk)),
+    };
+    let Some(edits) = entry_edits([&old, &new, &there], entry, both) else {
+        // The file was edited as text, and is merged like any other.
+        let lines = lines.filter(|_| both == Both::KeepOurs);
+        return lines.map(|text| MergedDocument { text, gone: false });
+    };
+    let merged = edits.apply(&new, &there)?;
+    // Lines have what isn't a value too, such as comments. They only have to
+    // come out the same.
+    let same = |text: &String| parse(text).current_value() == merged.current_value();
+    let text = match lines.filter(same) {
+        Some(lines) => lines,
+        None => {
+            // What's there beside the edited values would be lost.
+            let is_all = edits.apply(&new, &old);
+            let is_all = is_all.is_some_and(|all| serialize_data_document(&all) == ours);
+            if both == Both::Ask && !is_all {
+                return None;
+            }
+            serialize_data_document(&merged)
+        }
+    };
+    Some(MergedDocument {
+        text,
+        gone: edits.gone,
+    })
+}
+
+/// Saves a data document edited from `base`, as [`save_text_file`] does. Blocks.
 pub fn save_data_document(
     path: &str,
     base: &str,
@@ -282,36 +331,38 @@ pub fn save_data_document(
         Ok(disk) if disk != base && disk != content => disk,
         _ => return save_text_file(path, base, content),
     };
-    let parse = |text: &str| parse_data_document(text, document_format(entry.format));
-    // An empty file has no entry left to put an edit in.
-    let disk_has_entries = !disk.trim().is_empty();
-    let merged = disk_has_entries.then(|| merge(base, content, &disk));
-    let merged = merged.flatten().filter(|merged| {
-        let [base, ours, theirs, merged] = [base, content, &disk, merged].map(parse);
-        merged_rightly(&base, &ours, &theirs, &merged, entry)
-    });
-    let Some(merged) = merged else {
-        return Ok(SaveOutcome::Conflict(disk));
-    };
-    Ok(match save_text_file(path, &disk, &merged)? {
-        SaveOutcome::Saved => SaveOutcome::Merged(merged),
-        other => other,
-    })
+    match merge_data_documents(base, content, &disk, entry, Both::Ask) {
+        Some(MergedDocument { text, .. }) => {
+            replace_document(path, &disk, &text)?;
+            Ok(SaveOutcome::Merged(text))
+        }
+        None => Ok(SaveOutcome::Conflict(disk)),
+    }
 }
 
-/// The same, when there's no one to ask. Blocks.
+/// The same, when there's no one to ask. Fails if an entry that was edited is
+/// gone, once the rest is saved. Blocks.
 pub fn save_data_document_over(
     path: &str,
     base: &str,
     content: &str,
     entry: &DataEntryRef,
 ) -> Result<(), String> {
-    match save_data_document(path, base, content, entry)? {
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
-        SaveOutcome::Conflict(disk) => {
-            replace_document(path, &disk, &merge_over(base, content, &disk))
-        }
+    let SaveOutcome::Conflict(disk) = save_data_document(path, base, content, entry)? else {
+        return Ok(());
+    };
+    let merged = merge_data_documents(base, content, &disk, entry, Both::KeepOurs)
+        .ok_or_else(|| format!("{path} can't take these edits."))?;
+    replace_document(path, &disk, &merged.text)?;
+    match merged.gone {
+        true => Err(gone_message(path)),
+        false => Ok(()),
     }
+}
+
+pub(crate) fn gone_message(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    format!("An entry you edited isn't in {file} any more, so that edit wasn't saved.")
 }
 
 #[cfg(test)]

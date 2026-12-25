@@ -27,14 +27,35 @@ pub struct EntryIdentity {
     positional: bool,
     /// Its ID, or its key in a map.
     id: Option<String>,
+    #[serde(with = "as_text")]
     content: u64,
     /// Another entry had the same ID, or without one the same content.
     shared: bool,
     /// All of the list or map it was in.
+    #[serde(with = "as_text")]
     list: u64,
 }
 
+/// JavaScript, which hands these back on a phone, would round them.
+mod as_text {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'d, D: Deserializer<'d>>(deserializer: D) -> Result<u64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(D::Error::custom)
+    }
+}
+
 impl EntryIdentity {
+    /// Its place is all that names it, which nothing can refer to.
+    pub fn is_positional(&self) -> bool {
+        self.positional
+    }
+
     /// Whether both are of the same entry, by what each says of it.
     pub fn is_same(&self, other: &Self) -> bool {
         match (&self.id, &other.id) {
@@ -183,7 +204,11 @@ pub fn identify(
 }
 
 /// The entry at a place of `root`, as a reference to it.
-fn refer(root: &Value, entry: &DataEntryRef, place: PathSegment) -> Option<DataEntryRef> {
+pub(super) fn refer(
+    root: &Value,
+    entry: &DataEntryRef,
+    place: PathSegment,
+) -> Option<DataEntryRef> {
     let (_, parent) = entry.path.split_last()?;
     let path = [parent, std::slice::from_ref(&place)].concat();
     let mut all = identities(root, &path, entry.identity.positional).into_iter();
@@ -240,61 +265,66 @@ pub fn find_entry(
     find_in(&parsed.current_value().unwrap_or_default(), entry)
 }
 
-/// An entry of a list without IDs that was edited in place, such as by a
-/// rename of the images in all of them. Being at the same place isn't enough,
-/// as another could have taken it: it also has to have the name it had. Without
-/// one, it has to have something else that none of the others did, and nothing
-/// that one of them had.
-fn kept_its_place(before: &Value, after: &Value, entry: &DataEntryRef) -> bool {
-    let (old, new) = (siblings(before, &entry.path), siblings(after, &entry.path));
-    let Some((place, _)) = entry
+/// Where an entry of a list without IDs is after someone else edited it, such as
+/// by a rename of the images in all of them. It goes by its name, if none of the
+/// others have that. Without a name it has to be where it was, as well as have
+/// something that none of the others did, and nothing that one of them had.
+fn edited_elsewhere(before: &Value, after: &Value, entry: &DataEntryRef) -> Option<PathSegment> {
+    let (place, _) = entry
         .path
         .split_last()
-        .filter(|_| entry.identity.positional)
-    else {
-        return false;
+        .filter(|_| entry.identity.positional)?;
+    let (old, new) = (siblings(before, &entry.path), siblings(after, &entry.path));
+    let (_, own) = old.iter().find(|(at, _)| at == place)?;
+    let text = |entry: &Value, key: &str| {
+        let text = entry.get(key).and_then(Value::as_str);
+        text.filter(|text| !text.is_empty()).map(str::to_string)
     };
+    let having = |all: &[(PathSegment, &Value)], key: &str, wanted: &String| -> Vec<PathSegment> {
+        let all = all
+            .iter()
+            .filter(|(_, other)| text(other, key).as_ref() == Some(wanted));
+        all.map(|(at, _)| at.clone()).collect()
+    };
+    let named = NAMES
+        .into_iter()
+        .find_map(|key| Some((key, text(own, key)?)));
+    if let Some((key, name)) = named {
+        let is_one = having(&old, key, &name).len() == 1;
+        return match &having(&new, key, &name)[..] {
+            [at] if is_one => Some(at.clone()),
+            _ => None,
+        };
+    }
+    let (_, now) = new.iter().find(|(at, _)| at == place)?;
     if !old
         .iter()
         .map(|(at, _)| at)
         .eq(new.iter().map(|(at, _)| at))
     {
-        return false;
+        return None;
     }
-    let texts = |all: &[(PathSegment, &Value)]| -> Option<Map<String, Value>> {
-        let (_, own) = all.iter().find(|(at, _)| at == place)?;
-        let mut texts = own.as_object()?.clone();
-        texts.retain(|key, value| {
-            let others = all.iter().filter(|(at, _)| at != place);
-            value.as_str().is_some_and(|text| !text.is_empty())
-                && !others
-                    .clone()
-                    .any(|(_, other)| other.get(key) == Some(value))
-        });
-        Some(texts)
+    let only_here = |entry: &Value, all: &[(PathSegment, &Value)]| -> Vec<(String, String)> {
+        let keys = entry.as_object().into_iter().flat_map(Map::keys);
+        let texts = keys.filter_map(|key| Some((key.clone(), text(entry, key)?)));
+        texts
+            .filter(|(key, value)| having(all, key, value).len() == 1)
+            .collect()
     };
-    let (Some(had), Some(has)) = (texts(&old), texts(&new)) else {
-        return false;
+    let (had, has) = (only_here(own, &old), only_here(now, &new));
+    let elsewhere = |texts: &[(String, String)], all: &[(PathSegment, &Value)]| {
+        let mut places = texts
+            .iter()
+            .flat_map(|(key, value)| having(all, key, value));
+        places.any(|at| at != *place)
     };
-    let named = |key: &&str| {
-        let mut own = old.iter().filter(|(at, _)| at == place);
-        own.any(|(_, own)| own[*key].as_str().is_some_and(|name| !name.is_empty()))
-    };
-    if let Some(name) = NAMES.into_iter().find(named) {
-        return had.contains_key(name) && had.get(name) == has.get(name);
-    }
-    let elsewhere = |texts: &Map<String, Value>, all: &[(PathSegment, &Value)]| {
-        texts.iter().any(|(key, value)| {
-            let mut others = all.iter().filter(|(at, _)| at != place);
-            others.any(|(_, other)| other.get(key) == Some(value))
-        })
-    };
-    !elsewhere(&had, &new)
+    let kept = !elsewhere(&had, &new)
         && !elsewhere(&has, &old)
-        && had.iter().any(|(key, value)| has.get(key) == Some(value))
+        && had.iter().any(|text| has.contains(text));
+    kept.then(|| place.clone())
 }
 
-fn follow_in(
+pub(super) fn follow_in(
     before: &Value,
     after: &Value,
     entry: &DataEntryRef,
@@ -304,9 +334,9 @@ fn follow_in(
     };
     let known = refer(before, entry, place.clone()).ok_or(EntryProblem::Gone)?;
     match find_in(after, &known) {
-        Err(EntryProblem::Gone) if kept_its_place(before, after, &known) => {
-            refer(after, &known, place.clone()).ok_or(EntryProblem::Gone)
-        }
+        Err(EntryProblem::Gone) => edited_elsewhere(before, after, &known)
+            .and_then(|place| refer(after, &known, place))
+            .ok_or(EntryProblem::Gone),
         found => found,
     }
 }
@@ -346,103 +376,6 @@ pub fn follow_edit(
         }
     }
     follow_in(&before, &after, entry)
-}
-
-/// What a value becomes when both sides changed it. `None` is a missing key.
-fn three_way(
-    base: Option<&Value>,
-    ours: Option<&Value>,
-    theirs: Option<&Value>,
-) -> Result<Option<Value>, ()> {
-    if ours == base || ours == theirs {
-        return Ok(theirs.cloned());
-    }
-    if theirs == base {
-        return Ok(ours.cloned());
-    }
-    let (Some(Value::Object(base)), Some(Value::Object(ours)), Some(Value::Object(theirs))) =
-        (base, ours, theirs)
-    else {
-        return Err(());
-    };
-    let mut merged = Map::new();
-    for key in theirs.keys().chain(ours.keys()) {
-        if !merged.contains_key(key) {
-            let value = three_way(base.get(key), ours.get(key), theirs.get(key))?;
-            merged.extend(value.map(|value| (key.clone(), value)));
-        }
-    }
-    Ok(Some(Value::Object(merged)))
-}
-
-/// Whether `merged` has the edits that made `ours` of `base`, in the same
-/// entries, and otherwise what `theirs` has. Merging lines can't know: entries
-/// have lines alike, so an edit can end up in the one after.
-pub fn merged_rightly(
-    base: &ParsedDataDocument,
-    ours: &ParsedDataDocument,
-    theirs: &ParsedDataDocument,
-    merged: &ParsedDataDocument,
-    entry: &DataEntryRef,
-) -> bool {
-    let values = [base, ours, theirs, merged].map(ParsedDataDocument::current_value);
-    let [Some(base), Some(ours), Some(theirs), Some(merged)] = values else {
-        return false;
-    };
-    let expected = match entry.path.split_last() {
-        Some((PathSegment::Index(_), list)) => merge_lists(&base, &ours, &theirs, entry, list),
-        _ => three_way(Some(&base), Some(&ours), Some(&theirs)),
-    };
-    expected == Ok(Some(merged))
-}
-
-fn merge_lists(
-    base: &Value,
-    ours: &Value,
-    theirs: &Value,
-    entry: &DataEntryRef,
-    list: &[PathSegment],
-) -> Result<Option<Value>, ()> {
-    let items = |root: &Value| match crate::document::value_at(root, list) {
-        Some(Value::Array(items)) => Ok(items.clone()),
-        _ => Err(()),
-    };
-    let (old, new, mut next) = (items(base)?, items(ours)?, items(theirs)?);
-    if old.len() != new.len() {
-        return Err(());
-    }
-    for (index, (old, new)) in old.iter().zip(&new).enumerate() {
-        if old == new {
-            continue;
-        }
-        let edited = refer(base, entry, index.into()).ok_or(())?;
-        let found = follow_in(base, theirs, &edited).map_err(|_| ())?;
-        let Some((PathSegment::Index(at), _)) = found.path.split_last() else {
-            return Err(());
-        };
-        let value = three_way(Some(old), Some(new), next.get(*at))?;
-        next[*at] = value.ok_or(())?;
-    }
-    // What's around the list.
-    let without = |root: &Value| with_list(root, list, Value::Null);
-    let around = three_way(
-        Some(&without(base)),
-        Some(&without(ours)),
-        Some(&without(theirs)),
-    )?;
-    Ok(around.map(|root| with_list(&root, list, Value::Array(next))))
-}
-
-/// `root` with another value in place of the list.
-fn with_list(root: &Value, list: &[PathSegment], value: Value) -> Value {
-    let Some((PathSegment::Key(key), rest)) = list.split_first() else {
-        return value;
-    };
-    let mut root = root.clone();
-    if let Some(inner) = root.get_mut(key.as_str()) {
-        *inner = with_list(inner, rest, value);
-    }
-    root
 }
 
 #[cfg(test)]
@@ -554,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_entry_is_followed_through_an_edit_in_its_place() {
+    fn an_open_entry_is_followed_through_an_edit_elsewhere() {
         let list = json!([
             {"label": "a", "url": "/a", "kind": "x"}, {"label": "b", "url": "/b", "kind": "x"}
         ]);
@@ -566,11 +499,13 @@ mod tests {
         // Another one took its place, with only common things in common.
         let replaced = json!([list[0], {"label": "c", "url": "/c", "kind": "x"}]);
         assert_eq!(followed(&list, 1, &replaced), Err(Gone));
-        // Both moved and edited.
+        // Both moved and edited, it still has its name.
         let swapped = json!([
             {"label": "b", "url": "/en/b", "kind": "x"}, {"label": "a", "url": "/en/a", "kind": "x"}
         ]);
-        assert_eq!(followed(&list, 1, &swapped), Err(Gone));
+        assert_eq!(followed(&list, 1, &swapped), Ok(0));
+        let twice = json!([{"label": "b", "url": "/1"}, {"label": "b", "url": "/2"}]);
+        assert_eq!(followed(&list, 1, &twice), Err(Gone));
         let renamed = json!([list[0], {"label": "B", "url": "/b", "kind": "x"}]);
         assert_eq!(followed(&list, 1, &renamed), Err(Gone));
 
@@ -580,30 +515,5 @@ mod tests {
         assert_eq!(followed(&list, 1, &moved), Ok(1));
         let mixed = json!([{"src": "/a.png", "alt": "B"}, {"src": "/b.png", "alt": "A"}]);
         assert_eq!(followed(&list, 1, &mixed), Err(Gone));
-    }
-
-    #[test]
-    fn a_merge_has_to_put_edits_where_they_were_made() {
-        let [a, b, c] = ["a", "b", "c"].map(|name| json!({"draft": true, "name": name}));
-        let edited = |entry: &Value| {
-            let mut entry = entry.clone();
-            entry["draft"] = false.into();
-            entry
-        };
-        let base = json!([a, b, c]);
-        let entry = at(&base, vec![0.into()], true);
-        let check = |ours: Value, theirs: Value, merged: Value| {
-            let [base, ours, theirs, merged] = [&base, &ours, &theirs, &merged].map(doc);
-            merged_rightly(&base, &ours, &theirs, &merged, &entry)
-        };
-        let ours = json!([a, edited(&b), c]);
-        assert!(check(ours.clone(), json!([b, c]), json!([edited(&b), c])));
-        assert!(!check(ours.clone(), json!([b, c]), json!([b, edited(&c)])));
-        assert!(!check(ours.clone(), json!([a, c]), json!([a, edited(&c)])));
-        // Both changed the same one, in other values.
-        let mut theirs = b.clone();
-        theirs["url"] = "/b".into();
-        let both = edited(&theirs);
-        assert!(check(ours, json!([a, theirs, c]), json!([a, both, c])));
     }
 }

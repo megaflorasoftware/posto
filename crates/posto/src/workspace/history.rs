@@ -285,7 +285,7 @@ mod tests {
             key: Some(format!("/site/people.json#people:{index}")),
             data_entry: serde_json::from_value(serde_json::json!({
                 "collection": "people", "id": id, "path": [index], "format": "json",
-                "identity": {"positional": false, "id": id, "content": 0, "shared": false, "list": 0}
+                "identity": {"positional": false, "id": id, "content": "0", "shared": false, "list": "0"}
             }))
             .expect("an entry"),
             ..FileEntry::default()

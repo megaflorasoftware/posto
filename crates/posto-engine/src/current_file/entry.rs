@@ -3,7 +3,9 @@
 
 use crate::data_entries::document_format;
 use posto_core::project::data_document::{parse_data_document, ParsedDataDocument};
-use posto_core::project::entry_identity::{find_entry, follow_edit, follow_entry, EntryProblem};
+use posto_core::project::entry_identity::{
+    entry_at, find_entry, follow_edit, follow_entry, EntryProblem,
+};
 use posto_core::DataEntryRef;
 use std::collections::VecDeque;
 
@@ -88,6 +90,22 @@ impl OpenEntry {
         self.follow(next, found);
     }
 
+    /// The user's edits, made from `base`, were put in what's on disk, which
+    /// moves no entries.
+    pub fn kept(&mut self, base: &str, disk: &str, content: &str) {
+        self.replaced(Some(base), disk);
+        if self.problem.is_some() {
+            return;
+        }
+        let next = parse(content, &self.entry);
+        let place = self.entry.path.last().cloned();
+        let found = follow_edit(&self.document, &next, &self.entry).or_else(|problem| {
+            let same = place.and_then(|place| entry_at(&next, &self.entry, place));
+            same.ok_or(problem)
+        });
+        self.follow(next, found);
+    }
+
     fn follow(&mut self, next: ParsedDataDocument, found: Result<DataEntryRef, EntryProblem>) {
         if next.error.is_some() {
             return;
@@ -137,6 +155,12 @@ impl Trail {
         entry: &DataEntryRef,
     ) {
         let (before, after) = (parse(base, entry), parse(content, entry));
+        // One that's gone only has a place that's another's.
+        let place = entry.path.last().cloned();
+        let there = place.and_then(|place| entry_at(&after, entry, place));
+        if !there.is_some_and(|there| there.identity.is_same(&entry.identity)) {
+            return;
+        }
         let Ok(from) = follow_edit(&after, &before, entry) else {
             return;
         };

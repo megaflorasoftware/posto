@@ -10,6 +10,7 @@ pub mod dev_server;
 pub mod eleventy;
 pub mod entry_identity;
 pub mod entry_ids;
+pub mod entry_merge;
 pub mod folders;
 pub mod generic;
 pub mod hugo;
