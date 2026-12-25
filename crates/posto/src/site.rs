@@ -16,7 +16,7 @@ use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
 };
-use posto_core::{FileGroup, ProjectIo as _};
+use posto_core::{Diagnostic, FileGroup, ProjectIo as _};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::schemas::Schemas;
 use std::collections::BTreeSet;
@@ -113,6 +113,18 @@ impl SiteData {
         ));
         self.groups = Arc::new(groups);
         Ok(())
+    }
+
+    /// What to tell the user about the project and its schemas.
+    pub fn notices(&self) -> Vec<Diagnostic> {
+        let project = self.project.diagnostic.iter().map(|message| Diagnostic {
+            feature: "project".into(),
+            collection: None,
+            code: "project-type".into(),
+            message: message.clone(),
+        });
+        let schemas = self.schemas.config.diagnostics.iter().flatten().cloned();
+        project.chain(schemas).collect()
     }
 
     pub fn adapter(&self) -> &'static dyn ProjectAdapter {
