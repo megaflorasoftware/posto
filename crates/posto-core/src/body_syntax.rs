@@ -1,7 +1,25 @@
 //! Which syntax in a body belongs to the site's tools rather than to Markdown.
 //!
-//! It's chosen from the file for now. A project adapter knows more: `{{ x }}`
-//! is a template in Hugo and only text in Astro.
+//! The project's adapter says which it is for a file, as `{{ x }}` is a template
+//! in Eleventy and only text in Astro and Hugo.
+
+use crate::shortcodes::Shortcodes;
+use std::sync::Arc;
+
+const VERBATIM: &[&str] = &[
+    "raw",
+    "verbatim",
+    "comment",
+    "highlight",
+    "code",
+    "mermaid",
+    "math",
+    "katex",
+    "css",
+    "style",
+    "js",
+    "javascript",
+];
 
 /// The template delimiters a site uses. What's between them is kept as it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -35,20 +53,28 @@ impl TemplateSyntax {
         tags: true,
         comments: true,
         shortcodes: true,
-        verbatim: &[
-            "raw",
-            "verbatim",
-            "comment",
-            "highlight",
-            "code",
-            "mermaid",
-            "math",
-            "katex",
-            "css",
-            "style",
-            "js",
-            "javascript",
-        ],
+        verbatim: VERBATIM,
+    };
+
+    /// Hugo's content files aren't templates themselves.
+    pub const HUGO: TemplateSyntax = TemplateSyntax {
+        shortcodes: true,
+        verbatim: VERBATIM,
+        ..Self::NONE
+    };
+
+    /// Jekyll's, and one of Eleventy's.
+    pub const LIQUID: TemplateSyntax = TemplateSyntax {
+        output: true,
+        tags: true,
+        verbatim: VERBATIM,
+        ..Self::NONE
+    };
+
+    /// Liquid or Nunjucks, whichever the site has.
+    pub const ELEVENTY: TemplateSyntax = TemplateSyntax {
+        comments: true,
+        ..Self::LIQUID
     };
 
     pub fn is_none(self) -> bool {
@@ -57,16 +83,18 @@ impl TemplateSyntax {
 }
 
 /// The components that can be edited as blocks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ComponentSyntax {
     #[default]
     None,
     /// `<Card title="…">`, with the imports, exports and `{expressions}` that
     /// come with it in MDX.
     Jsx,
+    /// Tags among the templates that are the site's own components.
+    Shortcodes(Arc<Shortcodes>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BodySyntax {
     pub templates: TemplateSyntax,
     pub components: ComponentSyntax,
@@ -86,18 +114,44 @@ impl BodySyntax {
 
     /// The syntax of a file in a project that says nothing about it.
     pub fn for_path(path: &str) -> BodySyntax {
+        Self::for_markdown(path, TemplateSyntax::ANY, None)
+    }
+
+    /// The syntax of a file in a project whose Markdown has these templates and
+    /// shortcodes. MDX is the same everywhere.
+    pub fn for_markdown(
+        path: &str,
+        templates: TemplateSyntax,
+        shortcodes: Option<&Arc<Shortcodes>>,
+    ) -> BodySyntax {
         let mdx = path
             .rsplit_once('.')
             .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("mdx"));
         if mdx {
-            Self::MDX
-        } else {
-            Self::MARKDOWN
+            return Self::MDX;
+        }
+        let shortcodes = shortcodes.filter(|shortcodes| !shortcodes.is_empty());
+        BodySyntax {
+            templates,
+            components: shortcodes.map_or(ComponentSyntax::None, |shortcodes| {
+                ComponentSyntax::Shortcodes(shortcodes.clone())
+            }),
         }
     }
 
-    pub fn is_mdx(self) -> bool {
+    pub fn is_mdx(&self) -> bool {
         self.components == ComponentSyntax::Jsx
+    }
+
+    pub fn has_components(&self) -> bool {
+        self.components != ComponentSyntax::None
+    }
+
+    pub fn shortcodes(&self) -> Option<&Arc<Shortcodes>> {
+        match &self.components {
+            ComponentSyntax::Shortcodes(shortcodes) => Some(shortcodes),
+            _ => None,
+        }
     }
 }
 

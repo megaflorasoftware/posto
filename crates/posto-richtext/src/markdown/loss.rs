@@ -8,6 +8,7 @@
 //! is text to Posto, so a character that gets an escape it didn't have counts
 //! as a change too, unless it's one that only formats text.
 
+use super::extensions::MdxComponentData;
 use super::js::is_js_space;
 use super::marked::{Lexer, TableCell, Token};
 use super::{serialize_with, BodySyntax, Original};
@@ -39,7 +40,7 @@ pub struct RoundTrip {
 }
 
 /// Loads `markdown` and writes all of it anew.
-pub fn round_trip(markdown: &str, syntax: BodySyntax) -> RoundTrip {
+pub fn round_trip(markdown: &str, syntax: &BodySyntax) -> RoundTrip {
     let (doc, original) = Original::read(markdown, syntax);
     let doc = super::ensure_trailing_paragraph(&doc);
     let output = serialize_with(&doc, syntax, original.style());
@@ -274,8 +275,11 @@ impl Outline {
                     self.image(token);
                 }
                 "mdxComponent" => {
-                    let name = token.raw.trim_start().split([' ', '\n', '>', '/']).next();
-                    self.block(format!("component {}", name.unwrap_or("")));
+                    let data = token.custom.as_ref();
+                    let data = data.and_then(|data| data.downcast_ref::<MdxComponentData>());
+                    let name = data.map_or("", |data| &data.block.name);
+                    let verbatim = data.and_then(|data| data.verbatim.as_deref());
+                    self.block(format!("component {name} {verbatim:?}"));
                     for blocks in &token.nested {
                         self.blocks(blocks);
                     }

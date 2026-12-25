@@ -38,7 +38,7 @@ pub struct ManagedImports {
 
 impl ManagedImports {
     /// `toManagedImports(statements, body)`.
-    pub fn new(statements: &[String], body: &str, syntax: BodySyntax) -> Self {
+    pub fn new(statements: &[String], body: &str, syntax: &BodySyntax) -> Self {
         let used = used_names(body);
         let list = statements
             .iter()
@@ -242,7 +242,7 @@ pub struct LoadedBody {
 
 impl LoadedBody {
     /// Loads a body (the file content after its frontmatter).
-    pub fn load(value: &str, syntax: BodySyntax) -> Self {
+    pub fn load(value: &str, syntax: &BodySyntax) -> Self {
         let (statements, body) = if syntax.is_mdx() {
             let split = split_leading_imports(value);
             let blank = if split.imports.is_empty() {

@@ -11,12 +11,13 @@ use posto_core::mdx::{
     dedent, import_length, is_block_html_tag, scan_html_element, scan_jsx_block, split_slots,
     JsxBlock, SlotPieceKind,
 };
+use posto_core::shortcodes::{ComponentTag, Content, Shortcodes, TagForm};
 use posto_core::{BodySyntax, TemplateSyntax};
 use std::sync::Arc;
 
 /// The extensions in TipTap's registration order (sorted extension list),
 /// which is the order `marked.use()` sees them.
-fn registered(syntax: BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
+fn registered(syntax: &BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
     let mut list: Vec<Arc<dyn TokenizerExtension>> = vec![
         Arc::new(OrderedList),
         Arc::new(Footnote),
@@ -26,6 +27,9 @@ fn registered(syntax: BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
     ];
     if !syntax.templates.is_none() {
         list.push(Arc::new(TemplateBlock(syntax.templates)));
+    }
+    if let Some(shortcodes) = syntax.shortcodes() {
+        list.push(Arc::new(ShortcodeBlock(shortcodes.clone())));
     }
     if syntax.is_mdx() {
         list.push(Arc::new(MdxImport));
@@ -38,7 +42,7 @@ fn registered(syntax: BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
 }
 
 /// A lexer for bodies with this syntax.
-pub(crate) fn lexer(syntax: BodySyntax) -> Lexer {
+pub(crate) fn lexer(syntax: &BodySyntax) -> Lexer {
     let mut lexer = Lexer::new(registered(syntax));
     lexer.templates = syntax.templates;
     lexer.keeps_empty_lines = true;
@@ -302,7 +306,10 @@ pub(crate) enum SlotPart {
 #[derive(Clone, Debug)]
 pub(crate) struct MdxComponentData {
     pub block: JsxBlock,
+    pub form: TagForm,
     pub slots: Vec<SlotTokenData>,
+    /// Content that isn't Markdown.
+    pub verbatim: Option<String>,
 }
 
 pub(crate) struct MdxComponent;
@@ -354,8 +361,67 @@ impl TokenizerExtension for MdxComponent {
         }
         let mut token = custom_token("mdxComponent", &src[..indent + block.raw.len()]);
         token.nested = nested;
-        token.custom = Some(Arc::new(MdxComponentData { block, slots }));
+        token.custom = Some(Arc::new(MdxComponentData {
+            block,
+            form: TagForm::Jsx,
+            slots,
+            verbatim: None,
+        }));
         Some(token)
+    }
+}
+
+/// The site's own shortcodes, as components. Those among text are inline
+/// templates, like the tags of others.
+pub(crate) struct ShortcodeBlock(Arc<Shortcodes>);
+
+impl TokenizerExtension for ShortcodeBlock {
+    fn name(&self) -> &str {
+        "shortcode"
+    }
+    fn level(&self) -> Level {
+        Level::Block
+    }
+    fn start(&self, src: &str) -> Option<usize> {
+        line_start(src, |rest| {
+            let source = &rest[block_indent(rest)..];
+            self.0.starts(source) && self.scan(source).is_some()
+        })
+    }
+    fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
+        let indent = block_indent(src);
+        let tag = self.scan(&src[indent..])?;
+        let raw = &src[..indent + tag.block.raw.len()];
+        let mut token = custom_token("mdxComponent", raw);
+        let children = tag.block.children.clone();
+        let mut slots = Vec::new();
+        if tag.content == Content::Markdown {
+            let content = dedent(children.as_deref().unwrap_or(""));
+            token.nested.push(lexer.block_tokens(js_trim(&content)));
+            slots.push(SlotTokenData {
+                name: None,
+                parts: vec![SlotPart::Tokens(0)],
+            });
+        }
+        let verbatim = tag.content == Content::Verbatim;
+        token.custom = Some(Arc::new(MdxComponentData {
+            block: tag.block,
+            form: tag.form,
+            slots,
+            verbatim: verbatim.then(|| children.unwrap_or_default()),
+        }));
+        Some(token)
+    }
+}
+
+impl ShortcodeBlock {
+    /// The one at the start of `source`, with nothing after it on its line.
+    fn scan(&self, source: &str) -> Option<ComponentTag> {
+        let tag = self.0.scan(source)?;
+        let after = source[tag.block.raw.len()..].split('\n').next();
+        after
+            .is_none_or(|line| js_trim(line).is_empty())
+            .then_some(tag)
     }
 }
 

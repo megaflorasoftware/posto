@@ -318,7 +318,7 @@ impl Checker {
         what: &str,
         doc: &Arc<Node>,
         imports: &mut ManagedImports,
-        options: BodySyntax,
+        options: &BodySyntax,
         expected: &Value,
     ) {
         let json = serde_json::to_value(doc.as_ref()).expect("doc JSON");
@@ -347,7 +347,7 @@ fn run(label: &str, records: &[Value]) {
     };
     for record in records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = BodySyntax::for_path(&format!("a.{mode}"));
+        let options = &BodySyntax::for_path(&format!("a.{mode}"));
         let name = record["name"].as_str().unwrap_or("?");
         if INTENTIONAL.contains(&name) || options.is_mdx() && INTENTIONAL_IN_MDX.contains(&name) {
             continue;
@@ -522,7 +522,7 @@ fn site_copy() {
     let mut lossy = Vec::new();
     for record in &records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = BodySyntax::for_path(&format!("a.{mode}"));
+        let options = &BodySyntax::for_path(&format!("a.{mode}"));
         let body = record["body"].as_str().unwrap_or("");
         let report = round_trip(body, options);
         if report.unchanged {

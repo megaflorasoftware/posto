@@ -47,7 +47,7 @@ pub struct BodyEditor {
     pub(super) site: Entity<SiteSession>,
     pub(super) path: String,
     pub(super) host: Rc<BodyHost>,
-    syntax: BodySyntax,
+    syntax: &BodySyntax,
     /// Component imports, which the document itself doesn't show.
     pub(super) imports: ManagedImports,
     /// The body as it's in the file, for what isn't edited to stay that way.

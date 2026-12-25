@@ -5,7 +5,7 @@ use posto_richtext::document::LoadedBody;
 use posto_richtext::markdown::{parse, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, NodeKind};
 
-const MARKDOWN: BodySyntax = BodySyntax::MARKDOWN;
+const MARKDOWN: &BodySyntax = &BodySyntax::MARKDOWN;
 
 /// Comes out as it went in, even when all of it is written anew.
 #[track_caller]
@@ -115,9 +115,9 @@ fn prose() {
 
 #[test]
 fn mdx_has_its_own_braces() {
-    let doc = parse("a {{ b: 1 }} c", BodySyntax::MDX);
+    let doc = parse("a {{ b: 1 }} c", &BodySyntax::MDX);
     assert_eq!(doc.content[0].content.len(), 1);
-    assert_eq!(serialize(&doc, BodySyntax::MDX), "a {{ b: 1 }} c");
+    assert_eq!(serialize(&doc, &BodySyntax::MDX), "a {{ b: 1 }} c");
 }
 
 #[test]

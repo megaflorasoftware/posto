@@ -5,6 +5,7 @@ use crate::astro::collections::{astro_media, build_astro_config};
 use crate::astro::config_source::{load_content_config, ASTRO_CONFIGS, CONTENT_CONFIGS};
 use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::frontmatter::scalar_frontmatter;
 use crate::js::ast::ast::Declaration;
 use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
@@ -25,13 +26,14 @@ use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
 use crate::project::serving::{astro_output, astro_server, js_string_field};
+use crate::shortcodes::Shortcodes;
 use crate::types::{
     CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
 };
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub struct AstroComponentBlocks;
 
@@ -396,6 +398,11 @@ impl ProjectAdapter for AstroAdapter {
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         load_astro_derived_config(root, io)
+    }
+
+    fn body_syntax(&self, path: &str, _: &Arc<Shortcodes>) -> BodySyntax {
+        // Braces are only text in its Markdown.
+        BodySyntax::for_markdown(path, TemplateSyntax::NONE, None)
     }
 
     fn schema_sources(&self) -> Option<SchemaSources> {

@@ -4,6 +4,7 @@
 use super::{resolve, Cx};
 use crate::model::{check, node_from_json, Node};
 use crate::state::selection_to_insertion_end;
+use posto_core::BodySyntax;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -32,10 +33,10 @@ impl Default for InsertOptions {
 
 /// TipTap's `createNodeFromContent` without content checking: invalid JSON
 /// becomes empty content, as TipTap does after warning.
-fn create_nodes(content: &Content, mdx: bool) -> Vec<Arc<Node>> {
+fn create_nodes(content: &Content, syntax: &BodySyntax) -> Vec<Arc<Node>> {
     match content {
         Content::Nodes(nodes) => nodes.clone(),
-        Content::Html(html) => crate::clipboard::parse_html_content_with(html, mdx),
+        Content::Html(html) => crate::clipboard::parse_html_content_with(html, syntax),
         Content::Json(Value::Array(items)) if !items.is_empty() => {
             let mut nodes = Vec::new();
             for item in items {
@@ -82,7 +83,7 @@ pub(crate) fn insert_content_at(
     if !cx.dispatch {
         return true;
     }
-    let nodes = create_nodes(content, cx.state.config.syntax.is_mdx());
+    let nodes = create_nodes(content, &cx.state.config.syntax);
     let (mut from, mut to) = (from, to);
     let mut only_text = true;
     let mut only_block = true;

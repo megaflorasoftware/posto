@@ -85,7 +85,7 @@ fn label(text: &str) -> String {
 /// Like TipTap, this can return a document the schema rejects (a heading
 /// inside a list item, a paragraph inside a paragraph); [`round_trip`]
 /// reports those.
-pub fn parse(markdown: &str, syntax: BodySyntax) -> Arc<Node> {
+pub fn parse(markdown: &str, syntax: &BodySyntax) -> Arc<Node> {
     let tokens = extensions::lexer(syntax).lex(markdown);
     let blocks = parse::Parser.parse_document(&tokens);
     document(markdown, blocks)
@@ -106,18 +106,18 @@ fn document(markdown: &str, blocks: Vec<Vec<json::JNode>>) -> Arc<Node> {
 }
 
 /// The markdown `editor.getMarkdown()` returns for `doc`.
-pub fn serialize(doc: &Node, syntax: BodySyntax) -> String {
+pub fn serialize(doc: &Node, syntax: &BodySyntax) -> String {
     serialize_with(doc, syntax, &Style::default())
 }
 
 /// [`serialize`], the way the file did it.
-pub fn serialize_with(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
+pub fn serialize_with(doc: &Node, syntax: &BodySyntax, style: &Style) -> String {
     serialize::serialize_doc(doc, syntax, style)
 }
 
 /// What the app saves after loading `markdown` and making its first
 /// transaction (which adds the trailing paragraph): parse, then serialize.
-pub fn normalize(markdown: &str, syntax: BodySyntax) -> String {
+pub fn normalize(markdown: &str, syntax: &BodySyntax) -> String {
     let (doc, original) = Original::read(markdown, syntax);
     serialize_with(&ensure_trailing_paragraph(&doc), syntax, original.style())
 }

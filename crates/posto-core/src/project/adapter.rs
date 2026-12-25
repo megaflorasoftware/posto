@@ -2,13 +2,16 @@
 //! preview routes, site URLs and optional capabilities. Adapters are
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
+use crate::body_syntax::BodySyntax;
 use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
+use crate::shortcodes::Shortcodes;
 use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub type ProjectDiagnostic = Diagnostic;
 
@@ -192,6 +195,9 @@ pub trait ProjectAdapter: Send + Sync {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
+    /// What in a file's body isn't Markdown. `shortcodes` are the site's, from
+    /// [`ComponentSchemaSource`].
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax;
     /// `None` when the framework has no schemas.
     fn schema_sources(&self) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;

@@ -13,12 +13,14 @@ use super::templates::{self, is_template};
 use super::{BodySyntax, Style};
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
 use posto_core::mdx::{scan_any_element, serialize_jsx, slot_attr, MdxProp};
+use posto_core::shortcodes::{write_shortcode, TagForm};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
+pub(crate) fn serialize_doc(doc: &Node, syntax: &BodySyntax, style: &Style) -> String {
     let result = render(
         doc,
         Rendering {
@@ -37,7 +39,7 @@ pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, style: &Style) -> St
 /// How [`render`] is to write blocks.
 #[derive(Clone, Copy)]
 pub(super) struct Rendering<'a> {
-    pub syntax: BodySyntax,
+    pub syntax: &'a BodySyntax,
     pub style: &'a Style,
     /// The marker of a list that the blocks start with.
     pub marker: Option<char>,
@@ -78,7 +80,7 @@ pub(super) fn render(node: &Node, rendering: Rendering) -> String {
 
 /// The source that `node` is in a template that's kept as it is: its text without
 /// any escapes.
-pub(crate) fn verbatim(node: &Node, syntax: BodySyntax) -> String {
+pub(crate) fn verbatim(node: &Node, syntax: &BodySyntax) -> String {
     let renderer = Renderer {
         syntax,
         first: None,
@@ -89,7 +91,7 @@ pub(crate) fn verbatim(node: &Node, syntax: BodySyntax) -> String {
 
 /// The Markdown for a link whose text is its address, when that can do without
 /// saying it twice. `next` is what's after it.
-fn address(node: &Node, next: Option<&Node>, syntax: BodySyntax, style: &Style) -> Option<String> {
+fn address(node: &Node, next: Option<&Node>, syntax: &BodySyntax, style: &Style) -> Option<String> {
     let link = node.marks.iter().find(|mark| mark.kind == MarkKind::Link)?;
     let text = node.text.as_deref()?;
     let href = attr_string(&link.attrs, "href");
@@ -506,15 +508,15 @@ fn alternative(alt: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct Renderer {
-    syntax: BodySyntax,
+struct Renderer<'a> {
+    syntax: &'a BodySyntax,
     /// See [`Rendering::marker`].
     first: Option<char>,
     /// The marker of the list whose items are written.
     marker: char,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     /// The marker for a list, which another right above it can't have.
     fn list_marker(&self, list: &Node, parent: Option<&Node>, index: usize) -> char {
         let blocks = parent.map_or(&[][..], |parent| &parent.content[..index]);
@@ -741,6 +743,26 @@ impl Renderer {
             }
         }
         let children = (!parts.is_empty()).then(|| format!("\n{}\n", parts.join("\n\n")));
+        let form = attrs
+            .get("form")
+            .and_then(|form| TagForm::deserialize(form).ok());
+        if let Some(form) = form.filter(|form| *form != TagForm::Jsx) {
+            let verbatim = attrs.get("content").and_then(Value::as_str);
+            let content = verbatim
+                .map(str::to_string)
+                .filter(|content| !content.is_empty());
+            let props = attrs.get("props").filter(|props| !props.is_null());
+            let props: Option<Vec<MdxProp>> =
+                props.map(|props| Vec::deserialize(props).unwrap_or_default());
+            return write_shortcode(
+                &attr_string(attrs, "name"),
+                form,
+                props.as_deref(),
+                &attr_string(attrs, "propsSource"),
+                verbatim.is_some() || !node.content.is_empty(),
+                content.or(children).as_deref(),
+            );
+        }
         let name = attrs
             .get("name")
             .map_or_else(|| "undefined".into(), js_string);

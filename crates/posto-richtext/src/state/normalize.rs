@@ -11,6 +11,7 @@ use crate::markdown::templates::{verbatim_tag, VerbatimTag};
 use crate::markdown::{serialize, BodySyntax};
 use crate::model::{Attrs, Node, NodeKind};
 use crate::transform::Mappable;
+use posto_core::ComponentSyntax;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub enum Normalizer {
 impl Normalizer {
     /// The normalizers in TipTap's plugin order (extensions reversed, then
     /// sorted by priority), which decides who sees whose appended changes.
-    pub fn ordered(mdx: bool) -> &'static [Normalizer] {
+    pub fn ordered(syntax: &BodySyntax) -> &'static [Normalizer] {
         use Normalizer::*;
         use PasteRuleGroup as P;
         const MDX: &[Normalizer] = &[
@@ -74,10 +75,27 @@ impl Normalizer {
             PasteRule(P::Bold),
             ClearDocument,
         ];
-        if mdx {
-            MDX
-        } else {
-            MD
+        const SHORTCODES: &[Normalizer] = &[
+            JoinVerbatim,
+            PasteRule(P::Link),
+            Autolink,
+            MdxSlotSync,
+            MdxRawInvalidate,
+            PasteRule(P::HtmlInline),
+            PasteRule(P::HtmlBlock),
+            PasteRule(P::Image),
+            PasteRule(P::BlockImage),
+            TrailingNode,
+            PasteRule(P::Strike),
+            PasteRule(P::Italic),
+            PasteRule(P::Code),
+            PasteRule(P::Bold),
+            ClearDocument,
+        ];
+        match syntax.components {
+            ComponentSyntax::Jsx => MDX,
+            ComponentSyntax::Shortcodes(_) => SHORTCODES,
+            ComponentSyntax::None => MD,
         }
     }
 
@@ -199,7 +217,7 @@ fn changed_positions(trs: &[Transaction], counts: impl Fn(&Transaction) -> bool)
 }
 
 fn join_verbatim(trs: &[Transaction], state: &EditorState) -> Option<Transaction> {
-    let syntax = state.config.syntax;
+    let syntax = &state.config.syntax;
     let source = |node: &Node| {
         let raw = matches!(node.kind, NodeKind::RawBlock | NodeKind::RawInline);
         let source = node.attrs.get("source").filter(|_| raw)?.as_str()?;
@@ -551,7 +569,7 @@ fn import_cleanup(
         return None;
     }
     // The names can be used without a tag too, as in `{rows.length}`.
-    let used = used_names(&serialize(&new.doc, BodySyntax::MDX));
+    let used = used_names(&serialize(&new.doc, &BodySyntax::MDX));
     ranges.retain(|(_, _, names)| names.iter().all(|name| !used.contains(name)));
     let mut tr = new.tr();
     for (from, to, _) in ranges.into_iter().rev() {

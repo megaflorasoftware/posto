@@ -10,6 +10,7 @@ use super::json::{JMark, JNode};
 use super::marked::Token;
 use super::templates::is_template;
 use posto_core::mdx::parse_props;
+use posto_core::shortcodes::{parse_params, TagForm};
 use serde_json::{Map, Value};
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
@@ -441,7 +442,11 @@ impl Parser {
         let block = &data.block;
         let mut attrs = Map::new();
         attrs.insert("name".into(), Value::from(block.name.as_str()));
-        let props = parse_props(&block.props_source).map_or(Value::Null, |props| {
+        let props = match data.form {
+            TagForm::Jsx => parse_props(&block.props_source),
+            form => parse_params(&block.props_source, form),
+        };
+        let props = props.map_or(Value::Null, |props| {
             serde_json::to_value(props).unwrap_or(Value::Null)
         });
         attrs.insert("props".into(), props);
@@ -450,6 +455,13 @@ impl Parser {
             Value::from(block.props_source.as_str()),
         );
         attrs.insert("raw".into(), Value::from(block.raw.as_str()));
+        if data.form != TagForm::Jsx {
+            let form = serde_json::to_value(data.form).unwrap_or(Value::Null);
+            attrs.insert("form".into(), form);
+        }
+        if let Some(content) = &data.verbatim {
+            attrs.insert("content".into(), Value::from(content.as_str()));
+        }
         single(JNode::create("mdxComponent", Some(attrs), Some(slots)))
     }
 }

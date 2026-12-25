@@ -112,7 +112,7 @@ mod tests {
     use posto_richtext::markdown::{parse, BodySyntax};
 
     fn doc(markdown: &str) -> std::sync::Arc<posto_richtext::model::Node> {
-        parse(markdown, BodySyntax::MDX)
+        parse(markdown, &BodySyntax::MDX)
     }
 
     fn ids(ids: &NodeIds) -> Vec<u64> {

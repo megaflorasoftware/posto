@@ -4,11 +4,11 @@ use posto_richtext::document::LoadedBody;
 use posto_richtext::markdown::{normalize, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, MarkKind, NodeKind};
 
-const MARKDOWN: BodySyntax = BodySyntax::MARKDOWN;
+const MARKDOWN: &BodySyntax = &BodySyntax::MARKDOWN;
 
 #[track_caller]
 fn keeps(markdown: &str) {
-    for options in [MARKDOWN, BodySyntax::MDX] {
+    for options in [MARKDOWN, &BodySyntax::MDX] {
         let report = round_trip(markdown, options);
         assert_eq!(report.output.trim_end(), markdown);
         assert!(!report.loses_content, "{:?}", report.reasons);
@@ -190,7 +190,7 @@ fn bare_addresses() {
     keeps("See https://a.b/c_d and www.a.b/c_d_e, or me_too@a.b.");
     keeps("[https://a.b](https://c.d) and [a](https://a.b)");
     // MDX takes the brackets for a component.
-    let mdx = round_trip("See https://a.b/c_d.", BodySyntax::MDX);
+    let mdx = round_trip("See https://a.b/c_d.", &BodySyntax::MDX);
     assert_eq!(mdx.output, "See https://a.b/c_d.");
 }
 
@@ -199,7 +199,7 @@ fn imports_of_several_lines() {
     keeps_mdx("a\n\nimport Card\n  from '../Card.astro'\n\nb");
     keeps_mdx("a\n\nimport {\n  A,\n  B\n} from '../Card.astro'\n\nimport C from 'c'\n\nb");
     let markdown = "a\n\nimport Card\n  from '../Card.astro'\n\nb";
-    let doc = LoadedBody::load(markdown, BodySyntax::MDX).doc;
+    let doc = LoadedBody::load(markdown, &BodySyntax::MDX).doc;
     assert_eq!(doc.content[1].kind, NodeKind::MdxImport);
     assert_eq!(doc.content.len(), 3);
 }
@@ -218,7 +218,7 @@ fn headings_of_several_lines() {
 
 #[track_caller]
 fn keeps_mdx(markdown: &str) {
-    let report = round_trip(markdown, BodySyntax::MDX);
+    let report = round_trip(markdown, &BodySyntax::MDX);
     assert_eq!(report.output.trim_end(), markdown);
     assert!(!report.loses_content, "{:?}", report.reasons);
 }
@@ -249,8 +249,8 @@ fn expressions() {
     // Markdown has text there.
     keeps("Use {a_b} and {c}.");
     // Braces that don't close are text, for the page being typed in.
-    assert_eq!(normalize("a { b_c", BodySyntax::MDX), "a { b_c");
+    assert_eq!(normalize("a { b_c", &BodySyntax::MDX), "a { b_c");
 
-    let doc = LoadedBody::load("- {a}\n\n1. {b}", BodySyntax::MDX).doc;
+    let doc = LoadedBody::load("- {a}\n\n1. {b}", &BodySyntax::MDX).doc;
     check(&doc).unwrap();
 }

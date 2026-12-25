@@ -175,7 +175,7 @@ fn source(text: &str, range: Range<usize>, breaks: &[(usize, &'static str)]) -> 
 
 impl Original {
     /// Reads a body, and the document for it.
-    pub fn read(file: &str, syntax: BodySyntax) -> (Arc<Node>, Original) {
+    pub fn read(file: &str, syntax: &BodySyntax) -> (Arc<Node>, Original) {
         let (text, breaks) = line_breaks(file);
         let mut lexer = extensions::lexer(syntax);
         let tokens = lexer.lex(&text);
@@ -183,7 +183,7 @@ impl Original {
         let counts: Vec<usize> = blocks.iter().map(Vec::len).collect();
         let doc = document(&text, blocks);
         let mut original = Original {
-            syntax,
+            syntax: syntax.clone(),
             style: Style::of(&text, lexer.links().keys().cloned()),
             newline: match (text.find('\n'), breaks.first()) {
                 (Some(first), Some((at, kind))) if first == *at => kind,
@@ -418,7 +418,7 @@ impl Original {
 
     /// A lexer for part of the body.
     fn lexer(&self) -> Lexer {
-        let mut lexer = extensions::lexer(self.syntax);
+        let mut lexer = extensions::lexer(&self.syntax);
         lexer.known_links = self.links.clone();
         lexer
     }
@@ -794,7 +794,7 @@ impl Original {
 
     fn write_doc(&self, doc: &Node, marker: Option<char>) -> String {
         let rendering = Rendering {
-            syntax: self.syntax,
+            syntax: &self.syntax,
             style: &self.style,
             marker,
         };

@@ -1,6 +1,7 @@
 //! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
 //! adapters built on it.
 
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
@@ -12,9 +13,10 @@ use crate::project::serving::{
     eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
     plain_server,
 };
+use crate::shortcodes::Shortcodes;
 use crate::types::{MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// Generic behavior under one project type, which decides how the site is
 /// served and what its builds write. Eleventy adds a conservative markdown
@@ -83,6 +85,17 @@ impl ProjectAdapter for GenericAdapter {
         _io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         Ok(None)
+    }
+
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        let templates = match self.kind {
+            ProjectType::Hugo => TemplateSyntax::HUGO,
+            ProjectType::Eleventy => TemplateSyntax::ELEVENTY,
+            ProjectType::Jekyll => TemplateSyntax::LIQUID,
+            // Whatever it's built with, templates are more than text.
+            _ => TemplateSyntax::ANY,
+        };
+        BodySyntax::for_markdown(path, templates, Some(shortcodes))
     }
 
     fn schema_sources(&self) -> Option<SchemaSources> {

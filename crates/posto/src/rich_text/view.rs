@@ -1221,7 +1221,7 @@ mod spelling_tests {
         cx: &'a mut TestAppContext,
     ) -> (Entity<RichText>, &'a mut VisualTestContext, Accepted) {
         cx.update(gpui_kit::init);
-        let doc = LoadedBody::load(markdown, BodySyntax::for_path("a.md")).doc;
+        let doc = LoadedBody::load(markdown, &BodySyntax::for_path("a.md")).doc;
         let accepted = Accepted::default();
         let spelling = Spelling::fake(&["wrod", "teh"], accepted.clone());
         let (editor, cx) = cx.add_window_view(|window, cx| {
