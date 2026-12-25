@@ -9,9 +9,9 @@ use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
-use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile, KnownEntry};
+use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, KnownEntry, SidebarNode};
 use posto_engine::schemas::Schemas;
-use posto_engine::sidebar_tree::with_folder_entries;
+use posto_engine::sidebar_tree::{sidebar_display_tree, with_folder_entries};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -150,7 +150,17 @@ fn real_sites_get_what_desktop_has() {
         let config: SiteConfig = serde_json::from_value(config).expect("config");
         assert_eq!(config, *schemas.config, "{root}");
 
-        let listed = mobile::list_site(root.to_string(), config.clone()).expect("files");
+        let listing = mobile::list_site(root.to_string(), config.clone()).expect("files");
+        let listed = listing.groups;
+        let tree = sidebar_display_tree(&groups, Some(&schemas.config), root);
+        let labels: Vec<_> = tree.iter().map(|node| &node.display.group.label).collect();
+        let shown_labels: Vec<_> = listing
+            .sidebar
+            .nodes
+            .iter()
+            .map(|node| &node.label)
+            .collect();
+        assert_eq!(shown_labels, labels, "{root}");
         assert_eq!(listed.len(), shown.len(), "{root}");
         let (mut files, mut owned) = (Vec::new(), 0);
         for (mobile, desktop) in listed.iter().zip(&shown) {
@@ -279,11 +289,11 @@ fn files_come_with_the_collection_they_belong_to() {
         std::fs::write(path, content).expect("file");
     }
     let project = mobile::load_project(site.root.clone()).expect("project");
-    let folder = &project.folders["posts"];
-    assert_eq!(folder.folder, "content/posts");
-    assert_eq!(folder.new_entries.as_deref(), Some("content/posts"));
+    assert_eq!(project.new_entry_folders["posts"], "content/posts");
+    assert!(!project.new_entry_folders.contains_key("_index"));
 
-    let groups = mobile::list_site(site.root.clone(), project.config.clone()).expect("listed");
+    let listing = mobile::list_site(site.root.clone(), project.config.clone()).expect("listed");
+    let groups = listing.groups;
     let group = |path: &str| {
         let path = site.at(path);
         groups
@@ -439,39 +449,64 @@ fn shortcodes_are_not_components_there() {
     }
 }
 
+/// In the order and by the labels that the sidebar has.
 #[test]
-fn references_name_the_entries_a_collection_has() {
-    let collection = serde_json::from_value(json!({
+fn references_offer_the_entries_a_collection_has() {
+    let site = Site::new(&[
+        ("src/authors/Ada Lovelace.md", "---\ntitle: Ada\n---\n"),
+        ("src/authors/bob.md", "---\ntitle: Bob\nslug: robert\n---\n"),
+        ("src/authors/drafts/c.md", "---\ntitle: C\n---\n"),
+    ]);
+    let config: SiteConfig = serde_json::from_value(json!({ "content": [{
         "name": "authors", "path": "src/authors", "include": ["**/*.md"],
-        "exclude": ["drafts/**"], "fields": []
-    }))
-    .expect("collection");
-    let file = |path: &str, slug: Option<&str>| EntryFile {
-        path: format!("/site/src/authors/{path}"),
-        slug: slug.map(String::from),
+        "exclude": ["drafts/**"], "pinned": ["bob.md"], "entryName": "By {title}",
+        "fields": [{"name": "title", "type": "string", "required": true}]
+    }] }))
+    .expect("config");
+    let field = |options: Value| -> Field {
+        let field = json!({ "name": "author", "type": "reference", "options": options });
+        serde_json::from_value(field).expect("field")
     };
-    let files = vec![
-        file("Ada Lovelace.md", None),
-        file("bob.md", Some("robert")),
-        file("drafts/c.md", None),
-        file("photo.jpg", None),
-    ];
-    let entries = |project| {
-        mobile::reference_entries(
-            "/site".into(),
-            project,
-            Clone::clone(&collection),
-            files.clone(),
-        )
-        .into_iter()
-        .map(|entry| entry.id)
-        .collect::<Vec<_>>()
+    let listing = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    // As JavaScript hands them back.
+    let files = listing.groups.iter().flat_map(|group| &group.files);
+    let files = serde_json::to_value(files.collect::<Vec<_>>()).expect("json");
+    let files: Vec<FileEntry> = serde_json::from_value(files).expect("files");
+    let offered = |project, field: &Field| {
+        let (root, config) = (site.root.clone(), config.content[0].clone());
+        let options =
+            mobile::reference_options(root, project, config, field.clone(), files.clone());
+        let options = options.into_iter();
+        options
+            .map(|option| (option.value, option.label))
+            .collect::<Vec<_>>()
     };
+    let pair = |value: &str, label: &str| (value.to_string(), label.to_string());
+    let by_id = field(json!({ "collection": "authors", "idScheme": "framework" }));
     assert_eq!(
-        entries(ProjectType::Astro),
-        [Some("ada-lovelace".into()), Some("robert".into())]
+        offered(ProjectType::Astro, &by_id),
+        [pair("robert", "By Bob"), pair("ada-lovelace", "By Ada")]
     );
-    assert_eq!(entries(ProjectType::Generic), [None, None]);
+    let by_path = field(json!({ "collection": "authors" }));
+    assert_eq!(
+        offered(ProjectType::Generic, &by_path)[0],
+        pair("src/authors/bob.md", "By Bob")
+    );
+
+    let create = |field: &Field| {
+        let values = json!({ "title": "Eve" }).as_object().cloned();
+        mobile::create_referenced_entry(
+            site.root.clone(),
+            ProjectType::Astro,
+            config.clone(),
+            "authors".into(),
+            field.clone(),
+            values.expect("values"),
+        )
+    };
+    let made = create(&by_path).expect("made");
+    assert!(made.value.starts_with("src/authors/"), "{}", made.value);
+    assert!(Path::new(&site.at(&made.value)).exists());
 }
 
 #[test]
@@ -496,12 +531,15 @@ fn new_files_have_the_sites_frontmatter() {
         let values = json!({ "title": "One" });
         let values = values.as_object().cloned().expect("values");
         let (root, config) = (site.root.clone(), config.clone());
-        mobile::create_entry(root, kind, config, collection.into(), values)
+        let field = json!({ "name": "post", "type": "reference" });
+        let field = serde_json::from_value(field).expect("field");
+        mobile::create_referenced_entry(root, kind, config, collection.into(), field, values)
     };
     // `one.md` is taken.
-    let (_, made) = made(entry("posts").expect("entry"));
-    assert_eq!(made.path, site.at("content/posts/one-2.md"));
-    assert!(entry("x").is_err());
+    let made = entry("posts").expect("entry");
+    assert_eq!(made.value, "content/posts/one-2.md");
+    assert!(Path::new(&site.at(&made.value)).exists());
+    assert!(entry("x").is_err() && entry("_index").is_err());
 }
 
 /// `name: type` for each field, with where an inherited value is from.
@@ -616,7 +654,8 @@ fn trips() -> Site {
 fn an_entry_that_is_a_folder_is_listed_as_one_and_made_with_its_files() {
     let site = trips();
     let config = loaded(&site);
-    let groups = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let listing = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let groups = listing.groups;
     let group = groups
         .iter()
         .find(|group| group.path == site.at("content/trips"));
@@ -655,7 +694,10 @@ fn entries_of_data_files_are_made_and_deleted_in_place() {
         ("_data/people.yml", people),
     ]);
     let config = loaded(&site);
-    let groups = || mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let groups = || {
+        let listing = mobile::list_site(site.root.clone(), config.clone());
+        listing.expect("listed").groups
+    };
     let listed = groups();
     let group = listed.iter().find(|group| group.data_collection.is_some());
     let group = group.expect("people");
@@ -843,6 +885,7 @@ fn data_entries_are_found_where_they_are_by_now() {
     .expect("config");
     let listed = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
     let group = listed
+        .groups
         .into_iter()
         .find(|group| group.data_collection.is_some());
     let files = serde_json::to_value(group.expect("a data file").files).expect("json");
@@ -905,4 +948,120 @@ fn data_entries_are_found_where_they_are_by_now() {
     let saved = save(&base.replace("/about", "/us"));
     assert!(saved.problem.is_some() && saved.data_entry.is_none());
     assert_eq!((saved.content.as_str(), read().as_str()), (theirs, theirs));
+}
+
+fn node<'a>(nodes: &'a [SidebarNode], label: &str) -> &'a SidebarNode {
+    let found = nodes.iter().find(|node| node.label == label);
+    found.unwrap_or_else(|| panic!("no {label} in {nodes:#?}"))
+}
+
+fn file_labels(node: &SidebarNode) -> Vec<&str> {
+    node.files.iter().map(|file| file.label.as_str()).collect()
+}
+
+/// By the collection of each file, not by the folder they share.
+#[test]
+fn the_sidebar_is_the_one_desktop_has() {
+    let site = trips();
+    let empty = r#"{"path":"content/recipes","fields":{"title":{"type":"string"}}}"#;
+    std::fs::create_dir_all(site.at(".posto/collections")).expect("folder");
+    std::fs::write(site.at(".posto/collections/recipes.json"), empty).expect("file");
+    let config = loaded(&site);
+    let listing = mobile::list_site(site.root.clone(), config).expect("listed");
+    let nodes = &listing.sidebar.nodes;
+
+    let sections = node(nodes, "Section pages");
+    assert_eq!(file_labels(sections), ["Home", "trips"]);
+    assert!(!sections.can_create);
+    let trips = node(nodes, "Trips");
+    assert_eq!(file_labels(trips), ["oslo", "rome", "rome (fr)"]);
+    assert!(trips.can_create && trips.open);
+    assert_eq!(trips.collection.as_ref().expect("trips").name, "trips");
+    assert_eq!(file_labels(node(nodes, "Notes")), ["a.md", "a.fr.md"]);
+    // The place to make the first one.
+    let recipes = node(nodes, "Recipes");
+    assert!(recipes.can_create && recipes.files.is_empty());
+    assert_eq!(recipes.path, site.at("content/recipes"));
+    let mut order = listing.sidebar.collections.iter();
+    assert!(order.any(|collection| collection.name == "recipes"));
+
+    // Each file is one of those that are listed.
+    let files = listing.groups.iter().flat_map(|group| &group.files);
+    let keys: Vec<_> = files.map(|entry| entry.file.key()).collect();
+    for node in nodes {
+        for file in &node.files {
+            assert!(keys.contains(&file.key.as_str()), "{}", file.key);
+        }
+    }
+}
+
+#[test]
+fn the_sidebar_sorts_by_what_the_build_gives_an_entry() {
+    let order = |order: &str| format!("---\norder: {order}\n---\n");
+    let site = Site::new(&[
+        ("posts/last.md", &order("10")),
+        ("posts/default.md", "---\ntitle: x\n---\n"),
+        ("posts/first.md", &order("2")),
+    ]);
+    let config = serde_json::from_value(json!({ "content": [{
+        "name": "posts", "path": "posts", "pinned": ["last.md"],
+        "sort": {"by": "fields.order", "direction": "asc"},
+        "fields": [{"name": "order", "type": "number", "options": {"buildDefault": 5}}]
+    }] }))
+    .expect("config");
+    let listing = mobile::list_site(site.root.clone(), config).expect("listed");
+    let posts = node(&listing.sidebar.nodes, "posts");
+    assert_eq!(file_labels(posts), ["last.md", "first.md", "default.md"]);
+    let pinned: Vec<_> = posts.files.iter().map(|file| file.pinned).collect();
+    assert_eq!(pinned, [true, false, false]);
+}
+
+/// The page's own links change along with its name, and an edit that was made
+/// of the text from before doesn't take that back.
+#[test]
+fn an_edit_after_a_rename_keeps_the_pages_own_links() {
+    let before = "---\ntitle: One\n---\nIntro.\n\n[top](/one/#top)\n";
+    let site = Site::new(&[
+        ("astro.config.mjs", "export default {}"),
+        ("src/pages/one.md", before),
+    ]);
+    let config = loaded(&site);
+    let path = site.at("src/pages/one.md");
+    let (root, name) = (site.root.clone(), "two.md".to_string());
+    let renamed = mobile::rename_entry(root, ProjectType::Astro, config, path, name);
+    let path = renamed.expect("renamed").path;
+    let followed = before.replace("/one/", "/two/");
+    assert_eq!(std::fs::read_to_string(&path).expect("file"), followed);
+
+    let edited = before.replace("Intro.", "Hello.");
+    let saved = mobile::save_file(path.clone(), before.into(), edited).expect("saved");
+    assert_eq!(saved, followed.replace("Intro.", "Hello."));
+    assert_eq!(std::fs::read_to_string(&path).expect("file"), saved);
+
+    // The user's own change to that line wins.
+    let edited = before.replace("[top]", "[up]");
+    let own = mobile::save_file(path, before.into(), edited.clone()).expect("saved");
+    assert!(own.contains("[up](/one/#top)"), "{own}");
+}
+
+#[test]
+fn a_site_says_which_template_tags_its_markdown_has() {
+    let openings = |file: &str, text: &str| {
+        let site = Site::new(&[(file, text)]);
+        let project = mobile::load_project(site.root.clone()).expect("project");
+        project.templates.openings
+    };
+    assert_eq!(openings("astro.config.mjs", ""), [""; 0]);
+    assert_eq!(openings("hugo.toml", "title = 'x'"), ["{{<", "{{%"]);
+    assert_eq!(openings("_config.yml", "title: x"), ["{{{", "{{", "{%"]);
+}
+
+#[test]
+fn a_repositorys_picture_is_in_its_static_folder() {
+    let site = Site::new(&[("hugo.toml", "title = 'x'"), ("static/favicon.ico", "icon")]);
+    let backend = posto_backend::Backend::new(Default::default());
+    let found = mobile::favicon(&backend, site.root.clone());
+    assert_eq!(found, Some(site.at("static/favicon.ico")));
+    let none = Site::new(&[("astro.config.mjs", "")]);
+    assert_eq!(mobile::favicon(&backend, none.root.clone()), None);
 }

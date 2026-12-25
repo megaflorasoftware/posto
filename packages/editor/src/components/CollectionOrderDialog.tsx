@@ -3,7 +3,7 @@ import { ActionIcon, Alert, Button } from "@mantine/core";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Dialog } from "./Dialog";
 
-import type { Collection } from "@posto/core/site/config";
+import type { SidebarCollection } from "@posto/ipc";
 import { saveCollectionOrder } from "../project";
 
 /**
@@ -14,7 +14,7 @@ import { saveCollectionOrder } from "../project";
 export function CollectionOrderDialog(props: {
   root: string;
   /** Collections in current display order (unique by name). */
-  collections: Collection[];
+  collections: SidebarCollection[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -22,7 +22,7 @@ export function CollectionOrderDialog(props: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const labels = new Map(props.collections.map((entry) => [entry.name, entry.label ?? entry.name]));
+  const labels = new Map(props.collections.map((entry) => [entry.name, entry.label]));
 
   function move(index: number, delta: number) {
     setOrder((current) => {

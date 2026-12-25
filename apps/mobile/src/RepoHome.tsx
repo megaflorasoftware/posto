@@ -1,4 +1,3 @@
-import { layoutOf } from "@posto/core/media/layout";
 import {
   Alert,
   Button,
@@ -21,11 +20,9 @@ import {
   PublishModal,
   defaultEditorTabForFile,
   editorTabsForFile,
-  orderableCollections,
   refreshImageLibraryAssets,
   resolveEditorTab,
   SchemaDiagnostics,
-  sidebarDisplayTree,
   useBranches,
   useCurrentFile,
   useGitSync,
@@ -59,9 +56,9 @@ import { invoke } from "@posto/ipc";
 import type {
   ChangedFile,
   FileEntry,
-  FileGroup,
   GitHubRepo,
   ImageLibraryImportResult,
+  SidebarNode,
 } from "@posto/ipc";
 import {
   CloudDownload,
@@ -145,7 +142,7 @@ export default function RepoHome({
   // `.posto` settings dialogs: one per collection, one for workspace order.
   const [settingsFor, setSettingsFor] = useState<{
     collection: Collection;
-    files: FileEntry[];
+    files: Array<{ name: string }>;
   } | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);
   const [componentSchemaVersion, setComponentSchemaVersion] = useState(0);
@@ -221,11 +218,8 @@ export default function RepoHome({
 
   const currentFile = useCurrentFile({
     onAfterSave(path, content) {
-      site.updateSidebarTitle(path, content);
-      // The entries of a data file are listed as they were in it.
-      const isData =
-        currentFile.dataEntry !== undefined && currentFile.filePathRef.current === path;
-      void refreshAffected([path], isData);
+      // What the sidebar shows of it can have changed.
+      void refreshAffected([path], true);
       // Frontmatter drives template-derived filenames; each (already
       // debounced) save is the moment to bring the name back in line.
       void renameForTemplate(path, content);
@@ -350,19 +344,8 @@ export default function RepoHome({
     }
   }
 
-  const fileCount = useMemo(
-    () => site.groups.reduce((total, group) => total + group.files.length, 0),
-    [site.groups],
-  );
-
   const config = site.loaded?.config ?? null;
-  const { folders } = site.project;
-  // Same ordering, labels, and `.posto` collection preferences as the
-  // desktop sidebar.
-  const displayTree = useMemo(
-    () => sidebarDisplayTree(site.groups, config, root, folders),
-    [site.groups, config, root, folders],
-  );
+  const { nodes, collections } = site.sidebar;
 
   useEffect(() => {
     if (!status) return;
@@ -415,9 +398,9 @@ export default function RepoHome({
   // "New file" creates immediately — an "Untitled" entry with the
   // collection's defaults — and opens it; no dialog. The filename follows
   // the title (or whatever fields the template names) as the user edits.
-  async function createNewFile(group: FileGroup) {
+  async function createNewFile(folder: SidebarNode) {
     try {
-      const created = await createFile(root, site.current(), group);
+      const created = await createFile(root, site.current(), folder);
       const { path, notices } = created;
       notifyWarnings(notices);
       await refreshMoved(path);
@@ -869,7 +852,7 @@ export default function RepoHome({
               type="auto"
               viewportRef={pullRefresh.viewportRef}
             >
-              {loading ? null : fileCount === 0 && !error ? (
+              {loading ? null : nodes.length === 0 && !error ? (
                 <Center className="repo-files-state">
                   <Stack align="center" gap="xs">
                     <Text fw={600}>No editable files found</Text>
@@ -881,19 +864,21 @@ export default function RepoHome({
               ) : (
                 <div className="mobile-document-list">
                   <FileTree
-                    root={root}
-                    layout={layoutOf(site.project.config)}
-                    nodes={displayTree}
+                    nodes={nodes}
                     activeKey={currentFile.activeKey}
-                    variant="mobile"
                     developerMode={developerMode}
-                    onOpen={(file) => void openFile(file)}
-                    onNewFile={(group) => void createNewFile(group)}
-                    onSettings={(collection, groupFiles) =>
-                      setSettingsFor({ collection, files: groupFiles })
-                    }
+                    onOpen={(key) => {
+                      const files = site.groups.flatMap((group) => group.files);
+                      const file = files.find((listed) => (listed.key ?? listed.path) === key);
+                      if (file) void openFile(file);
+                    }}
+                    onNewFile={(folder) => void createNewFile(folder)}
+                    onSettings={(name, files) => {
+                      const collection = collectionNamed(config, name);
+                      if (collection) setSettingsFor({ collection, files });
+                    }}
                   />
-                  {developerMode && orderableCollections(config).length > 1 && (
+                  {developerMode && collections.length > 1 && (
                     <button
                       type="button"
                       className="mobile-collections-settings"
@@ -941,7 +926,7 @@ export default function RepoHome({
           {developerMode && orderOpen && (
             <CollectionOrderDialog
               root={root}
-              collections={orderableCollections(config)}
+              collections={collections}
               onClose={() => setOrderOpen(false)}
               onSaved={() => void reloadProject(root)}
             />

@@ -31,19 +31,27 @@ packages/, apps/ios, apps/mobile
   own site, open file, dev server and preview. The only globals are settings,
   the GitHub session and the update check.
 - **Rust is the specification** for what a site is: detection, schemas,
-  `.posto/`, which files belong to a collection, routes, entry IDs, components
-  and new files. The mobile apps ask through `posto_engine::mobile` and derive
+  `.posto/`, which files belong to a collection, routes, entry IDs, components,
+  template tags, new files, the sidebar and what a reference offers. The mobile apps ask through `posto_engine::mobile` and derive
   none of it, so a framework adapter is written once. Its calls are stateless
   and answer for a whole list or form, because JavaScript has to wait for them.
 - **Some logic exists twice**, in Rust for desktop and in TypeScript for mobile:
   the form, media libraries, publishing plans and the Markdown body. Mobile's
   form follows desktop's rules for what an edit writes, but Rust gives it its
   fields: fitted to the values of the one file, with what that inherits
-  (`mobile::form_fields`). It only edits YAML frontmatter; other formats can be
+  (`mobile::form_fields`). It checks values itself, because an edit has to know at
+  once whether the file can take one, and an answer from Rust comes later.
+  `posto-engine/tests/golden/field_rules.json` holds both to the same answers:
+  change the rules in Rust, record it, and follow in `validate.ts` and
+  `formModel.ts`. It only edits YAML frontmatter; other formats can be
   read there but not changed. Keep names and module boundaries alike, so a fix
   on one side is easy to find on the other.
 - **Rust makes, renames and deletes entries** for every app, because an entry can
   be a folder, have translations, or be one of many in a data file.
+- **Rust saves files** for every app, with the text that an edit was made from
+  (`posto_backend::save`). What changed in the file since then stays, such as
+  links that followed a rename. Desktop asks when both changed the same lines; on
+  phones the user's edit wins (`mobile::save_file`).
 
 ## Golden fixtures
 

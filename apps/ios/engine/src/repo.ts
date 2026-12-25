@@ -3,9 +3,9 @@
  * files, the open document, git state and branches. A headless port of the
  * mobile RepoHome's orchestration; Swift renders `view()` and calls methods.
  */
-import type { FileEntry, FileGroup } from "@posto/ipc";
+import type { FileEntry, SidebarFile, SidebarNode } from "@posto/ipc";
 import { layoutOf, sourceFolder } from "@posto/core/media/layout";
-import type { Collection, SiteConfig } from "@posto/core/site/config";
+import type { SiteConfig } from "@posto/core/site/config";
 import {
   EMPTY_PROJECT,
   type EntryDeletion,
@@ -14,10 +14,6 @@ import {
   type RenamedEntry,
   type RepositoryProjects,
 } from "@posto/core/project/project";
-import {
-  canCreateFileInGroup,
-  sidebarFileLabel,
-} from "../../../../packages/editor/src/fileTreeModel";
 import {
   affectedBy,
   createFile,
@@ -31,11 +27,6 @@ import {
   renameEntry,
   repositoryProjects,
 } from "../../../../packages/editor/src/project";
-import {
-  orderableCollections,
-  sidebarDisplayTree,
-  type DisplayGroupNode,
-} from "../../../../packages/editor/src/sidebarTree";
 import { DocumentSession, type DocumentHost, type DocumentView } from "./document";
 import { FileGroups } from "./files";
 import { Branches, GitSync } from "./git";
@@ -52,24 +43,18 @@ export interface RepoIdentity {
   defaultBranch: string;
 }
 
-export interface TreeFileView {
-  key: string;
-  path: string;
-  name: string;
-  label: string;
-  pinned: boolean;
-}
-
 export interface TreeNodeView {
   id: string;
   label: string;
   path: string;
   kind: string | null;
+  /** The collection whose entries are in the data file. */
+  dataCollection: string | null;
   canCreate: boolean;
   /** Developer mode: the collection whose settings this folder opens. */
   collection: { name: string; label: string } | null;
   defaultOpen: boolean;
-  files: TreeFileView[];
+  files: SidebarFile[];
   children: TreeNodeView[];
 }
 
@@ -95,7 +80,7 @@ export interface RepoView {
   error: string | null;
   repairError: string | null;
   status: { id: number; message: string; severity: StatusSeverity } | null;
-  looseFiles: TreeFileView[];
+  looseFiles: SidebarFile[];
   tree: TreeNodeView[];
   fileCount: number;
   mediaLibraryCount: number;
@@ -118,16 +103,6 @@ export interface RepoView {
 
 function relativeLabel(repoRoot: string, dir: string): string {
   return dir === repoRoot ? "Repository root" : dir.slice(repoRoot.length + 1);
-}
-
-function fileView(file: FileEntry, collection: Collection | null): TreeFileView {
-  return {
-    key: file.key ?? file.path,
-    path: file.path,
-    name: file.name,
-    label: sidebarFileLabel(file, collection),
-    pinned: collection?.pinned?.includes(file.name) ?? false,
-  };
 }
 
 export class RepoSession {
@@ -461,10 +436,8 @@ export class RepoSession {
 
   /** After each save: sidebar titles, invalidated schemas, template renames. */
   private afterSave(path: string, content: string): void {
-    this.files.updateTitle(path, content);
-    // The entries of a data file are listed as they were in it.
-    const isData = Boolean(this.document?.dataEntry && this.document.path === path);
-    void this.refreshAffected([path], isData);
+    // What the sidebar shows of it can have changed.
+    void this.refreshAffected([path], true);
     void this.renameForTemplate(path, content);
     // No filesystem watcher here (the desktop app has one): keep Publish's
     // state current as saves land, since iPad shows it beside the editor.
@@ -559,15 +532,9 @@ export class RepoSession {
   /** "New file" creates an Untitled entry with the collection's defaults and
    * opens it; the filename follows its template as the user edits. */
   async createFile(groupPath: string, dataCollection: string | null): Promise<DocumentView> {
-    const group = this.files.groups.find((candidate) =>
-      dataCollection ? candidate.dataCollection === dataCollection : candidate.path === groupPath,
-    ) ?? {
-      label: groupPath.slice(this.root.length + 1),
-      path: groupPath,
-      files: [],
-      ...(dataCollection ? { dataCollection } : {}),
-    };
-    const created = await createFile(this.root, this.project, group as FileGroup);
+    const label = groupPath.slice(this.root.length + 1);
+    const folder = { label, path: groupPath, dataCollection };
+    const created = await createFile(this.root, this.project, folder);
     this.warn(created.notices);
     await this.refreshMoved(created.path);
     const listed = this.files.findEntry(created);
@@ -674,6 +641,8 @@ export class RepoSession {
     const { path, problem } = await document.renameOpenFile(rename);
     if (path !== from) {
       await this.refreshMoved(from, path);
+      // Its links to itself have changed with it.
+      if (document.saveState !== "invalid") await document.reloadFromDisk();
       this.changed();
       this.documentChanged();
     }
@@ -699,31 +668,21 @@ export class RepoSession {
 
   // --- View --------------------------------------------------------------
 
-  private treeView(nodes: DisplayGroupNode[]): TreeNodeView[] {
+  private treeView(nodes: SidebarNode[]): TreeNodeView[] {
     return nodes
-      .filter((node) => node.group.label)
-      .map((node) => ({
-        id: `directory:${node.group.kind ?? ""}:${node.group.path}${node.group.dataCollection ? `#${node.group.dataCollection}` : ""}`,
-        label: node.group.label,
-        path: node.group.path,
-        kind: node.group.kind ?? null,
-        canCreate: canCreateFileInGroup(this.root, layoutOf(this.project.config), node.group),
-        collection:
-          this.developerMode && node.collection && node.exact
-            ? { name: node.collection.name, label: node.collection.label ?? node.collection.name }
-            : null,
-        defaultOpen: node.defaultOpen,
-        files: node.group.files.map((file) => fileView(file, node.collection)),
+      .filter(({ label }) => label)
+      .map(({ key, open, ...node }) => ({
+        ...node,
+        id: key,
+        collection: this.developerMode ? node.collection : null,
+        defaultOpen: open,
         children: this.treeView(node.children),
       }));
   }
 
   view(): RepoView {
     const config = this.config;
-    const nodes = sidebarDisplayTree(this.files.groups, config, this.root, this.project.folders);
-    const loose = nodes
-      .filter((node) => !node.group.label)
-      .flatMap((node) => node.group.files.map((file) => fileView(file, node.collection)));
+    const { nodes, collections } = this.files.sidebar;
     return {
       repoRoot: this.repoRoot,
       root: this.root,
@@ -739,16 +698,13 @@ export class RepoSession {
       error: this.error,
       repairError: this.repairError,
       status: this.status,
-      looseFiles: loose,
+      looseFiles: nodes.filter(({ label }) => !label).flatMap(({ files }) => files),
       tree: this.treeView(nodes),
       fileCount: this.files.fileCount,
       mediaLibraryCount: config.mediaLibraries?.length ?? 0,
       hasMediaLibraries: (config.mediaLibraries?.length ?? 0) > 0,
       showSourceMedia: sourceFolder(layoutOf(this.project.config)) !== null,
-      orderableCollections: orderableCollections(config).map((entry) => ({
-        name: entry.name,
-        label: entry.label ?? entry.name,
-      })),
+      orderableCollections: collections,
       diagnostics: (config.diagnostics ?? []).map((diagnostic) => ({
         feature: diagnostic.feature,
         collection: diagnostic.collection ?? null,

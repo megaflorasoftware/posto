@@ -126,7 +126,7 @@ private struct RepositoryRow: View {
             Task { await app.choose(repo) }
         } label: {
             HStack(spacing: 14) {
-                RepoIcon(root: managed?.root, isPrivate: repo.isPrivate)
+                RepoIcon(backend: app.backend, root: managed?.root, isPrivate: repo.isPrivate)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(repo.name)
                         .font(.body.weight(.semibold))
@@ -181,16 +181,12 @@ private struct RepositoryRow: View {
 
 /// A downloaded site's favicon when it has one, else a lock or folder.
 private struct RepoIcon: View {
+    let backend: Backend
     let root: String?
     let isPrivate: Bool
-
-    /// favicon.svg is Astro's default (the Tauri app looks for it too).
-    private static let candidates = ["favicon.svg", "favicon.png", "favicon.ico", "apple-touch-icon.png"]
+    @State private var favicon: String?
 
     var body: some View {
-        let favicon = root.flatMap { root in
-            Self.candidates.map { "\(root)/public/\($0)" }.first { FileManager.default.fileExists(atPath: $0) }
-        }
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(.quaternary)
             if let favicon {
@@ -202,6 +198,10 @@ private struct RepoIcon: View {
             }
         }
         .frame(width: 36, height: 36)
+        .task(id: root) {
+            guard let root else { return favicon = nil }
+            favicon = try? await backend.call("favicon", ["root": .string(root)], as: String?.self)
+        }
     }
 }
 

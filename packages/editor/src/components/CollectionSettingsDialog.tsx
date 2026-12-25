@@ -3,7 +3,6 @@ import { Alert, Button, TextInput } from "@mantine/core";
 import { Dialog } from "./Dialog";
 import { AdaptiveSelect, AdaptiveTagsInput } from "./AdaptiveSelect";
 
-import type { FileEntry } from "@posto/ipc";
 import type { Collection } from "@posto/core/site/config";
 import { LABEL_SORT } from "@posto/core/posto/config";
 import {
@@ -30,7 +29,7 @@ export function CollectionSettingsDialog(props: {
   root: string;
   collection: Collection;
   /** The collection's current files; suggestions for pinning. */
-  files: FileEntry[];
+  files: Array<{ name: string }>;
   onClose: () => void;
   onSaved: () => void;
 }) {

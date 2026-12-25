@@ -430,23 +430,10 @@
         "pageFiles": true
       }
     },
-    "folders": {
-      "blog": {
-        "folder": "src/blog",
-        "newEntries": "src/blog"
-      },
-      "media": {
-        "folder": "media",
-        "newEntries": null
-      },
-      "pages": {
-        "folder": "src/pages",
-        "newEntries": "src/pages"
-      },
-      "posts": {
-        "folder": "posts",
-        "newEntries": "posts"
-      }
+    "newEntryFolders": {
+      "blog": "src/blog",
+      "pages": "src/pages",
+      "posts": "posts"
     },
     "error": null,
     "hasDerived": true,
@@ -456,6 +443,10 @@
       "entryIds": true
     },
     "frontmatter": "yaml",
+    "templates": {
+      "openings": [],
+      "verbatim": []
+    },
     "watch": {
       "workspace": ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"],
       "ignore": [

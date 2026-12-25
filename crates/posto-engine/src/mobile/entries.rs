@@ -14,10 +14,11 @@ use crate::file_actions::{
 use crate::file_groups::load_physical_groups;
 use crate::form::{Form, FormNotice};
 use crate::new_file::{
-    build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
-    rename_target_for_content, EntryName, NewFile, NewFileSite,
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content, EntryName,
+    NewFile, NewFileSite,
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
+use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -26,10 +27,9 @@ use posto_core::project::entry_identity::{find_entry, follow_edit, follow_entry}
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::inherited::for_file;
-use posto_core::schema::matching::{match_entry, new_entry_folder, takes_entries};
+use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, Field, FileEntry, FileGroup, SiteConfig};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 /// An entry of a data file, as it was last found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +110,22 @@ pub fn form_fields(
     }
 }
 
+/// Saves a file with `content`, which was made from `base`, the text that it had.
+/// What changed elsewhere meanwhile stays, such as links that followed a renamed
+/// page, but the user's edit wins in the lines that both changed. Returns what
+/// the file has now.
+pub fn save_file(path: String, base: String, content: String) -> Result<String, String> {
+    match save_text_file(&path, &base, &content)? {
+        SaveOutcome::Saved => Ok(content),
+        SaveOutcome::Merged(merged) => Ok(merged),
+        SaveOutcome::Conflict(disk) => {
+            let merged = merge_over(&base, &content, &disk);
+            fs::write_text_file(path, merged.clone())?;
+            Ok(merged)
+        }
+    }
+}
+
 /// A data file after an edit was saved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,22 +197,21 @@ fn create(file: NewFile) -> Result<CreatedEntry, String> {
 }
 
 /// Adds an entry to a collection's data file.
-fn create_data_entry(
-    root: &str,
-    entry: &Collection,
-    values: Option<&Map<String, Value>>,
-) -> Result<CreatedEntry, String> {
+fn create_data_entry(root: &str, entry: &Collection) -> Result<CreatedEntry, String> {
     let file = entry.data_file.as_ref();
     let file = file.ok_or_else(|| format!("{} isn't a data file", entry.name))?;
     let path = format!("{root}/{}", file.path);
     Ok(CreatedEntry {
-        data_entry: Some(create_data_document_entry(&path, entry, values)?),
+        data_entry: Some(create_data_document_entry(&path, entry, None)?),
         path,
         notices: Vec::new(),
     })
 }
 
-fn collection_named<'a>(config: &'a SiteConfig, name: &str) -> Result<&'a Collection, String> {
+pub(super) fn collection_named<'a>(
+    config: &'a SiteConfig,
+    name: &str,
+) -> Result<&'a Collection, String> {
     let mut entries = config.content.iter();
     let found = entries.find(|entry| entry.name == name);
     found.ok_or_else(|| format!("Unknown collection {name}"))
@@ -211,7 +226,7 @@ pub fn create_file(
     group: FileGroup,
 ) -> Result<CreatedEntry, String> {
     if let Some(collection) = &group.data_collection {
-        return create_data_entry(&root, collection_named(&config, collection)?, None);
+        return create_data_entry(&root, collection_named(&config, collection)?);
     }
     let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
     let format = new_file_format(&root, &group.path, &config);
@@ -222,33 +237,6 @@ pub fn create_file(
         io: &NativeIo,
     };
     create(build_new_file(site, &group, format)?)
-}
-
-/// A new entry of `collection` with the values the user gave it.
-pub fn create_entry(
-    root: String,
-    project: ProjectType,
-    config: SiteConfig,
-    collection: String,
-    values: Map<String, Value>,
-) -> Result<CreatedEntry, String> {
-    let entry = collection_named(&config, &collection)?;
-    if entry.data_file.is_some() {
-        return create_data_entry(&root, entry, Some(&values));
-    }
-    if !takes_entries(entry) {
-        return Err(format!("{collection} takes no new files"));
-    }
-    let folder = new_entry_folder(entry).unwrap_or_default();
-    let group = folder_on_disk(format!("{root}/{folder}").trim_end_matches('/').to_string());
-    let format = collection_format(&root, entry, &config);
-    let site = NewFileSite {
-        root: &root,
-        config: &config,
-        adapter: project_adapter(project),
-        io: &NativeIo,
-    };
-    create(build_filled_file(site, entry, &group, &values, format)?)
 }
 
 /// An entry after a rename.

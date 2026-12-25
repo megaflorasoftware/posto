@@ -4,6 +4,7 @@ import type { FileEntry } from "@posto/ipc";
 import type { RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../autosave";
 import { OpenEntry } from "../openEntry";
+import { saveFile } from "../project";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
 
@@ -48,9 +49,10 @@ export function useCurrentFile(callbacks: Callbacks) {
 
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const activeSave = useRef<Promise<void> | null>(null);
-  // The open file's content as last read from or written to disk. Content
-  // still differing after a flush could not be saved (a failed write).
-  const savedContentRef = useRef("");
+  // The text of the file that the content was made from, another for each file
+  // that's opened. Content still differing after a flush could not be saved (a
+  // failed write).
+  const openText = useRef({ saved: "" });
   // Bumped when another document opens or the file closes, never on renames,
   // so a close that waited on a save can tell it still applies.
   const openGeneration = useRef(0);
@@ -63,6 +65,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     setSaveState("saving");
     const previous = activeSave.current ?? Promise.resolve();
     const entry = openEntry.current;
+    const text = openText.current;
     // The target path resolves when the write actually runs, not when it was
     // scheduled: a rename queued ahead of it may have moved the file, and a
     // write to the old path would resurrect it.
@@ -71,13 +74,12 @@ export function useCurrentFile(callbacks: Callbacks) {
       .then(() => {
         if (filePathRef.current !== null) target = filePathRef.current;
         return entry
-          ? saveEntry(entry, target, content)
-          : invoke("write_text_file", { path: target, content });
+          ? saveEntry(entry, target, content).then(() => content)
+          : saveText(text, target, content);
       })
-      .then(() => {
-        if (filePathRef.current === target && !entry) savedContentRef.current = content;
+      .then((saved) => {
         setSaveState("saved");
-        cb.current.onAfterSave?.(target, content);
+        cb.current.onAfterSave?.(target, saved);
       })
       .catch(() => {
         setSaveState("error");
@@ -89,6 +91,17 @@ export function useCurrentFile(callbacks: Callbacks) {
     return task;
   }
 
+  /** The file can have more than the edit afterwards, such as links that
+   * followed a rename. */
+  async function saveText(text: { saved: string }, path: string, content: string) {
+    const saved = await saveFile(path, text.saved, content);
+    const canShow = fileContentRef.current === content && !incompleteRef.current;
+    if (openText.current === text && saved !== content && canShow) showContent(saved);
+    // Later edits don't have the rest yet, so their save adds it again.
+    else text.saved = content;
+    return saved;
+  }
+
   /** The file can have more than the edit afterwards. */
   async function saveEntry(entry: OpenEntry, path: string, content: string) {
     const saved = await entry.save(path, content);
@@ -97,7 +110,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     if (!typed && saved.content !== content) {
       entry.accept(saved);
       showContent(saved.content);
-    } else savedContentRef.current = content;
+    } else openText.current.saved = content;
     followEntry();
   }
 
@@ -116,7 +129,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   function showContent(content: string) {
     setFileContent(content);
     fileContentRef.current = content;
-    savedContentRef.current = content;
+    openText.current.saved = content;
   }
 
   /** Renames the open file, queued behind any in-flight save so the content
@@ -140,6 +153,8 @@ export function useCurrentFile(callbacks: Callbacks) {
         setActiveKey(path);
         activeKeyRef.current = path;
         cb.current.onRenamed?.(renamed);
+        // Its links to itself have changed with it.
+        if (!incompleteRef.current) await reloadFromDisk();
       })
       .catch((error: unknown) => {
         renamed = { path: from, collection: null, folder: null, problem: String(error) };
@@ -208,7 +223,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     if (isOpen) return;
     openGeneration.current++;
     await flushPendingSave();
-    if (path === filePathRef.current && fileContentRef.current !== savedContentRef.current) {
+    if (path === filePathRef.current && fileContentRef.current !== openText.current.saved) {
       // They're in the same file, which is about to be read again.
       cb.current.onOpenError?.("Your last edits to this file couldn't be saved.");
       return;
@@ -222,7 +237,7 @@ export function useCurrentFile(callbacks: Callbacks) {
       filePathRef.current = path;
       setFileContent(content);
       fileContentRef.current = content;
-      savedContentRef.current = content;
+      openText.current = { saved: content };
       setActiveKey(key);
       activeKeyRef.current = key;
       openEntry.current = entry;
@@ -244,7 +259,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     activeKeyRef.current = null;
     openEntry.current = null;
     fileContentRef.current = "";
-    savedContentRef.current = "";
+    openText.current = { saved: "" };
     markIncomplete(false);
     setSaveState("saved");
   }
@@ -257,7 +272,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     const generation = openGeneration.current;
     await flushPendingSave();
     if (openGeneration.current !== generation) return "superseded";
-    if (incompleteRef.current || fileContentRef.current !== savedContentRef.current) {
+    if (incompleteRef.current || fileContentRef.current !== openText.current.saved) {
       return "unsaved";
     }
     closeFile();
@@ -277,6 +292,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   async function reloadFromDisk() {
     const open = filePathRef.current;
     if (!open || saveTimer.current !== undefined) return;
+    if (fileContentRef.current !== openText.current.saved) return;
     let content: string;
     try {
       content = await invoke<string>("read_text_file", { path: open });

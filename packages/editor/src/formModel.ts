@@ -1,9 +1,6 @@
 import { fieldApplies, UNSUPPORTED, type Field } from "@posto/core/site/config";
 import type { ParsedFile, ValuePath } from "@posto/core/site/frontmatter";
 import { valueError } from "@posto/core/site/validate";
-import type { FileEntry } from "@posto/ipc";
-import { basename } from "./entryNames";
-import type { ReferenceEntry } from "./project";
 
 /** Schema field a frontmatter path lands on; numeric list indices stay on
  * the list's own field definition. Null for paths the schema doesn't know. */
@@ -178,84 +175,4 @@ export function selectValues(field: Field): SelectValue[] {
     }
     return { value: asString(v), label: asString(v) };
   });
-}
-
-/**
- * Expands a reference's `value`/`label` template for one file:
- * `{name}` (filename with extension), `{path}` (repo-root-relative),
- * `{filename}` (name without extension), `{extension}`, and `{primary}`
- * (frontmatter title when known, else the bare filename). Unknown tokens
- * expand to "".
- */
-export function referenceTemplate(template: string, root: string, file: FileEntry): string {
-  // An entry that is a folder is listed by that name.
-  const name = file.dataEntry ? file.name : basename(file.path);
-  const dot = name.lastIndexOf(".");
-  const bare = dot > 0 ? name.slice(0, dot) : name;
-  const data: Record<string, string> = {
-    name,
-    path: file.path.slice(root.length + 1),
-    filename: bare,
-    extension: dot > 0 ? name.slice(dot + 1) : "",
-    primary: file.title ?? bare,
-  };
-  return template.replace(/\{([^}]+)\}/g, (_, token: string) => data[token] ?? "");
-}
-
-/** Whether a reference's `value` can name an entry of a list without IDs. Its
- * place, which is all the name it has, is another's once the list changes. */
-export function namesByTitle(template: string | null): boolean {
-  return template !== null && template.includes("{primary}") && !template.includes("name}");
-}
-
-/** The choices a file reference field offers, in sidebar order, deduped by
- * stored value. `files` should already carry titles and `.posto` ordering;
- * `entries` are the ones among them that a reference can name. */
-export function referenceOptions(input: {
-  files: FileEntry[];
-  field: Field;
-  root: string;
-  entries: ReferenceEntry[];
-}): SelectValue[] {
-  const valueTemplate =
-    typeof input.field.options?.value === "string" ? input.field.options.value : null;
-  const labelTemplate =
-    typeof input.field.options?.label === "string" ? input.field.options.label : null;
-  const entries = new Map(input.entries.map((entry) => [entry.path, entry]));
-  const byId = input.field.options?.idScheme === "framework";
-  const seen = new Set<string>();
-  return input.files.flatMap((file) => {
-    const entry = entries.get(file.path);
-    if (!entry && !file.dataEntry) return [];
-    const byPlace = file.dataEntry?.identity?.positional === true;
-    if (byPlace && (byId || !namesByTitle(valueTemplate))) return [];
-    const option = {
-      value: referenceValue({
-        id: byId ? (file.dataEntry?.id ?? entry?.id ?? null) : null,
-        template: valueTemplate,
-        root: input.root,
-        file,
-      }),
-      label:
-        (labelTemplate
-          ? referenceTemplate(labelTemplate, input.root, file)
-          : (file.title ?? file.name)) || file.name,
-    };
-    if (option.value === "" || seen.has(option.value)) return [];
-    seen.add(option.value);
-    return [option];
-  });
-}
-
-/** What a reference to `file` stores: the framework's ID for it, else the
- * field's template, else its path in the site. */
-export function referenceValue(input: {
-  id: string | null;
-  template: string | null;
-  root: string;
-  file: FileEntry;
-}): string {
-  if (input.id !== null) return input.id;
-  if (input.template) return referenceTemplate(input.template, input.root, input.file);
-  return input.file.path.slice(input.root.length + 1);
 }

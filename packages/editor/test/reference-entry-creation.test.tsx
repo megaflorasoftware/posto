@@ -106,14 +106,17 @@ test("creates and selects a referenced collection entry from its field label", a
   const path = "/repo/src/content/authors/ada-lovelace.md";
   mocks.invoke.mockImplementation((command: string, args: Record<string, unknown>) => {
     switch (command) {
-      case "reference_entries":
-        return Promise.resolve([{ path, id: null }]);
+      case "reference_options":
+        return Promise.resolve([{ value: path.slice("/repo/".length), label: "Ada Lovelace" }]);
       case "form_fields": {
         const { fields } = args.collection as { fields: unknown };
         return Promise.resolve({ fields, error: null });
       }
-      case "create_entry":
-        return Promise.resolve({ path, id: null, notices: ["Fill in the rest"] });
+      case "create_referenced_entry":
+        return Promise.resolve({
+          value: path.slice("/repo/".length),
+          notices: ["Fill in the rest"],
+        });
       default:
         throw new Error(`Unexpected command: ${command}`);
     }
@@ -131,7 +134,9 @@ test("creates and selects a referenced collection entry from its field label", a
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
   await waitFor(() => {
-    const create = mocks.invoke.mock.calls.find(([command]) => command === "create_entry");
+    const create = mocks.invoke.mock.calls.find(
+      ([command]) => command === "create_referenced_entry",
+    );
     expect(create?.[1]).toMatchObject({
       collection: "authors",
       values: { title: "Ada Lovelace" },
