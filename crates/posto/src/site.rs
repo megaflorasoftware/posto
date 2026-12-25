@@ -8,9 +8,7 @@ use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
-use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter, SiteComponents,
-};
+use posto_core::project::adapter::{InvalidationScope, ProjectAdapter, SiteComponents};
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
@@ -20,6 +18,7 @@ use posto_core::project::workspace::{
     WorkspaceScan,
 };
 use posto_core::{BodySyntax, Diagnostic, FileGroup, ProjectIo as _};
+use posto_engine::changes::affected_by;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::schemas::Schemas;
 use std::collections::BTreeSet;
@@ -182,12 +181,7 @@ impl SiteData {
             return Ok(Refreshed::Missing);
         }
         let changed: Vec<_> = changed.iter().collect();
-        let scopes = invalidation_scopes_for_paths(
-            self.adapter(),
-            &root,
-            &changed,
-            Some(&self.schemas.config),
-        );
+        let scopes = affected_by(&root, self.adapter(), &self.schemas.config, &changed);
         let mut next = self.clone();
         if scopes.contains(&InvalidationScope::ProjectType) {
             let project = detect_project(&root, &NativeIo)?;
@@ -196,10 +190,7 @@ impl SiteData {
             }
             next.project = project;
         }
-        let preferences = format!("{root}/.posto/");
-        if scopes.contains(&InvalidationScope::DerivedConfig)
-            || changed.iter().any(|path| path.starts_with(&preferences))
-        {
+        if scopes.contains(&InvalidationScope::DerivedConfig) {
             next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
@@ -210,18 +201,6 @@ impl SiteData {
             next.site_url_revision += 1;
         }
         next.list_files(&root)?;
-        // Collections that follow from the site's folders change with those.
-        let folders = |groups: &[FileGroup]| -> Vec<String> {
-            groups.iter().map(|group| group.path.clone()).collect()
-        };
-        let guessed = |entry: &posto_core::Collection| entry.guessed == Some(true);
-        if Arc::ptr_eq(&next.schemas, &self.schemas)
-            && self.schemas.config.content.iter().any(guessed)
-            && folders(&next.groups) != folders(&self.groups)
-        {
-            next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
-            next.list_files(&root)?;
-        }
         // Files' fields are listed with them.
         if scopes.contains(&InvalidationScope::Routes)
             || !Arc::ptr_eq(&next.schemas, &self.schemas)

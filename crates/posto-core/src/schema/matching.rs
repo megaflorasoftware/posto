@@ -41,6 +41,11 @@ pub(crate) fn is_content_extension(extension: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(extension))
 }
 
+/// Whether a file is of a type that can hold an entry.
+pub fn is_content_file(path: &str) -> bool {
+    extension(path).is_some_and(is_content_extension)
+}
+
 /// Whether a bundle collection has an entry at `inner`: a folder's index file,
 /// with a language or without (`hello/index.fr.md`), or a page without a
 /// folder of its own. Other files in a folder belong to its entry.

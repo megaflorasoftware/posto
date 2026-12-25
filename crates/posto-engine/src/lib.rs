@@ -1,6 +1,7 @@
 //! Posto's editing logic without an interface: what the sidebar shows, what a
 //! form holds, and what publishing will do.
 
+pub mod changes;
 pub mod collection_prefs;
 pub mod collection_settings;
 pub mod component_props;
