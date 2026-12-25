@@ -96,10 +96,6 @@ mod project {
     pub use posto_engine::mobile::*;
 }
 
-mod workspace {
-    pub use posto_backend::workspace::*;
-}
-
 /// A command `posto_invoke` accepts, as declared in src-tauri.
 #[derive(Debug)]
 pub struct Command {
@@ -248,7 +244,6 @@ commands! {
     sync git::current_branch(root);
     sync git::list_branches(root);
     sync git::checkout_branch(app, root, name, create, force);
-    sync workspace::scan_projects(root);
     sync project::repository_projects(root);
     sync project::load_project(root);
     sync project::affected_by(root, project, config, paths);
@@ -262,6 +257,7 @@ commands! {
     sync project::plan_new_file(root, config, group);
     sync project::plan_new_entry(root, config, collection, values);
     sync project::rename_target(root, config, path, content);
+    sync project::collection_preferences(source);
     sync project::update_collection_preferences(source, preferences);
     sync project::update_field_template(source, path, schema);
     sync project::update_collection_order(source, order);

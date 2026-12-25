@@ -19,7 +19,6 @@ import {
   discoverImageLibraryAssets,
   matchesImageLibraryPath,
   planMediaImport,
-  resolveImageLibraryLocation,
   serializeImageLibraryMetadata,
   usesImageDetails,
   usesPlaceholder,
@@ -231,9 +230,7 @@ export class MediaSession {
   }
 
   tabs(): MediaTab[] {
-    const libraries = this.repo.adapter.capabilities.mediaLibraries
-      ? (this.config.mediaLibraries ?? [])
-      : [];
+    const libraries = this.config.mediaLibraries ?? [];
     return [
       ...libraries.map((library) => ({
         id: library.collection,
@@ -248,7 +245,7 @@ export class MediaSession {
     ];
   }
 
-  /** Media folders (`.pages.yml` media) no other tab covers (`assets/`,
+  /** Media folders no other tab covers (`assets/`,
    * `static/`…), browsable for picking as the desktop field picker lists
    * its media folder. Read-only, like src. */
   private folderTabs(libraries: MediaLibrary[]): MediaTab[] {
@@ -480,9 +477,7 @@ export class MediaSession {
 
   /** The image-library entry a body image shows, so its sheet can open the
    * library's editor (BodyEditor's LibraryImageEditDialog). As on desktop:
-   * the library whose served folder (the entry's media folder when that
-   * lies in a library, else the library's own) holds the source, then the
-   * entry served at that path or published at that URL. Beyond desktop,
+   * the library whose folder holds the source, then the entry served at that path or published at that URL. Beyond desktop,
    * a source written relative to the document (as the body editors insert
    * library images) or a CDN URL finds the entry whose image it is. */
   async bodyImageAsset(
@@ -491,16 +486,8 @@ export class MediaSession {
     const libraries = this.config.mediaLibraries ?? [];
     if (!src || libraries.length === 0) return null;
     const document = this.repo.requireDocument();
-    const configured = document.bodyConfiguredMedia();
-    const configuredLibrary = configured
-      ? resolveImageLibraryLocation(libraries, configured.input)
-      : null;
-    const served = [
-      ...(configuredLibrary && configured
-        ? [{ library: configuredLibrary.library, media: configured }]
-        : []),
-      ...libraries.map((library) => ({ library, media: defaultLibraryMedia(library) })),
-    ]
+    const served = libraries
+      .map((library) => ({ library, media: defaultLibraryMedia(library) }))
       .sort((left, right) => right.media.output.length - left.media.output.length)
       .find((candidate) => outputContains(candidate.media.output, src));
     if (served) {

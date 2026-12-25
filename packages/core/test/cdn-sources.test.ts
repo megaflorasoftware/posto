@@ -1,208 +1,29 @@
 import { describe, expect, test } from "vitest";
 import {
-  buildAstroConfig,
-  parseCollectionSchema,
-  parseLoaderConfig,
-} from "../src/astro/collections";
-import { fieldDefaultAnnotation } from "../src/posto/annotations";
-import {
   cdnObjectForUrl,
   cdnObjectKey,
   cdnObjectUrl,
-  mediaSourceAnnotation,
-  parseCdnSources,
   derivedImageSizes,
   srcsetFor,
+  type CdnSource,
 } from "../src/media/sources";
-import { mediaInputPath, type MediaLibrary, type PagesConfig } from "../src/pagescms/config";
+import { mediaInputPath, type MediaLibrary } from "../src/pagescms/config";
 import {
   discoverImageLibraryAssets,
   imageDetailUpdates,
   imageDimensionFields,
   withImageDetails,
 } from "../src/project/mediaLibrary";
-import {
-  mergePostoConfig,
-  parsePostoIndex,
-  updatePostoIndexSource,
-  type PostoConfig,
-} from "../src/posto/config";
 
-const bunny = {
+const bunny: CdnSource = {
   name: "cdn",
   label: "CDN",
   provider: "bunny",
   bucket: "my-site-media",
   region: "ny",
-  prefix: "/images/",
-  publicUrl: "https://media.example.com/",
+  prefix: "images",
+  publicUrl: "https://media.example.com",
 };
-
-describe("mediaSourceAnnotation", () => {
-  test.each([
-    ['image().describe("value=posto.media.cdn")', "cdn"],
-    ["image().describe('value=posto.media.photo_cdn-2')", "photo_cdn-2"],
-    ["image().optional().describe(`Hero art value=posto.media.cdn`)", "cdn"],
-    ['z.optional(image().describe("value=posto.media.cdn\tfor heroes"))', "cdn"],
-    ['image().describe("initial=schema.image.width value=posto.media.cdn")', "cdn"],
-  ])("reads %s", (expression, source) => {
-    expect(mediaSourceAnnotation(expression)).toBe(source);
-  });
-
-  test.each([
-    "image()",
-    'image().describe("Stored locally")',
-    'image().describe("xvalue=posto.media.cdn")',
-    'image().describe("value=posto.media.")',
-    'image().describe("value=posto.media.cdn.extra")',
-    'image().describe("initial=posto.media.cdn")',
-    'image().describe("posto:media=cdn")',
-    '/* .describe("value=posto.media") */ image()',
-  ])("ignores %s", (expression) => {
-    expect(mediaSourceAnnotation(expression)).toBeUndefined();
-  });
-});
-
-describe("parseCdnSources", () => {
-  test("normalizes a Bunny source", () => {
-    expect(parseCdnSources([bunny])).toEqual([
-      { ...bunny, prefix: "images", publicUrl: "https://media.example.com" },
-    ]);
-  });
-
-  test("keeps S3 connection settings", () => {
-    const [source] = parseCdnSources([
-      {
-        name: "r2",
-        provider: "s3",
-        bucket: "media",
-        region: "auto",
-        endpoint: "https://account.r2.cloudflarestorage.com/",
-        pathStyle: true,
-        publicUrl: "https://cdn.example.com/site",
-      },
-    ])!;
-    expect(source.endpoint).toBe("https://account.r2.cloudflarestorage.com");
-    expect(source.pathStyle).toBe(true);
-    expect(source.publicUrl).toBe("https://cdn.example.com/site");
-  });
-
-  test.each([
-    ["an unknown provider", { provider: "ftp" }],
-    ["a name schemas cannot reference", { name: "my cdn" }],
-    ["a missing bucket", { bucket: " " }],
-    ["an insecure public URL", { publicUrl: "http://media.example.com" }],
-    ["credentials in the public URL", { publicUrl: "https://user:secret@media.example.com" }],
-    ["a query in the public URL", { publicUrl: "https://media.example.com?token=secret" }],
-    ["a prefix that escapes its folder", { prefix: "images/../private" }],
-    ["a Windows-style prefix", { prefix: "images\\private" }],
-  ])("drops %s", (_label, change) => {
-    expect(parseCdnSources([{ ...bunny, ...change }])).toBeUndefined();
-  });
-
-  test("requires an https endpoint for S3", () => {
-    const source = { ...bunny, provider: "s3" };
-    expect(parseCdnSources([source])).toBeUndefined();
-    expect(parseCdnSources([{ ...source, endpoint: "http://s3.example.com" }])).toBeUndefined();
-  });
-
-  test("keeps valid entries and the first definition of a name", () => {
-    const sources = parseCdnSources([
-      "invalid",
-      bunny,
-      { ...bunny, bucket: "ignored-duplicate" },
-      { ...bunny, name: "archive", bucket: "archive-media" },
-    ]);
-    expect(sources?.map((source) => source.bucket)).toEqual(["my-site-media", "archive-media"]);
-  });
-
-  test("ignores a value that is not a list", () => {
-    expect(parseCdnSources(bunny)).toBeUndefined();
-  });
-});
-
-describe(".posto/index.json media sources", () => {
-  test("parses sources alongside existing settings", () => {
-    const index = parsePostoIndex(
-      JSON.stringify({ collections: { order: ["posts"] }, media: { sources: [bunny] } }),
-    );
-    expect(index.collectionOrder).toEqual(["posts"]);
-    expect(index.mediaSources?.[0].name).toBe("cdn");
-  });
-
-  test("collection order updates preserve sources", () => {
-    const source = JSON.stringify({ version: 0, media: { sources: [bunny] } });
-    const updated = updatePostoIndexSource(source, ["posts"]);
-    expect(parsePostoIndex(updated).mediaSources?.[0].bucket).toBe("my-site-media");
-  });
-});
-
-describe("Astro schema bindings", () => {
-  const { loaders } = parseLoaderConfig(`
-const photos = defineCollection({
-  loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
-  schema: ({ image }) => z.object({
-    src: image().describe("value=posto.media.cdn"),
-    alt: z.string(),
-  }),
-});
-const local = defineCollection({
-  loader: glob({ pattern: "**/*.yaml", base: "./src/data/local" }),
-  schema: ({ image }) => z.object({ src: image() }),
-});
-const posts = defineCollection({
-  loader: glob({ pattern: "**/*.md", base: "./src/content/posts" }),
-  schema: ({ image }) => z.object({
-    meta: z.object({ hero: image().optional().describe("value=posto.media.cdn") }),
-  }),
-});
-export const collections = { photos, local, posts };
-`);
-  const config = buildAstroConfig(
-    [
-      {
-        name: "photos",
-        fields: [
-          { name: "src", type: "string" },
-          { name: "alt", type: "string" },
-        ],
-      },
-      { name: "local", fields: [{ name: "src", type: "string" }] },
-      {
-        name: "posts",
-        fields: [{ name: "meta", type: "object", fields: [{ name: "hero", type: "string" }] }],
-      },
-    ],
-    loaders,
-  );
-
-  test("carries the source onto libraries", () => {
-    const libraries = new Map(config.mediaLibraries?.map((item) => [item.collection, item]));
-    expect(libraries.get("photos")?.mediaSource).toBe("cdn");
-    expect(libraries.get("local")?.mediaSource).toBeUndefined();
-  });
-
-  test("carries the source onto nested image fields", () => {
-    const hero = config.content.find((entry) => entry.name === "posts")?.fields[0].fields?.[0];
-    expect(hero?.type).toBe("image");
-    expect(hero?.options?.mediaSource).toBe("cdn");
-    expect(hero?.options?.media).toBeUndefined();
-  });
-
-  test("reports each collection bound to an undefined source", () => {
-    const merged = mergePostoConfig(config, null);
-    const unknown = merged.diagnostics?.filter((item) => item.code === "unknown-media-source");
-    expect(unknown?.map((item) => item.collection).sort()).toEqual(["photos", "posts"]);
-    expect(merged.cdnSources).toBeUndefined();
-  });
-
-  test("attaches a defined source without diagnostics", () => {
-    const posto: PostoConfig = { collections: {}, mediaSources: parseCdnSources([bunny]) };
-    const merged = mergePostoConfig(config, posto);
-    expect(merged.cdnSources?.[0].name).toBe("cdn");
-    expect(merged.diagnostics?.some((item) => item.feature === "cdn-media")).toBe(false);
-  });
-});
 
 describe("CDN object keys", () => {
   const sha256 = "1a2b3c4d".repeat(8);
@@ -232,10 +53,10 @@ describe("CDN object keys", () => {
 });
 
 describe("CDN URLs", () => {
-  const sources = parseCdnSources([
-    { ...bunny, name: "a", prefix: "images" },
+  const sources: CdnSource[] = [
+    { ...bunny, name: "a" },
     { ...bunny, name: "b", publicUrl: "https://other.example.com", prefix: undefined },
-  ])!;
+  ];
 
   test("finds the source and key behind a URL", () => {
     expect(cdnObjectForUrl(sources, "https://media.example.com/images/a%20b-1a2b3c4d.jpg")).toEqual(
@@ -346,23 +167,6 @@ describe("library image dimensions", () => {
     // Import treats empty values as unset.
     expect(imageDetailUpdates(nested, { asset: { width: null } }, details)).toHaveLength(2);
   });
-
-  test("parses the annotations from generated schemas", () => {
-    const fields = parseCollectionSchema(
-      "photos",
-      JSON.stringify({
-        type: "object",
-        properties: {
-          width: { type: "number", description: "initial=schema.image.width" },
-          height: { type: "number", description: "initial=schema.image.height" },
-        },
-      }),
-    )!;
-    expect(fields.map((field) => field.options?.defaultFrom)).toEqual([
-      { field: ["image"], value: "width", locked: false },
-      { field: ["image"], value: "height", locked: false },
-    ]);
-  });
 });
 
 describe("published image values", () => {
@@ -415,142 +219,11 @@ describe("published image values", () => {
   });
 });
 
-test("configs without CDN media pass through unchanged", () => {
-  const config: PagesConfig = { media: [], content: [] };
-  expect(mergePostoConfig(config, null)).toBe(config);
-  expect(mergePostoConfig(config, { collections: {} })).toBe(config);
-});
-
-describe("field default annotations", () => {
-  test.each([
-    [
-      "initial=schema.image.capture-date",
-      { field: ["image"], value: "capture-date", locked: false },
-    ],
-    [
-      "When it was taken. initial=schema.src.capture-date",
-      { field: ["src"], value: "capture-date", locked: false },
-    ],
-    ["initial=schema.asset.src.width", { field: ["asset", "src"], value: "width", locked: false }],
-    [
-      "value=posto.media.cdn initial=schema.image.height",
-      { field: ["image"], value: "height", locked: false },
-    ],
-    ["value=schema.image.width", { field: ["image"], value: "width", locked: true }],
-    ["initial=posto.image.width", undefined],
-    ["initial=schema.image.camera", undefined],
-    ["initial=schema.width", undefined],
-    ["initial=schema.2x.width", undefined],
-    ["image:default=width", undefined],
-    [undefined, undefined],
-  ])("reads %s", (description, expected) => {
-    expect(fieldDefaultAnnotation(description)).toEqual(expected);
-  });
-
-  test("schema fields carry the annotation, including nested and optional ones", () => {
-    const fields = parseCollectionSchema(
-      "photos",
-      JSON.stringify({
-        type: "object",
-        properties: {
-          taken_at: {
-            type: "string",
-            format: "date-time",
-            description: "initial=schema.image.capture-date",
-          },
-          meta: {
-            type: "object",
-            properties: {
-              shot: {
-                anyOf: [{ type: "string", format: "date-time" }, { type: "null" }],
-                description: "initial=schema.image.capture-date",
-              },
-            },
-          },
-          alt: { type: "string", description: "Shown to screen readers" },
-        },
-        required: ["alt"],
-      }),
-    )!;
-    const byName = new Map(fields.map((field) => [field.name, field]));
-    const source = { field: ["image"], value: "capture-date", locked: false };
-    expect(byName.get("taken_at")).toMatchObject({
-      type: "date",
-      options: { defaultFrom: source },
-    });
-    expect(byName.get("meta")?.fields?.[0].options?.defaultFrom).toEqual(source);
-    expect(byName.get("alt")?.options?.defaultFrom).toBeUndefined();
-  });
-
-  test("only annotations naming the library's image field are used", () => {
-    const { loaders } = parseLoaderConfig(`
-const photos = defineCollection({
-  loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
-  schema: ({ image }) => z.object({ src: image(), width: z.number(), height: z.number() }),
-});
-export const collections = { photos };
-`);
-    const config = buildAstroConfig(
-      [
-        {
-          name: "photos",
-          fields: parseCollectionSchema(
-            "photos",
-            JSON.stringify({
-              type: "object",
-              properties: {
-                src: { type: "string" },
-                width: { type: "number", description: "initial=schema.src.width" },
-                height: { type: "number", description: "initial=schema.image.height" },
-              },
-            }),
-          )!,
-        },
-      ],
-      loaders,
-    );
-    const library = config.mediaLibraries![0];
-
-    expect(imageDimensionFields(library)).toEqual({ width: [["width"]], height: [] });
-    const warning = config.diagnostics?.find((item) => item.code === "unmatched-default-source");
-    expect(warning?.message).toContain('field height takes its initial value from "image"');
-  });
-});
-
 describe("image sizes", () => {
-  const sized = (images: unknown) =>
-    parseCdnSources([
-      {
-        name: "photos",
-        provider: "bunny",
-        bucket: "zone",
-        prefix: "photo",
-        publicUrl: "https://www.example.com",
-        images,
-      },
-    ])![0];
-
-  test("reads widths, format, and quality", () => {
-    expect(sized({ widths: [1600, 480, 800, 480], format: "jpeg", quality: 70 }).images).toEqual({
-      widths: [480, 800, 1600],
-      format: "jpeg",
-      quality: 70,
-    });
-    expect(sized({ widths: [800] }).images).toEqual({
-      widths: [800],
-      format: "webp",
-      quality: 80,
-    });
-  });
-
-  test("drops invalid widths, and needs at least one", () => {
-    expect(sized({ widths: [0, -5, 1.5, "800", 20000, 640] }).images?.widths).toEqual([640]);
-    expect(sized({ widths: [] }).images).toBeUndefined();
-    expect(sized({ format: "webp" }).images).toBeUndefined();
-    expect(sized({ widths: [800], quality: 0 }).images?.quality).toBe(80);
-  });
-
-  const source = sized({ widths: [480, 1600, 3200], quality: 80 });
+  const source: CdnSource = {
+    ...bunny,
+    images: { widths: [480, 1600, 3200], format: "webp", quality: 80 },
+  };
   const key = "photo/harbor-1a2b3c4d.jpg";
 
   test("names each size after its original, width, and quality", () => {
@@ -581,8 +254,8 @@ describe("image sizes", () => {
   test("lists sizes as a srcset", () => {
     const sizes = derivedImageSizes(source, key, "image/jpeg", { width: 2000, height: 1000 });
     expect(srcsetFor(source, sizes)).toBe(
-      "https://www.example.com/photo/harbor-1a2b3c4d-480w-q80.webp 480w, " +
-        "https://www.example.com/photo/harbor-1a2b3c4d-1600w-q80.webp 1600w",
+      "https://media.example.com/photo/harbor-1a2b3c4d-480w-q80.webp 480w, " +
+        "https://media.example.com/photo/harbor-1a2b3c4d-1600w-q80.webp 1600w",
     );
   });
 
@@ -613,10 +286,5 @@ describe("image sizes", () => {
       { path: ["placeholder"], value: details.placeholder },
     ]);
     expect(imageDetailUpdates(library, {}, { captureDate: null, dimensions: null })).toEqual([]);
-    expect(fieldDefaultAnnotation("value=schema.image.srcset")).toEqual({
-      field: ["image"],
-      value: "srcset",
-      locked: true,
-    });
   });
 });

@@ -1,10 +1,7 @@
-import YAML from "yaml";
 import { isRemoteMediaUrl, type CdnSource } from "../media/sources";
 
-// Types and helpers for the Pages CMS `.pages.yml` configuration format
-// (https://pagescms.org/docs/configuration). Only the subset posto uses is
-// modeled: media sources, content entries (collection/file/group), and field
-// definitions with component reuse.
+// The shape of a site's schemas, which Rust reads (crates/posto-core), and
+// what forms and media need from them.
 
 export interface Field {
   name: string;
@@ -46,13 +43,6 @@ export interface MediaLibrary {
   mediaSource?: string;
 }
 
-export interface SchemaDiagnostic {
-  /** Collection name, or null for a project-wide scanner notice. */
-  collection: string | null;
-  code: "custom-loader" | "missing-collections-export" | "missing-collection-config";
-  message: string;
-}
-
 export interface Diagnostic {
   feature: string;
   collection?: string | null;
@@ -70,33 +60,27 @@ export interface MediaEntry {
   relative?: boolean;
 }
 
-/** Conventional public asset directory when a project declares no media source. */
-export const DEFAULT_MEDIA: MediaEntry[] = [{ name: "default", input: "public", output: "/" }];
-
-/** Astro can optimize images anywhere under `src`, and its `image()` schema
- * stores the selected image as a path relative to the content document. */
-export const ASTRO_MEDIA: MediaEntry[] = [
-  { name: "src", input: "src", output: "src", relative: true },
-  ...DEFAULT_MEDIA,
-];
-
 export interface ContentEntry {
   name: string;
   label?: string;
   type: "collection" | "file";
+  /** The folder its files are in. Which of them belong is Rust's to say:
+   * entries of a listing carry the name of their collection. */
   path: string;
   subfolders?: boolean;
+  include?: string[];
+  exclude?: string[];
+  layout?: "file" | "bundle";
+  /** Where the entries are couldn't be determined. */
+  unresolved?: boolean;
   /** Filename template for new entries (e.g. `{year}-{month}-{day}-{primary}.md`). */
   filename?: string;
   /** Adapter-provided default used only when `filename` is not configured. */
   filenameFallback?: string;
   /** Explicit file extension for the collection's entries (no leading dot). */
   extension?: string;
-  /** Field named by `view.primary`; the entry's display/primary field. */
-  viewPrimary?: string;
   fields: Field[];
-  // `.posto` overlay settings (see posto/config.ts); never set by `.pages.yml`
-  // or Astro parsing — mergePostoConfig fills them on the effective config.
+  // Settings from `.posto`.
   /** Sidebar position from `.posto` `collections.order` (lower first). */
   order?: number;
   /** Entry-label template over frontmatter, e.g. `{fields.title}`. */
@@ -108,8 +92,6 @@ export interface ContentEntry {
   /** Item-level template controls, keyed by field path. `filename` is the
    * synthetic file-name field; frontmatter fields use their schema path. */
   fieldSchemas?: Record<string, FieldTemplateSchema>;
-  /** Collection-scoped media source, preferred over the global list. */
-  media?: MediaEntry;
   /** The glob loader has a custom `generateId`; Posto cannot derive ids from
    * file paths and must not offer an id-valued reference picker. */
   opaqueEntryIds?: boolean;
@@ -135,24 +117,8 @@ export interface PagesConfig {
   /** Connection details from `.posto/index.json` for schema-bound CDN media. */
   cdnSources?: CdnSource[];
   diagnostics?: Diagnostic[];
-}
-
-// Field types the form knows how to render; anything else falls back to a
-// plain multi-line text control.
-const KNOWN_TYPES = new Set([
-  "string",
-  "text",
-  "number",
-  "date",
-  "boolean",
-  "select",
-  "image",
-  "reference",
-  "object",
-]);
-
-function trimSlashes(path: string): string {
-  return path.replace(/^\/+|\/+$/g, "");
+  /** The frontmatter format of new files, when the site is set to one. */
+  frontmatter?: string;
 }
 
 /** Stringifies a scalar field value. Objects/arrays have no filename-safe
@@ -164,160 +130,15 @@ function scalarString(value: unknown): string {
   return "";
 }
 
-/**
- * Default output path for a media input dir when the config doesn't set one.
- * A site's `public` folder is served from the site root, so a leading
- * `public` segment must not appear in stored content paths
- * (`public/images` → `/images`, `public` → `/`).
- */
-function defaultOutput(input: string): string {
-  const served = input === "public" ? "" : input.replace(/^public\//, "");
-  return "/" + served;
-}
+/** The type of a value whose shape the form can't edit. It's shown as it is and
+ * never written. */
+export const UNSUPPORTED = "unsupported";
 
-function normalizeMedia(media: unknown): MediaEntry[] {
-  if (typeof media === "string") {
-    const input = trimSlashes(media);
-    return [{ name: "default", input, output: defaultOutput(input) }];
-  }
-  if (Array.isArray(media)) {
-    return media
-      .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
-      .filter((m) => typeof m.input === "string")
-      .map((m, i) => ({
-        name: typeof m.name === "string" ? m.name : `media-${i}`,
-        label: typeof m.label === "string" ? m.label : undefined,
-        input: trimSlashes(m.input as string),
-        output:
-          typeof m.output === "string" ? m.output : defaultOutput(trimSlashes(m.input as string)),
-      }));
-  }
-  if (media && typeof media === "object") {
-    const m = media as Record<string, unknown>;
-    if (typeof m.input === "string") {
-      return [
-        {
-          name: "default",
-          input: trimSlashes(m.input),
-          output: typeof m.output === "string" ? m.output : defaultOutput(trimSlashes(m.input)),
-        },
-      ];
-    }
-  }
-  return [];
-}
-
-function resolveField(
-  raw: Record<string, unknown>,
-  components: Record<string, unknown>,
-  seen: Set<string>,
-): Field {
-  let merged = raw;
-  const componentName = raw.component;
-  if (typeof componentName === "string") {
-    const component = components[componentName];
-    if (component && typeof component === "object" && !seen.has(componentName)) {
-      seen = new Set(seen).add(componentName);
-      // The field's own keys override the component definition's.
-      const { component: _ignored, ...overrides } = raw;
-      merged = { ...(component as Record<string, unknown>), ...overrides };
-    } else {
-      merged = { ...raw, type: "text" };
-    }
-  }
-
-  const type = typeof merged.type === "string" ? merged.type : "text";
-  const field: Field = {
-    name: typeof merged.name === "string" ? merged.name : "",
-    type: KNOWN_TYPES.has(type) ? type : "text",
-    label:
-      merged.label === false ? false : typeof merged.label === "string" ? merged.label : undefined,
-    description: typeof merged.description === "string" ? merged.description : undefined,
-    required: merged.required === true,
-    hidden: merged.hidden === true,
-    default: merged.default,
-    list:
-      merged.list === true
-        ? true
-        : merged.list && typeof merged.list === "object"
-          ? (merged.list as { min?: number; max?: number })
-          : undefined,
-    pattern:
-      typeof merged.pattern === "string" || (merged.pattern && typeof merged.pattern === "object")
-        ? (merged.pattern as Field["pattern"])
-        : undefined,
-    options:
-      merged.options && typeof merged.options === "object"
-        ? (merged.options as Record<string, unknown>)
-        : undefined,
-  };
-  if (Array.isArray(merged.fields)) {
-    field.fields = merged.fields
-      .filter((f): f is Record<string, unknown> => !!f && typeof f === "object")
-      .map((f) => resolveField(f, components, seen));
-  }
-  return field;
-}
-
-function collectEntries(
-  items: unknown,
-  components: Record<string, unknown>,
-  out: ContentEntry[],
-): void {
-  if (!Array.isArray(items)) return;
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const entry = item as Record<string, unknown>;
-    if (entry.type === "group") {
-      collectEntries(entry.items, components, out);
-      continue;
-    }
-    if (entry.type !== "collection" && entry.type !== "file") continue;
-    if (typeof entry.path !== "string") continue;
-    const fields = Array.isArray(entry.fields)
-      ? entry.fields
-          .filter((f): f is Record<string, unknown> => !!f && typeof f === "object")
-          .map((f) => resolveField(f, components, new Set()))
-      : [];
-    const view =
-      entry.view && typeof entry.view === "object" ? (entry.view as Record<string, unknown>) : {};
-    const filename =
-      typeof entry.filename === "string"
-        ? entry.filename
-        : entry.filename && typeof entry.filename === "object"
-          ? (entry.filename as { template?: unknown }).template
-          : undefined;
-    out.push({
-      name: typeof entry.name === "string" ? entry.name : "",
-      label: typeof entry.label === "string" ? entry.label : undefined,
-      type: entry.type,
-      path: trimSlashes(entry.path),
-      subfolders: entry.subfolders === false ? false : undefined,
-      filename: typeof filename === "string" ? filename : undefined,
-      extension:
-        typeof entry.extension === "string"
-          ? entry.extension.replace(/^\./, "").toLowerCase()
-          : undefined,
-      viewPrimary: typeof view.primary === "string" ? view.primary : undefined,
-      fields,
-    });
-  }
-}
-
-/** Parses `.pages.yml`. Throws on invalid YAML or a non-object document. */
-export function parsePagesConfig(source: string): PagesConfig {
-  const parsed = YAML.parse(source);
-  if (!parsed || typeof parsed !== "object") {
-    throw new Error("config is not a YAML mapping");
-  }
-  const raw = parsed as Record<string, unknown>;
-  const components =
-    raw.components && typeof raw.components === "object"
-      ? (raw.components as Record<string, unknown>)
-      : {};
-  const content: ContentEntry[] = [];
-  collectEntries(raw.content, components, content);
-  return { media: normalizeMedia(raw.media), content };
+/** Whether a field is part of `record`, the object it would be in. Fields of
+ * another branch of a union aren't. */
+export function fieldApplies(field: Field, record: Record<string, unknown>): boolean {
+  const when = field.options?.when as { field: string; values: unknown[] } | undefined;
+  return !when || when.values.includes(record[when.field]);
 }
 
 /** Fields that render in the form: everything except the special `body` key. */
@@ -325,83 +146,11 @@ export function frontmatterFields(entry: ContentEntry): Field[] {
   return entry.fields.filter((f) => f.name !== "body");
 }
 
-/**
- * Matches an absolute file path to a content entry. `file` entries match
- * exactly; `collection` entries match files under their folder (direct
- * children only when `subfolders: false`). First match wins. Entries with no
- * frontmatter fields never match — there is nothing to show in a form.
- */
-export function matchEntry(
-  config: PagesConfig,
-  root: string,
-  filePath: string,
-): ContentEntry | null {
-  const prefix = root.endsWith("/") ? root : root + "/";
-  if (!filePath.startsWith(prefix)) return null;
-  const rel = filePath.slice(prefix.length);
-  for (const entry of config.content) {
-    if (frontmatterFields(entry).length === 0) continue;
-    if (entry.dataFile) {
-      if (rel === entry.dataFile.path) return entry;
-      continue;
-    }
-    if (entry.type === "file") {
-      if (rel === entry.path) return entry;
-    } else {
-      if (!rel.startsWith(entry.path + "/")) continue;
-      const remainder = rel.slice(entry.path.length + 1);
-      if (entry.subfolders === false && remainder.includes("/")) continue;
-      return entry;
-    }
-  }
-  return null;
-}
-
 export const EMPTY_CONFIG: PagesConfig = { media: [], content: [] };
 
-/**
- * Collection entry whose folder contains `dirPath` (an absolute directory),
- * honoring `subfolders: false`. Used by "new file" to pick the schema for a
- * sidebar directory. Unlike {@link matchEntry}, entries without frontmatter
- * fields still match — the filename pattern is useful regardless.
- */
-export function matchCollectionForDir(
-  config: PagesConfig,
-  root: string,
-  dirPath: string,
-): ContentEntry | null {
-  const prefix = root.endsWith("/") ? root : root + "/";
-  const rel =
-    dirPath === root ? "" : dirPath.startsWith(prefix) ? dirPath.slice(prefix.length) : null;
-  if (rel === null) return null;
-  for (const entry of config.content) {
-    if (entry.type !== "collection") continue;
-    if (rel === entry.path) return entry;
-    if (rel.startsWith(entry.path + "/") && entry.subfolders !== false) return entry;
-  }
-  return null;
-}
-
-/**
- * File extension the collection's entries use: the explicit `extension`
- * setting, else the extension of its `filename` template. Null when neither
- * names one — callers should then accept any extension.
- */
-export function collectionExtension(entry: ContentEntry): string | null {
-  if (entry.extension) return entry.extension;
-  const match = entry.filename?.match(/\.([a-z0-9]+)$/i);
-  return match ? match[1].toLowerCase() : null;
-}
-
-/**
- * The field new-entry filenames derive from, per Pages CMS: `view.primary`,
- * else a field named `title`, else the first non-object field.
- */
+/** The field new-entry filenames derive from: one named `title`, else the
+ * first that isn't an object. */
 export function primaryField(entry: ContentEntry): Field | null {
-  if (entry.viewPrimary) {
-    const named = entry.fields.find((f) => f.name === entry.viewPrimary);
-    if (named) return named;
-  }
   return (
     entry.fields.find((f) => f.name === "title") ??
     entry.fields.find((f) => f.type !== "object") ??
@@ -557,16 +306,16 @@ export function patternFields(pattern: string, entry: ContentEntry): string[] {
 }
 
 /**
- * Initial frontmatter values for a new entry: field `default`s (from
- * `.pages.yml` or the collection's zod schema), today's date for date fields
+ * Initial frontmatter values for a new entry: field `default`s, today's date for date fields
  * the filename pattern needs, and "Untitled" for the primary field — so a
  * new file always has enough to derive a filename from.
  */
 export function newEntryValues(pattern: string, entry: ContentEntry): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const field of entry.fields) {
-    if (field.name === "body") continue;
+    if (field.name === "body" || !fieldApplies(field, values)) continue;
     if (field.default !== undefined) values[field.name] = field.default;
+    else if (field.options?.emptyAsNull === true) values[field.name] = null;
   }
   const today = new Date().toISOString().slice(0, 10);
   const needed = patternFields(pattern, entry);
@@ -691,59 +440,45 @@ function inferField(name: string, value: unknown): Field {
 
 /**
  * Builds a field list from the shape of existing frontmatter, for markdown
- * files with no schema in `.pages.yml`. Every key becomes editable; no
+ * files with no schema. Every key becomes editable; no
  * validation attributes are inferred.
  */
 export function inferFields(values: Record<string, unknown>): Field[] {
   return Object.entries(values).map(([name, value]) => inferField(name, value));
 }
 
-/**
- * Media source for an image field: `options.media` by name, else the entry's
- * collection-scoped source (from Pages CMS configuration), else the first global.
- */
+/** Media source for an image field: `options.media` by name, else the site's
+ * first. */
 export function resolveMedia(
   config: PagesConfig,
   field: Field,
-  entry?: ContentEntry | null,
   values?: Record<string, unknown>,
 ): MediaEntry | null {
   const name = field.options?.media;
-  let media: MediaEntry | null;
-  if (typeof name === "string") {
-    media = config.media.find((m) => m.name === name) ?? null;
-  } else {
-    media = entry?.media ?? config.media[0] ?? null;
-  }
+  const media =
+    typeof name === "string"
+      ? (config.media.find((m) => m.name === name) ?? null)
+      : (config.media[0] ?? null);
   return media && values ? expandMediaEntry(media, values) : media;
 }
 
 /** Media source that owns an existing stored output path. Explicit
  * `options.media` remains authoritative; otherwise the most specific output
- * prefix wins (`/projects` before `/`). Collection-scoped media participates
- * alongside globals and wins an equal-prefix tie. */
+ * prefix wins (`/projects` before `/`). */
 export function resolveMediaForValue(
   config: PagesConfig,
   field: Field,
   outputPath: string,
-  entry?: ContentEntry | null,
   values: Record<string, unknown> = {},
 ): MediaEntry | null {
-  if (typeof field.options?.media === "string") {
-    return resolveMedia(config, field, entry, values);
-  }
-  const candidates = [entry?.media, ...config.media]
-    .filter((media): media is MediaEntry => media !== undefined)
-    .map((media, index) => ({ media: expandMediaEntry(media, values), index }))
-    .filter(
-      (candidate): candidate is { media: MediaEntry; index: number } => candidate.media !== null,
-    );
+  if (typeof field.options?.media === "string") return resolveMedia(config, field, values);
   const value = outputPath.startsWith("/") ? outputPath : `/${outputPath}`;
-  const matches = candidates
-    .map(({ media, index }) => ({ media, index, output: normalizedOutput(media) }))
+  const matches = config.media
+    .flatMap((media) => expandMediaEntry(media, values) ?? [])
+    .map((media, index) => ({ media, index, output: normalizedOutput(media) }))
     .filter(({ output }) => value.startsWith(`${output}/`))
     .sort((a, b) => b.output.length - a.output.length || a.index - b.index);
-  return matches[0]?.media ?? resolveMedia(config, field, entry, values);
+  return matches[0]?.media ?? resolveMedia(config, field, values);
 }
 
 /** Resolves a media source's input and public output paths for one entry.

@@ -172,14 +172,23 @@ describe("useCurrentFile concurrency", () => {
     });
   });
 
-  test("an invalid form edit updates the latest-content ref without saving", async () => {
+  test("a value the file can't have doesn't keep the rest from being saved", async () => {
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/post.md"));
 
-    act(() => result.current.onFormEdit("invalid draft", false));
+    act(() => result.current.onFormEdit("the rest", false));
+    await act(() => result.current.flushPendingSave());
+    expect(commandCalls("write_text_file").at(-1)?.[1]).toEqual({
+      path: "/site/post.md",
+      content: "the rest",
+    });
+    expect(result.current.saveState).toBe("invalid");
 
-    expect(result.current.fileContentRef.current).toBe("invalid draft");
-    expect(commandCalls("write_text_file")).toHaveLength(0);
+    // The form took another value it can't write, so nothing changes on disk.
+    act(() => result.current.onFormEdit("the rest", false));
+    expect(result.current.hasPendingSave()).toBe(false);
+    act(() => result.current.onFormEdit("the rest", true));
+    expect(result.current.saveState).toBe("saved");
   });
 
   test("clearPendingSave prevents a deleted or reverted file from being rewritten", () => {
@@ -250,7 +259,7 @@ describe("useCurrentFile concurrency", () => {
   test("closeFileAfterSave keeps a file open when its edits could not be saved", async () => {
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/post.md"));
-    act(() => result.current.onFormEdit("invalid draft", false));
+    act(() => result.current.onFormEdit("the rest", false));
 
     let outcome: string | undefined;
     await act(async () => {
@@ -259,7 +268,7 @@ describe("useCurrentFile concurrency", () => {
 
     expect(outcome).toBe("unsaved");
     expect(result.current.filePath).toBe("/site/post.md");
-    expect(result.current.fileContent).toBe("invalid draft");
+    expect(result.current.fileContent).toBe("the rest");
   });
 
   test("closeFileAfterSave keeps a file open when its last write failed", async () => {

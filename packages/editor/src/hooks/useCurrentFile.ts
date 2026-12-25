@@ -20,6 +20,10 @@ export function useCurrentFile(callbacks: Callbacks) {
   const [dataEntry, setDataEntry] = useState<FileEntry["dataEntry"]>(undefined);
   const [fileContent, setFileContent] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
+  // The form shows values that the content doesn't have. Everything else is
+  // saved all the same.
+  const [incomplete, setIncomplete] = useState(false);
+  const incompleteRef = useRef(false);
 
   // Latest values for callbacks that outlive the render they were created in
   // (autosave timer, awaited file opens).
@@ -37,8 +41,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const activeSave = useRef<Promise<void> | null>(null);
   // The open file's content as last read from or written to disk. Content
-  // still differing after a flush could not be saved (invalid form, failed
-  // write).
+  // still differing after a flush could not be saved (a failed write).
   const savedContentRef = useRef("");
   // Bumped when another document opens or the file closes, never on renames,
   // so a close that waited on a save can tell it still applies.
@@ -137,17 +140,16 @@ export function useCurrentFile(callbacks: Callbacks) {
     }, AUTOSAVE_DELAY_MS);
   }
 
-  // Form edits only reach disk while the form validates; invalid states keep
-  // the in-memory content (so Raw shows it) but never save.
+  function markIncomplete(next: boolean) {
+    incompleteRef.current = next;
+    setIncomplete(next);
+  }
+
+  /** What a form emits can always be saved. `valid` is false while it shows
+   * values the file can't have, which stay in the form. */
   function onFormEdit(content: string, valid: boolean) {
-    if (valid) {
-      onEdit(content);
-    } else {
-      setFileContent(content);
-      fileContentRef.current = content;
-      clearPendingSave();
-      setSaveState("invalid");
-    }
+    markIncomplete(!valid);
+    if (content !== fileContentRef.current) onEdit(content);
   }
 
   async function openFile(target: string | FileEntry) {
@@ -157,6 +159,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     if (key === activeKeyRef.current) return;
     openGeneration.current++;
     await flushPendingSave();
+    markIncomplete(false);
     if (path === filePathRef.current) {
       setActiveKey(key);
       activeKeyRef.current = key;
@@ -192,6 +195,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     setDataEntry(undefined);
     fileContentRef.current = "";
     savedContentRef.current = "";
+    markIncomplete(false);
     setSaveState("saved");
   }
 
@@ -203,13 +207,16 @@ export function useCurrentFile(callbacks: Callbacks) {
     const generation = openGeneration.current;
     await flushPendingSave();
     if (openGeneration.current !== generation) return "superseded";
-    if (fileContentRef.current !== savedContentRef.current) return "unsaved";
+    if (incompleteRef.current || fileContentRef.current !== savedContentRef.current) {
+      return "unsaved";
+    }
     closeFile();
     return "closed";
   }
 
   /** Replaces the in-memory content with what's on disk (already read). */
   function setContentFromDisk(content: string) {
+    markIncomplete(false);
     setFileContent(content);
     fileContentRef.current = content;
     savedContentRef.current = content;
@@ -244,7 +251,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     filePathRef,
     fileContent,
     fileContentRef,
-    saveState,
+    saveState: incomplete ? ("invalid" as const) : saveState,
     openFile,
     closeFile,
     closeFileAfterSave,

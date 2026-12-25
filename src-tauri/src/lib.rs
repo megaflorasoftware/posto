@@ -11,7 +11,6 @@ mod media;
 mod project;
 mod repos;
 mod settings;
-mod workspace;
 
 use posto_backend::{AppDirs, Backend};
 use tauri::Manager;
@@ -114,7 +113,6 @@ pub fn run() {
             git::current_branch,
             git::list_branches,
             git::checkout_branch,
-            workspace::scan_projects,
             project::repository_projects,
             project::load_project,
             project::affected_by,
@@ -128,6 +126,7 @@ pub fn run() {
             project::plan_new_file,
             project::plan_new_entry,
             project::rename_target,
+            project::collection_preferences,
             project::update_collection_preferences,
             project::update_field_template,
             project::update_collection_order,

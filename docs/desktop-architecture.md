@@ -13,15 +13,16 @@ crates/
   posto-engine     Headless app logic: sessions, forms, sidebar, media, publishing.
   posto-updater    Checks the release feed, verifies, downloads and installs updates.
   posto            The GPUI app.
-src-tauri          Android only: a thin Tauri wrapper over posto-backend.
+src-tauri          Android only: a thin Tauri wrapper over posto-backend and
+                   posto-engine.
 packages/, apps/ios, apps/mobile
-                   The TypeScript logic, which iOS and Android still run.
+                   The TypeScript that iOS and Android run.
 ```
 
 ## Rules
 
 - **Only `posto` knows about GPUI.** The other crates build and test without a
-  window, and the iOS app can adopt them later. Keep their APIs plain: owned
+  window, and the mobile apps use them. Keep their APIs plain: owned
   data in and out, serde types, no lifetimes in public structs, and no
   callbacks that assume a thread.
 - **Nothing blocks the UI thread.** Functions below `posto` are blocking. The
@@ -29,9 +30,16 @@ packages/, apps/ios, apps/mobile
 - **State belongs to a window.** Each window owns a `Workspace` entity with its
   own site, open file, dev server and preview. The only globals are settings,
   the GitHub session and the update check.
-- **The TypeScript is the specification** while both exist. Ports keep its
-  names (in snake_case) and module boundaries, so a fix on one side is easy to
-  find on the other. Where Rust must differ, a comment says why.
+- **Rust is the specification** for what a site is: detection, schemas,
+  `.posto/`, which files belong to a collection, routes, entry IDs, components
+  and new files. The mobile apps ask through `posto_engine::mobile` and derive
+  none of it, so a framework adapter is written once. Its calls are stateless
+  and answer for a whole list or form, because JavaScript has to wait for them.
+- **Some logic exists twice**, in Rust for desktop and in TypeScript for mobile:
+  the form, media libraries, publishing plans and the Markdown body. Mobile's
+  form follows desktop's rules for what an edit writes. It only edits YAML
+  frontmatter; other formats can be read there but not changed. Keep names and
+  module boundaries alike, so a fix on one side is easy to find on the other.
 
 ## Golden fixtures
 
@@ -42,6 +50,11 @@ checked against recorded output from the originals.
 `scripts/golden/` holds the generators, which run the TypeScript with Vitest
 and write JSON to `crates/<crate>/tests/golden/`. The fixtures are committed,
 so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
+What only Rust does has no generator; those fixtures are recorded from Rust.
+
+It goes the other way for the mobile apps' demo, which has no Rust behind it.
+`crates/posto-engine/tests/mobile.rs` records what Rust says of the demo site in
+`packages/ipc/src/demo-project.json`, and fails when that's out of date.
 
 The TypeScript editor, which Android uses, loses some content on save: tables,
 comments, links around images, what's nested under numbered items, task list

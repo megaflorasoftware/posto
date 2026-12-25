@@ -9,6 +9,8 @@ import {
   type ManagedRepo,
   type WorkflowRun,
 } from "./index";
+import demoSite from "./demo-site.json";
+import { mockProjectCommand, type MockFiles } from "./mockProject";
 import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
 
 /**
@@ -19,254 +21,9 @@ import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
  * and may only be installed explicitly by a browser app entrypoint.
  */
 
-const mockFiles: Record<string, string> = {
-  "/mock/site/.pages.yml": [
-    "media: public/images",
-    "content:",
-    "  - name: blog",
-    "    label: Blog",
-    "    type: collection",
-    "    path: src/blog",
-    "    fields:",
-    "      - { name: title, label: Title, type: string, required: true }",
-    "      - { name: slug, label: Slug, type: string, pattern: '^[a-z0-9-]+$' }",
-    "      - { name: publish_date, label: Publish Date, type: date }",
-    "      - { name: draft, label: Draft, type: boolean }",
-    "      - { name: tags, label: Tags, type: string, list: true }",
-    "      - { name: cover, label: Cover, type: image }",
-    "      - name: images",
-    "        label: Images",
-    "        type: object",
-    "        list: true",
-    "        fields:",
-    "          - { name: src, label: Image, type: image }",
-    "          - { name: alt, label: Description, type: string }",
-    "      - { name: related, label: Related post, type: reference, options: { collection: blog } }",
-    "      - { name: see_also, label: See also, type: reference, list: true, options: { collection: blog } }",
-    "      - name: works",
-    "        label: Works (in descending order)",
-    "        type: object",
-    "        list: true",
-    "        fields:",
-    "          - { name: src, label: Work, type: reference, options: { collection: blog } }",
-    "      - { name: body, label: Body, type: rich-text }",
-    "  - name: pages",
-    "    label: Pages",
-    "    type: collection",
-    "    path: src/pages",
-    "    filename: '{title}.mdx'",
-    "    fields:",
-    "      - name: layout",
-    "        label: Layout",
-    "        type: reference",
-    "        required: true",
-    "        options:",
-    "          collection: layouts",
-    "          value: '../layouts/{name}'",
-    "          label: '{filename}'",
-    "      - { name: title, label: Title, type: string, required: true }",
-    "  - name: layouts",
-    "    label: Layouts",
-    "    type: collection",
-    "    path: src/layouts",
-    "    filename: '{primary}.astro'",
-    "",
-  ].join("\n"),
-  // `.posto` overlay fixtures: pages before blog, blog sorted by date with a
-  // templated entry label — exercising the collection-preferences path.
-  "/mock/site/.posto/index.json": JSON.stringify(
-    { version: 0, collections: { order: ["pages", "blog"] } },
-    null,
-    2,
-  ),
-  "/mock/site/.posto/collections/pages.json": JSON.stringify({ pinned: ["index.mdx"] }, null, 2),
-  "/mock/site/.posto/collections/blog.json": JSON.stringify(
-    {
-      displayName: "Writing",
-      entryName: "{fields.title}",
-      filename: "{fields.title}.mdx",
-      sort: { by: "fields.publish_date", direction: "desc" },
-    },
-    null,
-    2,
-  ),
-  // Astro content-collection fixtures: `posts` has no `.pages.yml` entry, so
-  // its form schema comes from the generated JSON Schema (fallback path).
-  "/mock/site/src/content.config.ts": [
-    'import { defineCollection, reference, z } from "astro:content";',
-    'import { glob } from "astro/loaders";',
-    "",
-    "const posts = defineCollection({",
-    '  loader: glob({ pattern: "**/*.md", base: "./posts" }),',
-    '  schema: z.object({ hero: reference("media") }),',
-    "});",
-    "",
-    "const media = defineCollection({",
-    '  loader: glob({ pattern: "**/*.{yaml,yml,json}", base: "./media" }),',
-    "  schema: ({ image }) => z.object({ image: image(), alt: z.string() }),",
-    "});",
-    "",
-    "export const collections = { posts, media };",
-    "",
-  ].join("\n"),
-  "/mock/site/.astro/collections/posts.schema.json": JSON.stringify({
-    $ref: "#/definitions/posts",
-    definitions: {
-      posts: {
-        type: "object",
-        properties: {
-          title: { type: "string", minLength: 3 },
-          hero: {
-            anyOf: [
-              { type: "string" },
-              {
-                type: "object",
-                properties: { id: { type: "string" }, collection: { type: "string" } },
-                required: ["id", "collection"],
-              },
-            ],
-          },
-          published: { type: "boolean", default: false },
-          count: { type: "number", minimum: 0, maximum: 10 },
-          tags: { type: "array", items: { type: "string" }, minItems: 1 },
-          status: { type: "string", enum: ["draft", "review", "published"] },
-          pubDate: {
-            anyOf: [
-              { type: "string", format: "date-time" },
-              { type: "string", format: "date" },
-              { type: "integer", format: "unix-time" },
-            ],
-          },
-          author: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              email: { type: "string", format: "email" },
-            },
-            required: ["name"],
-            additionalProperties: false,
-          },
-          links: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: { label: { type: "string" }, url: { type: "string" } },
-              required: ["label", "url"],
-              additionalProperties: false,
-            },
-          },
-          relatedAuthor: {
-            anyOf: [
-              { type: "string" },
-              {
-                type: "object",
-                properties: { id: { type: "string" }, collection: { type: "string" } },
-                required: ["id", "collection"],
-                additionalProperties: false,
-              },
-              {
-                type: "object",
-                properties: { slug: { type: "string" }, collection: { type: "string" } },
-                required: ["slug", "collection"],
-                additionalProperties: false,
-              },
-            ],
-          },
-          misc: {},
-          $schema: { type: "string" },
-        },
-        required: ["title", "tags", "author"],
-        additionalProperties: false,
-      },
-    },
-    $schema: "http://json-schema.org/draft-07/schema#",
-  }),
-  "/mock/site/.astro/collections/media.schema.json": JSON.stringify({
-    type: "object",
-    properties: {
-      image: { type: "string" },
-      alt: { type: "string" },
-    },
-    required: ["image", "alt"],
-  }),
-  "/mock/site/media/portraits/person.yaml": "image: ./person.jpg\nalt: Portrait\n",
-  "/mock/site/media/portraits/person.jpg": "[mock image]",
-  "/mock/site/public/images/photo.jpg": "[mock image]",
-  "/mock/site/public/images/nested/logo.png": "[mock image]",
-  "/mock/site/public/downloads/guide.pdf": "[mock pdf]",
-  "/mock/site/public/media/theme.mp3": "[mock audio]",
-  "/mock/site/public/media/trailer.mp4": "[mock video]",
-  "/mock/site/.hidden.txt": "hidden fixture",
-  "/mock/site/dist/generated.txt": "build fixture",
-  "/mock/site/node_modules/example/readme.txt": "dependency fixture",
-  "/mock/site/src/layouts/BaseLayout.astro": "<html><slot /></html>",
-  "/mock/site/src/layouts/PostLayout.astro": "<article><slot /></article>",
-  "/mock/site/src/layouts/notes.txt": "not a layout",
-  "/mock/site/index.md": "# Home\n\nWelcome.\n",
-  "/mock/site/posts/first.md":
-    "---\ntitle: First post\nhero: portraits/person\npublished: true\ncount: 3\ntags:\n  - alpha\n  - beta\nauthor:\n  name: Henry\n  email: h@example.com\nlinks:\n  - label: Home\n    url: /\n  - label: About\n    url: /about\n---\n\nHello world.\n",
-  "/mock/site/notes.txt": "Some notes.\n",
-  // Gives the desktop/mobile "Open Site" affordance a URL to resolve in dev.
-  "/mock/site/astro.config.mjs":
-    "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({\n  site: 'https://example.com',\n});\n",
-  "/mock/repos/example-org/posto/astro.config.mjs":
-    "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({\n  site: 'https://example.com',\n});\n",
-  "/mock/site/src/styles/global.css": "body {\n  margin: 0;\n}\n",
-  "/mock/site/public/theme.css": ":root {\n  --accent: rebeccapurple;\n}\n",
-  "/mock/site/src/blog/with-slug.mdx":
-    "---\ntitle: X\nslug: custom-slug\npublish_date: 2026-02-06\nrelated: src/blog/no-slug.mdx\nsee_also:\n  - src/blog/no-slug.mdx\nworks:\n  - src: src/blog/no-slug.mdx\n  - src: src/blog/with-slug.mdx\nimages:\n  - src: /images/photo.jpg\n    alt: A photo\n  - src: /images/nested/logo.png\n    alt: The logo\n---\n\nBody.\n",
-  "/mock/site/src/blog/no-slug.mdx": "---\ntitle: Y\npublish_date: 2026-01-03\n---\n\nBody.\n",
-  "/mock/site/src/blog/mdx-demo.mdx": [
-    "---",
-    "title: MDX demo",
-    "---",
-    "",
-    "import CaptionedImage from '../components/CaptionedImage.astro';",
-    "import Callout from '../components/Callout.astro';",
-    "",
-    "# A post with components",
-    "",
-    'Some **markdown** ahead of a component, with inline <Callout kind="tip" /> JSX.',
-    "",
-    '<CaptionedImage src="/images/photo.jpg" width={640}>',
-    "  A caption with *emphasis*.",
-    "</CaptionedImage>",
-    "",
-    "export const updated = '2026-07-03';",
-    "",
-    "Regular paragraph after.",
-    "",
-  ].join("\n"),
-  "/mock/site/src/components/CaptionedImage.astro": [
-    "---",
-    "interface Props {",
-    "  src: string;",
-    "  alt?: string;",
-    "  width?: number;",
-    "  caption?: string;",
-    "}",
-    "const { src, alt = '', width, caption } = Astro.props;",
-    "---",
-    "<figure><img src={src} alt={alt} width={width} /><figcaption>{caption}</figcaption></figure>",
-  ].join("\n"),
-  "/mock/site/src/components/pull-quote.astro": [
-    "---",
-    "interface Props {",
-    "  author: string;",
-    "  source?: string;",
-    "}",
-    "---",
-    "<blockquote><slot /><cite>{Astro.props.author}</cite></blockquote>",
-  ].join("\n"),
-  "/mock/site/src/components/Callout.astro": [
-    "---",
-    "interface Props {",
-    "  kind: 'tip' | 'warning';",
-    "}",
-    "---",
-    "<aside class={Astro.props.kind}><slot /></aside>",
-  ].join("\n"),
-};
+/** The demo site's files. Rust reads its schemas from them for
+ * `demo-project.json` (crates/posto-engine/tests/mobile.rs). */
+const mockFiles: Record<string, string> = { ...demoSite };
 
 // Files removed via delete_file; list_files' static groups filter these out
 // so deletion is observable in the mock, mirroring the real backend.
@@ -401,77 +158,88 @@ function listMockDirFiles(dir: string, extensions: string[]) {
     .map((path) => ({ name: path.split("/").pop() as string, path }));
 }
 
+function mockGroups(): FileGroup[] {
+  const groups: FileGroup[] = [
+    {
+      label: "",
+      path: "/mock/site",
+      files: [
+        { name: "index.md", path: "/mock/site/index.md" },
+        { name: "notes.txt", path: "/mock/site/notes.txt" },
+      ],
+    },
+    {
+      label: "src/content/posts",
+      path: "/mock/site/posts",
+      files: [{ name: "first.md", path: "/mock/site/posts/first.md" }],
+    },
+    {
+      label: "src/pages",
+      path: "/mock/site/src/pages",
+      files: [
+        { name: "about.mdx", path: "/mock/site/src/pages/about.mdx" },
+        { name: "index.mdx", path: "/mock/site/src/pages/index.mdx" },
+      ],
+    },
+    {
+      label: "src/pages/blog",
+      path: "/mock/site/src/pages/blog",
+      files: [{ name: "index.mdx", path: "/mock/site/src/pages/blog/index.mdx" }],
+    },
+    {
+      label: "src/blog",
+      path: "/mock/site/src/blog",
+      files: [
+        { name: "no-slug.mdx", path: "/mock/site/src/blog/no-slug.mdx" },
+        { name: "with-slug.mdx", path: "/mock/site/src/blog/with-slug.mdx" },
+        { name: "mdx-demo.mdx", path: "/mock/site/src/blog/mdx-demo.mdx" },
+      ],
+    },
+  ].map((group) => {
+    // Files created through the mock (create_text_file) appear alongside
+    // the static entries, like a real directory re-listing would show.
+    const created = Object.keys(mockFiles)
+      .filter(
+        (path) =>
+          path.startsWith(group.path + "/") &&
+          !path.slice(group.path.length + 1).includes("/") &&
+          /\.(md|mdx|markdown|txt)$/i.test(path) &&
+          !group.files.some((file) => file.path === path),
+      )
+      .map((path) => ({ name: path.split("/").pop() as string, path }));
+    return {
+      ...group,
+      files: [...group.files, ...created]
+        .filter((file) => !mockDeleted.has(file.path))
+        .map((file) => {
+          const frontmatter = mockFrontmatter(file.path);
+          return { ...file, title: mockTitle(frontmatter), frontmatter };
+        }),
+    };
+  });
+  const styles = Object.keys(mockFiles)
+    .filter((path) => path.endsWith(".css") && !mockDeleted.has(path))
+    .sort()
+    .map((path) => ({ name: path.split("/").pop() as string, path }));
+  if (styles.length > 0) {
+    groups.push({ label: "Styles", path: "/mock/site", kind: "styles", files: styles });
+  }
+  return groups;
+}
+
+const mockSite: MockFiles = {
+  read: (path) => (path in mockFiles && !mockDeleted.has(path) ? mockFiles[path] : null),
+  list: (dir) =>
+    mockDirectories.has(dir) ? listMockDirFiles(dir, []).map(({ path }) => path) : [],
+  groups: mockGroups,
+};
+
 async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
+  const answer = mockProjectCommand(cmd, args ?? {}, mockSite);
+  if (answer !== undefined) return answer;
   switch (cmd) {
-    case "list_files": {
-      const groups: FileGroup[] = [
-        {
-          label: "",
-          path: "/mock/site",
-          files: [
-            { name: ".pages.yml", path: "/mock/site/.pages.yml" },
-            { name: "index.md", path: "/mock/site/index.md" },
-            { name: "notes.txt", path: "/mock/site/notes.txt" },
-          ],
-        },
-        {
-          label: "src/content/posts",
-          path: "/mock/site/posts",
-          files: [{ name: "first.md", path: "/mock/site/posts/first.md" }],
-        },
-        {
-          label: "src/pages",
-          path: "/mock/site/src/pages",
-          files: [
-            { name: "about.mdx", path: "/mock/site/src/pages/about.mdx" },
-            { name: "index.mdx", path: "/mock/site/src/pages/index.mdx" },
-          ],
-        },
-        {
-          label: "src/pages/blog",
-          path: "/mock/site/src/pages/blog",
-          files: [{ name: "index.mdx", path: "/mock/site/src/pages/blog/index.mdx" }],
-        },
-        {
-          label: "src/blog",
-          path: "/mock/site/src/blog",
-          files: [
-            { name: "no-slug.mdx", path: "/mock/site/src/blog/no-slug.mdx" },
-            { name: "with-slug.mdx", path: "/mock/site/src/blog/with-slug.mdx" },
-            { name: "mdx-demo.mdx", path: "/mock/site/src/blog/mdx-demo.mdx" },
-          ],
-        },
-      ].map((group) => {
-        // Files created through the mock (create_text_file) appear alongside
-        // the static entries, like a real directory re-listing would show.
-        const created = Object.keys(mockFiles)
-          .filter(
-            (path) =>
-              path.startsWith(group.path + "/") &&
-              !path.slice(group.path.length + 1).includes("/") &&
-              /\.(md|mdx|markdown|txt)$/i.test(path) &&
-              !group.files.some((file) => file.path === path),
-          )
-          .map((path) => ({ name: path.split("/").pop() as string, path }));
-        return {
-          ...group,
-          files: [...group.files, ...created]
-            .filter((file) => !mockDeleted.has(file.path))
-            .map((file) => {
-              const frontmatter = mockFrontmatter(file.path);
-              return { ...file, title: mockTitle(frontmatter), frontmatter };
-            }),
-        };
-      });
-      const styles = Object.keys(mockFiles)
-        .filter((path) => path.endsWith(".css") && !mockDeleted.has(path))
-        .sort()
-        .map((path) => ({ name: path.split("/").pop() as string, path }));
-      if (styles.length > 0) {
-        groups.push({ label: "Styles", path: "/mock/site", kind: "styles", files: styles });
-      }
-      return groups;
-    }
+    case "list_files":
+      return mockGroups();
     case "list_dir_files": {
       const dir = args?.dir as string;
       const extensions = (args?.extensions as string[]) ?? [];
@@ -579,11 +347,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     }
     case "read_text_file": {
       const path = args?.path as string;
-      // Missing dotfile reads must fail like the real backend so ".pages.yml
-      // absent" is distinguishable from an empty config.
-      if (!(path in mockFiles) && path.endsWith(".pages.yml")) {
-        throw new Error(`Failed to read ${path}`);
-      }
       return mockFiles[path] ?? "";
     }
     case "read_text_file_optional": {
@@ -1049,10 +812,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       const next = [root, ...recents.filter((r) => r !== root)].slice(0, 10);
       localStorage.setItem("posto-recent-roots", JSON.stringify(next));
       return null;
-    }
-    case "scan_projects": {
-      const root = args?.root as string;
-      return [{ dir: root, markers: ["package.json", "astro.config.mjs"] }];
     }
     default:
       throw new Error(`Unknown command: ${cmd}`);

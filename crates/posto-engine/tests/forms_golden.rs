@@ -1,6 +1,5 @@
-//! Replays the edits recorded by `scripts/golden/forms.mjs` (the real
-//! TypeScript form editors) through `Form` and `new_file`, and checks every
-//! write byte for byte.
+//! Replays edits recorded from the TypeScript form editors, which are gone,
+//! through `Form` and `new_file`, and checks every write byte for byte.
 
 use posto_core::frontmatter::{parse_file, FrontmatterFormat};
 use posto_core::project::data_document::{

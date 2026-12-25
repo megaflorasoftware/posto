@@ -226,6 +226,7 @@ import { planCdnPublish, countPendingCdnMedia } from "../../packages/editor/src/
 import { validateImageLibraryAssets } from "../../packages/editor/src/imageLibraryValidation";
 import { editValueAtPath, metadataExtension } from "../../packages/editor/src/imageLibraryMetadata";
 import { filePathDirname, normalizeFilePath } from "../../packages/editor/src/filePaths";
+import { owned } from "../../packages/editor/test/owned";
 
 interface Site {
   files: Record<string, string>;
@@ -323,7 +324,7 @@ async function record(
   let result: unknown = null;
   let error: string | null = null;
   try {
-    result = await run(groups);
+    result = await run(owned(config, ROOT, groups));
   } catch (caught) {
     error = errorText(caught);
   }
@@ -467,7 +468,7 @@ const publicSite: Site = {
       2,
     ),
     "src/data/places.toml":
-      '# Places\n[harbor]\nhero = "/images/old/photo.jpg" # main\n\n[dock]\nhero = "/images/x.jpg"\n',
+      '[harbor]\nhero = "/images/old/photo.jpg"\n\n[dock]\nhero = "/images/x.jpg"\n',
   },
 };
 

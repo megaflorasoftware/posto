@@ -9,7 +9,7 @@ import {
   type DeploymentRun,
   type DeploymentState,
 } from "@posto/core/github/deployment";
-import type { ProjectAdapter } from "@posto/core/project/adapter";
+import type { ProjectType } from "@posto/core/project/project";
 
 const POLL_INTERVAL_MS = 15_000;
 const TICK_INTERVAL_MS = 1_000;
@@ -60,21 +60,21 @@ export function DeploymentStatus({
   name,
   branch,
   root,
-  adapter,
+  project,
   siteUrlVersion,
 }: {
   owner: string;
   name: string;
   branch: string;
   root: string;
-  adapter: ProjectAdapter;
+  project: ProjectType;
   siteUrlVersion: number;
 }) {
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
   const [pagesUrl, setPagesUrl] = useState<string | null>(null);
-  const siteUrl = useSiteUrl(root, adapter, siteUrlVersion);
+  const siteUrl = useSiteUrl(root, project, siteUrlVersion);
 
   useEffect(() => {
     let active = true;

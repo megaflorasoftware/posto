@@ -1,10 +1,15 @@
 //! What the iOS and Android apps get for a site.
 
 use posto_backend::paths::PathExt as _;
+use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentRef, InvalidationScope};
-use posto_core::project::detect::ProjectType;
+use posto_core::project::detect::{detect_project, ProjectType};
+use posto_core::project::registry::project_adapter;
+use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, FileGroup, PathKind, ProjectIo, SiteConfig};
+use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::mobile::{self, CollectionPreferences, SiteFile};
+use posto_engine::schemas::Schemas;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -114,6 +119,72 @@ impl Site {
 
     fn at(&self, path: &str) -> String {
         format!("{}/{path}", self.root)
+    }
+}
+
+/// Every site in `POSTO_SITES` (separated by `:`) is read only.
+///
+/// `POSTO_SITES=~/Code/a:~/Code/b cargo test -p posto-engine --test mobile -- --ignored`
+#[test]
+#[ignore = "needs real sites"]
+fn real_sites_get_what_desktop_has() {
+    let sites = std::env::var("POSTO_SITES").expect("POSTO_SITES");
+    for root in sites.split(':') {
+        let sent = |value: Value| -> Value {
+            serde_json::from_str(&value.to_string()).expect("what JavaScript sends back")
+        };
+        // As `SiteData::load` in the desktop app.
+        let project = detect_project(root, &NativeIo).expect("project");
+        let adapter = project_adapter(project.kind);
+        let schemas = Schemas::load(root, adapter, &NativeIo, None);
+        let mut groups = load_physical_groups(root).expect("files");
+        groups.extend(load_data_groups(root, Some(&schemas.config)));
+
+        let loaded = mobile::load_project(root.to_string()).expect("project");
+        assert_eq!(loaded.project, project, "{root}");
+        assert_eq!(loaded.error, schemas.error, "{root}");
+        let config = sent(serde_json::to_value(&loaded.config).expect("json"));
+        let config: SiteConfig = serde_json::from_value(config).expect("config");
+        assert_eq!(config, *schemas.config, "{root}");
+
+        let listed = mobile::list_site(root.to_string(), config.clone()).expect("files");
+        assert_eq!(listed.len(), groups.len(), "{root}");
+        let (mut files, mut owned) = (Vec::new(), 0);
+        for (mobile, desktop) in listed.iter().zip(&groups) {
+            assert_eq!(
+                (&mobile.path, &mobile.label),
+                (&desktop.path, &desktop.label)
+            );
+            assert_eq!(mobile.files.len(), desktop.files.len(), "{}", desktop.path);
+            for (entry, file) in mobile.files.iter().zip(&desktop.files) {
+                assert_eq!(entry.file, *file);
+                let owner = match &desktop.data_collection {
+                    Some(name) => Some(name.clone()),
+                    None => match_entry(&schemas.config, root, &file.path).map(|c| c.name.clone()),
+                };
+                assert_eq!(entry.collection, owner, "{}", file.path);
+                owned += usize::from(owner.is_some());
+                files.push(SiteFile {
+                    path: file.path.clone(),
+                    content: std::fs::read_to_string(&file.path).unwrap_or_default(),
+                    slug: None,
+                });
+            }
+        }
+        let routes = mobile::file_routes(root.to_string(), project.kind, files.clone());
+        for (file, route) in files.iter().zip(&routes) {
+            assert_eq!(
+                *route,
+                adapter.route_for_file(root, &file.path, &file.content)
+            );
+        }
+        println!(
+            "{root}: {:?}, {} collections, {} files ({owned} in a collection), {} routes",
+            project.kind,
+            config.content.len(),
+            files.len(),
+            routes.iter().flatten().count()
+        );
     }
 }
 
@@ -316,6 +387,8 @@ fn a_template_leaves_the_fields_definition() {
     };
     let updated = mobile::update_collection_preferences(Some(POSTS.into()), preferences);
     let updated: Value = serde_json::from_str(&updated).expect("json");
+    let read = mobile::collection_preferences(updated.to_string());
+    assert_eq!(read.display_name.as_deref(), Some("Writing"));
     assert_eq!(updated["displayName"], "Writing");
     assert_eq!(updated["path"], "content/posts");
     let updated = mobile::update_collection_order(None, vec!["posts".into()]);

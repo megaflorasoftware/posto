@@ -1,8 +1,6 @@
-import { mediaSourceFromDescription } from "../posto/annotations";
-
 // CDN-backed media sources. A site's schema declares that a field or library
 // uses a source by name; `.posto/index.json` supplies that source's connection
-// details. Secrets are never part of this model: they stay in each device's
+// details, which Rust parses. Secrets are never part of this model: they stay in each device's
 // keychain.
 
 export type CdnProvider = "bunny" | "s3";
@@ -81,28 +79,6 @@ export function srcsetFor(source: Pick<CdnSource, "publicUrl">, sizes: DerivedIm
   return sizes.map((size) => `${cdnObjectUrl(source, size.key)} ${size.width}w`).join(", ");
 }
 
-/** Reads `images`. Invalid widths are dropped; without any, there are no sizes. */
-function imageSizes(value: unknown): CdnImageSizes | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const doc = value as Record<string, unknown>;
-  const widths = Array.isArray(doc.widths)
-    ? [
-        ...new Set(
-          doc.widths.filter(
-            (width): width is number =>
-              Number.isInteger(width) && width >= 1 && width <= MAX_IMAGE_SIDE,
-          ),
-        ),
-      ].sort((a, b) => a - b)
-    : [];
-  if (widths.length === 0) return undefined;
-  const quality =
-    Number.isInteger(doc.quality) && (doc.quality as number) >= 1 && (doc.quality as number) <= 100
-      ? (doc.quality as number)
-      : 80;
-  return { widths, format: doc.format === "jpeg" ? "jpeg" : "webp", quality };
-}
-
 /** Whether a stored media value is an absolute URL rather than a local path. */
 export function isRemoteMediaUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim());
@@ -161,98 +137,4 @@ export function cdnObjectForUrl(
     return safe && inPrefix ? { source, key } : null;
   }
   return null;
-}
-
-const SOURCE_NAME = /^[A-Za-z0-9_-]+$/;
-const DESCRIBE_CALL = /\.describe\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
-
-/** Reads the CDN source named by a schema expression's `.describe()` text, as
- * in `image().describe("value=posto.media.cdn")`. */
-export function mediaSourceAnnotation(expression: string): string | undefined {
-  for (const call of expression.matchAll(DESCRIBE_CALL)) {
-    const source = mediaSourceFromDescription(call[2]);
-    if (source) return source;
-  }
-  return undefined;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
-}
-
-/** Normalizes an https base URL. Embedded credentials, queries, and fragments
- * are rejected because the value is committed and prefixed onto stored paths. */
-function httpsBaseUrl(value: unknown): string | undefined {
-  const source = text(value);
-  if (!source) return undefined;
-  let url: URL;
-  try {
-    url = new URL(source);
-  } catch {
-    return undefined;
-  }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-    return undefined;
-  }
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-}
-
-/** Returns the normalized object prefix, or null when it could escape the
- * configured folder. An absent or empty prefix means the bucket root. */
-function objectPrefix(value: unknown): string | null | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.includes("\\")) return null;
-  const prefix = value.trim().replace(/^\/+|\/+$/g, "");
-  if (prefix === "") return undefined;
-  const safe = prefix
-    .split("/")
-    .every((segment) => segment !== "" && segment !== "." && segment !== "..");
-  return safe ? prefix : null;
-}
-
-function parseSource(value: unknown): CdnSource | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const doc = value as Record<string, unknown>;
-  const name = text(doc.name);
-  const bucket = text(doc.bucket);
-  const publicUrl = httpsBaseUrl(doc.publicUrl);
-  const prefix = objectPrefix(doc.prefix);
-  const provider = doc.provider;
-  if (!name || !SOURCE_NAME.test(name) || !bucket || !publicUrl || prefix === null) return null;
-  if (provider !== "bunny" && provider !== "s3") return null;
-
-  const label = text(doc.label);
-  const region = text(doc.region);
-  const images = imageSizes(doc.images);
-  const shared = {
-    name,
-    ...(label ? { label } : {}),
-    bucket,
-    ...(region ? { region } : {}),
-    ...(prefix ? { prefix } : {}),
-    publicUrl,
-    ...(images ? { images } : {}),
-  };
-  if (provider === "bunny") return { ...shared, provider };
-
-  const endpoint = httpsBaseUrl(doc.endpoint);
-  if (!endpoint) return null;
-  return {
-    ...shared,
-    provider,
-    endpoint,
-    ...(typeof doc.pathStyle === "boolean" ? { pathStyle: doc.pathStyle } : {}),
-  };
-}
-
-/** Parses `media.sources` tolerantly, like the rest of `.posto`: invalid entries
- * are dropped and the first definition of a repeated name wins. */
-export function parseCdnSources(value: unknown): CdnSource[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const sources = new Map<string, CdnSource>();
-  for (const item of value) {
-    const source = parseSource(item);
-    if (source && !sources.has(source.name)) sources.set(source.name, source);
-  }
-  return sources.size > 0 ? [...sources.values()] : undefined;
 }

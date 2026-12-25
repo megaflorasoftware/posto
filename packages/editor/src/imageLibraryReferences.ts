@@ -13,6 +13,7 @@ import {
 } from "@posto/core/pagescms/config";
 import {
   parseFile,
+  requireEditable,
   serializeFile,
   setValue,
   type ValuePath,
@@ -84,25 +85,21 @@ export function isImageValueField(field: Field): boolean {
   return field.type === "image" || IMAGE_NAME.test(field.name);
 }
 
-export function entryForPath(
+/** The site's content files with the collection each belongs to, once each. */
+export function filesWithEntries(
   config: PagesConfig,
-  root: string,
-  filePath: string,
-): ContentEntry | null {
-  const prefix = root.endsWith("/") ? root : `${root}/`;
-  if (!filePath.startsWith(prefix)) return null;
-  const relative = filePath.slice(prefix.length);
-  for (const entry of config.content) {
-    if (entry.dataFile) {
-      if (relative === entry.dataFile.path) return entry;
-    } else if (entry.type === "file") {
-      if (relative === entry.path) return entry;
-    } else if (relative.startsWith(`${entry.path}/`)) {
-      const remainder = relative.slice(entry.path.length + 1);
-      if (entry.subfolders !== false || !remainder.includes("/")) return entry;
+  groups: FileGroup[],
+): Array<{ path: string; entry: ContentEntry }> {
+  const names = new Map<string, string>();
+  for (const group of groups) {
+    for (const file of group.files) {
+      if (file.collection && !names.has(file.path)) names.set(file.path, file.collection);
     }
   }
-  return null;
+  return [...names].flatMap(([path, name]) => {
+    const entry = config.content.find((candidate) => candidate.name === name);
+    return entry ? [{ path, entry }] : [];
+  });
 }
 
 function defaultLibraryMedia(library: MediaLibrary): MediaEntry {
@@ -113,7 +110,6 @@ function defaultLibraryMedia(library: MediaLibrary): MediaEntry {
 function outputReplacement(
   current: string,
   field: Field,
-  entry: ContentEntry,
   values: Record<string, unknown>,
   root: string,
   config: PagesConfig,
@@ -121,7 +117,7 @@ function outputReplacement(
   relocations: ImageLibraryRelocation[],
 ): string | null {
   const media =
-    resolveMediaForValue(config, field, current, entry, values) ?? defaultLibraryMedia(library);
+    resolveMediaForValue(config, field, current, values) ?? defaultLibraryMedia(library);
   const oldAbsolute = mediaInputPath(root, media, current);
   const relocation = relocations.find((candidate) => candidate.oldImagePath === oldAbsolute);
   if (!relocation) return null;
@@ -132,7 +128,6 @@ function fieldUpdates(
   fields: Field[],
   values: Record<string, unknown>,
   basePath: ValuePath,
-  entry: ContentEntry,
   root: string,
   config: PagesConfig,
   library: MediaLibrary,
@@ -163,7 +158,6 @@ function fieldUpdates(
       const replacement = outputReplacement(
         value,
         field,
-        entry,
         values,
         root,
         config,
@@ -182,7 +176,6 @@ function fieldUpdates(
 
 function markdownOutputMap(
   documentPath: string,
-  entry: ContentEntry,
   values: Record<string, unknown>,
   root: string,
   config: PagesConfig,
@@ -190,7 +183,7 @@ function markdownOutputMap(
   relocations: ImageLibraryRelocation[],
   includeAlt: boolean,
 ): Map<string, { destination: string; alt?: string }> {
-  const candidates = [entry.media, ...config.media, defaultLibraryMedia(library)]
+  const candidates = [...config.media, defaultLibraryMedia(library)]
     .filter((media): media is MediaEntry => !!media)
     .flatMap((media) => {
       const expanded = expandMediaEntry(media, values);
@@ -411,10 +404,9 @@ export async function planImageLibraryReferenceUpdates(input: {
   library: MediaLibrary;
   relocations: ImageLibraryRelocation[];
 }): Promise<ImageLibraryReferenceUpdatePlan> {
-  const paths = new Set(input.groups.flatMap((group) => group.files.map((file) => file.path)));
-  const results = await mapWithConcurrency([...paths], REFERENCE_READ_CONCURRENCY, async (path) => {
-    const entry = entryForPath(input.config, input.root, path);
-    if (!entry) return null;
+  const files = filesWithEntries(input.config, input.groups);
+  const results = await mapWithConcurrency(files, REFERENCE_READ_CONCURRENCY, async (file) => {
+    const { path, entry } = file;
     const previous = await invoke<string>("read_text_file", { path });
     let replacements = 0;
     if (entry.dataFile) {
@@ -427,12 +419,14 @@ export async function planImageLibraryReferenceUpdates(input: {
           entry.fields,
           values,
           locator.path,
-          entry,
           input.root,
           input.config,
           input.library,
           input.relocations,
         );
+        if (updates.length > 0 && parsed.readOnly) {
+          throw new Error(`Could not update references in ${path}: ${parsed.readOnly}`);
+        }
         for (const update of updates) setDataValue(parsed, update.path, update.value);
         replacements += updates.length;
       }
@@ -450,19 +444,18 @@ export async function planImageLibraryReferenceUpdates(input: {
       entry.fields,
       values,
       [],
-      entry,
       input.root,
       input.config,
       input.library,
       input.relocations,
     );
+    if (updates.length > 0) requireEditable(parsed, path);
     for (const update of updates) setValue(parsed.doc, update.path, update.value);
     replacements += updates.length;
     const markdown = rewriteMarkdownImages(
       parsed.body,
       markdownOutputMap(
         path,
-        entry,
         values,
         input.root,
         input.config,

@@ -286,32 +286,6 @@ fn list_files_groups_a_markdown_tree() {
 }
 
 #[test]
-fn scan_projects_finds_markers() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::create_dir_all(root.join("apps/site/.posto")).unwrap();
-    std::fs::write(root.join("pnpm-workspace.yaml"), "packages: [apps/*]").unwrap();
-    std::fs::write(root.join("apps/site/astro.config.mjs"), "").unwrap();
-    std::fs::write(root.join("apps/site/.posto/index.json"), r#"{"version":1}"#).unwrap();
-
-    assert_eq!(
-        ok("scan_projects", json!({ "root": root })),
-        json!([
-            {
-                "dir": root,
-                "markers": ["pnpm-workspace.yaml"],
-                "postoIndex": null,
-            },
-            {
-                "dir": root.join("apps/site"),
-                "markers": [".posto", ".posto/index.json", "astro.config.mjs"],
-                "postoIndex": r#"{"version":1}"#,
-            },
-        ])
-    );
-}
-
-#[test]
 fn projects_load_with_their_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

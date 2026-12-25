@@ -15,8 +15,8 @@ use crate::site_url::resolve_site_url;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::posto::config::{
-    update_posto_collection_source, update_posto_field_template_source, update_posto_index_source,
-    PostoCollectionSettings, POSTO_DIR,
+    parse_posto_collection, update_posto_collection_source, update_posto_field_template_source,
+    update_posto_index_source, PostoCollectionSettings, POSTO_DIR,
 };
 use posto_core::project::adapter::{
     invalidation_scopes_for_paths, ComponentFields, ComponentRef, FileRoute, InvalidationScope,
@@ -457,10 +457,25 @@ pub fn rename_target(
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CollectionPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<CollectionSort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Vec<String>>,
+}
+
+/// The preferences a `.posto` collection file has. A malformed one has none.
+pub fn collection_preferences(source: String) -> CollectionPreferences {
+    let settings = parse_posto_collection(&source).unwrap_or_default();
+    CollectionPreferences {
+        display_name: settings.display_name,
+        entry_name: settings.entry_name,
+        sort: settings.sort,
+        pinned: settings.pinned,
+    }
 }
 
 /// A `.posto` collection file with other preferences. The rest of it stays.

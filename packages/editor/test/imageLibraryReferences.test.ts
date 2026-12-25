@@ -38,6 +38,7 @@ import {
   rewriteMarkdownImageDestinations,
   rewriteMarkdownMediaDestinations,
 } from "../src/imageLibraryReferences";
+import { owned } from "./owned";
 
 describe("image library reference updates", () => {
   beforeEach(() => {
@@ -70,7 +71,9 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups: [{ path: "src/content/posts", files: [{ name: "hello.md", path }] }] as FileGroup[],
+      groups: owned(config, root, [
+        { path: "src/content/posts", files: [{ name: "hello.md", path }] },
+      ] as FileGroup[]),
       library,
       relocations: [
         {
@@ -127,7 +130,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -175,13 +178,13 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups: [
+      groups: owned(config, root, [
         {
           label: "posts",
           path: `${root}/src/content/posts`,
           files: [{ name: "hello.mdx", path }],
         },
-      ],
+      ]),
       library,
       relocations: [
         {
@@ -366,7 +369,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -392,7 +395,7 @@ describe("image library reference updates", () => {
     const repeatedPlan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -439,7 +442,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {

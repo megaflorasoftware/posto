@@ -1,0 +1,192 @@
+import { describe, expect, test } from "vitest";
+import type { ContentEntry, Field } from "@posto/core/pagescms/config";
+import { DataEntryForm, FrontmatterForm } from "../src/forms";
+import { newItemValue } from "../src/formModel";
+
+const entry = (fields: Field[]): ContentEntry => ({
+  name: "posts",
+  type: "collection",
+  path: "posts",
+  fields,
+});
+
+const title: Field = { name: "title", label: "Title", type: "string", required: true };
+const slug: Field = { name: "slug", type: "string", pattern: "^[a-z-]+$" };
+
+function form(content: string, fields: Field[]) {
+  return new FrontmatterForm(content, entry(fields));
+}
+
+describe("values a file can't have", () => {
+  test("stay in the form and don't keep the rest from being saved", () => {
+    const post = form("---\ntitle: Hi\nslug: hi\n---\nBody\n", [title, slug]);
+
+    const rejected = post.edit(["slug"], "Not A Slug");
+    expect(rejected).toEqual({ content: "---\ntitle: Hi\nslug: hi\n---\nBody\n", valid: false });
+    expect(post.values().slug).toBe("Not A Slug");
+    expect(post.errors().get("slug")).toMatch(/pattern/);
+
+    expect(post.edit(["title"], "Hello").content).toContain('title: "Hello"\nslug: hi\n');
+    expect(post.setBody("New\n").content).toMatch(/slug: hi\n---\nNew\n$/);
+
+    const fixed = post.edit(["slug"], "fixed");
+    expect(fixed.valid).toBe(true);
+    expect(fixed.content).toContain('slug: "fixed"');
+  });
+
+  test("a required value that's cleared keeps the file's", () => {
+    const post = form("---\ntitle: Hi\n---\n", [title]);
+    const cleared = post.edit(["title"], undefined);
+    expect(cleared.content).toBe("---\ntitle: Hi\n---\n");
+    expect(post.values().title).toBeUndefined();
+    expect(post.errors().get("title")).toBe("Title is required");
+  });
+
+  test("a new list item isn't in the file until it has a value", () => {
+    const tags: Field = { name: "tags", type: "string", list: true };
+    const post = form("---\ntags:\n  - a\n---\n", [tags]);
+
+    expect(post.listAppend(["tags"], "")).toEqual({
+      content: "---\ntags:\n  - a\n---\n",
+      valid: true,
+    });
+    expect(post.values().tags).toEqual(["a", ""]);
+    expect(post.edit(["tags", 1], "b").content).toBe('---\ntags:\n  - a\n  - "b"\n---\n');
+
+    post.listAppend(["tags"], "");
+    expect(post.listRemove(["tags"], 0).content).toBe('---\ntags:\n  - "b"\n---\n');
+    expect(post.values().tags).toEqual(["b", ""]);
+    post.listRemove(["tags"], 1);
+    expect(post.values().tags).toEqual(["b"]);
+  });
+
+  test("an error follows its item when the list changes", () => {
+    const links: Field = { name: "links", type: "object", list: true, fields: [slug] };
+    const post = form("---\nlinks:\n  - slug: a\n  - slug: b\n---\n", [links]);
+    post.edit(["links", 1, "slug"], "B B");
+    post.listMove(["links"], 1, 0);
+    expect([...post.errors().keys()]).toEqual(["links.0.slug"]);
+    post.listRemove(["links"], 0);
+    expect(post.errors().size).toBe(0);
+  });
+});
+
+describe("what an edit writes", () => {
+  test("nothing but the edit: no defaults", () => {
+    const draft: Field = { name: "draft", type: "boolean", default: true };
+    const views: Field = { name: "views", type: "number", options: { buildDefault: 0 } };
+    const post = form("---\ntitle: Hi # keep\n---\n", [title, draft, views, slug]);
+    expect(post.edit(["slug"], "hi").content).toBe('---\ntitle: Hi # keep\nslug: "hi"\n---\n');
+  });
+
+  test("all of a list that's only there by default", () => {
+    const tags: Field = {
+      name: "tags",
+      type: "string",
+      list: true,
+      options: { buildDefault: ["news"] },
+    };
+    const post = form("---\ntitle: Hi\n---\n", [title, tags]);
+    post.listAppend(["tags"], "");
+    expect(post.values().tags).toEqual(["news", ""]);
+    expect(post.edit(["tags", 1], "more").content).toContain('tags:\n  - "news"\n  - "more"\n');
+  });
+
+  test("null for an empty value whose key has to be there", () => {
+    const cover: Field = { name: "cover", type: "string", options: { emptyAsNull: true } };
+    const post = form("---\ncover: a.jpg\n---\n", [cover]);
+    expect(post.edit(["cover"], undefined)).toEqual({
+      content: "---\ncover: null\n---\n",
+      valid: true,
+    });
+  });
+
+  test("a select's choice in the type the schema has", () => {
+    const level: Field = { name: "level", type: "select", options: { values: [1, 2] } };
+    const post = form("---\nlevel: 1\n---\n", [level]);
+    expect(post.edit(["level"], "2").content).toBe("---\nlevel: 2\n---\n");
+  });
+
+  test("never a value the form can't edit", () => {
+    const extra: Field = { name: "extra", type: "unsupported", required: true };
+    const content = "---\ntitle: Hi\nextra: [[1, 2], [3]]\n---\n";
+    const post = form(content, [title, extra]);
+    expect(post.errors().size).toBe(0);
+    expect(post.edit(["extra"], "x").content).toBe(content);
+    expect(post.listAppend(["extra"], "x").content).toBe(content);
+    expect(post.setBody("Body\n").content).toBe(`${content}Body\n`);
+    post.edit(["title"], "Hello");
+    expect(post.values().extra).toEqual([[1, 2], [3]]);
+  });
+
+  test("the branch of a union that the values pick", () => {
+    const when = (value: string) => ({ when: { field: "kind", values: [value] } });
+    const fields: Field[] = [
+      { name: "kind", type: "select", options: { values: ["link", "size"] } },
+      { name: "value", type: "string", required: true, options: when("link") },
+      { name: "value", type: "number", options: { ...when("size"), max: 5 } },
+    ];
+    const post = form("---\nkind: size\nvalue: 1\n---\n", fields);
+    expect(post.edit(["value"], 9).valid).toBe(false);
+    expect(post.edit(["value"], 3).content).toBe("---\nkind: size\nvalue: 3\n---\n");
+  });
+
+  test("a new object item has only defaults and what's required", () => {
+    const item: Field = {
+      name: "links",
+      type: "object",
+      list: true,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "url", type: "string" },
+        { name: "open", type: "boolean", default: true },
+        { name: "rank", type: "number", required: true },
+      ],
+    };
+    expect(newItemValue(item)).toEqual({ label: "", open: true });
+  });
+});
+
+describe("files this can't write back", () => {
+  test.each([
+    ["TOML", '+++\ntitle = "Hi" # note\ndate = 2024-02-01\n+++\nBody\n'],
+    ["JSON", '{\n  "title": "Hi"\n}\n\nBody\n'],
+    ["JSON", '---json\n{ "title": "Hi" }\n---\nBody\n'],
+    ["YAML", "\n---\ntitle: Hi\n---\nBody\n"],
+    ["YAML", "---yaml\ntitle: Hi\n---\nBody\n"],
+  ])("show %s fields, and keep the block when the body changes", (format, content) => {
+    const post = form(content, [title]);
+    expect(post.parseError).toBeNull();
+    expect(post.readOnly).toContain(format);
+    expect(post.values().title).toBe("Hi");
+    expect(post.edit(["title"], "Changed").content).toBe(content);
+    expect(post.setBody("New\n").content).toBe(content.replace("Body\n", "New\n"));
+  });
+
+  test.each(["+++\ntitle = \n+++\nBody\n", "---js\n{}\n---\n", "---\ntitle: Hi\nBody\n"])(
+    "say so when the fields can't be read: %j",
+    (content) => {
+      const post = form(content, [title]);
+      expect(post.parseError).not.toBeNull();
+      expect(post.edit(["title"], "x").content).toBe(content);
+    },
+  );
+
+  test("a body that only looks like frontmatter is a body", () => {
+    for (const content of ["{{ template }}\n", "----\ntext\n", "# Hi\n"]) {
+      const post = form(content, [title]);
+      expect(post.readOnly).toBeNull();
+      expect(post.body()).toBe(content);
+    }
+  });
+
+  test("TOML data with comments can be seen but not edited", () => {
+    const people = { ...entry([title]), dataFile: { format: "toml" as const, path: "a.toml" } };
+    const at = { id: "ada", path: ["ada"], format: "toml" as const };
+    const commented = '# People\n[ada]\ntitle = "Ada"\n';
+    const kept = new DataEntryForm(commented, people, at);
+    expect(kept.values()).toEqual({ title: "Ada" });
+    expect(kept.readOnly).not.toBeNull();
+    expect(new DataEntryForm('[ada]\ntitle = "Ada"\n', people, at).readOnly).toBeNull();
+  });
+});

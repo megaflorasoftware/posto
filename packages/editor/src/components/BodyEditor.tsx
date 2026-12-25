@@ -29,9 +29,8 @@ import {
   type MediaEntry,
   type PagesConfig,
 } from "@posto/core/pagescms/config";
-import { importInfo, resolveImportPath, splitLeadingImports } from "@posto/core/mdx/mdx";
-import type { ComponentRef, ComponentSchemaSource } from "@posto/core/project/adapter";
-import type { EntryIdSource } from "@posto/core/project/entryIds";
+import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
+import type { InsertableComponent } from "@posto/core/project/project";
 import { ComponentPicker } from "./ComponentPicker";
 import { Dialog } from "./Dialog";
 import {
@@ -50,7 +49,7 @@ import {
   mdxNodes,
   type ComponentBlockSchema,
 } from "./MdxNodes";
-import { useProjectIO } from "../projectIO";
+import { componentFields, importedComponents, type LoadedProject } from "../project";
 import {
   markdownMediaEditorContent,
   markdownMediaOutputPath,
@@ -459,8 +458,8 @@ function toManagedImports(statements: string[], body: string): ManagedImport[] {
   });
 }
 
-export function bodyEditorMode(mdx: boolean, componentBlocks: ComponentSchemaSource | null) {
-  return { mdx, componentBlocksEnabled: componentBlocks !== null };
+export function bodyEditorMode(mdx: boolean, componentBlocks: boolean) {
+  return { mdx, componentBlocksEnabled: componentBlocks };
 }
 
 /**
@@ -494,8 +493,7 @@ export function BodyEditor(props: {
   /** Full config + sidebar groups, for field controls inside component cards. */
   config: PagesConfig;
   groups: FileGroup[];
-  componentBlocks: ComponentSchemaSource | null;
-  entryIds: EntryIdSource | null;
+  project: LoadedProject;
   componentSchemaVersion?: number;
   toolbarLeading?: ReactNode;
   toolbarTrailing?: ReactNode;
@@ -505,13 +503,15 @@ export function BodyEditor(props: {
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   onChange: (markdown: string) => void;
 }) {
-  const { mdx, componentBlocksEnabled } = bodyEditorMode(props.mdx, props.componentBlocks);
+  const { mdx, componentBlocksEnabled } = bodyEditorMode(
+    props.mdx,
+    props.project.capabilities.componentBlocks,
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [externalImageDrop, setExternalImageDrop] = useState<ExternalImageDrop | null>(null);
   const [componentPickerOpen, setComponentPickerOpen] = useState(false);
   const [editingImage, setEditingImage] = useState<EditableImageRequest | null>(null);
   const [schemas, setSchemas] = useState<Record<string, ComponentBlockSchema>>({});
-  const projectIO = useProjectIO();
   const configuredMedia = props.configuredMedia
     ? expandMediaEntry(props.configuredMedia, props.templateValues)
     : null;
@@ -869,48 +869,28 @@ export function BodyEditor(props: {
     editor.view.dom.dataset.empty = editor.isEmpty ? "true" : "false";
   }, [editor, props.value, mdx]);
 
-  // The active adapter owns component discovery and prop parsing. The editor
-  // only consumes neutral fields and slot metadata for components imported by
+  // Rust finds components and reads their props. The editor only consumes
+  // neutral fields and slot metadata for components imported by
   // this document.
   const importsKey = mdx ? splitLeadingImports(props.value).imports.join("\u0000") : "";
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       const loaded: Record<string, ComponentBlockSchema> = {};
-      const source = props.componentBlocks;
-      if (!source) {
-        if (!cancelled) {
-          setSchemas({});
-          componentSchemas.current = {};
-          editor?.view.dispatch(editor.state.tr.setMeta("mdxSchemas", true));
-        }
-        return;
-      }
-      await Promise.all(
-        (importsKey === "" ? [] : importsKey.split("\u0000")).map(async (statement) => {
-          const { names, spec } = importInfo(statement);
-          if (!spec || names.length === 0) return;
-          const file = resolveImportPath(props.path, spec);
-          if (!file) return;
-          try {
-            const result = await source.componentFields(
-              { name: names[0], path: file },
-              projectIO,
-              props.config,
-            );
-            if (!result) return;
-            for (const name of names) {
-              loaded[name] = {
-                fields: result.fields,
-                slots: result.slots ?? [],
-                hasDefaultSlot: result.hasDefaultSlot ?? false,
-              };
-            }
-          } catch {
-            // One broken import should not hide schemas for the rest.
-          }
-        }),
+      const imported = (importsKey === "" ? [] : importsKey.split("\u0000")).flatMap((statement) =>
+        importedComponents(statement, props.path),
       );
+      if (componentBlocksEnabled) {
+        const results = await componentFields(props.project, imported).catch(() => []);
+        results.forEach((result, index) => {
+          if (!result) return;
+          loaded[imported[index].name] = {
+            fields: result.fields,
+            slots: result.slots ?? [],
+            hasDefaultSlot: result.hasDefaultSlot ?? false,
+          };
+        });
+      }
       if (cancelled) return;
       setSchemas(loaded);
       // The markdown pipeline and the slot-sync plugin read schemas outside
@@ -924,18 +904,18 @@ export function BodyEditor(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     importsKey,
-    projectIO,
     props.path,
-    props.componentBlocks,
+    componentBlocksEnabled,
     props.componentSchemaVersion,
-    props.config,
+    props.project.project.type,
+    props.project.config,
   ]);
 
   // Inserts the picked component at the cursor and, when it isn't imported
   // yet, adds the import at the top of the document. A cursor inside written
   // text gets an inline component; an empty paragraph (or block position)
   // gets a block one, so the paragraph is never split by the insert.
-  function insertComponent(file: ComponentRef) {
+  function insertComponent(file: InsertableComponent) {
     if (!editor) return;
     const name = file.name;
     const alreadyImported = importsRef.current.some((imp) => imp.names.includes(name));
@@ -955,7 +935,7 @@ export function BodyEditor(props: {
       : [emptySlot(null)];
     if (!alreadyImported) {
       importsRef.current.push({
-        statement: props.componentBlocks?.importFor(file, props.path) ?? "",
+        statement: file.import,
         names: [name],
         pinned: false,
       });
@@ -1017,7 +997,7 @@ export function BodyEditor(props: {
       config: props.config,
       root: props.root,
       groups: props.groups,
-      entryIds: props.entryIds,
+      project: props.project,
       entry: props.entry ?? null,
       templateValues: props.templateValues,
     }),
@@ -1026,7 +1006,7 @@ export function BodyEditor(props: {
       props.config,
       props.root,
       props.groups,
-      props.entryIds,
+      props.project,
       props.entry,
       props.templateValues,
     ],
@@ -1176,10 +1156,11 @@ export function BodyEditor(props: {
                 }}
               />
             )}
-            {componentPickerOpen && componentBlocksEnabled && props.componentBlocks && (
+            {componentPickerOpen && componentBlocksEnabled && (
               <ComponentPicker
                 root={props.root}
-                source={props.componentBlocks}
+                project={props.project.project.type}
+                documentPath={props.path}
                 onClose={() => setComponentPickerOpen(false)}
                 onPick={(file) => {
                   setComponentPickerOpen(false);

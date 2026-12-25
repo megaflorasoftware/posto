@@ -119,6 +119,11 @@ pub async fn rename_target(
 }
 
 #[tauri::command]
+pub fn collection_preferences(source: String) -> CollectionPreferences {
+    mobile::collection_preferences(source)
+}
+
+#[tauri::command]
 pub fn update_collection_preferences(
     source: Option<String>,
     preferences: CollectionPreferences,

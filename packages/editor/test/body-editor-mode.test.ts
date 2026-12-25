@@ -14,19 +14,17 @@ import {
 import { EditableBlockImage, EditableImage } from "../src/components/EditableImage";
 import { htmlNodes } from "../src/components/HtmlNodes";
 import { mdxNodes } from "../src/components/MdxNodes";
-import { genericAdapter } from "@posto/core/project/generic";
-import { astroAdapter } from "@posto/core/project/astro";
 
 test("MDX preservation does not depend on component discovery", () => {
-  expect(bodyEditorMode(true, genericAdapter.capabilities.componentBlocks)).toEqual({
+  expect(bodyEditorMode(true, false)).toEqual({
     mdx: true,
     componentBlocksEnabled: false,
   });
-  expect(bodyEditorMode(true, astroAdapter.capabilities.componentBlocks)).toEqual({
+  expect(bodyEditorMode(true, true)).toEqual({
     mdx: true,
     componentBlocksEnabled: true,
   });
-  expect(bodyEditorMode(false, astroAdapter.capabilities.componentBlocks)).toEqual({
+  expect(bodyEditorMode(false, true)).toEqual({
     mdx: false,
     componentBlocksEnabled: true,
   });

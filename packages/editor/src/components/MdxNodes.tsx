@@ -48,7 +48,7 @@ import { UNPARSED, jsValueProp, propJsValue, valueFits } from "@posto/core/mdx/p
 import type { ContentEntry, Field, PagesConfig } from "@posto/core/pagescms/config";
 import { validateForm } from "@posto/core/pagescms/validate";
 import type { FileGroup } from "@posto/ipc";
-import type { EntryIdSource } from "@posto/core/project/entryIds";
+import { EMPTY_PROJECT, type LoadedProject } from "../project";
 import { FieldEditor, type FieldContext } from "./FieldEditor";
 import { registerBodyNodePosition, useBodyNodeDraggable } from "./MediaDragDrop";
 
@@ -67,7 +67,7 @@ export interface MdxFieldEnv {
   config: PagesConfig;
   root: string;
   groups: FileGroup[];
-  entryIds: EntryIdSource | null;
+  project: LoadedProject;
   /** Collection entry of the file being edited; scopes media resolution. */
   entry: ContentEntry | null;
   /** Top-level frontmatter for per-entry media-folder templates. */
@@ -79,7 +79,7 @@ export const MdxFieldEnvContext = createContext<MdxFieldEnv>({
   config: { media: [], content: [] },
   root: "",
   groups: [],
-  entryIds: null,
+  project: EMPTY_PROJECT,
   entry: null,
   templateValues: {},
 });
@@ -292,7 +292,7 @@ function PropsForm(formProps: {
     entry: env.entry,
     documentPath: env.editorId,
     groups: env.groups,
-    entryIds: env.entryIds,
+    project: env.project,
     errors: () => errors,
     templateValues: () => env.templateValues,
     value: (path) => {

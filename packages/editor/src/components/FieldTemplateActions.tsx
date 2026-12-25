@@ -16,8 +16,7 @@ import type {
   FieldTemplateSchema,
   TemplateEditBehavior,
 } from "@posto/core/pagescms/config";
-import { POSTO_COLLECTIONS_DIR, updatePostoFieldTemplateSource } from "@posto/core/posto/config";
-import { invoke } from "@posto/ipc";
+import { saveFieldTemplate } from "../project";
 import { Dialog } from "./Dialog";
 
 const BEHAVIORS: {
@@ -52,22 +51,12 @@ function TemplateDialog(props: {
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const path = `${props.root}/${POSTO_COLLECTIONS_DIR}/${props.collection.name}.json`;
 
   async function write(schema: FieldTemplateSchema | null) {
     setSaving(true);
     setError(null);
     try {
-      let source: string | null = null;
-      try {
-        source = await invoke<string>("read_text_file", { path });
-      } catch {
-        // The collection gets its first Posto settings file on save.
-      }
-      await invoke("write_text_file", {
-        path,
-        content: updatePostoFieldTemplateSource(source, props.fieldName, schema),
-      });
+      await saveFieldTemplate(props.root, props.collection.name, props.fieldName, schema);
       props.onSaved(schema);
       props.onClose();
     } catch (cause) {
@@ -173,25 +162,15 @@ function RowsDialog(props: {
   const [rows, setRows] = useState(props.schema?.rows ?? 1);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const path = `${props.root}/${POSTO_COLLECTIONS_DIR}/${props.collection.name}.json`;
 
   async function save() {
     setSaving(true);
     setError(null);
     try {
-      let source: string | null = null;
-      try {
-        source = await invoke<string>("read_text_file", { path });
-      } catch {
-        // The collection gets its first Posto settings file on save.
-      }
-      await invoke("write_text_file", {
-        path,
-        content: updatePostoFieldTemplateSource(source, props.fieldName, {
-          ...(props.schema?.template ? { template: props.schema.template } : {}),
-          editBehavior: props.schema?.editBehavior ?? "manual",
-          rows,
-        }),
+      await saveFieldTemplate(props.root, props.collection.name, props.fieldName, {
+        ...(props.schema?.template ? { template: props.schema.template } : {}),
+        editBehavior: props.schema?.editBehavior ?? "manual",
+        rows,
       });
       props.onSaved();
       props.onClose();

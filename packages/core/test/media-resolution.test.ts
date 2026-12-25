@@ -5,7 +5,6 @@ import {
   relativeMediaPath,
   resolveRelativeMediaPath,
   resolveMediaForValue,
-  type ContentEntry,
   type Field,
   type PagesConfig,
 } from "../src/pagescms/config";
@@ -70,19 +69,17 @@ test("round-trips Astro image paths relative to the content document", () => {
   );
 });
 
-test("expands collection-scoped media sources", () => {
-  const entry: ContentEntry = {
-    name: "blog",
-    type: "collection",
-    path: "src/blog",
-    fields: [],
-    media: { name: "post", input: "src/blog/{slug}/images", output: "/blog/{slug}/images" },
+test("expands templates in media sources", () => {
+  const site: PagesConfig = {
+    media: [
+      ...config.media,
+      { name: "post", input: "src/blog/{slug}/images", output: "/blog/{slug}/images" },
+    ],
+    content: [],
   };
-  const scoped = resolveMediaForValue(config, src, "/blog/hello/images/hero.jpg", entry, {
-    slug: "hello",
-  });
+  const scoped = resolveMediaForValue(site, src, "/blog/hello/images/hero.jpg", { slug: "hello" });
   assert(
     scoped?.name === "post" && scoped.input === "src/blog/hello/images",
-    "expanded collection source resolved",
+    "expanded source resolved",
   );
 });

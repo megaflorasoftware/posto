@@ -3,8 +3,8 @@ import { Loader } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { Blocks, CodeXml } from "lucide-react";
 
-import type { ComponentRef, ComponentSchemaSource } from "@posto/core/project/adapter";
-import { useProjectIO } from "../projectIO";
+import type { ComponentList, InsertableComponent, ProjectType } from "@posto/core/project/project";
+import { listComponents } from "../project";
 
 /**
  * Searchable component palette (Mantine Spotlight). Mounted on demand: opens
@@ -13,30 +13,27 @@ import { useProjectIO } from "../projectIO";
  */
 export function ComponentPicker(props: {
   root: string;
-  source: ComponentSchemaSource;
+  project: ProjectType;
+  documentPath: string;
   onClose: () => void;
-  onPick: (file: ComponentRef) => void;
+  onPick: (file: InsertableComponent) => void;
   /** Picked the built-in "HTML" entry (a custom raw-HTML chip). */
   onPickHtml: () => void;
 }) {
-  const [files, setFiles] = useState<ComponentRef[] | null>(null);
-  const projectIO = useProjectIO();
+  const [list, setList] = useState<ComponentList | null>(null);
 
   useEffect(() => {
     spotlight.open();
     let cancelled = false;
-    void (async () => {
-      try {
-        const list = await props.source.listComponents(props.root, projectIO);
-        if (!cancelled) setFiles(list);
-      } catch {
-        if (!cancelled) setFiles([]);
-      }
-    })();
+    void listComponents(props.root, props.project, props.documentPath)
+      .catch(() => ({ components: [], directories: [] }))
+      .then((found) => {
+        if (!cancelled) setList(found);
+      });
     return () => {
       cancelled = true;
     };
-  }, [projectIO, props.root, props.source]);
+  }, [props.root, props.project, props.documentPath]);
 
   const actions = [
     {
@@ -46,8 +43,8 @@ export function ComponentPicker(props: {
       leftSection: <CodeXml size={16} />,
       onClick: props.onPickHtml,
     },
-    ...(files ?? []).map((file) => ({
-      id: file.path,
+    ...(list?.components ?? []).map((file) => ({
+      id: `${file.path}#${file.name}`,
       label: file.name,
       description: file.path.slice(props.root.length + 1),
       leftSection: <Blocks size={16} />,
@@ -72,10 +69,10 @@ export function ComponentPicker(props: {
       onSpotlightClose={props.onClose}
       searchProps={{ placeholder: "Search components…" }}
       nothingFound={
-        files === null ? (
+        list === null ? (
           <Loader size="sm" />
         ) : (
-          `No components found in ${props.source.componentDirs(props.root).join(", ")}`
+          `No components found in ${list.directories.join(", ")}`
         )
       }
     />

@@ -6,53 +6,11 @@
  */
 import type { ChangedFile } from "@posto/ipc";
 import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
-import type { ProjectAdapter } from "@posto/core/project/adapter";
+import type { FileRoute } from "@posto/core/project/project";
 import { parseSeoHead, truncateSeoText, type SeoData } from "@posto/core/seo/head";
+import { fileRoutes, siteUrl as projectUrl } from "../../../../packages/editor/src/project";
 import { invoke } from "./host";
 import type { RepoSession } from "./repo";
-
-function normalizeUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    return new URL(withProtocol).toString();
-  } catch {
-    return null;
-  }
-}
-
-/** The site's live URL: the adapter's config (Astro `site`), `public/CNAME`,
- * then package.json `homepage` — the same order as useSiteUrl. */
-export async function resolveSiteUrl(
-  root: string,
-  adapter: ProjectAdapter,
-): Promise<string | null> {
-  const read = (path: string) => invoke<string | null>("read_text_file_optional", { path });
-  for (const candidate of adapter.siteUrlSources(root)) {
-    const source = await read(candidate.path);
-    if (source) {
-      const url = normalizeUrl(candidate.extract(source) ?? "");
-      if (url) return url;
-    }
-  }
-  const cname = await read(`${root}/public/CNAME`);
-  if (cname) {
-    const host = cname.split(/\r?\n/).find((line) => line.trim() !== "");
-    const url = host ? normalizeUrl(host) : null;
-    if (url) return url;
-  }
-  const pkg = await read(`${root}/package.json`);
-  if (pkg) {
-    try {
-      const homepage = (JSON.parse(pkg) as { homepage?: unknown }).homepage;
-      if (typeof homepage === "string") return normalizeUrl(homepage);
-    } catch {
-      // Malformed package.json — nothing to learn from it.
-    }
-  }
-  return null;
-}
 
 /** GitHub Pages addresses, looked up once per repository (a GitHub API
  * call), as the desktop app does. Failed lookups are retried next time. */
@@ -77,7 +35,7 @@ async function githubPagesUrl(repo: RepoSession): Promise<string | null> {
 
 /** The live site: the project's own address, else its GitHub Pages one. */
 export async function siteUrl(repo: RepoSession): Promise<string | null> {
-  const local = await resolveSiteUrl(repo.root, repo.adapter).catch(() => null);
+  const local = await projectUrl(repo.root, repo.project.project.type).catch(() => null);
   return local ?? (await githubPagesUrl(repo));
 }
 
@@ -98,13 +56,22 @@ export function pageUrl(site: string, route: string): string | null {
   return `${base.protocol}//${base.host}${basePath}${encoded}`;
 }
 
+/** The page the open document makes, `certain` for file-based ones. */
+export async function previewRoute(repo: RepoSession): Promise<FileRoute | null> {
+  const { document } = repo;
+  if (!document) return null;
+  const { path, content } = document;
+  const [route] = await fileRoutes(repo.root, repo.project.project.type, [{ path, content }]);
+  return route ?? null;
+}
+
 /** Where the open file is on the live site, and why it might not be there
  * yet: a route guessed from a collection and slug, a file that hasn't been
  * published (new or renamed), or a draft. */
 export async function pageOnSite(repo: RepoSession) {
   const document = repo.document;
-  const route = repo.previewRoute();
-  const [site, published] = await Promise.all([
+  const [route, site, published] = await Promise.all([
+    previewRoute(repo),
     siteUrl(repo),
     document ? publishState(repo, document.path) : Promise.resolve(null),
   ]);

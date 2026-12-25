@@ -100,11 +100,11 @@ const posts = (fields: Field[] = []) => ({
   path: "src/content/posts",
   fields,
 });
-const groupFor = (...paths: string[]): FileGroup[] => [
+const groupFor = (path: string, collection = "posts"): FileGroup[] => [
   {
     label: "Posts",
     path: "src/content/posts",
-    files: paths.map((path) => ({ name: path.split("/").pop()!, path })),
+    files: [{ name: path.split("/").pop()!, path, collection }],
   },
 ];
 const config = (overrides: Partial<PagesConfig> = {}): PagesConfig => ({
@@ -443,7 +443,7 @@ describe("CDN-bound fields", () => {
     expect(content).toContain("thumb: ./other.jpg");
   });
 
-  test("hands a Pages CMS media folder named after the source to the CDN", async () => {
+  test("hands a media folder named after the source to the CDN", async () => {
     const post = `${root}/content/posts/hello.md`;
     images.set(`${root}/public/uploads/used one.jpg`, {});
     images.set(`${root}/public/uploads/unused.jpg`, {});
@@ -491,11 +491,27 @@ describe("CDN-bound fields", () => {
           },
         ],
       }),
-      groups: groupFor(data),
+      groups: groupFor(data, "team"),
     });
 
     const write = plan.writes.find((item) => item.path === data)!;
     expect(JSON.parse(write.content)[0].photo).toBe(url);
+  });
+
+  test("blocks on frontmatter that can't be rewritten here", async () => {
+    const post = `${root}/src/content/posts/toml.md`;
+    images.set(`${root}/public/uploads/a.jpg`, {});
+    files.set(post, '+++\ncover = "/uploads/a.jpg"\n+++\nHi\n');
+    const cover: Field = { name: "cover", type: "image", options: { mediaSource: "cdn" } };
+
+    const plan = await planCdnPublish({
+      root,
+      config: config({ content: [posts([cover])], mediaLibraries: [] }),
+      groups: groupFor(post),
+    });
+
+    expect(plan.blockers).toEqual([`Posto can't edit TOML frontmatter on this device: ${post}`]);
+    expect(plan.writes).toEqual([]);
   });
 
   test("reports content that can't be parsed", async () => {
