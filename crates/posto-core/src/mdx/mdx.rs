@@ -120,7 +120,7 @@ pub fn scan_braces(src: &str, start: usize) -> Option<usize> {
             }
         } else if ch == b'"' || ch == b'\'' || ch == b'`' {
             quote = Some(ch);
-        } else if src[i..].starts_with("/*") {
+        } else if bytes[i..].starts_with(b"/*") {
             i += 2 + src[i + 2..].find("*/")? + 1;
         } else if ch == b'{' {
             depth += 1;

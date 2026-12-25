@@ -359,3 +359,10 @@ fn a_folders_index_is_named_after_the_folder() {
         ]
     );
 }
+
+#[test]
+fn braces_can_have_characters_of_more_than_one_byte() {
+    use posto_core::mdx::scan_braces;
+    let source = "{é /* } 日 */ + '}…'} b";
+    assert_eq!(scan_braces(source, 0), Some(source.len() - 2));
+}
