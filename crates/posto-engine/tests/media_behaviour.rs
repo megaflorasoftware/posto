@@ -635,8 +635,10 @@ fn deleting_a_folder_records_the_cdn_images_inside_it() {
         &[site.abs("src/media/photos/trips")],
         &[boat],
         Some(&cdn),
+        &[],
     );
-    assert_eq!((outcome.deleted_any, outcome.error), (true, None));
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.deleted, [site.abs("src/media/photos/trips")]);
     assert!(!site.exists("src/media/photos/trips"));
     let pending = posto_backend::media::media_pending_deletes(site.root.clone()).expect("pending");
     assert_eq!(
@@ -1314,8 +1316,10 @@ fn creates_folders_and_deletes_until_a_failure() {
         &site.abs("public"),
         &[site.abs("public/a.png"), site.abs("public/missing.png")],
         &[site.abs("public/trips")],
+        &[],
     );
-    assert!(outcome.deleted_any && outcome.error.is_some());
+    assert_eq!(outcome.deleted, [site.abs("public/a.png")]);
+    assert!(outcome.error.is_some());
     assert!(!site.exists("public/a.png"));
     assert!(site.path("public/trips").is_dir());
 }

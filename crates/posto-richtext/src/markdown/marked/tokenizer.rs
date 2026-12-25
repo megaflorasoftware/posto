@@ -10,6 +10,8 @@ use super::lexer::{Lexer, PrevChar};
 use super::rules::{indent_sources, list_item_source, RULES};
 use super::token::{TableCell, Token};
 use crate::markdown::extensions::is_tag_line;
+use crate::markdown::sources::Sources;
+use crate::markdown::templates;
 
 fn text_token(kind: &str, raw: &str, text: &str) -> Token {
     Token {
@@ -502,7 +504,30 @@ impl Lexer {
         })
     }
 
+    /// A definition, whose address can have templates in it.
     pub(super) fn tok_def(&mut self, src: &str) -> Option<Token> {
+        if let Some(token) = self.plain_def(src) {
+            return Some(token);
+        }
+        if !src.trim_start_matches(' ').starts_with('[') {
+            return None;
+        }
+        let text = &src[..src.find("\n\n").unwrap_or(src.len())];
+        let mut sources = Sources::default();
+        let masked = templates::mask(text, self.templates, &mut sources)?;
+        let mut token = self.plain_def(&masked)?;
+        for text in [&mut token.tag, &mut token.href, &mut token.title] {
+            *text = text.take().map(|text| sources.unmask(text));
+        }
+        let raw = sources.unmask(std::mem::take(&mut token.raw));
+        // The empty lines below it are part of it.
+        let below = &src[raw.len()..];
+        let end = below.len() - below.trim_start_matches('\n').len();
+        token.raw = src[..raw.len() + end].to_string();
+        Some(token)
+    }
+
+    fn plain_def(&mut self, src: &str) -> Option<Token> {
         let other = &RULES.other;
         let cap = RULES.block.def.exec(src)?;
         let tag = other

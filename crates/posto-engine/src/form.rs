@@ -804,6 +804,18 @@ impl Form {
         self.path = path.to_string();
     }
 
+    /// The fields of a record are others now.
+    pub fn set_record_fields(&mut self, next: Vec<Field>) {
+        if let Document::Draft {
+            fields: Some(fields),
+            ..
+        } = &mut self.document
+        {
+            *fields = next;
+            self.refresh();
+        }
+    }
+
     /// The schema changed.
     pub fn set_entry(&mut self, entry: Option<Collection>) {
         let inferred = self.infers_fields();

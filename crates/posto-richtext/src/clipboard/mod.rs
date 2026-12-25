@@ -22,6 +22,8 @@ use crate::model::{Node, NodeKind, ResolvedPos, Slice};
 use crate::state::{EditorState, Transaction, UiEvent};
 use dom::{DomNode, Element};
 use parse::{parse_slice, ParseOptions, PreserveWs};
+use posto_core::BodySyntax;
+use schema_dom::PastedComponents;
 use serde_json::Value;
 use std::sync::Arc;
 use templates::{raw_node, Part};
@@ -117,12 +119,12 @@ pub fn paste(state: &EditorState, input: &PasteInput) -> (bool, Option<Transacti
 /// schema's parse rules as a slice, whitespace preserved ("full"). MDX
 /// rules are included, so MDX markup parses as MDX nodes.
 pub fn parse_html_content(html: &str) -> Fragment {
-    parse_html_content_with(html, true)
+    parse_html_content_with(html, &BodySyntax::MDX)
 }
 
-/// [`parse_html_content`] for a schema with (`mdx`) or without the MDX
+/// [`parse_html_content`] for a document that has these components, or no
 /// nodes.
-pub fn parse_html_content_with(html: &str, mdx: bool) -> Fragment {
+pub fn parse_html_content_with(html: &str, syntax: &BodySyntax) -> Fragment {
     let mut body = dom::parse_document_body(html);
     remove_whitespace_nodes(&mut body);
     parse_slice(
@@ -131,7 +133,7 @@ pub fn parse_html_content_with(html: &str, mdx: bool) -> Fragment {
             preserve_whitespace: Some(PreserveWs::Full),
             context: None,
             ignore_trailing_br: false,
-            mdx,
+            components: PastedComponents::of(syntax),
         },
     )
     .content
@@ -327,7 +329,7 @@ fn parse_from_clipboard(
             preserve_whitespace: Some(preserve),
             context: Some(context),
             ignore_trailing_br: true,
-            mdx: state.config.syntax.is_mdx(),
+            components: PastedComponents::of(&state.config.syntax),
         },
     );
     let from_editor = slice_data.is_some();

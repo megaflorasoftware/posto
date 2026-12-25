@@ -5,7 +5,9 @@ pub(crate) mod archetype;
 mod cascade;
 pub(crate) mod config;
 mod content;
+mod shortcodes;
 
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
     PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
@@ -18,9 +20,12 @@ use crate::project::layout::{hugo_layout, SiteLayout};
 use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{base_path, folder_or, with_output};
+use crate::shortcodes::Shortcodes;
 use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
 use config::{HugoConfig, DEVELOPMENT, PRODUCTION};
+use shortcodes::HUGO_SHORTCODES;
+use std::sync::Arc;
 
 static HUGO: Tool = Tool {
     program: "hugo",
@@ -80,6 +85,10 @@ impl ProjectAdapter for HugoAdapter {
         content::derived_config(root, &read_config(root, io), io).map(Some)
     }
 
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        BodySyntax::for_markdown(path, TemplateSyntax::HUGO, Some(shortcodes))
+    }
+
     fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
         None
     }
@@ -126,8 +135,13 @@ impl ProjectAdapter for HugoAdapter {
             // Pages count too, but only when their fields change. Listing the
             // files finds that out.
             InvalidationRule {
-                paths: [settings, globs(&["**.html"])].concat(),
+                paths: [settings.clone(), globs(&["**.html"])].concat(),
                 refresh: InvalidationScope::Routes,
+            },
+            // The config says which themes have more shortcodes.
+            InvalidationRule {
+                paths: [settings, globs(&["**shortcodes/**", "_vendor/modules.txt"])].concat(),
+                refresh: InvalidationScope::ComponentSchemas,
             },
         ]);
         rules
@@ -250,7 +264,7 @@ impl ProjectAdapter for HugoAdapter {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             derives_collections: true,
-            component_blocks: None,
+            component_blocks: Some(&HUGO_SHORTCODES),
             entry_ids: Some(&HugoEntryIds),
         }
     }

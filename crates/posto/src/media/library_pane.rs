@@ -10,7 +10,7 @@ use super::manage::{
     change_media, confirm_delete, delete_media, labeled, metadata_form, move_media, new_folder,
     preview_box, Moving,
 };
-use super::{media_changed, problem, MediaContext, MediaDrag};
+use super::{media_changed, problem, with_changes, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, notify_error, Thumbnail};
@@ -28,9 +28,7 @@ use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::project::routes::{readable_route, routes_equal};
 use posto_core::MediaLibrary;
 use posto_engine::form::{Form, Unsaved};
-use posto_engine::media::image_library_metadata::{
-    image_library_metadata_fields, metadata_extension,
-};
+use posto_engine::media::image_library_metadata::metadata_extension;
 use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
 use posto_engine::media::media_browser::MediaTab;
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
@@ -109,8 +107,6 @@ impl Wanted {
 pub enum LibraryEvent {
     /// Another file is shown.
     Shown,
-    /// A file, or a folder with what's in it, has another path now.
-    Renamed { from: String, to: String },
     /// A file that was shown is no more.
     Gone(String),
     /// Show one of the site's pages in the preview.
@@ -205,7 +201,8 @@ impl LibraryPane {
             cx.notify();
         })
         .detach();
-        cx.on_release(|this, cx| this.leave_details(cx)).detach();
+        cx.on_release(|this, cx| drop(this.leave_details(cx)))
+            .detach();
         let site = context.site.clone();
         cx.observe_in(&site, window, Self::site_changed).detach();
         cx.subscribe(&site, |this, _, event, cx| {
@@ -414,6 +411,7 @@ impl LibraryPane {
             return;
         };
         self.place = Place::library(now.clone());
+        // The same file is shown again right after.
         self.leave_details(cx);
         self.listing = None;
         self.refresh(window, cx);
@@ -573,10 +571,6 @@ impl LibraryPane {
         // They have it by its new name now.
         self.rendered = RenderedPages::default();
         details.renaming = false;
-        cx.emit(LibraryEvent::Renamed {
-            from: details.entry.item.id().to_string(),
-            to: entry.item.id().to_string(),
-        });
         self.columns.set_at(entry.item.id().to_string());
         let MediaItem::Asset(asset) = &entry.item else {
             details.entry = entry;
@@ -635,7 +629,9 @@ impl LibraryPane {
                 return;
             }
         }
-        self.leave_details(cx);
+        if let Some(notice) = self.leave_details(cx) {
+            window.push_notification(Notification::warning(notice), cx);
+        }
         let filename = cx.new(|cx| InputState::new(window, cx).default_value(entry.name.clone()));
         cx.subscribe_in(
             &filename,
@@ -648,11 +644,10 @@ impl LibraryPane {
         .detach();
         let fields = match (&entry.item, &self.place, &entry.problems) {
             (MediaItem::Asset(asset), Place::Library { library, .. }, None) => {
-                let form = Form::record(
-                    &asset.metadata_path,
-                    image_library_metadata_fields(library),
-                    &metadata,
-                );
+                let index = self.context.index(cx);
+                let form = index.update(cx, |index, _| {
+                    index.entry_form(&asset.metadata_path, library, &metadata)
+                });
                 let fields = metadata_form(&self.context, form, window, cx);
                 cx.subscribe(&fields, |this, _, event, cx| {
                     if let FormEvent::Changed(_) = event {
@@ -681,7 +676,22 @@ impl LibraryPane {
             finding_pages: false,
         });
         self.find_pages(cx);
+        self.retry_unsaved(cx);
         cx.notify();
+    }
+
+    /// Saves what couldn't be before, if the library takes it now.
+    fn retry_unsaved(&mut self, cx: &mut Context<Self>) {
+        let details = self.details.as_ref();
+        let Some(fields) = details.and_then(|details| details.fields.clone()) else {
+            return;
+        };
+        let change = fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.retry_unsaved())
+        });
+        if change.is_some() {
+            self.edited(cx);
+        }
     }
 
     /// Finds out how large the file is.
@@ -733,27 +743,33 @@ impl LibraryPane {
 
     /// Finishes with the file shown: saves it now, with a name that's still
     /// being typed, and has the documents that use it take over a new
-    /// description.
-    fn leave_details(&mut self, cx: &mut App) {
+    /// description. Values that couldn't be saved are kept for when it's shown
+    /// again; what's returned tells the user.
+    fn leave_details(&mut self, cx: &mut App) -> Option<String> {
         let name = self.new_name(cx);
         self.renamed = None;
-        let Some(details) = self.details.take() else {
-            return;
-        };
+        let details = self.details.take()?;
         let index = self.context.index(cx);
-        index.update(cx, |index, cx| index.save_entries(cx));
+        let form = details.fields.as_ref();
+        let form = form.map(|fields| fields.read(cx).form().clone());
+        let notice = index.update(cx, |index, cx| {
+            index.save_entries(cx);
+            index.leave(&form?)
+        });
         let metadata = details.metadata(cx);
         if name.is_none() && (details.renaming || alt(&metadata) == details.alt) {
-            return;
+            return notice;
         }
         let before = details.entry.name.clone();
         let name = name.unwrap_or_else(|| before.clone());
         if let Some(save) = self.save(&details.entry, metadata, cx) {
             let saved = self.context.change(
-                move |_| match save(&name, LeftBehind::Ask)? {
-                    // There's nobody to ask any more, so it keeps its name.
-                    MediaOutcome::Asks(_) => save(&before, LeftBehind::Leave),
-                    done => Ok(done),
+                move |_| {
+                    with_changes(match save(&name, LeftBehind::Ask) {
+                        // There's nobody to ask any more, so it keeps its name.
+                        Ok(MediaOutcome::Asks(_)) => save(&before, LeftBehind::Leave),
+                        done => done,
+                    })
                 },
                 cx,
             );
@@ -764,6 +780,7 @@ impl LibraryPane {
             })
             .detach();
         }
+        notice
     }
 
     /// What saves a file with its details, under this name. Whatever mentions
@@ -925,11 +942,16 @@ impl LibraryPane {
             return self.confirm(deleting, window, cx);
         }
         self.deleting = true;
-        let deleted = delete_media(&self.context, &self.place, deleting, cx);
+        let asking = deleting.clone();
+        let deleted = delete_media(&self.context, &self.place, deleting, Vec::new(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = deleted.await;
             this.update_in(cx, |this, window, cx| {
                 this.deleting = false;
+                // There's more in those folders than the user can see here.
+                if !outcome.asks.is_empty() {
+                    return this.confirm(asking, window, cx);
+                }
                 match outcome.error {
                     Some(error) => notify_error(error, window, cx),
                     None => {
@@ -1258,12 +1280,6 @@ impl LibraryPane {
                 };
                 match error {
                     None => {
-                        for from in moving.items.iter().chain(&moving.folders) {
-                            if let Some(to) = moving.moved_path(from, &folder) {
-                                let from = from.clone();
-                                cx.emit(LibraryEvent::Renamed { from, to });
-                            }
-                        }
                         media_changed(window, cx);
                     }
                     Some(error) => {

@@ -6,15 +6,21 @@
 use super::{EditorState, Transaction};
 use crate::clipboard::PasteRuleGroup;
 use crate::document::used_names;
+use crate::markdown::serialize::verbatim;
+use crate::markdown::templates::{verbatim_tag, VerbatimTag};
 use crate::markdown::{serialize, BodySyntax};
 use crate::model::{Attrs, Node, NodeKind};
 use crate::transform::Mappable;
+use posto_core::ComponentSyntax;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Normalizer {
+    /// Typing the tag that ends verbatim content, such as `{% endraw %}`, puts
+    /// what's between it and the first one in a node with them.
+    JoinVerbatim,
     /// An extension's paste rules: markdown and URLs in pasted text.
     PasteRule(PasteRuleGroup),
     /// Link's autolink: a URL followed by whitespace becomes a link.
@@ -34,7 +40,7 @@ pub enum Normalizer {
 impl Normalizer {
     /// The normalizers in TipTap's plugin order (extensions reversed, then
     /// sorted by priority), which decides who sees whose appended changes.
-    pub fn ordered(mdx: bool) -> &'static [Normalizer] {
+    pub fn ordered(syntax: &BodySyntax) -> &'static [Normalizer] {
         use Normalizer::*;
         use PasteRuleGroup as P;
         const MDX: &[Normalizer] = &[
@@ -55,6 +61,7 @@ impl Normalizer {
             ClearDocument,
         ];
         const MD: &[Normalizer] = &[
+            JoinVerbatim,
             PasteRule(P::Link),
             Autolink,
             PasteRule(P::HtmlInline),
@@ -68,10 +75,27 @@ impl Normalizer {
             PasteRule(P::Bold),
             ClearDocument,
         ];
-        if mdx {
-            MDX
-        } else {
-            MD
+        const SHORTCODES: &[Normalizer] = &[
+            JoinVerbatim,
+            PasteRule(P::Link),
+            Autolink,
+            MdxSlotSync,
+            MdxRawInvalidate,
+            PasteRule(P::HtmlInline),
+            PasteRule(P::HtmlBlock),
+            PasteRule(P::Image),
+            PasteRule(P::BlockImage),
+            TrailingNode,
+            PasteRule(P::Strike),
+            PasteRule(P::Italic),
+            PasteRule(P::Code),
+            PasteRule(P::Bold),
+            ClearDocument,
+        ];
+        match syntax.components {
+            ComponentSyntax::Jsx => MDX,
+            ComponentSyntax::Shortcodes(_) => SHORTCODES,
+            ComponentSyntax::None => MD,
         }
     }
 
@@ -82,6 +106,7 @@ impl Normalizer {
         new: &EditorState,
     ) -> Option<Transaction> {
         match self {
+            Normalizer::JoinVerbatim => join_verbatim(trs, new),
             Normalizer::PasteRule(group) => crate::clipboard::paste_rule(group, trs, old, new),
             Normalizer::Autolink => crate::clipboard::autolink(trs, old, new),
             Normalizer::MdxImportCleanup => import_cleanup(trs, old, new),
@@ -155,10 +180,12 @@ pub(crate) fn is_node_empty(node: &Node) -> bool {
 
 /* --- MDX normalizers, ported from MdxNodes.tsx. ------------------------ */
 
-fn raw_invalidate(trs: &[Transaction], state: &EditorState) -> Option<Transaction> {
+/// Where the transactions that count changed the document, in the one after all
+/// of them.
+fn changed_positions(trs: &[Transaction], counts: impl Fn(&Transaction) -> bool) -> Vec<usize> {
     let mut positions: Vec<usize> = Vec::new();
     for (t_index, tr) in trs.iter().enumerate() {
-        if !tr.doc_changed() || tr.meta.mdx_slot_sync || tr.meta.mdx_raw_invalidate {
+        if !tr.doc_changed() || !counts(tr) {
             continue;
         }
         for (s_index, step) in tr.steps.iter().enumerate() {
@@ -186,6 +213,94 @@ fn raw_invalidate(trs: &[Transaction], state: &EditorState) -> Option<Transactio
             }
         }
     }
+    positions
+}
+
+fn join_verbatim(trs: &[Transaction], state: &EditorState) -> Option<Transaction> {
+    let syntax = &state.config.syntax;
+    let source = |node: &Node| {
+        let raw = matches!(node.kind, NodeKind::RawBlock | NodeKind::RawInline);
+        let source = node.attrs.get("source").filter(|_| raw)?.as_str()?;
+        Some(source.to_string())
+    };
+    let tag = |node: &Node| {
+        let source = source(node)?;
+        match verbatim_tag(&source, syntax.templates)? {
+            VerbatimTag::Opens(name) => Some((true, name.to_string())),
+            VerbatimTag::Closes(name) => Some((false, name.to_string())),
+        }
+    };
+    let raw = |kind: NodeKind, source: String| {
+        let mut attrs = Attrs::new();
+        attrs.insert("source".into(), source.into());
+        Arc::new(Node::create(kind, &attrs, Vec::new()))
+    };
+    for position in changed_positions(trs, |_| true) {
+        let position = position.min(state.doc.content_size());
+        let Ok(resolved) = state.doc.resolve(position) else {
+            continue;
+        };
+        let block = resolved.parent();
+        let closes = |node: &Arc<Node>| tag(node).filter(|(opens, _)| !opens).map(|(_, name)| name);
+        let last = block
+            .content
+            .iter()
+            .rposition(|node| closes(node).is_some());
+        let Some((last, name)) = last.and_then(|last| Some((last, closes(&block.content[last])?)))
+        else {
+            continue;
+        };
+        let opens = |node: &Arc<Node>| tag(node).is_some_and(|(opens, own)| opens && own == name);
+        let size = |nodes: &[Arc<Node>]| nodes.iter().map(|node| node.node_size()).sum::<usize>();
+        let start = resolved.start(resolved.depth());
+        let mut tr = state.tr();
+        // In the same text.
+        if let Some(first) = block.content[..last].iter().rposition(opens) {
+            let parts = &block.content[first..=last];
+            let text = Node::create(NodeKind::Paragraph, &Attrs::new(), parts.to_vec());
+            let text = verbatim(&text, syntax);
+            let from = start + size(&block.content[..first]);
+            let node = raw(NodeKind::RawInline, text);
+            tr.replace_with(from, from + size(parts), vec![node]).ok()?;
+            return Some(tr);
+        }
+        // On lines of their own.
+        if block.content.len() > 1 || resolved.depth() == 0 {
+            continue;
+        }
+        let depth = resolved.depth() - 1;
+        let (parent, index) = (resolved.node(depth), resolved.index(depth));
+        let first = parent.content[..index]
+            .iter()
+            .rposition(|node| match &node.content[..] {
+                [] => opens(node),
+                [only] => opens(only),
+                _ => false,
+            });
+        let Some(first) = first else { continue };
+        let blocks = &parent.content[first..=index];
+        let lines = blocks
+            .iter()
+            .filter(|node| node.node_size() > 2 || node.is_atom());
+        let lines: Vec<String> = lines.map(|node| verbatim(node, syntax)).collect();
+        // Each line of code was typed as a paragraph.
+        let between = match ["raw", "verbatim"].contains(&&*name) {
+            true => "\n\n",
+            false => "\n",
+        };
+        let from = resolved.start(depth) + size(&parent.content[..first]);
+        let node = raw(NodeKind::RawBlock, lines.join(between));
+        tr.replace_with(from, from + size(blocks), vec![node])
+            .ok()?;
+        return Some(tr);
+    }
+    None
+}
+
+fn raw_invalidate(trs: &[Transaction], state: &EditorState) -> Option<Transaction> {
+    let positions = changed_positions(trs, |tr| {
+        !tr.meta.mdx_slot_sync && !tr.meta.mdx_raw_invalidate
+    });
     if positions.is_empty() {
         return None;
     }
@@ -454,7 +569,7 @@ fn import_cleanup(
         return None;
     }
     // The names can be used without a tag too, as in `{rows.length}`.
-    let used = used_names(&serialize(&new.doc, BodySyntax::MDX));
+    let used = used_names(&serialize(&new.doc, &BodySyntax::MDX));
     ranges.retain(|(_, _, names)| names.iter().all(|name| !used.contains(name)));
     let mut tr = new.tr();
     for (from, to, _) in ranges.into_iter().rev() {

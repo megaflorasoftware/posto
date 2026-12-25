@@ -12,7 +12,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_core::mdx::{import_info, scan_html_element, scan_jsx_block};
+use posto_core::mdx::{import_info, scan_html_element};
 use posto_richtext::markdown::{read_table, ColumnAlign};
 use posto_richtext::model::{Node, NodeKind};
 use posto_richtext::state::Selection;
@@ -27,6 +27,8 @@ pub trait NodeHost {
     fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview;
     /// What to say when a component's source doesn't tell all about its props.
     fn unknown_fields(&self, component: &str, cx: &App) -> Option<SharedString>;
+    /// The name of the component that an inline node's source is, if it is one.
+    fn inline_component(&self, source: &str) -> Option<String>;
     /// A card's form for its component's props, when it has any.
     fn card_form(
         &self,
@@ -417,10 +419,11 @@ impl Frame<'_> {
     fn chip(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let target = self.reference(position);
         let source = attr(node, "source").to_string();
-        let component = scan_jsx_block(&source).filter(|_| node.kind == NodeKind::RawInline);
+        let is_raw = node.kind == NodeKind::RawInline;
+        let component = self.host.inline_component(&source).filter(|_| is_raw);
         let is_component = component.is_some();
         let (icon, title, label) = if let Some(component) = component {
-            (IconName::Component, component.name.clone(), component.name)
+            (IconName::Component, component.clone(), component)
         } else if node.kind == NodeKind::RawInline {
             (IconName::Braces, "Source".to_string(), short(&source))
         } else {

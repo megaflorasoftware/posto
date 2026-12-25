@@ -38,6 +38,7 @@ use posto_engine::editor_pane::{
     EditorHeader, PaneContent,
 };
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
+use posto_engine::file_paths::{is_at_or_below, moved_path};
 use posto_engine::form::{Form, FormChange, Unsaved};
 use props::DocumentContext;
 use std::collections::HashMap;
@@ -137,16 +138,8 @@ impl EditorPane {
                     file,
                 } => this.show(path, content, file.as_ref(), window, cx),
                 FileEvent::Reloaded { .. } => this.show_content(window, cx),
-                FileEvent::RenameFinished {
-                    result: Ok(()),
-                    from,
-                    to,
-                    ..
-                } => {
-                    if this.path() == Some(from) {
-                        this.renamed(to, cx);
-                    }
-                }
+                FileEvent::Moved { from, to } => this.moved(from, to, cx),
+                FileEvent::RenameFinished { result: Ok(()), .. } => {}
                 FileEvent::RenameFinished { .. } => this.filename.update(cx, Filename::reset),
                 FileEvent::DeleteFinished {
                     file,
@@ -155,6 +148,10 @@ impl EditorPane {
                 } => {
                     let entry = file.data_entry.as_ref().map(|entry| entry.id.clone());
                     this.left.remove(&(file.path.clone(), entry));
+                    if let Some(folder) = &file.folder {
+                        this.left
+                            .retain(|(path, _), _| !is_at_or_below(path, folder));
+                    }
                     if session.read(cx).file().file_path().is_none() {
                         this.file = None;
                         cx.notify();
@@ -353,6 +350,7 @@ impl EditorPane {
         let mut files: Vec<_> = self
             .left
             .iter()
+            .filter(|((path, _), _)| std::path::Path::new(path).exists())
             .map(|((path, _), form)| (path.clone(), form.unsaved()))
             .collect();
         files.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -361,6 +359,9 @@ impl EditorPane {
         }
         if let Some(library) = &self.library {
             files.extend(library.read(cx).unsaved(cx));
+        }
+        if let Some(site) = &self.site {
+            files.extend(site.read(cx).media.read(cx).unsaved());
         }
         files.retain(|(_, unsaved)| !unsaved.is_empty());
         files
@@ -588,10 +589,23 @@ impl EditorPane {
         cx.notify();
     }
 
-    fn renamed(&mut self, path: &str, cx: &mut Context<Self>) {
-        let entry = self.matching_entry(path, None, cx);
+    /// Follows a file or folder that has another path now.
+    fn moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let left = std::mem::take(&mut self.left).into_iter();
+        self.left = left
+            .map(|((path, entry), mut form)| {
+                let path = moved_path(&path, from, to).unwrap_or(path);
+                form.set_path(&path);
+                ((path, entry), form)
+            })
+            .collect();
+        let Some(file) = &self.file else { return };
+        let Some(path) = moved_path(&file.path, from, to) else {
+            return;
+        };
+        let entry = self.matching_entry(&path, file.data_entry.as_ref(), cx);
         let Some(file) = &mut self.file else { return };
-        file.path = path.to_string();
+        file.path = path;
         file.entry = entry;
         self.update_form(cx);
     }

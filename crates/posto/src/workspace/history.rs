@@ -1,6 +1,7 @@
 //! What the editor's pane has shown, to go back and forward through.
 
 use posto_core::FileEntry;
+use posto_engine::file_paths::{move_entry, moved_path};
 use std::time::{Duration, Instant};
 
 /// A file of a library that was shown for less than this was on the way to
@@ -110,26 +111,17 @@ impl History {
         self.tidy();
     }
 
-    /// Keeps to a file that has another path now.
-    pub fn file_renamed(&mut self, from: &str, to: &str) {
+    /// Keeps to a file that has another path now, or those in a folder that
+    /// does.
+    pub fn moved(&mut self, from: &str, to: &str) {
         for place in self.places() {
-            if let Place::File(file) = place {
-                if file.path == from {
-                    file.key.take_if(|key| key == from);
-                    file.name = to.rsplit('/').next().unwrap_or(to).to_string();
-                    file.path = to.to_string();
+            match place {
+                Place::File(file) => {
+                    move_entry(file, from, to);
                 }
-            }
-        }
-    }
-
-    /// The same for a file of a library, or those in a folder of it.
-    pub fn media_renamed(&mut self, from: &str, to: &str) {
-        for place in self.places() {
-            if let Place::Library { file, .. } = place {
-                let below = file.as_deref().and_then(|file| file.strip_prefix(from));
-                if let Some(below) = below.filter(|it| it.is_empty() || it.starts_with('/')) {
-                    *file = Some(format!("{to}{below}"));
+                Place::Library { file, .. } => {
+                    let moved = file.as_deref().and_then(|file| moved_path(file, from, to));
+                    *file = moved.or_else(|| file.take());
                 }
             }
         }
@@ -184,6 +176,16 @@ mod tests {
             history.visit(place.clone(), now);
         }
         (history, now + PASSING * 2)
+    }
+
+    #[test]
+    fn follows_every_file_in_a_folder() {
+        let (mut history, _) = history(&[file("trip/a"), file("trips/a"), file("trip/b")]);
+        history.moved("/site/trip", "/site/tour");
+        assert_eq!(history.go_back(), Some(file("trips/a")));
+        assert_eq!(history.go_back(), Some(file("tour/a")));
+        assert_eq!(history.go_forward(), Some(file("trips/a")));
+        assert_eq!(history.go_forward(), Some(file("tour/b")));
     }
 
     #[test]
@@ -250,8 +252,8 @@ mod tests {
     #[test]
     fn keeps_to_what_is_renamed() {
         let (mut history, _) = history(&[file("a"), image("x"), file("b")]);
-        history.file_renamed("/site/a", "/site/z");
-        history.media_renamed("x", "y");
+        history.moved("/site/a", "/site/z");
+        history.moved("x", "y");
         assert_eq!(history.go_back(), Some(image("y")));
         assert_eq!(history.go_back(), Some(file("z")));
     }
@@ -259,7 +261,7 @@ mod tests {
     #[test]
     fn keeps_to_what_a_moved_folder_has() {
         let (mut history, _) = history(&[image("/a/x"), image("/ab/x"), file("b")]);
-        history.media_renamed("/a", "/c/a");
+        history.moved("/a", "/c/a");
         assert_eq!(history.go_back(), Some(image("/ab/x")));
         assert_eq!(history.go_back(), Some(image("/c/a/x")));
     }

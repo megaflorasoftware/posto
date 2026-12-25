@@ -11,12 +11,13 @@ use super::image_library_references::{default_library_media, protected_ranges};
 use crate::publish::cdn_plan::encode_uri;
 use posto_core::js::decode_uri_component;
 use posto_core::media::paths::{
-    expand_media_entry, relative_media_path, resolve_relative_media_path,
+    composed, decomposed, expand_media_entry, relative_media_path, resolve_relative_media_path,
 };
 use posto_core::project::layout::encode_path;
 use posto_core::{MediaEntry, SiteConfig};
 use regex::Regex;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -82,11 +83,11 @@ struct Mount {
 pub(super) struct Moves<'a> {
     root: &'a str,
     config: &'a SiteConfig,
-    /// Old paths and their new ones.
+    /// Old paths, [`composed`], and their new ones as they're on disk.
     moved: HashMap<String, String>,
     /// Folders and documents that move, by which a document's own path changes.
     carried: Vec<(String, String)>,
-    /// The other files that have the name of one that moves.
+    /// The other files that have the name of one that moves, [`composed`].
     others: HashSet<String>,
     /// Every way to write the names of the files that move.
     names: BTreeSet<String>,
@@ -96,14 +97,30 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn spellings(path: &str) -> [String; 4] {
-    [
-        path.to_string(),
-        encode_path(path),
-        // Leaves alone what's allowed in an address but not in Markdown.
-        encode_uri(path),
-        path.replace('&', "&amp;"),
-    ]
+/// Every way to write a [`composed`] path.
+fn spellings(path: &str) -> impl Iterator<Item = String> {
+    let paths = [path.to_string(), decomposed(path)].into_iter();
+    paths.flat_map(|path| {
+        [
+            encode_path(&path),
+            // Leaves alone what's allowed in an address but not in Markdown.
+            encode_uri(&path),
+            path.replace('&', "&amp;"),
+            path,
+        ]
+    })
+}
+
+/// What's in a folder, by its path there, with any slash before it. The two may
+/// have their accents written differently.
+fn below<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
+    if let Some(rest) = path.strip_prefix(folder) {
+        return Some(rest);
+    }
+    let folder = composed(folder);
+    let mut ends = path.char_indices().map(|(at, _)| at).skip(1);
+    let end = ends.find(|end| path[*end..].starts_with('/') && composed(&path[..*end]) == folder);
+    end.map(|end| &path[end..])
 }
 
 /// Whether `c` can be in the middle of an address that isn't in quotes.
@@ -202,12 +219,16 @@ impl<'a> Moves<'a> {
         carried: Vec<(String, String)>,
         files: impl IntoIterator<Item = &'f str>,
     ) -> Self {
-        let moved: HashMap<_, _> = moved.into_iter().filter(|(from, to)| from != to).collect();
+        let moved = moved.into_iter().filter(|(from, to)| from != to);
+        let moved: HashMap<_, _> = moved
+            .map(|(from, to)| (composed(&from).into_owned(), to))
+            .collect();
         let plain: HashSet<&str> = moved.keys().map(|path| file_name(path)).collect();
         let others = files
             .into_iter()
-            .filter(|file| plain.contains(file_name(file)) && !moved.contains_key(*file))
-            .map(str::to_string)
+            .map(composed)
+            .filter(|file| plain.contains(file_name(file)) && !moved.contains_key(file.as_ref()))
+            .map(Cow::into_owned)
             .collect();
         let names = plain.iter().flat_map(|name| spellings(name)).collect();
         Self {
@@ -314,21 +335,23 @@ impl<'a> Moves<'a> {
     /// same place refer to it: `../images/a.png` in a stylesheet that's served
     /// from `/css/`.
     fn served_beside(&self, document: &str, address: &str) -> Option<Found> {
+        let same = |a: &str, b: &str| composed(a) == composed(b);
         let layout = &self.config.layout;
         let served = layout.static_folders.iter().map(|f| (&f.path, &f.url));
         let sources = layout.source_folders.iter();
         let built = sources.filter_map(|f| Some((&f.path, f.url.as_ref()?)));
         let folders: Vec<_> = served.chain(built).collect();
         let url_of = |file: &str| {
-            let path = file.strip_prefix(self.root)?.strip_prefix('/')?;
+            let path = below(file, self.root)?.strip_prefix('/')?;
             folders.iter().find_map(|(folder, url)| {
-                let inner = path.strip_prefix(folder.as_str())?;
+                let inner = below(path, folder)?;
                 (!folder.is_empty() && inner.starts_with('/')).then(|| format!("{url}{inner}"))
             })
         };
         let target = resolve_relative_media_path(&url_of(document)?, address)?;
         let mut moved = self.moved.iter();
-        let (_, to) = moved.find(|(from, _)| url_of(from).as_ref() == Some(&target))?;
+        let (_, to) =
+            moved.find(|(from, _)| url_of(from).is_some_and(|url| same(&url, &target)))?;
         let next = relative_media_path(&url_of(&self.document_after(document))?, &url_of(to)?);
         Some(Found::Moved(next))
     }
@@ -344,31 +367,50 @@ impl<'a> Moves<'a> {
     ) -> Found {
         let address = &address.replace("&amp;", "&");
         let plain = decode_uri_component(address).unwrap_or_else(|| address.clone());
+        match self.find_plain(document, address, &plain, first, values) {
+            // Git composes what macOS keeps decomposed, so an address that's
+            // written as git has it stays that way.
+            Found::Moved(next) if !plain.is_ascii() && composed(&plain) == plain => {
+                Found::Moved(composed(&next).into_owned())
+            }
+            found => found,
+        }
+    }
+
+    fn find_plain(
+        &self,
+        document: &str,
+        address: &str,
+        plain: &str,
+        first: Option<&MediaEntry>,
+        values: &Map<String, Value>,
+    ) -> Found {
         if plain.starts_with(['@', '~', '#', '$']) {
-            return self.find_aliased(&plain);
+            return self.find_aliased(plain);
         }
         let mounts = self.mounts(first, values);
         let rooted = plain.starts_with('/');
         let dotted = plain.starts_with("./");
         if !rooted {
             if let Some(file) = resolve_relative_media_path(document, address) {
-                if let Some(to) = self.moved.get(&file) {
+                let file = composed(&file);
+                if let Some(to) = self.moved.get(file.as_ref()) {
                     let next = relative_media_path(&self.document_after(document), to);
                     let dot = dotted && !next.starts_with("../");
                     return Found::Moved(format!("{}{next}", if dot { "./" } else { "" }));
                 }
-                if self.others.contains(&file) {
+                if self.others.contains(file.as_ref()) {
                     return Found::Other;
                 }
             }
-            if let Some(found) = self.served_beside(document, &plain) {
+            if let Some(found) = self.served_beside(document, plain) {
                 return found;
             }
             if plain.starts_with("../") {
                 return Found::Unknown;
             }
         }
-        let inner = plain.strip_prefix("./").unwrap_or(&plain);
+        let inner = plain.strip_prefix("./").unwrap_or(plain);
         let top = format!("/{}", inner.trim_start_matches('/'));
         let mut found: Option<(Found, bool)> = None;
         for mount in &mounts {
@@ -376,13 +418,14 @@ impl<'a> Moves<'a> {
             if dotted && mount.folder != self.root {
                 continue;
             }
-            let Some(rest) = top.strip_prefix(&mount.url).filter(|r| r.starts_with('/')) else {
+            let Some(rest) = below(&top, &mount.url).filter(|r| r.starts_with('/')) else {
                 continue;
             };
             let file = format!("{}{rest}", mount.folder);
-            let result = match self.moved.get(&file) {
+            let file = composed(&file);
+            let result = match self.moved.get(file.as_ref()) {
                 Some(to) => self.respelled(mount, to),
-                None if self.others.contains(&file) => Found::Other,
+                None if self.others.contains(file.as_ref()) => Found::Other,
                 None => continue,
             };
             match &found {
@@ -408,10 +451,7 @@ impl<'a> Moves<'a> {
     }
 
     fn respelled(&self, mount: &Mount, to: &str) -> Found {
-        match to
-            .strip_prefix(&mount.folder)
-            .filter(|rest| rest.starts_with('/'))
-        {
+        match below(to, &mount.folder).filter(|rest| rest.starts_with('/')) {
             Some(rest) => Found::Moved(format!("{}{rest}", mount.url)),
             // Into another folder than the one this address is about.
             None => Found::Unknown,
@@ -427,13 +467,13 @@ impl<'a> Moves<'a> {
         if !rest.contains('/') {
             return Found::Unknown;
         }
-        let end = format!("/{rest}");
+        let end = composed(&format!("/{rest}")).into_owned();
         if self.others.iter().any(|file| file.ends_with(&end)) {
             return Found::Unknown;
         }
         let next = self.moved.iter().find_map(|(from, to)| {
             let folder = from.strip_suffix(&end)?;
-            let inside = to.strip_prefix(folder)?.strip_prefix('/')?;
+            let inside = below(to, folder)?.strip_prefix('/')?;
             Some(format!("{alias}/{inside}"))
         });
         next.map_or(Found::Unknown, Found::Moved)
@@ -450,7 +490,7 @@ impl<'a> Moves<'a> {
         {
             end = rest;
         }
-        let end = format!("/{end}");
+        let end = composed(&format!("/{end}")).into_owned();
         end.len() > 1
             && self.moved.keys().any(|from| from.ends_with(&end))
             && !self.others.iter().any(|file| file.ends_with(&end))
@@ -461,14 +501,14 @@ impl<'a> Moves<'a> {
     fn odd_spellings(&self, document: &str, mounts: &[Mount]) -> Vec<String> {
         let mut odd = BTreeSet::new();
         for from in self.moved.keys() {
-            let mut addresses = vec![relative_media_path(document, from)];
+            let mut addresses = vec![relative_media_path(&composed(document), from)];
             for mount in mounts {
-                if let Some(rest) = from.strip_prefix(&mount.folder) {
+                if let Some(rest) = below(from, &mount.folder) {
                     addresses.push(format!("{}{rest}", mount.url));
                 }
             }
             for address in addresses {
-                let all = spellings(&address).into_iter();
+                let all = spellings(&address);
                 let all = all.filter(|text| !text.chars().all(in_address));
                 for text in all {
                     odd.extend(text.strip_prefix('/').map(str::to_string));

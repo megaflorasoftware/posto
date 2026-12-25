@@ -406,7 +406,7 @@ fn run(case: &Case) -> Result<Value, String> {
                 filename: input["filename"].as_str().unwrap_or_default(),
                 left_behind: LeftBehind::Leave,
             })?;
-            let MediaOutcome::Done(plan) = saved else {
+            let MediaOutcome::Done { plan, .. } = saved else {
                 return Err("nothing was saved".to_string());
             };
             Ok(if plan.writes.is_empty() && plan.replacements == 0 {

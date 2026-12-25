@@ -6,7 +6,9 @@ use crate::schema::filename::expand_field_template;
 use crate::types::{Field, MediaEntry, SiteConfig};
 use regex::Regex;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::sync::LazyLock;
+use unicode_normalization::{is_nfc, UnicodeNormalization as _};
 
 /// Media source for an image field: `options.media` by name, else the first.
 pub fn resolve_media(
@@ -217,4 +219,19 @@ pub fn media_input_path(
     };
     let rest = value.strip_prefix(&format!("{output}/"))?;
     inside(normalize_path(&format!("{input}/{rest}")))
+}
+
+/// A path with its accents written in one way. macOS can keep `é` in a file's
+/// name as an `e` and an accent, while what's typed has one character: the same
+/// name to it, and two texts to anyone else.
+pub fn composed(path: &str) -> Cow<'_, str> {
+    match is_nfc(path) {
+        true => Cow::Borrowed(path),
+        false => Cow::Owned(path.nfc().collect()),
+    }
+}
+
+/// The other way: every accent by itself.
+pub fn decomposed(path: &str) -> String {
+    path.nfd().collect()
 }

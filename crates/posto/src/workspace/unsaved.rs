@@ -1,5 +1,5 @@
-//! Asking before a window closes on values that couldn't be saved. Everything
-//! else is saved on the way out.
+//! Asking before a window closes on what couldn't be saved. Everything else is
+//! saved on the way out.
 
 use super::Workspace;
 use gpui_kit::component::button::ButtonVariant;
@@ -7,6 +7,7 @@ use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
 use posto_engine::editor_pane::lost_notice;
+use posto_engine::form::Unsaved;
 use std::rc::Rc;
 
 /// Every window's workspace, to ask on quitting.
@@ -25,15 +26,16 @@ pub fn quit_with(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
         .into_iter()
         .filter_map(|(window, workspace)| {
             let workspace = workspace.upgrade()?;
-            let files = workspace.read(cx).editor.read(cx).unsaved(cx);
-            (!files.is_empty()).then_some((window, workspace, files))
+            let losses = workspace.read(cx).losses(cx);
+            (!losses.is_empty()).then_some((window, workspace, losses))
         })
         .collect();
-    let files: Vec<_> = losing
-        .iter()
-        .flat_map(|(_, _, files)| files.clone())
-        .collect();
-    let (Some(notice), Some((window, workspace, _))) = (lost_notice(&files), losing.first()) else {
+    let mut all = Losses::default();
+    for (_, _, losses) in &losing {
+        all.values.extend(losses.values.clone());
+        all.unwritten.extend(losses.unwritten.clone());
+    }
+    let (Some(notice), Some((window, workspace, _))) = (all.notice(), losing.first()) else {
         return quit(cx);
     };
     cx.activate(true);
@@ -59,7 +61,35 @@ pub fn quit(cx: &mut App) {
     quit_with(cx, |cx| cx.quit());
 }
 
+/// What would be gone with a window.
+#[derive(Default)]
+struct Losses {
+    /// By file, those that couldn't be saved.
+    values: Vec<(String, Vec<Unsaved>)>,
+    /// Files that couldn't be written, such as read-only ones.
+    unwritten: Vec<String>,
+}
+
+impl Losses {
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.unwritten.is_empty()
+    }
+
+    fn notice(&self) -> Option<String> {
+        lost_notice(&self.values, &self.unwritten)
+    }
+}
+
 impl Workspace {
+    fn losses(&self, cx: &App) -> Losses {
+        let file = self.session.read(cx).file();
+        let unwritten = file.file_path().filter(|_| file.could_not_save());
+        Losses {
+            values: self.editor.read(cx).unsaved(cx),
+            unwritten: unwritten.map(str::to_string).into_iter().collect(),
+        }
+    }
+
     /// Asks for this window too when the app quits, or its close button is
     /// pressed.
     pub(super) fn watch_closing(window: &mut Window, cx: &mut Context<Self>) {
@@ -82,7 +112,7 @@ impl Workspace {
     /// Whether nothing would be lost with the window. If something would, asks,
     /// and closes it when that's all right.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(notice) = lost_notice(&self.editor.read(cx).unsaved(cx)) else {
+        let Some(notice) = self.losses(cx).notice() else {
             return true;
         };
         let close = |window: &mut Window, _: &mut App| window.remove_window();

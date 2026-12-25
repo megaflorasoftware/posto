@@ -3,7 +3,8 @@
 //!
 //! Git is told to ignore it for as long as a [`Client`] is open, so changes,
 //! staging, stashing and switching branches all treat it alike. As with a
-//! `.gitignore`, that changes nothing for files git already tracks.
+//! `.gitignore`, that changes nothing for files git already tracks. Nor does it
+//! say that a file can be made again: a checkout doesn't overwrite them.
 
 use super::{err_str, Client};
 use crate::media::journal;
@@ -21,6 +22,10 @@ use std::path::Path;
 
 /// In any folder. Not worth mentioning to the user.
 const FINDER_STATE: &str = ".DS_Store";
+pub(super) fn is_finder_state(path: &str) -> bool {
+    path.rsplit('/').next() == Some(FINDER_STATE)
+}
+
 /// Keep an empty folder in git, and say nothing about what's put in it later.
 const PLACEHOLDERS: [&str; 3] = [".gitkeep", ".keep", ".gitignore"];
 

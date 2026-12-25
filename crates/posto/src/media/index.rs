@@ -5,11 +5,17 @@ use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::image_srcset;
 use posto_core::{FileEntry, MediaLibrary};
 use posto_engine::current_file::AUTOSAVE_DELAY;
+use posto_engine::editor_pane::left_unsaved_notice;
+use posto_engine::file_paths::moved_path;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::image_library_assets::{
     load_library, store_key, LibrarySnapshot, LibraryStores,
 };
+use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::public_media_files::MediaFolder;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
@@ -48,6 +54,9 @@ pub struct MediaIndex {
     edits: HashMap<String, EntryEdit>,
     /// Why an entry's last save failed.
     failures: HashMap<String, String>,
+    /// The forms of entries left with values that couldn't be saved. They're
+    /// shown again when the entry is.
+    left: HashMap<String, Form>,
 }
 
 impl MediaIndex {
@@ -65,6 +74,7 @@ impl MediaIndex {
             folders: HashMap::new(),
             edits: HashMap::new(),
             failures: HashMap::new(),
+            left: HashMap::new(),
         }
     }
 
@@ -231,6 +241,63 @@ impl MediaIndex {
     /// Forgets an entry's unsaved edit, because the entry is gone.
     pub fn drop_entry_edit(&mut self, path: &str) {
         self.edits.remove(path);
+        self.left.remove(path);
+    }
+
+    /// Follows a file or folder that has another path now. Saved to the old
+    /// one, an entry would be there twice.
+    pub fn moved(&mut self, from: &str, to: &str) {
+        let follow = |path: String| moved_path(&path, from, to).unwrap_or(path);
+        let edits = std::mem::take(&mut self.edits).into_iter();
+        self.edits = edits.map(|(path, edit)| (follow(path), edit)).collect();
+        let failures = std::mem::take(&mut self.failures).into_iter();
+        self.failures = failures.map(|(path, why)| (follow(path), why)).collect();
+        let left = std::mem::take(&mut self.left).into_iter();
+        self.left = left
+            .map(|(path, mut form)| {
+                let path = follow(path);
+                form.set_path(&path);
+                (path, form)
+            })
+            .collect();
+    }
+
+    /// Keeps an entry's form that's no longer shown if it has values that
+    /// couldn't be saved. Returns what to tell the user then.
+    pub fn leave(&mut self, form: &Form) -> Option<String> {
+        let notice = left_unsaved_notice(form.path(), &form.unsaved())?;
+        self.left.insert(form.path().to_string(), form.clone());
+        Some(notice)
+    }
+
+    /// The form of an entry, as it was left if that was with values that
+    /// couldn't be saved.
+    pub fn entry_form(
+        &mut self,
+        path: &str,
+        library: &MediaLibrary,
+        metadata: &Map<String, Value>,
+    ) -> Form {
+        let fields = image_library_metadata_fields(library);
+        match self.left.remove(path) {
+            Some(mut form) => {
+                form.set_values(metadata.clone());
+                form.set_record_fields(fields);
+                form
+            }
+            None => Form::record(path, fields, metadata),
+        }
+    }
+
+    /// What was left without being saved, by file, for those still there.
+    pub fn unsaved(&self) -> Vec<(String, Vec<Unsaved>)> {
+        let left = self.left.iter();
+        let left = left.filter(|(path, _)| Path::new(path).exists());
+        let mut left: Vec<_> = left
+            .map(|(path, form)| (path.clone(), form.unsaved()))
+            .collect();
+        left.sort_by(|(a, _), (b, _)| a.cmp(b));
+        left
     }
 
     /// Whether an entry has an edit that isn't written yet.
@@ -264,5 +331,67 @@ impl MediaIndex {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaIndex;
+    use gpui_kit::{prelude::*, TestAppContext};
+    use posto_core::MediaLibrary;
+    use serde_json::json;
+    use std::path::Path;
+
+    #[gpui_kit::test]
+    fn values_that_could_not_be_saved_are_kept(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let at = |name: &str| format!("{}/{name}", dir.path().to_string_lossy());
+        std::fs::write(at("a.yml"), "width: 4\n").expect("entry");
+        let library: MediaLibrary = serde_json::from_value(json!({
+            "collection": "photos", "base": "photos", "patterns": ["**/*.yml"],
+            "metadataExtensions": ["yml"], "imageFieldPath": ["image"],
+            "fields": [{ "name": "width", "type": "number", "options": { "min": 1 } }],
+        }))
+        .expect("library");
+        let metadata = json!({ "width": 4 }).as_object().cloned().expect("map");
+        let index = cx.new(|cx| MediaIndex::new(at(""), cx));
+        index.update(cx, |index, _| {
+            let mut form = index.entry_form(&at("a.yml"), &library, &metadata);
+            assert_eq!(index.leave(&form), None, "there's nothing to keep");
+            form.set_number(&["width".into()], Some(-5.0));
+            let notice = index.leave(&form).expect("a notice");
+            assert!(notice.contains("a.yml"), "{notice}");
+            assert_eq!(index.unsaved().len(), 1, "quitting asks");
+
+            std::fs::rename(at("a.yml"), at("b.yml")).expect("renamed");
+            index.moved(&at("a.yml"), &at("b.yml"));
+            assert_eq!(index.unsaved()[0].0, at("b.yml"));
+            let form = index.entry_form(&at("b.yml"), &library, &metadata);
+            assert_eq!(form.unsaved().len(), 1, "it's shown again");
+            assert!(index.unsaved().is_empty());
+
+            index.leave(&form);
+            std::fs::remove_file(at("b.yml")).expect("removed");
+            assert!(index.unsaved().is_empty(), "nothing to ask about");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_is_saved_where_its_entry_went(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let at = |name: &str| format!("{}/{name}", dir.path().to_string_lossy());
+        std::fs::create_dir(at("trip")).expect("folder");
+        let index = cx.new(|cx| MediaIndex::new(at(""), cx));
+        index.update(cx, |index, cx| {
+            index.edit_entry(&at("trip/a.yml"), "alt: A\n".into(), cx);
+            std::fs::rename(at("trip"), at("tour")).expect("renamed");
+            index.moved(&at("trip"), &at("tour"));
+            index.save_entries(cx);
+        });
+        assert!(!Path::new(&at("trip")).exists());
+        assert_eq!(
+            std::fs::read_to_string(at("tour/a.yml")).expect("saved"),
+            "alt: A\n"
+        );
     }
 }

@@ -14,6 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
+use posto_engine::current_file::FileChanges;
 use posto_engine::form::Form;
 use posto_engine::media::image_library_assets::load_library;
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
@@ -29,8 +30,8 @@ use posto_engine::media::media_manage::{
     create_media_folder, delete_button_label, delete_dialog_text, delete_dialog_title,
     delete_file_media_items, delete_library_items, edit_dialog_title, filename_error,
     folder_name_error, folder_name_invalid, library_filename_error, move_dialog_title,
-    original_library_filename, rename_file_media_item, save_library_edit, CdnDeleteContext,
-    DeleteOutcome, LibraryEdit,
+    original_library_filename, other_files, other_files_text, rename_file_media_item,
+    save_library_edit, CdnDeleteContext, DeleteOutcome, LibraryEdit,
 };
 use posto_engine::media::media_moves::{
     prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
@@ -172,7 +173,9 @@ pub fn change_media(
     window.spawn(cx, async move |cx| {
         let run = |left_behind, cx: &mut AsyncWindowContext| {
             let work = work.clone();
-            let changed = cx.update(|_, cx| context.change(move |_| work(left_behind), cx));
+            let changed = cx.update(|_, cx| {
+                context.change(move |_| super::with_changes(work(left_behind)), cx)
+            });
             async move {
                 let changed = changed.map_err(|error| error.to_string())?.await;
                 changed.unwrap_or_else(|| Err("The window closed.".to_string()))
@@ -387,6 +390,8 @@ struct DeleteDialog {
     /// Of the button that deletes, for Enter to press.
     button: FocusHandle,
     deleted: Moved,
+    /// What's in the folders besides media, once that's known.
+    others: Vec<String>,
     error: Option<String>,
     busy: bool,
 }
@@ -404,14 +409,19 @@ pub fn confirm_delete(
     let title = delete_dialog_title(deleting.len());
     let button = cx.focus_handle();
     let before = window.focused(cx);
-    let dialog = cx.new(|_| DeleteDialog {
-        context: context.clone(),
-        button: button.clone(),
-        place,
-        deleting,
-        deleted: std::rc::Rc::new(deleted),
-        error: None,
-        busy: false,
+    let dialog = cx.new(|cx| {
+        let mut dialog = DeleteDialog {
+            context: context.clone(),
+            button: button.clone(),
+            place,
+            deleting,
+            deleted: std::rc::Rc::new(deleted),
+            others: Vec::new(),
+            error: None,
+            busy: false,
+        };
+        dialog.find_others(cx);
+        dialog
     });
     let delete = button.clone();
     window.open_dialog(cx, move |frame, _, _| {
@@ -443,22 +453,54 @@ pub fn confirm_delete(
 }
 
 impl DeleteDialog {
+    /// Looks for files in the folders that the library doesn't show. Deleting
+    /// looks again, and asks about any that weren't mentioned.
+    fn find_others(&mut self, cx: &mut Context<Self>) {
+        if self.deleting.folders.is_empty() {
+            return;
+        }
+        let root = self.context.root(cx);
+        let (place, folders) = (self.place.clone(), self.deleting.folders.clone());
+        let found = cx.background_executor().spawn(async move {
+            let assets = match &place {
+                Place::Library { library, .. } => load_library(&root, library),
+                Place::Folder(_) => Ok(Default::default()),
+            };
+            let assets = assets.map(|(assets, _)| assets).unwrap_or_default();
+            other_files(&place.root(&root), &folders, &assets)
+        });
+        cx.spawn(async move |this, cx| {
+            let others = found.await;
+            this.update(cx, |this, cx| {
+                this.others = others;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
-        let deleted = delete_media(&self.context, &self.place, self.deleting.clone(), cx);
+        let (deleting, agreed) = (self.deleting.clone(), self.others.clone());
+        let deleted = delete_media(&self.context, &self.place, deleting, agreed, cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = deleted.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                if !outcome.asks.is_empty() {
+                    this.others = outcome.asks;
+                    return cx.notify();
+                }
                 if outcome.error.is_none() {
                     window.close_dialog(cx);
                 }
                 // What did go is gone, whatever happened after.
-                if outcome.deleted_any {
+                if !outcome.deleted.is_empty() {
                     (this.deleted)(window, cx);
                 }
                 this.error = outcome.error;
@@ -482,6 +524,7 @@ impl Render for DeleteDialog {
                     .map(|error| problem("delete-error", error)),
             )
             .child(div().text_sm().child(delete_dialog_text(count)))
+            .children(other_files_text(&self.others).map(|text| div().text_sm().child(text)))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("delete-items")
@@ -497,53 +540,64 @@ impl Render for DeleteDialog {
     }
 }
 
-/// Deletes without asking. What did go is gone, whatever failed after.
+/// Deletes without asking, unless there's more in the folders than media and
+/// the files `agreed` to. What did go is gone, whatever failed after.
 pub fn delete_media(
     context: &MediaContext,
     place: &Place,
     deleting: Moving,
+    agreed: Vec<String>,
     cx: &mut App,
 ) -> Task<DeleteOutcome> {
     let root = context.root(cx);
     let sources = context.config(cx).cdn_sources.clone().unwrap_or_default();
     let place = place.clone();
-    let work = context.change(
-        move |_| match place {
-            Place::Library { library, .. } => {
-                let assets = match load_library(&root, &library) {
-                    Ok((assets, _)) => assets,
-                    Err(error) => {
-                        return DeleteOutcome {
-                            deleted_any: false,
-                            error: Some(error),
-                        }
+    let delete = move || match place {
+        Place::Library { library, .. } => {
+            let assets = match load_library(&root, &library) {
+                Ok((assets, _)) => assets,
+                Err(error) => {
+                    return DeleteOutcome {
+                        error: Some(error),
+                        ..DeleteOutcome::default()
                     }
-                };
-                let chosen: Vec<_> = assets
-                    .iter()
-                    .filter(|asset| deleting.items.contains(&asset.metadata_path))
-                    .cloned()
-                    .collect();
-                let library_root = format!("{root}/{}", library.base);
-                let cdn = CdnDeleteContext { root, sources };
-                delete_library_items(
-                    &library_root,
-                    &chosen,
-                    &deleting.folders,
-                    &assets,
-                    Some(&cdn),
-                )
-            }
-            Place::Folder(folder) => {
-                delete_file_media_items(&folder.root(&root), &deleting.items, &deleting.folders)
-            }
+                }
+            };
+            let chosen: Vec<_> = assets
+                .iter()
+                .filter(|asset| deleting.items.contains(&asset.metadata_path))
+                .cloned()
+                .collect();
+            let library_root = format!("{root}/{}", library.base);
+            let cdn = CdnDeleteContext { root, sources };
+            delete_library_items(
+                &library_root,
+                &chosen,
+                &deleting.folders,
+                &assets,
+                Some(&cdn),
+                &agreed,
+            )
+        }
+        Place::Folder(folder) => delete_file_media_items(
+            &folder.root(&root),
+            &deleting.items,
+            &deleting.folders,
+            &agreed,
+        ),
+    };
+    let work = context.change(
+        move |_| {
+            let outcome = delete();
+            let changes = outcome.changes();
+            (outcome, changes)
         },
         cx,
     );
     cx.spawn(async move |_| {
         work.await.unwrap_or_else(|| DeleteOutcome {
-            deleted_any: false,
             error: Some("The window closed.".to_string()),
+            ..DeleteOutcome::default()
         })
     })
 }
@@ -831,7 +885,7 @@ impl EditDialog {
         };
         self.busy = true;
         self.error = None;
-        let deleted = delete_media(&self.context, &self.place, deleting, cx);
+        let deleted = delete_media(&self.context, &self.place, deleting, Vec::new(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let deleted = deleted.await;
             this.update_in(cx, |this, window, cx| {
@@ -1084,13 +1138,14 @@ impl ValidateDialog {
         let checked = self.checked.clone();
         let result = self.context.change(
             move |_| {
-                validate_image_library_assets(
+                let checked = validate_image_library_assets(
                     &library,
                     &assets,
                     &sources,
                     &BackendMediaIo,
                     &mut |done, _| checked.store(done, Ordering::Relaxed),
-                )
+                );
+                (checked, FileChanges::default())
             },
             cx,
         );

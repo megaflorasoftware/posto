@@ -14,11 +14,12 @@ use gpui_kit::{prelude::*, *};
 use posto_core::project::routes::FileRoute;
 use posto_core::{FileEntry, FileGroup};
 use posto_engine::current_file::{CloseOutcome, FileEvent};
-use posto_engine::entry_files::{deletion, rename_entry, translation_renames, Deletion};
+use posto_engine::entry_files::{deletion, rename_entries, translation_renames, Deletion};
 use posto_engine::file_actions::{
     create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
+use posto_engine::file_paths::moved_path;
 use std::time::Instant;
 
 impl Workspace {
@@ -122,8 +123,11 @@ impl Workspace {
             }
             FileEvent::OpenFailed { path, error } => {
                 self.file_over_library = false;
-                self.history
-                    .remove(&Place::File(self.listed_file(path, cx)));
+                // It's there, unless it's the open file that wouldn't close.
+                if !session.read(cx).file().could_not_save() {
+                    self.history
+                        .remove(&Place::File(self.listed_file(path, cx)));
+                }
                 let editor = self.editor.read(cx);
                 let shown = editor.library_place(cx);
                 let shown = shown.or_else(|| self.open_entry(cx).map(Place::File));
@@ -140,16 +144,30 @@ impl Workspace {
                     .update(cx, |preview, cx| preview.file_saved(cx));
                 self.rename_for_template(path, content, window, cx);
             }
+            FileEvent::Moved { from, to } => {
+                self.history.moved(from, to);
+                if let Some((file, _)) = &mut self.followed {
+                    if let Some(moved) = moved_path(file, from, to) {
+                        *file = moved;
+                    }
+                }
+                if let Some(site) = &self.site {
+                    let media = site.read(cx).media.clone();
+                    media.update(cx, |media, _| media.moved(from, to));
+                }
+            }
             FileEvent::RenameFinished {
                 from, to, result, ..
             } => match result {
                 Ok(()) => {
-                    self.history.file_renamed(from, to);
                     self.rename_translations(from, to, window, cx);
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
                     }
-                    self.show_page_for(to.clone(), window, cx);
+                    // Another may have been opened while it was renamed.
+                    if session.read(cx).file().file_path() == Some(to) {
+                        self.show_page_for(to.clone(), window, cx);
+                    }
                 }
                 Err(_) => {
                     let name = to.rsplit('/').next().unwrap_or(to);
@@ -297,7 +315,6 @@ impl Workspace {
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }
             LibraryEvent::Shown => self.visit_library(cx),
-            LibraryEvent::Renamed { from, to } => self.history.media_renamed(from, to),
             LibraryEvent::Gone(file) => {
                 if let Some(Place::Library { library, .. }) = self.editor.read(cx).library_place(cx)
                 {
@@ -454,10 +471,7 @@ impl Workspace {
         }
         let changed: Vec<_> = renames.iter().map(|(_, to)| to.clone()).collect();
         let renamed = self.session.update(cx, |session, cx| {
-            session.change_files(cx, move |_| {
-                let mut renames = renames.iter();
-                renames.try_for_each(|(from, to)| rename_entry(from, to))
-            })
+            session.move_files(cx, move |_| rename_entries(&renames))
         });
         cx.spawn_in(window, async move |_, cx| {
             let result = renamed.await;
@@ -557,8 +571,9 @@ impl Workspace {
             dialog
                 .title(title.clone())
                 .description(
-                    "The lines you edited were also changed outside this window. Keep your \
-                     version, or use the one on disk and lose your unsaved edits.",
+                    "Some lines you edited were also changed outside this window. Keep your \
+                     version of those lines, along with other changes on disk, or use the \
+                     version on disk and lose all your unsaved edits.",
                 )
                 .button_props(
                     DialogButtonProps::default()
