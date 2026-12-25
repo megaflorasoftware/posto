@@ -46,7 +46,7 @@ static JEKYLL: Tool = Tool {
 
 /// The settings in the first of these YAML, TOML or JSON files for which
 /// `found` has something.
-fn data_setting<T>(
+pub(crate) fn data_setting<T>(
     root: &str,
     paths: impl IntoIterator<Item = String>,
     io: &dyn ProjectIo,
@@ -64,11 +64,15 @@ fn data_setting<T>(
     })
 }
 
-/// A top-level string. Hugo's keys come in any case.
-fn text_of(settings: &Map<String, Value>, key: &str) -> Option<String> {
+/// A top-level setting. Hugo's keys come in any case.
+pub(crate) fn value_of<'a>(settings: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     let mut settings = settings.iter();
     let (_, value) = settings.find(|(name, _)| name.eq_ignore_ascii_case(key))?;
-    value.as_str().map(str::to_string)
+    Some(value)
+}
+
+fn text_of(settings: &Map<String, Value>, key: &str) -> Option<String> {
+    value_of(settings, key)?.as_str().map(str::to_string)
 }
 
 /// `/docs` for `docs/`, `/docs/` and `https://example.org/docs/`; nothing for
@@ -89,7 +93,7 @@ fn base_path(value: Option<String>) -> String {
 
 /// A configured folder, relative to the site. One outside of the site, or the
 /// site itself, is left to its default.
-fn folder_or(configured: Option<String>, default: &str) -> String {
+pub(crate) fn folder_or(configured: Option<String>, default: &str) -> String {
     configured
         .map(|path| {
             let path = path.trim_end_matches('/');
@@ -111,10 +115,6 @@ pub(crate) fn astro_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
     JsConfig::read(root, ASTRO_CONFIGS, io)
 }
 
-pub(crate) fn astro_static_folder(root: &str, io: &dyn ProjectIo) -> String {
-    folder_or(astro_config(root, io).text(&["publicDir"]), "public")
-}
-
 pub(crate) fn astro_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
     FrameworkServer {
         command: Some("npx astro dev --ignore-lock --port {port}".into()),
@@ -129,7 +129,7 @@ pub(crate) fn astro_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     vec![folder_or(astro_config(root, io).text(&["outDir"]), "dist")]
 }
 
-fn eleventy_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
+pub(crate) fn eleventy_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
     JsConfig::read(root, marker_paths(ProjectEvidence::EleventyConfig), io)
 }
 
@@ -155,11 +155,6 @@ pub(crate) fn eleventy_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     let configured = config.text(&["dir", "output"]);
     let configured = configured.or_else(|| config.given("setOutputDirectory"));
     with_output(folder_or(configured, "_site"), &[".cache"])
-}
-
-/// It has none of its own: sites say which folders to copy, by any name.
-pub(crate) fn eleventy_static_folders(root: &str, io: &dyn ProjectIo) -> Vec<String> {
-    vec!["public".into(), "static".into(), eleventy_input(root, io)]
 }
 
 /// A site without a framework may be plain HTML.
@@ -188,6 +183,12 @@ fn hugo_files(environment: &str) -> impl Iterator<Item = String> {
 }
 
 /// A setting as `hugo server` has it.
+pub(crate) fn hugo_value(root: &str, key: &str, io: &dyn ProjectIo) -> Option<Value> {
+    data_setting(root, hugo_files("development"), io, |settings| {
+        value_of(settings, key).cloned()
+    })
+}
+
 pub(crate) fn hugo_setting(root: &str, key: &str, io: &dyn ProjectIo) -> Option<String> {
     data_setting(root, hugo_files("development"), io, |settings| {
         text_of(settings, key)
@@ -199,10 +200,6 @@ pub(crate) fn hugo_address(root: &str, io: &dyn ProjectIo) -> Option<String> {
     data_setting(root, hugo_files("production"), io, |settings| {
         text_of(settings, "baseURL")
     })
-}
-
-pub(crate) fn hugo_static_folder(root: &str, io: &dyn ProjectIo) -> String {
-    folder_or(hugo_setting(root, "staticDir", io), "static")
 }
 
 pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {

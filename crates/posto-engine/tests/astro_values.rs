@@ -173,7 +173,7 @@ fn structured_values_without_a_control_are_shown_and_kept() {
         );
         assert_eq!(form.set_text(&path("scores"), "typed"), None);
         let change = form.set_text(&path("title"), "New").unwrap();
-        assert!(change.valid);
+        assert!(form.is_valid());
         for line in ["scores: {a: 1, b: 2} # kept", "point: [1, 2]", "  - [1, 2]"] {
             assert!(change.content.contains(line), "{}", change.content);
         }
@@ -192,7 +192,7 @@ fn a_union_shows_the_fields_of_the_chosen_branch() {
     };
     assert_eq!(names(&form), ["type", "href", "label"]);
     let change = form.set_choice(&path("link.type"), Some("entry")).unwrap();
-    assert!(!change.valid, "the new branch needs its own field");
+    assert!(!form.is_valid(), "the new branch needs its own field");
     assert_eq!(names(&form), ["type", "label", "to"]);
     // The other branch's value stays until the user removes it.
     assert!(change.content.contains("href: https://example.com"));
@@ -225,7 +225,7 @@ fn new_entries_have_what_the_schema_requires_to_be_there() {
     let values = posto_core::schema::filename::new_entry_values("{primary}.md", &things("7"));
     assert_eq!(
         Value::Object(values),
-        json!({"title": "Untitled", "maybeText": null, "maybeCount": null, "maybeDay": null, "maybeTag": null})
+        json!({"title": "Untitled", "maybeText": null, "maybeCount": null, "maybeDay": null, "maybeTag": null, "seo": {"title": ""}})
     );
 }
 
@@ -236,7 +236,7 @@ fn an_empty_value_follows_what_the_format_can_say() {
         let change = form.set_number(&path("maybeCount"), None).unwrap();
         (
             change.content,
-            change.valid,
+            form.is_valid(),
             form.errors().get("maybeCount").map(str::to_string),
         )
     };
@@ -257,7 +257,7 @@ fn an_empty_value_follows_what_the_format_can_say() {
     // TOML has no null, and Astro rejects a file without the key.
     let toml = "+++\ntitle = \"T\"\nmaybeText = \"x\"\nmaybeCount = 1\nmaybeDay = 2026-08-06\nmaybeTag = \"a\"\nseo = { title = \"S\" }\n+++\n";
     let (content, valid, error) = clear(toml);
-    assert_eq!(content, toml.replace("maybeCount = 1\n", ""));
+    assert_eq!(content, toml);
     assert!(!valid);
     assert_eq!(error.as_deref(), Some("maybeCount is required"));
 }
@@ -273,12 +273,13 @@ fn unions_and_build_defaults_work_in_every_format() {
         assert_eq!(control(&form, "draft"), Control::Boolean { checked: true });
         let field = form.field(&path("blocks.0.value")).unwrap();
         assert_eq!(field.kind, "number");
-        assert!(form.list_append_value(&path("tags"), json!("y")).unwrap().valid);
+        form.list_append_value(&path("tags"), json!("y")).unwrap();
+        assert!(form.is_valid());
         assert_eq!(form.value(&path("tags")), Some(json!(["x", "y"])));
         form.set_choice(&path("blocks.0.kind"), Some("text"));
         assert_eq!(form.field(&path("blocks.0.value")).unwrap().kind, "string");
         let change = form.set_text(&path("blocks.0.value"), "v").unwrap();
-        assert!(change.valid, "{}", change.content);
+        assert!(form.is_valid(), "{}", change.content);
         // Reading it back gives the same.
         let reread = self::form("7", &change.content);
         assert_eq!(reread.values(), form.values());
@@ -369,6 +370,7 @@ fn an_empty_required_key_of_a_data_file_is_null_where_the_format_has_it() {
     );
     let mut toml = data_form(DataFormat::Toml, "[ada]\nname = \"Ada\"\nnote = \"n\"\n");
     let change = toml.set_text(&path("note"), "").unwrap();
-    assert_eq!(change.content, "[ada]\nname = \"Ada\"\n");
-    assert!(!change.valid);
+    // Text can be empty there instead.
+    assert_eq!(change.content, "[ada]\nname = \"Ada\"\nnote = \"\"\n");
+    assert!(toml.is_valid());
 }

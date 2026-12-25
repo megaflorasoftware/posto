@@ -20,7 +20,9 @@ use posto_core::media::paths::media_output_path;
 use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
     Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext, ImageControl,
+    Unsaved,
 };
+use posto_engine::media::files::page_media;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -149,6 +151,15 @@ impl FieldForm {
         &self.form
     }
 
+    /// The values here that couldn't be saved, by file: this form's, called
+    /// `name`, and those of the library images its fields show.
+    pub fn unsaved(&self, name: &str, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let libraries = self.controls.values().filter_map(ControlState::library);
+        let mut files = vec![(name.to_string(), self.form.unsaved())];
+        files.extend(libraries.filter_map(|library| library.read(cx).unsaved(cx)));
+        files
+    }
+
     /// Changes the form because of something other than its own controls, and
     /// draws it again.
     pub fn update_form<T>(
@@ -263,10 +274,17 @@ impl FieldForm {
                             .child(text.clone())
                     }),
             )
+            .children(row.error.clone().map(|error| {
+                let error = match row.unsaved {
+                    true => format!("Not saved: {error}"),
+                    false => error,
+                };
+                div().text_xs().text_color(theme.danger).child(error)
+            }))
             .children(
-                row.error
+                row.hint
                     .clone()
-                    .map(|error| div().text_xs().text_color(theme.danger).child(error)),
+                    .map(|hint| div().text_xs().text_color(theme.warning).child(hint)),
             )
             .into_any_element()
     }
@@ -385,6 +403,7 @@ impl FieldForm {
             prose: !expression && spelling::is_prose_field(&row.name, &row.kind),
         };
         let label = SharedString::from(row.label.clone().unwrap_or_else(|| row.name.clone()));
+        let placeholder = row.placeholder.clone();
         match &row.control {
             Control::Text {
                 value,
@@ -396,7 +415,7 @@ impl FieldForm {
                     .clone()
                     .map(|template| self.regenerate_button(&label, slot, template, cx));
                 if *rows > 1 {
-                    let area = self.area(slot, value, Some(*rows), window, cx);
+                    let area = self.area(slot, value, Some(*rows), placeholder, window, cx);
                     let area = Textarea::new(&area).aria_label(label).disabled(*disabled);
                     return h_flex()
                         .items_start()
@@ -406,7 +425,7 @@ impl FieldForm {
                         .into_any_element();
                 }
                 let hint = self.hints.get(&row.key).cloned().unwrap_or_default();
-                let input = self.text(slot, value, hint.placeholder, window, cx);
+                let input = self.text(slot, value, hint.placeholder.or(placeholder), window, cx);
                 Input::new(&input)
                     .aria_label(label)
                     .disabled(*disabled || hint.read_only)
@@ -423,7 +442,7 @@ impl FieldForm {
                     .into_any_element()
             }
             Control::LongText { value } => {
-                let area = self.area(slot, value, None, window, cx);
+                let area = self.area(slot, value, None, placeholder, window, cx);
                 Textarea::new(&area).aria_label(label).into_any_element()
             }
             Control::Number {
@@ -437,7 +456,7 @@ impl FieldForm {
                     min: *min,
                     max: *max,
                 };
-                let input = self.number(slot, text, range, window, cx);
+                let input = self.number(slot, text, range, placeholder, window, cx);
                 number_field(&input, label, *disabled, window, cx).into_any_element()
             }
             Control::Date {
@@ -647,12 +666,24 @@ impl FieldForm {
             let Some(pick) = drag.selection.media.first() else {
                 return;
             };
-            let output = match (&pick.source_path, &media) {
-                (Some(source), Some(media)) => {
-                    let root = this.site.read(cx).root();
-                    media_output_path(&root, media, source, Some(this.form.path()))
+            let output = match &pick.source_path {
+                Some(source) => {
+                    let site = this.site.read(cx);
+                    let (root, document) = (site.root(), this.form.path());
+                    let config = &site.data.schemas.config;
+                    // A page's own images come before the field's folder.
+                    page_media(&root, config, document)
+                        .iter()
+                        .chain(&media)
+                        .find_map(|media| media_output_path(&root, media, source, Some(document)))
+                        .or_else(|| {
+                            // Media the site has elsewhere is no use to a field that
+                            // only takes paths from the document.
+                            let rooted = media.as_ref().is_none_or(|m| m.relative != Some(true));
+                            rooted.then(|| config.layout.url_of(&root, source))?
+                        })
                 }
-                _ => Some(pick.output_path.clone()),
+                None => Some(pick.output_path.clone()),
             };
             if let Some(output) = output {
                 this.set_image(&path, Some(&output), cx);

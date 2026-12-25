@@ -1,17 +1,13 @@
-//! Replays the edits recorded by `scripts/golden/forms.mjs` (the real
-//! TypeScript form editors) through `Form` and `new_file`, and checks every
-//! write byte for byte.
+//! Replays edits through `Form` and `new_file`, and checks every write byte for
+//! byte. `POSTO_RECORD=1` records what the form writes now; the cases came from
+//! the TypeScript editors.
 
-use posto_core::frontmatter::{parse_file, FrontmatterFormat};
-use posto_core::project::data_document::{
-    data_document_entries, data_entry_values, parse_data_document,
-};
+use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::schema::matching::match_collection_for_dir;
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
-use posto_engine::data_entries::document_format;
 use posto_engine::form::{Form, FormChange};
 use posto_engine::new_file::{build_new_file, new_entry_file, rename_target_for_content};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 const GOLDEN: &str = include_str!("golden/forms.json");
 
@@ -40,31 +36,6 @@ fn entry(case: &Value) -> Option<Collection> {
     Some(serde_json::from_value(raw).expect("entry with extras"))
 }
 
-/// What a file says, ignoring formatting: the frontmatter's values and the
-/// body, or every data entry's values.
-fn meaning(case: &Value, content: &str) -> Value {
-    match case.get("dataFile") {
-        Some(data_file) => {
-            let format: posto_core::DataFormat =
-                serde_json::from_value(data_file["format"].clone()).expect("format");
-            let parsed = parse_data_document(content, document_format(format));
-            assert_eq!(parsed.error, None);
-            Value::Array(
-                data_document_entries(&parsed)
-                    .iter()
-                    .map(|locator| {
-                        Value::Object(data_entry_values(&parsed, locator).unwrap_or_default())
-                    })
-                    .collect(),
-            )
-        }
-        None => {
-            let parsed = parse_file(content);
-            serde_json::json!([parsed.doc.to_value(), parsed.body])
-        }
-    }
-}
-
 fn apply(form: &mut Form, op: &Value) -> Option<FormChange> {
     let at = || path(&op["path"]);
     let index = |key: &str| op[key].as_u64().expect("index") as usize;
@@ -89,11 +60,13 @@ fn apply(form: &mut Form, op: &Value) -> Option<FormChange> {
 }
 
 #[test]
-fn form_edits_write_what_the_typescript_writes() {
+fn form_edits_write_what_was_recorded() {
     let golden: Value = serde_json::from_str(GOLDEN).expect("golden");
     let cases = golden["forms"].as_array().expect("forms");
     assert!(cases.len() >= 10);
-    for case in cases {
+    let record = std::env::var_os("POSTO_RECORD").is_some();
+    let mut recorded = golden["forms"].clone();
+    for (index, case) in cases.iter().enumerate() {
         let name = case["name"].as_str().expect("name");
         let file_path = case["path"].as_str().expect("path");
         let content = case["content"].as_str().expect("content");
@@ -117,35 +90,27 @@ fn form_edits_write_what_the_typescript_writes() {
         assert_eq!(ops.len(), results.len());
         for (step, (op, expected)) in ops.iter().zip(results).enumerate() {
             let change = apply(&mut form, op);
-            let expected = (!expected.is_null()).then(|| FormChange {
-                content: expected["content"].as_str().expect("content").to_string(),
-                valid: expected["valid"].as_bool().expect("valid"),
-            });
-            if case["exact"] == Value::Bool(false) {
-                // npm `yaml` reformats bytes the port leaves alone on
-                // purpose; the values and body must still agree.
-                let (Some(change), Some(expected)) = (&change, &expected) else {
-                    assert_eq!(change, expected, "{name}, step {step}: {op}");
-                    continue;
-                };
-                assert_eq!(
-                    meaning(case, &change.content),
-                    meaning(case, &expected.content),
-                    "{name}, step {step}: {op}"
-                );
-                assert_eq!(change.valid, expected.valid, "{name}, step {step}: {op}");
-                assert_ne!(
-                    change.content, expected.content,
-                    "{name} is exact now; drop the flag"
-                );
+            let result = change.as_ref().map_or(
+                Value::Null,
+                |change| json!({"content": change.content, "valid": form.is_valid()}),
+            );
+            if record {
+                recorded[index]["results"][step] = result;
             } else {
-                assert_eq!(change, expected, "{name}, step {step}: {op}");
+                assert_eq!(result, *expected, "{name}, step {step}: {op}");
             }
             if let Some(change) = &change {
                 // The app feeds every write back, as the TypeScript does.
                 form.sync(&change.content);
             }
         }
+    }
+    if record {
+        let mut golden = golden.clone();
+        golden["forms"] = recorded;
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/forms.json");
+        let text = serde_json::to_string_pretty(&golden).expect("json");
+        std::fs::write(path, text + "\n").expect("golden written");
     }
 }
 

@@ -6,6 +6,7 @@ mod history;
 mod palettes;
 mod panes;
 mod schema;
+mod unsaved;
 
 use crate::app::{self, *};
 use crate::backend::run;
@@ -48,6 +49,7 @@ use posto_core::project::workspace::{workspace_projects, ProjectCandidate, Works
 use posto_engine::media::media_browser::MediaTab;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+pub use unsaved::{quit, quit_with};
 
 /// What a new window starts with.
 pub enum Open {
@@ -98,6 +100,8 @@ pub struct Workspace {
     menu_bar: Option<Entity<AppMenuBar>>,
     /// One of the menu bar's menus is open.
     menu_open: bool,
+    /// Whether the question about values that would be lost is open.
+    asking: bool,
     site: Option<Entity<SiteSession>>,
     choice: Option<ProjectChoice>,
     /// Reading a repository or site that will replace this one.
@@ -207,6 +211,8 @@ impl Workspace {
         })
         .detach();
 
+        Self::watch_closing(window, cx);
+
         let menu_bar = app::draws_menu_bar().then(|| app::menu_bar(cx));
         if let Some(menu_bar) = &menu_bar {
             cx.observe_in(menu_bar, window, |_, _, window, cx| {
@@ -230,6 +236,7 @@ impl Workspace {
             focus,
             menu_bar,
             menu_open: false,
+            asking: false,
             site: None,
             choice: None,
             opening: None,
@@ -460,7 +467,7 @@ impl Workspace {
         let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
             files.set_developer_mode(developer_mode, cx);
-            files.set_files(&root, &data.groups, Some(config), cx);
+            files.set_files(&root, &data.groups, Some(&**config), cx);
             files.set_notices(data.notices(), cx)
         });
         self.show_seo_site(cx);
@@ -472,7 +479,7 @@ impl Workspace {
         let config = &site.read(cx).data.schemas.config;
         let seo = SeoSite {
             root: site.read(cx).root(),
-            media: config.media.first().cloned(),
+            config: config.clone(),
             cdn_public_urls: config
                 .cdn_sources
                 .iter()
@@ -1317,7 +1324,9 @@ impl Render for Workspace {
                 this.editor
                     .update(cx, |editor, cx| editor.find_again(false, window, cx))
             }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())

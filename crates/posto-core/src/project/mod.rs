@@ -10,6 +10,7 @@ pub mod entry_ids;
 pub mod folders;
 pub mod generic;
 pub(crate) mod js_config;
+pub mod layout;
 pub mod media_library;
 pub mod package_json;
 pub mod registry;

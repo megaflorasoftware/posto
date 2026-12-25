@@ -8,7 +8,9 @@ use crate::ui::{DrawLeading, Palette, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_backend::settings;
+use posto_backend::{settings, NativeIo};
+use posto_core::project::detect::detect_project;
+use posto_core::project::registry::project_adapter;
 use posto_core::FileEntry;
 use posto_engine::spotlight::{
     favicon_paths, open_file_items, recent_project_items, SpotlightItem,
@@ -176,7 +178,9 @@ impl Workspace {
                 .filter_map(|root| {
                     let work_dir =
                         settings::get_work_dir(&backend, root.clone()).unwrap_or(root.clone());
-                    let favicon = favicon_paths(&work_dir)
+                    let layout = detect_project(&work_dir, &NativeIo).ok()?;
+                    let layout = project_adapter(layout.kind).layout(&work_dir, &NativeIo);
+                    let favicon = favicon_paths(&work_dir, &layout)
                         .into_iter()
                         .find(|path| Path::new(path).is_file())?;
                     Some((root, PathBuf::from(favicon)))

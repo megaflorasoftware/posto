@@ -7,8 +7,8 @@ use super::grid::file_icon;
 use super::import::{import_into, Imported};
 use super::index::MediaIndex;
 use super::manage::{
-    confirm_delete, delete_media, labeled, metadata_form, move_media, new_folder, preview_box,
-    Moving,
+    change_media, confirm_delete, delete_media, labeled, metadata_form, move_media, new_folder,
+    preview_box, Moving,
 };
 use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
@@ -27,11 +27,12 @@ use posto_backend::devserver::DevServerSession;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::project::routes::{readable_route, routes_equal};
 use posto_core::MediaLibrary;
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
-use posto_engine::media::media_browser::{MediaTab, SOURCE_MEDIA_TAB};
+use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
+use posto_engine::media::media_browser::MediaTab;
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
 use posto_engine::media::media_manage::{
     filename_error, library_filename_error, rename_file_media_item, save_library_edit, LibraryEdit,
@@ -128,11 +129,10 @@ struct Dropping {
 type RenderedPages = Arc<Mutex<HashMap<String, Arc<str>>>>;
 
 impl Details {
-    /// What the fields say, or while that isn't valid, what's saved.
+    /// What the fields say, as far as it can be saved.
     fn metadata(&self, cx: &App) -> Map<String, Value> {
-        let form = self.fields.as_ref().map(|fields| fields.read(cx).form());
-        match form.filter(|form| form.is_valid()) {
-            Some(form) => form.values().clone(),
+        match &self.fields {
+            Some(fields) => fields.read(cx).form().draft_values(),
             None => self.read.clone(),
         }
     }
@@ -221,9 +221,9 @@ impl LibraryPane {
         focus.focus(window, cx);
         let mut pane = Self {
             context,
-            place,
             // Only shown there, as in the sidebar.
-            editable: tab.value != SOURCE_MEDIA_TAB,
+            editable: place.is_editable(),
+            place,
             value: tab.value,
             label: tab.label.into(),
             listing: None,
@@ -271,6 +271,15 @@ impl LibraryPane {
             Place::Library { library, .. } => Some(library),
             Place::Folder(_) => None,
         }
+    }
+
+    /// What was typed about the file shown but couldn't be saved.
+    pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let details = self.details.as_ref();
+        let fields =
+            details.and_then(|details| Some((&details.entry.name, details.fields.as_ref()?)));
+        let found = fields.map(|(name, fields)| fields.read(cx).unsaved(name, cx));
+        found.unwrap_or_default()
     }
 
     pub fn label(&self) -> SharedString {
@@ -329,6 +338,7 @@ impl LibraryPane {
         };
         let image = MentionedImage {
             root,
+            layout: self.context.config(cx).layout.clone(),
             path: details.entry.path().map(str::to_string),
             entry_id,
             url,
@@ -416,7 +426,7 @@ impl LibraryPane {
             Place::Library { library, .. } => {
                 Listing::Library(MediaIndex::library(&index, library, cx))
             }
-            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, *folder, cx)),
+            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, folder, cx)),
         };
         if self.listing.as_ref().is_some_and(|old| old.same(&listing)) {
             return;
@@ -580,7 +590,7 @@ impl LibraryPane {
         let (Some(fields), Place::Library { library, .. }) = (&details.fields, &self.place) else {
             return;
         };
-        let mut typed = fields.read(cx).form().values().clone();
+        let mut typed = fields.read(cx).form().draft_values();
         // Where the image is changed with its name.
         if let Some(key) = library.image_field_path.first() {
             match saved.get(key) {
@@ -612,8 +622,9 @@ impl LibraryPane {
                 if details.read != metadata && !editing {
                     details.read = metadata.clone();
                     let fields = details.fields.as_ref();
-                    let differs =
-                        |fields: &&Entity<FieldForm>| *fields.read(cx).form().values() != metadata;
+                    let differs = |fields: &&Entity<FieldForm>| {
+                        fields.read(cx).form().draft_values() != metadata
+                    };
                     if let Some(fields) = fields.filter(differs) {
                         fields.update(cx, |fields, cx| {
                             fields.update_form(cx, |form| form.set_values(metadata))
@@ -637,10 +648,10 @@ impl LibraryPane {
         .detach();
         let fields = match (&entry.item, &self.place, &entry.problems) {
             (MediaItem::Asset(asset), Place::Library { library, .. }, None) => {
-                let form = Form::props(
+                let form = Form::record(
                     &asset.metadata_path,
                     image_library_metadata_fields(library),
-                    metadata.clone(),
+                    &metadata,
                 );
                 let fields = metadata_form(&self.context, form, window, cx);
                 cx.subscribe(&fields, |this, _, event, cx| {
@@ -713,12 +724,10 @@ impl LibraryPane {
         let (Some(fields), path) = (&details.fields, details.entry.item.id()) else {
             return;
         };
-        let content = serialized(path, fields.read(cx).form());
-        let index = self.context.index(cx);
-        index.update(cx, |index, cx| match content {
-            Some(content) => index.edit_entry(path, content, cx),
-            None => index.drop_entry_edit(path),
-        });
+        if let Some(content) = serialized(path, fields.read(cx).form()) {
+            let index = self.context.index(cx);
+            index.update(cx, |index, cx| index.edit_entry(path, content, cx));
+        }
         cx.notify();
     }
 
@@ -737,10 +746,19 @@ impl LibraryPane {
         if name.is_none() && (details.renaming || alt(&metadata) == details.alt) {
             return;
         }
-        let name = name.unwrap_or_else(|| details.entry.name.clone());
-        if let Some(saved) = self.save(&details.entry, metadata, name, cx) {
+        let before = details.entry.name.clone();
+        let name = name.unwrap_or_else(|| before.clone());
+        if let Some(save) = self.save(&details.entry, metadata, cx) {
+            let saved = self.context.change(
+                move |_| match save(&name, LeftBehind::Ask)? {
+                    // There's nobody to ask any more, so it keeps its name.
+                    MediaOutcome::Asks(_) => save(&before, LeftBehind::Leave),
+                    done => Ok(done),
+                },
+                cx,
+            );
             cx.spawn(async move |_| {
-                if let Err(error) = saved.await {
+                if let Some(Err(error)) = saved.await {
                     log::error!("could not save an image's details: {error}");
                 }
             })
@@ -748,65 +766,51 @@ impl LibraryPane {
         }
     }
 
-    /// Saves a file with its details, under this name. Whatever mentions it is
-    /// rewritten to match.
+    /// What saves a file with its details, under this name. Whatever mentions
+    /// it is rewritten to match.
     fn save(
         &self,
         entry: &Entry,
         metadata: Map<String, Value>,
-        filename: String,
-        cx: &mut App,
-    ) -> Option<Task<Result<(), String>>> {
-        let root = self.context.root(cx);
-        let groups = self.context.groups(cx);
-        let saved = match (&entry.item, &self.place) {
-            (MediaItem::File(file), place) => {
-                let (path, media_root) = (file.path.clone(), place.root(&root));
-                let config = self.context.config(cx);
-                self.context.change(
-                    move |_| {
-                        rename_file_media_item(
-                            &root,
-                            &media_root,
-                            &config,
-                            &groups,
-                            &path,
-                            &filename,
-                        )
-                        .map(drop)
-                    },
-                    cx,
-                )
+        cx: &App,
+    ) -> Option<impl Fn(&str, LeftBehind) -> Result<MediaOutcome, String> + Send + Sync + 'static>
+    {
+        let (root, config) = (self.context.root(cx), self.context.config(cx));
+        let (groups, entry_ids) = (self.context.groups(cx), self.context.entry_ids(cx));
+        let (mut item, place) = (entry.item.clone(), self.place.clone());
+        if let MediaItem::Asset(asset) = &mut item {
+            // What to go back to should this fail: what's saved by now.
+            if let Ok(extension) = metadata_extension(&asset.metadata_path) {
+                asset.metadata_source = serialize_image_library_metadata(&metadata, extension);
             }
+            if !matches!(place, Place::Library { .. }) {
+                return None;
+            }
+        }
+        Some(move |filename: &str, left_behind| match (&item, &place) {
             (MediaItem::Asset(asset), Place::Library { library, .. }) => {
-                let (mut asset, library) = (asset.clone(), library.clone());
-                // What to go back to should this fail: what's saved by now.
-                if let Ok(extension) = metadata_extension(&asset.metadata_path) {
-                    asset.metadata_source = serialize_image_library_metadata(&metadata, extension);
-                }
-                let config = self.context.config(cx);
-                self.context.change(
-                    move |_| {
-                        save_library_edit(LibraryEdit {
-                            root: &root,
-                            config: &config,
-                            groups: &groups,
-                            library: &library,
-                            asset: &asset,
-                            metadata: &metadata,
-                            filename: &filename,
-                        })
-                        .map(drop)
-                    },
-                    cx,
-                )
+                save_library_edit(LibraryEdit {
+                    root: &root,
+                    config: &config,
+                    groups: &groups,
+                    library,
+                    entry_ids,
+                    asset,
+                    metadata: &metadata,
+                    filename,
+                    left_behind,
+                })
             }
-            _ => return None,
-        };
-        Some(cx.spawn(async move |_| {
-            let stopped = || Err("The change was interrupted.".to_string());
-            saved.await.unwrap_or_else(stopped)
-        }))
+            _ => rename_file_media_item(
+                &root,
+                &place.root(&root),
+                &config,
+                &groups,
+                item.id(),
+                filename,
+                left_behind,
+            ),
+        })
     }
 
     fn name_error(&self, cx: &App) -> Option<String> {
@@ -832,24 +836,36 @@ impl LibraryPane {
             return;
         };
         let (entry, metadata) = (details.entry.clone(), details.metadata(cx));
-        let Some(saved) = self.save(&entry, metadata, name.clone(), cx) else {
+        let Some(save) = self.save(&entry, metadata, cx) else {
             return;
         };
+        let work = {
+            let name = name.clone();
+            move |left_behind| save(&name, left_behind)
+        };
+        let saved = change_media(&self.context, work, window, cx);
         if let Some(details) = &mut self.details {
             details.renaming = true;
             details.error = None;
         }
         self.renamed = Some(renamed_id(entry.item.id(), &entry.item, &name));
         cx.spawn_in(window, async move |this, cx| {
-            let Err(error) = saved.await else { return };
+            let error = match saved.await {
+                Ok(true) => return,
+                Ok(false) => None,
+                Err(error) => Some(error),
+            };
             this.update_in(cx, |this, window, cx| {
                 let details = this.details.as_mut();
                 let shown = details.filter(|details| details.entry.item.id() == entry.item.id());
                 let Some(details) = shown else {
-                    return notify_error(error, window, cx);
+                    if let Some(error) = error {
+                        notify_error(error, window, cx);
+                    }
+                    return;
                 };
                 details.renaming = false;
-                details.error = Some(error);
+                details.error = error;
                 this.renamed = None;
                 // What was typed in the meantime.
                 this.edited(cx);
@@ -1219,6 +1235,7 @@ impl LibraryPane {
             &self.place,
             moving.clone(),
             folder.clone(),
+            window,
             cx,
         );
         self.moved = Some((moving.clone(), folder.clone()));
@@ -1234,8 +1251,13 @@ impl LibraryPane {
             let result = work.await;
             this.update_in(cx, |this, window, cx| {
                 this.moving = false;
-                match result {
-                    Ok(()) => {
+                let error = match result {
+                    Ok(true) => None,
+                    Ok(false) => Some(None),
+                    Err(error) => Some(Some(error)),
+                };
+                match error {
+                    None => {
                         for from in moving.items.iter().chain(&moving.folders) {
                             if let Some(to) = moving.moved_path(from, &folder) {
                                 let from = from.clone();
@@ -1244,7 +1266,7 @@ impl LibraryPane {
                         }
                         media_changed(window, cx);
                     }
-                    Err(error) => {
+                    Some(error) => {
                         this.moved = None;
                         let details = this.details.as_mut();
                         let still = details
@@ -1254,7 +1276,9 @@ impl LibraryPane {
                             // What was typed in the meantime.
                             this.edited(cx);
                         }
-                        notify_error(error, window, cx);
+                        if let Some(error) = error {
+                            notify_error(error, window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1317,7 +1341,7 @@ impl LibraryPane {
         let imported = move |landed: Vec<Imported>, _: &mut Window, cx: &mut App| {
             let first = landed.into_iter().next().map(|imported| match imported {
                 Imported::Library { image_path, .. } => image_path,
-                Imported::Public(path) => path,
+                Imported::File(path) => path,
             });
             pane.update(cx, |pane, _| pane.arriving = first.map(Wanted::Path))
                 .ok();
@@ -1944,11 +1968,11 @@ fn alt(metadata: &Map<String, Value>) -> Option<String> {
     metadata.get("alt")?.as_str().map(str::to_string)
 }
 
-/// A library entry's file as its form has it, unless that isn't valid.
+/// A library entry's file as its form has it.
 fn serialized(path: &str, form: &Form) -> Option<String> {
     let extension = metadata_extension(path).ok()?;
-    form.is_valid()
-        .then(|| serialize_image_library_metadata(form.values(), extension))
+    let values = form.draft_values();
+    Some(serialize_image_library_metadata(&values, extension))
 }
 
 /// What identifies a file once it has this name. A library's entry is known by

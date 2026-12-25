@@ -4,6 +4,7 @@
 
 use crate::frontmatter::FrontmatterFormat;
 use crate::posto::annotations::FieldDefaultSource;
+use crate::project::layout::SiteLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
@@ -571,6 +572,13 @@ pub struct SiteConfig {
     /// The frontmatter format of new files, when the site is set to one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<FrontmatterFormat>,
+    /// Where the site keeps its static files and images.
+    #[serde(skip_serializing_if = "is_default")]
+    pub layout: SiteLayout,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// A logical entry inside an Astro file-loader data document.

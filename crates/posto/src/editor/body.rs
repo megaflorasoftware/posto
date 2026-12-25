@@ -14,6 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentSchemaSource;
+use posto_core::project::layout::SiteLayout;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::media_browser::{
     accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
@@ -22,7 +23,6 @@ use posto_richtext::commands::active::active_state;
 use posto_richtext::commands::media::{insert_media_at_location, media_editor_content, MediaPick};
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
-use posto_richtext::markdown::media::media_output_path;
 use posto_richtext::markdown::{BodySyntax, Loss, Original};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
@@ -234,9 +234,10 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) {
         let root = self.site.read(cx).root();
+        let layout = self.site.read(cx).data.schemas.config.layout.clone();
         for pick in picks {
             let insert = Command::InsertContent {
-                content: Content::Json(media_editor_content(&self.resolve(pick, &root))),
+                content: Content::Json(media_editor_content(&self.resolve(pick, &root, &layout))),
                 options: InsertOptions::default(),
             };
             self.run(&[insert], window, cx);
@@ -252,7 +253,11 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) {
         let root = self.site.read(cx).root();
-        let picks: Vec<_> = picks.iter().map(|pick| self.resolve(pick, &root)).collect();
+        let layout = self.site.read(cx).data.schemas.config.layout.clone();
+        let picks: Vec<_> = picks
+            .iter()
+            .map(|pick| self.resolve(pick, &root, &layout))
+            .collect();
         self.rich.update(cx, |rich, cx| {
             rich.focus_handle(cx).focus(window, cx);
             let insert = |state: &EditorState| {
@@ -324,10 +329,10 @@ impl BodyEditor {
     }
 
     /// The pick as this document refers to it.
-    fn resolve(&self, pick: &MarkdownMediaPick, root: &str) -> MediaPick {
+    fn resolve(&self, pick: &MarkdownMediaPick, root: &str, layout: &SiteLayout) -> MediaPick {
         let mut resolved = pick.to_media_pick();
         if let Some(source) = &pick.source_path {
-            resolved.output_path = media_output_path(root, &self.path, source);
+            resolved.output_path = layout.reference(root, &self.path, source);
         }
         resolved
     }

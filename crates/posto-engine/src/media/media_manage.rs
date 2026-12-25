@@ -8,15 +8,14 @@
 
 use super::image_library_metadata::{edit_value_at_path, metadata_extension};
 use super::image_library_references::{
-    apply_image_library_reference_updates, plan_file_media_reference_updates,
-    plan_image_library_reference_updates, ImageLibraryReferenceUpdatePlan, ImageLibraryRelocation,
-    MediaRelocation,
+    apply_image_library_reference_updates, plan_reference_updates, ImageLibraryReferenceUpdatePlan,
+    ImageLibraryRelocation, LeftBehind, LibraryChange, MediaChange, MediaOutcome, MediaRelocation,
 };
-use super::media_moves::{markdown_reference_replacements, metadata_alt};
+use super::media_moves::metadata_alt;
 use super::paths::{file_path_dirname, normalize_file_path};
 use posto_backend::media::deletes::DeleteIntent;
 use posto_core::media::sources::cdn_object_for_url;
-use posto_core::project::entry_ids::path_entry_id;
+use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
 use posto_core::{CdnSource, FileGroup, MediaLibrary, PathSegment, SiteConfig};
 use serde_json::{Map, Value};
@@ -149,8 +148,8 @@ pub fn filename_error(original: &str, filename: &str) -> Option<String> {
     invalid.then(|| format!("Use a visible filename ending in .{original_extension}"))
 }
 
-/// Renames a file in a file media root and rewrites the references to it. Returns false when the name didn't change, which the dialog closes on.
-/// A failure moves the file back.
+/// Renames a file in a file media root and rewrites the references to it.
+/// Keeping the name does nothing. A failure moves the file back.
 pub fn rename_file_media_item(
     root: &str,
     media_root: &str,
@@ -158,27 +157,31 @@ pub fn rename_file_media_item(
     groups: &[FileGroup],
     file_path: &str,
     filename: &str,
-) -> Result<bool, String> {
+    left_behind: LeftBehind,
+) -> Result<MediaOutcome, String> {
     let source_path = normalize_file_path(file_path);
     let current = source_path.rsplit('/').next().unwrap_or("");
     if let Some(error) = filename_error(current, filename) {
         return Err(error);
     }
     if filename == current {
-        return Ok(false);
+        return Ok(MediaOutcome::Done(Default::default()));
     }
     let target_path = format!("{}/{filename}", file_path_dirname(&source_path));
-    let relocations = [MediaRelocation {
-        from: source_path.clone(),
-        to: target_path.clone(),
-    }];
-    let plan = plan_file_media_reference_updates(
+    let plan = plan_reference_updates(&MediaChange {
         root,
         config,
         groups,
-        &markdown_reference_replacements(root, &relocations),
-        &relocations,
-    )?;
+        moved: vec![MediaRelocation {
+            from: source_path.clone(),
+            to: target_path.clone(),
+        }],
+        folders: Vec::new(),
+        library: None,
+    });
+    if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
+        return Ok(MediaOutcome::Asks(plan.left_behind));
+    }
     posto_backend::fs::rename_media_file(
         media_root.to_string(),
         source_path.clone(),
@@ -189,7 +192,7 @@ pub fn rename_file_media_item(
             posto_backend::fs::rename_media_file(media_root.to_string(), target_path, source_path);
         return Err(error);
     }
-    Ok(true)
+    Ok(MediaOutcome::Done(plan))
 }
 
 /// What a delete got through. The dialog refreshes when anything was
@@ -344,26 +347,45 @@ pub struct LibraryEdit<'a> {
     pub config: &'a SiteConfig,
     pub groups: &'a [FileGroup],
     pub library: &'a MediaLibrary,
+    /// How the framework names the library's entries.
+    pub entry_ids: &'a dyn EntryIdSource,
     pub asset: &'a ImageLibraryAsset,
     /// The edited values.
     pub metadata: &'a Map<String, Value>,
     pub filename: &'a str,
+    pub left_behind: LeftBehind,
 }
 
 /// Saves a library entry: rewrites its metadata, renames its files when the
 /// filename changed, and rewrites references to it. Form errors are the
-/// caller's to check first, as the dialog disables Save. Returns the
-/// reference rewrites made. A failure puts the entry back.
-pub fn save_library_edit(edit: LibraryEdit) -> Result<ImageLibraryReferenceUpdatePlan, String> {
+/// caller's to check first, as the dialog disables Save. A failure puts the
+/// entry back.
+pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
     let LibraryEdit {
         root,
         config,
         groups,
         library,
+        entry_ids,
         asset,
         metadata,
         filename,
+        left_behind,
     } = edit;
+    let plan_with = |relocation: ImageLibraryRelocation| {
+        plan_reference_updates(&MediaChange {
+            root,
+            config,
+            groups,
+            moved: Vec::new(),
+            folders: Vec::new(),
+            library: Some(LibraryChange {
+                library,
+                entry_ids,
+                relocations: &[relocation],
+            }),
+        })
+    };
     if let Some(error) = library_filename_error(asset, filename) {
         return Err(error);
     }
@@ -377,21 +399,17 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<ImageLibraryReferenceUpdat
         let next_alt = metadata_alt(metadata);
         let (Some(image_reference), Some(next_alt)) = (image_reference, next_alt) else {
             posto_backend::fs::write_text_file(asset.metadata_path.clone(), serialized)?;
-            return Ok(ImageLibraryReferenceUpdatePlan::default());
+            return Ok(MediaOutcome::Done(
+                ImageLibraryReferenceUpdatePlan::default(),
+            ));
         };
-        let plan = plan_image_library_reference_updates(
-            root,
-            config,
-            groups,
-            library,
-            &[ImageLibraryRelocation {
-                old_entry_id: asset.entry_id.clone(),
-                new_entry_id: asset.entry_id.clone(),
-                old_image_path: image_reference.clone(),
-                new_image_path: image_reference.clone(),
-                new_alt: Some(next_alt),
-            }],
-        )?;
+        let plan = plan_with(ImageLibraryRelocation {
+            old_entry_id: asset.entry_id.clone(),
+            new_entry_id: asset.entry_id.clone(),
+            old_image_path: image_reference.clone(),
+            new_image_path: image_reference.clone(),
+            new_alt: Some(next_alt),
+        });
         posto_backend::fs::write_text_file(asset.metadata_path.clone(), serialized)?;
         if let Err(error) = apply_image_library_reference_updates(&plan) {
             let _ = posto_backend::fs::write_text_file(
@@ -400,7 +418,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<ImageLibraryReferenceUpdat
             );
             return Err(error);
         }
-        return Ok(plan);
+        return Ok(MediaOutcome::Done(plan));
     };
 
     let image_directory = &image_path[..image_path.rfind('/').unwrap_or(0)];
@@ -430,19 +448,16 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<ImageLibraryReferenceUpdat
     let relative_metadata = target_metadata_path
         .get(library_root.len() + 1..)
         .unwrap_or_default();
-    let plan = plan_image_library_reference_updates(
-        root,
-        config,
-        groups,
-        library,
-        &[ImageLibraryRelocation {
-            old_entry_id: asset.entry_id.clone(),
-            new_entry_id: path_entry_id(relative_metadata, None),
-            old_image_path: image_path.clone(),
-            new_image_path: target_image_path.clone(),
-            new_alt: metadata_alt(&next_metadata),
-        }],
-    )?;
+    let plan = plan_with(ImageLibraryRelocation {
+        old_entry_id: asset.entry_id.clone(),
+        new_entry_id: entry_ids.derive(relative_metadata, None),
+        old_image_path: image_path.clone(),
+        new_image_path: target_image_path.clone(),
+        new_alt: metadata_alt(&next_metadata),
+    });
+    if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
+        return Ok(MediaOutcome::Asks(plan.left_behind));
+    }
     posto_backend::fs::rename_image_library_asset(
         library_root.clone(),
         image_path.clone(),
@@ -462,7 +477,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<ImageLibraryReferenceUpdat
         );
         return Err(error);
     }
-    Ok(plan)
+    Ok(MediaOutcome::Done(plan))
 }
 
 #[cfg(test)]

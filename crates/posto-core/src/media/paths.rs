@@ -8,17 +8,6 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
-/// Conventional public asset directory when a project declares no media source.
-pub fn default_media() -> Vec<MediaEntry> {
-    vec![MediaEntry {
-        name: "default".into(),
-        label: None,
-        input: "public".into(),
-        output: "/".into(),
-        relative: None,
-    }]
-}
-
 /// Media source for an image field: `options.media` by name, else the first.
 pub fn resolve_media(
     config: &SiteConfig,

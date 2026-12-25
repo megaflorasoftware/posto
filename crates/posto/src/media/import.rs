@@ -2,7 +2,6 @@
 //! fill in each one's details.
 
 use super::browser::{MediaBrowser, Place};
-use super::index::MediaFolder;
 use super::manage::{beside_preview, labeled, metadata_form, preview_box};
 use super::tabs::tabs;
 use super::{choose_files, media_changed, path_strings, problem, MediaContext};
@@ -10,6 +9,7 @@ use crate::backend::run;
 use crate::form::{FieldForm, FormEvent};
 use crate::ui::notify_error;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -21,16 +21,17 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use posto_backend::heif::prepare_image_source;
 use posto_core::{MediaLibrary, MetadataExtension};
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_import::{
-    details_for, ImageLibraryImport, ImageLibraryImportDraft,
+    details_for, draft_problems, DraftProblems, ImageLibraryImport, ImageLibraryImportDraft,
 };
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
-use posto_engine::media::media_browser::{media_library_tabs, CardModes, PUBLIC_MEDIA_TAB};
+use posto_engine::media::media_browser::{media_tabs, CardModes, MediaTab};
 use posto_engine::media::media_io::BackendMediaIo;
-use posto_engine::media::public_media_files::import_public_media;
+use posto_engine::media::public_media_files::{import_media_files, MediaFolder};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -42,15 +43,15 @@ pub enum Imported {
         image_path: String,
         metadata: Map<String, Value>,
     },
-    /// A file in `public`.
-    Public(String),
+    /// A file in a folder that isn't a library.
+    File(String),
 }
 
-type OnImported = Rc<dyn Fn(Vec<Imported>, &mut Window, &mut App)>;
+pub type OnImported = Rc<dyn Fn(Vec<Imported>, &mut Window, &mut App)>;
 
 pub struct ImportRequest {
     pub library: MediaLibrary,
-    /// Offer the site's other libraries and `public` too.
+    /// Offer the site's other libraries and its static files too.
     pub anywhere: bool,
     /// Images chosen already.
     pub sources: Vec<String>,
@@ -74,16 +75,19 @@ struct ImportDialog {
     step: Step,
     anywhere: bool,
     folder_chosen: bool,
-    /// Where the images go: a library, or `public`.
+    /// Where the images go: a library, or a folder of static files.
     browser: Entity<MediaBrowser>,
     filename: Entity<InputState>,
     fields: Entity<FieldForm>,
+    /// The source of the image whose details `fields` has.
+    shown: Option<String>,
+    /// The forms of the other images looked at, by source.
+    left: HashMap<String, Form>,
     on_imported: OnImported,
     busy: bool,
 }
 
-/// Imports files dropped on a folder of a library or of `public`, which is where
-/// they go. A library asks for each image's details first.
+/// Imports files dropped on a folder, which is where they go. A library asks for each image's details first.
 pub fn import_into(
     context: &MediaContext,
     place: &Place,
@@ -94,8 +98,12 @@ pub fn import_into(
     cx: &mut App,
 ) {
     let paths = path_strings(paths);
-    let Place::Library { library, .. } = place else {
-        return import_files(context, folder, paths, on_imported, window, cx);
+    let library = match place {
+        Place::Library { library, .. } => library,
+        Place::Folder(into) => {
+            let into = into.clone();
+            return import_files(context, into, folder, paths, on_imported, window, cx);
+        }
     };
     let sources = match usable_images(&paths) {
         Ok(sources) => sources,
@@ -115,9 +123,10 @@ pub fn import_into(
     import_images(context, request, window, cx);
 }
 
-/// Copies files into a folder of `public`.
-fn import_files(
+/// Copies files into a folder of `into`.
+pub fn import_files(
     context: &MediaContext,
+    into: MediaFolder,
     folder: String,
     paths: Vec<String>,
     on_imported: OnImported,
@@ -127,8 +136,8 @@ fn import_files(
     let root = context.root(cx);
     let work = run(cx, move |backend| {
         let mut landed = Vec::new();
-        let result = import_public_media(&backend, &root, &folder, &paths, &mut |path| {
-            landed.push(Imported::Public(path.to_string()))
+        let result = import_media_files(&backend, &root, &into, &folder, &paths, &mut |path| {
+            landed.push(Imported::File(path.to_string()))
         });
         (landed, result.err())
     });
@@ -223,11 +232,8 @@ pub fn import_images(
 
 fn draft_form(library: &MediaLibrary, draft: Option<&ImageLibraryImportDraft>) -> Form {
     let metadata = draft.map(|draft| draft.metadata.clone());
-    Form::props(
-        "",
-        image_library_metadata_fields(library),
-        metadata.unwrap_or_default(),
-    )
+    let fields = image_library_metadata_fields(library);
+    Form::record("", fields, &metadata.unwrap_or_default())
 }
 
 impl ImportDialog {
@@ -239,7 +245,13 @@ impl ImportDialog {
     ) -> Self {
         let root = context.root(cx);
         let folder = request.folder_chosen.then_some(request.folder.as_str());
-        let import = ImageLibraryImport::new(&root, request.library.clone(), &[], folder);
+        let import = ImageLibraryImport::new(
+            &root,
+            request.library.clone(),
+            context.entry_ids(cx),
+            &[],
+            folder,
+        );
         let filename = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&filename, |this: &mut Self, filename, event, cx| {
             if let InputEvent::Change = event {
@@ -255,7 +267,7 @@ impl ImportDialog {
         let fields = metadata_form(&context, form, window, cx);
         cx.subscribe(&fields, |this: &mut Self, fields, event, cx| {
             if let FormEvent::Changed(_) = event {
-                let metadata = fields.read(cx).form().values().clone();
+                let metadata = fields.read(cx).form().draft_values();
                 let index = this.import.index;
                 this.import
                     .update_draft(index, |draft| draft.metadata = metadata);
@@ -276,9 +288,36 @@ impl ImportDialog {
             folder_chosen: request.folder_chosen,
             filename,
             fields,
+            shown: None,
+            left: HashMap::new(),
             on_imported: request.on_imported,
             busy: false,
         }
+    }
+
+    /// The values typed for a draft that can't be saved.
+    fn unsaved(&self, draft: &ImageLibraryImportDraft, cx: &App) -> Vec<Unsaved> {
+        let path = &draft.source_image_path;
+        if self.shown.as_ref() == Some(path) {
+            return self.fields.read(cx).form().unsaved();
+        }
+        self.left.get(path).map(Form::unsaved).unwrap_or_default()
+    }
+
+    /// What's wrong with the drafts, naming the image when there are several.
+    fn problems(&self, cx: &App) -> DraftProblems {
+        let mut all = DraftProblems::default();
+        let several = self.import.drafts.len() > 1;
+        for draft in &self.import.drafts {
+            let found = draft_problems(&self.import.library, draft, &self.unsaved(draft, cx));
+            let named = |problem: String| match several {
+                true => format!("{}: {problem}", draft.filename),
+                false => problem,
+            };
+            all.blocking.extend(found.blocking.into_iter().map(named));
+            all.left_out.extend(found.left_out.into_iter().map(named));
+        }
+        all
     }
 
     fn title(&self, cx: &App) -> String {
@@ -291,7 +330,7 @@ impl ImportDialog {
             Step::Location => {
                 let place = match &self.browser.read(cx).place {
                     Place::Library { library, .. } => library.collection.clone(),
-                    Place::Folder(folder) => folder.name().to_string(),
+                    Place::Folder(folder) => folder.label().to_string(),
                 };
                 format!("Choose a location in {place}{count}")
             }
@@ -318,6 +357,7 @@ impl ImportDialog {
                 match prepared {
                     Ok(paths) => {
                         let paths = this.import.set_sources(&paths);
+                        this.forget_forms();
                         this.prefill(paths, cx);
                         this.step = match this.folder_chosen {
                             true => Step::Details,
@@ -391,11 +431,30 @@ impl ImportDialog {
         }
     }
 
+    /// The drafts are new, and so are their forms.
+    fn forget_forms(&mut self) {
+        self.shown = None;
+        self.left.clear();
+    }
+
     fn show_draft(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // What couldn't be saved stays with its image while others are shown.
+        if let Some(path) = self.shown.take() {
+            let form = self.fields.read(cx).form().clone();
+            self.left.insert(path, form);
+        }
         self.import.index = index;
         let draft = self.import.drafts.get(index);
         let name = draft.map(|draft| draft.filename.clone());
-        let form = draft_form(&self.import.library, draft);
+        self.shown = draft.map(|draft| draft.source_image_path.clone());
+        let left = self.shown.as_ref().and_then(|path| self.left.remove(path));
+        let form = match (left, draft) {
+            (Some(mut form), Some(draft)) => {
+                form.set_values(draft.metadata.clone());
+                form
+            }
+            _ => draft_form(&self.import.library, draft),
+        };
         self.filename.update(cx, |input, cx| {
             input.set_value(name.unwrap_or_default(), window, cx)
         });
@@ -403,6 +462,13 @@ impl ImportDialog {
             fields.replace_form(form, Default::default(), cx)
         });
         cx.notify();
+    }
+
+    /// Where images can go.
+    fn places(&self, cx: &App) -> Vec<MediaTab> {
+        let mut tabs = media_tabs(&self.context.config(cx), None);
+        tabs.retain(|tab| tab.folder.as_ref().is_none_or(MediaFolder::is_editable));
+        tabs
     }
 
     fn select_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -418,11 +484,19 @@ impl ImportDialog {
         let place = match library {
             Some(library) => {
                 let paths = self.import.retarget(library.clone());
+                self.forget_forms();
                 self.prefill(paths, cx);
                 self.show_draft(0, window, cx);
                 Place::library(library)
             }
-            None => Place::Folder(MediaFolder::Public),
+            None => {
+                let mut tabs = self.places(cx).into_iter();
+                let folder = tabs
+                    .find(|known| known.value == tab)
+                    .and_then(|tab| tab.folder);
+                let Some(folder) = folder else { return };
+                Place::Folder(folder)
+            }
         };
         let context = self.context.clone();
         self.browser = cx.new(|cx| MediaBrowser::new(&context, place, CardModes::default(), cx));
@@ -440,15 +514,16 @@ impl ImportDialog {
                 self.step = Step::Details;
                 cx.notify();
             }
-            Place::Folder(_) => {
-                let directory = directory.to_string();
-                self.import_into_public(directory, window, cx);
+            Place::Folder(into) => {
+                let (into, directory) = (into.clone(), directory.to_string());
+                self.import_into_folder(into, directory, window, cx);
             }
         }
     }
 
-    fn import_into_public(
+    fn import_into_folder(
         &mut self,
+        into: MediaFolder,
         directory: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -462,9 +537,10 @@ impl ImportDialog {
         self.import.error = None;
         let work = run(cx, move |backend| {
             let mut landed = Vec::new();
-            let result = import_public_media(&backend, &root, &directory, &paths, &mut |path| {
-                landed.push(Imported::Public(path.to_string()))
-            });
+            let result =
+                import_media_files(&backend, &root, &into, &directory, &paths, &mut |path| {
+                    landed.push(Imported::File(path.to_string()))
+                });
             let left = paths[landed.len().min(paths.len())..].to_vec();
             (landed, left, result.err())
         });
@@ -597,28 +673,22 @@ impl ImportDialog {
 
     fn render_location(&self, cx: &mut Context<Self>) -> AnyElement {
         let browser = self.browser.read(cx);
-        let (selected, public) = match &browser.place {
+        let (selected, in_folder) = match &browser.place {
             Place::Library { library, .. } => (library.collection.clone(), false),
-            Place::Folder(_) => (PUBLIC_MEDIA_TAB.to_string(), true),
+            Place::Folder(folder) => (MediaTab::from(folder.clone()).value, true),
         };
         let count = self.import.drafts.len();
-        let label = match (public, count) {
+        let label = match (in_folder, count) {
             (false, _) => "Choose location".to_string(),
             (true, 1) => "Import image here".to_string(),
             (true, count) => format!("Import {count} images here"),
         };
-        let libraries = self
-            .context
-            .config(cx)
-            .media_libraries
-            .clone()
-            .unwrap_or_default();
         v_flex()
             .gap_3()
             .when(self.anywhere, |step| {
                 let this = cx.weak_entity();
                 step.child(tabs(
-                    media_library_tabs(&libraries, false),
+                    self.places(cx),
                     &selected,
                     move |tab, window, cx| {
                         this.update(cx, |this, cx| this.select_tab(tab, window, cx))
@@ -645,10 +715,9 @@ impl ImportDialog {
             return div().into_any_element();
         };
         let library = &self.import.library;
-        let ready =
-            self.import.drafts.iter().all(|draft| {
-                !draft.filename.is_empty() && draft_form(library, Some(draft)).is_valid()
-            });
+        let problems = self.problems(cx);
+        let mut names = self.import.drafts.iter().map(|draft| &draft.filename);
+        let ready = names.all(|name| !name.is_empty()) && problems.blocking.is_empty();
         let path = &draft.source_image_path;
         let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
         let pager = |id: &'static str, icon: IconName, label: &'static str, to: Option<usize>| {
@@ -735,6 +804,16 @@ impl ImportDialog {
                 form.child(labeled("Metadata format", choices, None, cx))
             })
             .child(self.fields.clone())
+            .when(!problems.blocking.is_empty(), |form| {
+                let needed = problems.blocking.join("; ");
+                let message = format!("The site needs these before it can build: {needed}.");
+                form.child(Alert::error("import-blocked", message).small())
+            })
+            .when(!problems.left_out.is_empty(), |form| {
+                let left_out = problems.left_out.join("; ");
+                let message = format!("These values won't be imported: {left_out}.");
+                form.child(Alert::warning("import-left-out", message).small())
+            })
             .child(
                 Button::new("import-images")
                     .primary()
