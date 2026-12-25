@@ -1,6 +1,7 @@
 //! Form helpers shared by the frontmatter form, the data-entry form and the
 //! new-entry draft. Ported from `formModel.ts`.
 
+use crate::form::require_value;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
 use posto_core::project::entry_ids::EntryIdSource;
@@ -62,10 +63,12 @@ pub fn field_for<'a>(
     found
 }
 
-/// A value as a document in this format can say it: TOML has no `null`.
+/// A new value as a document in this format can say it: TOML has no `null`.
 pub(crate) fn writable(field: &Field, value: &Value, format: DocumentFormat) -> Option<Value> {
     if value.is_null() && format == DocumentFormat::Toml {
-        return empty_value(field, false);
+        let mut field = field.clone();
+        require_value(&mut field);
+        return empty_value(&field);
     }
     Some(value.clone())
 }
@@ -91,9 +94,7 @@ pub(crate) fn write_nulls(doc: &mut EditableDoc, fields: &[Field], base: &[PathS
         path.push(PathSegment::Key(field.name.clone()));
         match record.get(&field.name) {
             None if field.options.empty_as_null == Some(true) && field_applies(field, &record) => {
-                if let Some(value) = writable(field, &Value::Null, doc.format()) {
-                    doc.set(&path, &value, SetOptions::default());
-                }
+                doc.set(&path, &Value::Null, SetOptions::default());
             }
             Some(Value::Object(_)) if field.kind == "object" => {
                 write_nulls(doc, field.fields.as_deref().unwrap_or_default(), &path);
@@ -171,7 +172,7 @@ fn present(value: Option<&Value>) -> Option<&Value> {
 pub fn new_item_value(field: &Field) -> Option<Value> {
     if field.kind == "object" {
         // Built as a JavaScript object, so index-like keys come first.
-        return Some(js_value(&Value::Object(new_object(field, true))));
+        return Some(js_value(&Value::Object(new_object(field))));
     }
     if field.kind == "boolean" {
         return Some(Value::Bool(false));

@@ -276,7 +276,7 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
     let mut values = Map::new();
     for field in entry.fields.iter().filter(|field| field.name != "body") {
         let in_name = named.contains(&field.name);
-        let mut value = starting_value(field, &values, true);
+        let mut value = starting_value(field, &values);
         let empty = |value: &Value| value.is_null() || value.as_str() == Some("");
         if value.as_ref().is_none_or(empty) && !field.is_list() {
             let untitled = Value::String("Untitled".into());

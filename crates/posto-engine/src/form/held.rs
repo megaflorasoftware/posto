@@ -9,7 +9,7 @@
 
 use super::{key_of, update_prop, value_in, Document, Form, FormChange};
 use crate::form_model::{field_for, values_at};
-use posto_core::document::{DocumentFormat, EditableDoc};
+use posto_core::document::EditableDoc;
 use posto_core::schema::validate::{field_label, validate_form, validate_value, Errors};
 use posto_core::schema::values::{empty_value, new_object};
 use posto_core::{Field, PathSegment};
@@ -65,13 +65,12 @@ fn container(
     fields: &[Field],
     values: &Map<String, Value>,
     prefix: &[PathSegment],
-    nulls: bool,
 ) -> Option<(Field, Value)> {
     let field = field_for(fields, values, prefix).filter(|_| !is_index(prefix.last()))?;
     let value = match &field.options.build_default {
         Some(default) => default.clone(),
         None if field.kind == "object" && !field.is_list() => {
-            let mut object = new_object(field, nulls);
+            let mut object = new_object(field);
             // The user is filling in one field, not adding an object.
             object.retain(|key, _| {
                 let mut children = field.fields.iter().flatten();
@@ -130,11 +129,6 @@ impl Form {
     /// Whether the fields come from a schema, not from the values themselves.
     fn has_schema(&self) -> bool {
         self.entry.is_some() || !matches!(self.document, Document::Frontmatter { .. })
-    }
-
-    fn nulls(&self) -> bool {
-        self.doc()
-            .is_none_or(|(doc, _)| doc.format() != DocumentFormat::Toml)
     }
 
     /// Where an item of the list at `list` is in the document, which lacks the
@@ -251,7 +245,7 @@ impl Form {
                 // What isn't there needs nothing, whatever it requires.
                 let expected =
                     is_expected(field) && (parent.is_empty() || self.file_value(parent).is_some());
-                match empty_value(field, self.nulls()).filter(|_| expected) {
+                match empty_value(field).filter(|_| expected) {
                     Some(value) => Some(value),
                     None if self.file_value(path).is_none() => {
                         self.held.retain(|held| held.path != path);
@@ -350,7 +344,7 @@ impl Form {
             let Some(Value::Object(object)) = self.file_value(parent) else {
                 break;
             };
-            let new = new_object(&field, self.nulls());
+            let new = new_object(&field);
             let blank = object
                 .iter()
                 .all(|(key, value)| key == leaf || new.get(key) == Some(value));
@@ -368,7 +362,7 @@ impl Form {
         if !self.has_schema() {
             return;
         }
-        let (fields, nulls) = (self.fields(), self.nulls());
+        let fields = self.fields();
         for end in 1..=inside.len() {
             let prefix = &inside[..end];
             if self
@@ -377,7 +371,7 @@ impl Form {
             {
                 continue;
             }
-            let found = container(&fields, &self.values, prefix, nulls);
+            let found = container(&fields, &self.values, prefix);
             let at = self.file_path(prefix);
             if let (Some((field, value)), Some((doc, base))) = (found, self.doc_mut()) {
                 doc.set_field(&[base, &at].concat(), &field, &value);
@@ -395,7 +389,7 @@ impl Form {
                 if value_in(&values, prefix).is_some_and(|value| !value.is_null()) {
                     continue;
                 }
-                if let Some((_, value)) = container(&fields, &values, prefix, true) {
+                if let Some((_, value)) = container(&fields, &values, prefix) {
                     update_prop(&mut values, prefix, |_| Some(value));
                 }
             }
