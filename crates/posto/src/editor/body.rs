@@ -13,7 +13,8 @@ use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
-use posto_core::project::adapter::ComponentSchemaSource;
+use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
+use posto_core::shortcodes::TagForm;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::media_browser::{
     accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
@@ -26,6 +27,7 @@ use posto_richtext::markdown::media::media_output_path;
 use posto_richtext::markdown::{BodySyntax, Loss, Original};
 use posto_richtext::model::{Attrs, MarkKind};
 use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub enum BodyEvent {
@@ -47,7 +49,7 @@ pub struct BodyEditor {
     pub(super) site: Entity<SiteSession>,
     pub(super) path: String,
     pub(super) host: Rc<BodyHost>,
-    syntax: &BodySyntax,
+    syntax: BodySyntax,
     /// Component imports, which the document itself doesn't show.
     pub(super) imports: ManagedImports,
     /// The body as it's in the file, for what isn't edited to stay that way.
@@ -78,14 +80,14 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (site, path) = (document.site.clone(), document.path.clone());
-        let syntax = BodySyntax::for_path(&path);
-        let loaded = LoadedBody::load(body, syntax);
+        let syntax = site.read(cx).data.body_syntax(&path);
+        let loaded = LoadedBody::load(body, &syntax);
         let loss = loaded.loss();
         let config = EditorConfig {
-            syntax,
+            syntax: syntax.clone(),
             ..EditorConfig::default()
         };
-        let host = Rc::new(BodyHost::new(cx.weak_entity(), document));
+        let host = Rc::new(BodyHost::new(cx.weak_entity(), document, syntax.clone()));
         let rich = cx.new(|cx| RichText::new(loaded.doc, config, host.clone(), scroll, window, cx));
         cx.subscribe_in(&rich, window, |this, _, event, window, cx| match event {
             RichTextEvent::Changed => this.emit_change(cx),
@@ -99,6 +101,7 @@ impl BodyEditor {
         .detach();
         cx.subscribe(&site, |this, _, event, cx| {
             if let SiteEvent::Refreshed = event {
+                this.read_syntax(cx);
                 this.read_components(cx);
             }
         })
@@ -135,16 +138,36 @@ impl BodyEditor {
     pub fn set_document(&mut self, document: DocumentContext, cx: &mut Context<Self>) {
         self.path = document.path.clone();
         self.host.set_document(document);
+        self.read_syntax(cx);
         self.rich.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Reads the body again if other syntax counts in it now: the file was
+    /// renamed to MDX or from it, or the site has other shortcodes.
+    fn read_syntax(&mut self, cx: &mut Context<Self>) {
+        let syntax = self.site.read(cx).data.body_syntax(&self.path);
+        if syntax == self.syntax {
+            return;
+        }
+        let body = self.serialize(cx);
+        let body = self.imports.compose(&body);
+        let loaded = LoadedBody::load(&body, &syntax);
+        self.syntax = syntax.clone();
+        self.imports = loaded.imports;
+        self.original = loaded.original;
+        self.host.set_syntax(syntax.clone());
+        self.rich
+            .update(cx, |rich, cx| rich.reset_with(loaded.doc, syntax, cx));
+        self.components_read = None;
+        self.read_components(cx);
     }
 
     /// Where the project keeps components, when this document can use them.
     pub(super) fn component_source(&self, cx: &App) -> Option<&'static dyn ComponentSchemaSource> {
         let adapter = self.site.read(cx).data.adapter();
-        adapter
-            .capabilities()
-            .component_blocks
-            .filter(|_| self.syntax.is_mdx())
+        let source = adapter.capabilities().component_blocks?;
+        let imported = source.form() == TagForm::Jsx;
+        (self.syntax.has_components() && imported == self.syntax.is_mdx()).then_some(source)
     }
 
     /// Reads what the imported components take, if that may have changed.
@@ -163,6 +186,11 @@ impl BodyEditor {
         if self.components_read.as_ref() == Some(&wanted) {
             return;
         }
+        if source.form() != TagForm::Jsx {
+            self.components_read = Some(wanted);
+            self.show_components(data.components.fields.clone(), cx);
+            return;
+        }
         let (path, imports) = (self.path.clone(), wanted.0.clone());
         let components = cx
             .background_executor()
@@ -170,21 +198,27 @@ impl BodyEditor {
         self.components_read = Some(wanted);
         self.components = cx.spawn(async move |this, cx| {
             let components = components.await;
-            this.update(cx, |this, cx| {
-                let slots = components.iter().map(|(name, fields)| {
-                    let slots = ComponentSlots {
-                        slots: fields.slots.clone().unwrap_or_default(),
-                        has_default_slot: fields.has_default_slot.unwrap_or(false),
-                    };
-                    (name.clone(), slots)
-                });
-                let slots = slots.collect();
-                this.host.set_components(Rc::new(components));
-                this.rich
-                    .update(cx, |rich, cx| rich.set_component_schemas(slots, cx));
-            })
-            .ok();
+            this.update(cx, |this, cx| this.show_components(components, cx))
+                .ok();
         });
+    }
+
+    fn show_components(
+        &mut self,
+        components: HashMap<String, ComponentFields>,
+        cx: &mut Context<Self>,
+    ) {
+        let slots = components.iter().map(|(name, fields)| {
+            let slots = ComponentSlots {
+                slots: fields.slots.clone().unwrap_or_default(),
+                has_default_slot: fields.has_default_slot.unwrap_or(false),
+            };
+            (name.clone(), slots)
+        });
+        let slots = slots.collect();
+        self.host.set_components(Rc::new(components));
+        self.rich
+            .update(cx, |rich, cx| rich.set_component_schemas(slots, cx));
     }
 
     /// Takes the body from disk or the raw editor. Its own last change coming
@@ -195,7 +229,7 @@ impl BodyEditor {
         if self.emitted.as_deref().map(lines) == Some(lines(body)) {
             return;
         }
-        let loaded = LoadedBody::load(body, self.syntax);
+        let loaded = LoadedBody::load(body, &self.syntax);
         self.imports = loaded.imports;
         self.emitted = None;
         if loaded.body != self.serialize(cx) {

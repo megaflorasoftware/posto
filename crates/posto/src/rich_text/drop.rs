@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn blocks_land_between_blocks() {
-        let options = BodySyntax::for_path("post.md");
+        let options = &BodySyntax::for_path("post.md");
         let doc = LoadedBody::load("one\n\n- two\n- three\n\nfour", options).doc;
         let list = doc.content[0].node_size();
         let content = rect(0., 0., 200., 400.);

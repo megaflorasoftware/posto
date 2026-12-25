@@ -7,6 +7,7 @@ use gpui_kit::*;
 use posto_backend::NativeIo;
 use posto_core::mdx::import_bindings;
 use posto_core::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
+use posto_core::shortcodes::{inline_tags, TagForm};
 use posto_core::SiteConfig;
 use posto_engine::spotlight::SpotlightItem;
 use posto_richtext::commands::{Command, Content, InsertOptions};
@@ -97,8 +98,16 @@ impl BodyEditor {
         let name = self
             .imports
             .add_component(component, source, &self.path, &doc, &NativeIo);
+        let form = source.form();
+        let schema = self.host.components().get(&name).cloned();
+        let verbatim = schema
+            .as_ref()
+            .is_some_and(|schema| schema.verbatim_content);
         let content = if self.inserts_inline(cx) {
-            json!({"type": "mdxRawInline", "attrs": {"source": format!("<{name} />")}})
+            let markdown = schema.is_some_and(|schema| schema.has_default_slot == Some(true));
+            let tags = inline_tags(&name, form, verbatim || markdown);
+            let tag = |source: String| json!({"type": "mdxRawInline", "attrs": {"source": source}});
+            tags.into_iter().map(tag).collect()
         } else {
             let empty = |slot: Option<&str>| {
                 json!({
@@ -109,7 +118,7 @@ impl BodyEditor {
             };
             // Until its source has been read, assume it takes children. The
             // editor matches the sections to the component once it has.
-            let slots = match self.host.components().get(&name) {
+            let slots = match &schema {
                 Some(schema) => {
                     let default = schema
                         .has_default_slot
@@ -120,11 +129,14 @@ impl BodyEditor {
                 }
                 None => vec![empty(None)],
             };
-            json!({
-                "type": "mdxComponent",
-                "attrs": {"name": name, "props": [], "propsSource": "", "raw": null},
-                "content": slots
-            })
+            let mut attrs = json!({"name": name, "props": [], "propsSource": "", "raw": null});
+            if form != TagForm::Jsx {
+                attrs["form"] = json!(form);
+            }
+            if verbatim {
+                attrs["content"] = json!("");
+            }
+            json!({"type": "mdxComponent", "attrs": attrs, "content": slots})
         };
         self.insert(content, window, cx);
     }
@@ -148,6 +160,7 @@ impl BodyEditor {
             description: "Custom HTML element".to_string(),
             target: None,
         };
+        let framework = self.site.read(cx).data.project.kind.framework();
         let this = cx.weak_entity();
         // It opens at once, with a spinner until the components are listed.
         let palette = Palette::build("Search components…", nothing, vec![html()], {
@@ -169,14 +182,16 @@ impl BodyEditor {
         cx.spawn(async move |_, cx| {
             let components = listed.await;
             let items = components.into_iter().map(|component| {
-                let path = component
-                    .path
-                    .strip_prefix(&root)
-                    .unwrap_or(&component.path);
+                let path = component.path.strip_prefix(&root);
+                let path = path.unwrap_or(&component.path).trim_start_matches('/');
+                let description = match (path, framework) {
+                    ("", Some(framework)) => format!("Comes with {framework}"),
+                    (path, _) => path.to_string(),
+                };
                 SpotlightItem {
                     id: format!("{}#{}", component.path, component.name),
                     label: component.name.clone(),
-                    description: path.trim_start_matches('/').to_string(),
+                    description,
                     target: Some(component),
                 }
             });

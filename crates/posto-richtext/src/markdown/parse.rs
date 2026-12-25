@@ -9,8 +9,7 @@ use super::js::{js_re, js_trim_end};
 use super::json::{JMark, JNode};
 use super::marked::Token;
 use super::templates::is_template;
-use posto_core::mdx::parse_props;
-use posto_core::shortcodes::{parse_params, TagForm};
+use posto_core::shortcodes::{component_params, TagForm};
 use serde_json::{Map, Value};
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
@@ -442,10 +441,7 @@ impl Parser {
         let block = &data.block;
         let mut attrs = Map::new();
         attrs.insert("name".into(), Value::from(block.name.as_str()));
-        let props = match data.form {
-            TagForm::Jsx => parse_props(&block.props_source),
-            form => parse_params(&block.props_source, form),
-        };
+        let props = component_params(&block.props_source, data.form);
         let props = props.map_or(Value::Null, |props| {
             serde_json::to_value(props).unwrap_or(Value::Null)
         });

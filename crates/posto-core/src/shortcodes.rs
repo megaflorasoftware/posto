@@ -6,7 +6,8 @@
 //! without a name are called by their position, `0` and up. What a site doesn't
 //! have, and what can't be read, isn't a component here.
 
-use crate::mdx::{JsxBlock, MdxProp, MdxPropKind};
+use crate::body_syntax::BodySyntax;
+use crate::mdx::{parse_props, scan_jsx_block, JsxBlock, MdxProp, MdxPropKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -202,6 +203,29 @@ impl Shortcodes {
     }
 }
 
+/// The component that `source`, among text, is. In JSX it can have content, but
+/// each tag of a shortcode is on its own there.
+pub fn inline_component(source: &str, syntax: &BodySyntax) -> Option<ComponentTag> {
+    if let Some(shortcodes) = syntax.shortcodes() {
+        let tag = shortcodes.scan_tag(source);
+        return tag.filter(|tag| tag.block.raw == source.trim());
+    }
+    let block = scan_jsx_block(source).filter(|_| syntax.is_mdx())?;
+    Some(ComponentTag {
+        block,
+        form: TagForm::Jsx,
+        content: Content::Markdown,
+    })
+}
+
+/// The props in a component's tag, or `None` when they can't be read.
+pub fn component_params(source: &str, form: TagForm) -> Option<Vec<MdxProp>> {
+    match form {
+        TagForm::Jsx => parse_props(source),
+        form => parse_params(source, form),
+    }
+}
+
 /// Where the content after `opening` ends, and the tag that closes it.
 fn closing_tag(source: &str, opening: &Tag) -> Option<(usize, usize)> {
     let end_name = format!("end{}", opening.name);
@@ -388,6 +412,23 @@ pub fn write_shortcode(
     }
 }
 
+/// The tags to put a component among text with: one, or two for the text it
+/// takes to go between.
+pub fn inline_tags(name: &str, form: TagForm, takes_content: bool) -> Vec<String> {
+    let tag = match form {
+        TagForm::Jsx => format!("<{name} />"),
+        _ => write_shortcode(name, form, Some(&[]), "", false, None),
+    };
+    let close = match form {
+        TagForm::Angle => format!("{{{{< /{name} >}}}}"),
+        TagForm::Percent => format!("{{{{% /{name} %}}}}"),
+        TagForm::Tag => format!("{{% end{name} %}}"),
+        TagForm::Jsx => return vec![tag],
+    };
+    let close = takes_content.then_some(close);
+    std::iter::once(tag).chain(close).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +588,15 @@ mod tests {
             "{% x \"a\", 'b \"c\"' %}"
         );
         assert_eq!(write(TagForm::Tag, &[], true, None), "{% x %}{% endx %}");
+        assert_eq!(
+            inline_tags("x", TagForm::Angle, true),
+            ["{{< x >}}", "{{< /x >}}"]
+        );
+        assert_eq!(
+            inline_tags("x", TagForm::Tag, true),
+            ["{% x %}", "{% endx %}"]
+        );
+        assert_eq!(inline_tags("x", TagForm::Percent, false), ["{{% x %}}"]);
+        assert_eq!(inline_tags("X", TagForm::Jsx, true), ["<X />"]);
     }
 }

@@ -9,13 +9,16 @@ use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::js::decode_uri_component;
-use posto_core::mdx::{scan_jsx_block, MdxProp};
+use posto_core::mdx::MdxProp;
 use posto_core::media::paths::{
     media_input_path, resolve_media_for_value, resolve_relative_media_path,
 };
 use posto_core::project::adapter::ComponentFields;
-use posto_core::{Field, MediaEntry};
+use posto_core::shortcodes::{inline_component, TagForm};
+use posto_core::{BodySyntax, Field, MediaEntry};
+use posto_engine::component_props::{split_content, with_content};
 use posto_richtext::model::{Node, NodeKind};
+use serde::Deserialize as _;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -33,21 +36,33 @@ pub struct BodyHost {
     components: RefCell<Components>,
     cards: RefCell<HashMap<NodeId, Entity<PropsForm>>>,
     chips: RefCell<HashMap<NodeId, Entity<ChipForm>>>,
+    syntax: RefCell<BodySyntax>,
 }
 
 impl BodyHost {
-    pub fn new(body: WeakEntity<BodyEditor>, document: DocumentContext) -> Self {
+    pub fn new(
+        body: WeakEntity<BodyEditor>,
+        document: DocumentContext,
+        syntax: BodySyntax,
+    ) -> Self {
         Self {
             body,
             document: RefCell::new(document),
             components: RefCell::default(),
             cards: RefCell::default(),
             chips: RefCell::default(),
+            syntax: RefCell::new(syntax),
         }
     }
 
     pub fn set_document(&self, document: DocumentContext) {
         *self.document.borrow_mut() = document;
+    }
+
+    pub fn set_syntax(&self, syntax: BodySyntax) {
+        *self.syntax.borrow_mut() = syntax;
+        self.cards.borrow_mut().clear();
+        self.chips.borrow_mut().clear();
     }
 
     pub fn set_components(&self, components: Components) {
@@ -118,6 +133,11 @@ impl NodeHost for BodyHost {
         unknown_fields(self.components.borrow().get(component))
     }
 
+    fn inline_component(&self, source: &str) -> Option<String> {
+        let component = inline_component(source, &self.syntax.borrow())?;
+        Some(component.block.name)
+    }
+
     fn card_form(
         &self,
         target: NodeRef,
@@ -136,18 +156,25 @@ impl NodeHost for BodyHost {
             Some(props) => serde_json::from_value(props.clone()).unwrap_or_default(),
         };
         let name = attr("name").and_then(Value::as_str).unwrap_or_default();
+        let form = attr("form").and_then(|form| TagForm::deserialize(form).ok());
+        let tag = form.unwrap_or_default();
+        let content = attr("content").and_then(Value::as_str).map(str::to_string);
+        let props = with_content(&props, content.as_deref());
         let document = self.document.borrow();
         let form = self
             .cards
             .borrow_mut()
             .entry(target.id)
             .or_insert_with(|| {
-                let form = cx.new(|cx| PropsForm::new(&document, FormLayout::Card, cx));
+                let form = cx.new(|cx| PropsForm::new(&document, tag, FormLayout::Card, cx));
                 let body = self.body.clone();
                 cx.subscribe(&form, move |_, event, cx| match event {
                     PropsEvent::Changed(props) => {
+                        let (props, content) = split_content(props, content.as_deref());
                         let props = serde_json::to_value(props).unwrap_or(Value::Null);
-                        target.set_attrs(vec![("props", props), ("raw", Value::Null)], cx);
+                        let mut attrs = vec![("props", props), ("raw", Value::Null)];
+                        attrs.extend(content.map(|content| ("content", content.into())));
+                        target.set_attrs(attrs, cx);
                     }
                     PropsEvent::PickImage(request) => {
                         Self::emit(&body, BodyEvent::PickFieldImage(request.clone()), cx)
@@ -190,11 +217,12 @@ impl NodeHost for BodyHost {
         if let Some(chip) = existing.filter(|chip| chip.read(cx).is_for(source)) {
             return chip.into_any_element();
         }
-        let component = scan_jsx_block(source).filter(|_| node.kind == NodeKind::RawInline);
-        let chip = component.and_then(|component| {
+        let is_raw = node.kind == NodeKind::RawInline;
+        let component = inline_component(source, &self.syntax.borrow()).filter(|_| is_raw);
+        let chip = component.map(|component| {
             let components = self.components();
-            let schema = components.get(&component.name);
-            ChipForm::component(&self.document.borrow(), schema, source, window, cx)
+            let schema = components.get(&component.block.name);
+            ChipForm::component(&self.document.borrow(), schema, component, window, cx)
         });
         let chip = chip.unwrap_or_else(|| cx.new(|cx| ChipForm::source(source, window, cx)));
         let body = self.body.clone();
