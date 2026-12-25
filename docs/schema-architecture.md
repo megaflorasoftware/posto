@@ -74,6 +74,20 @@ shows it in place as not saved, and writes it once it's valid. The same goes for
 list items without a value yet. Problems a file already had are shown, and block
 nothing.
 
+**Entries of data files.** A place in a file isn't an entry: a pull, another
+editor or a delete can put another one there. Whoever holds on to an entry has a
+`DataEntryRef`, with its ID or, in a list without IDs, a fingerprint of its
+content. `project::entry_identity` finds it in the file as it is right before
+every write, wherever it moved to, and says so when it's gone or could be more
+than one. Then nothing is written. The open entry is followed from one version of
+the file to the next by `CurrentFile`, which also knows what its own saves did. A
+save that merges with a change on disk is checked by entry, as lines of one entry
+can read like those of the next. What rewrites whole files, such as publishing
+and moving media, checks that the file is still the one it read.
+
+An edit changes what it names and nothing else, so a YAML alias of a value that
+changes gets its old value written out.
+
 **Unions.** The fields of one branch carry `options.when`, a sibling field and
 the values that pick the branch. Two branches may have a field of the same name,
 so look fields up with the record they're in (`field_applies`).

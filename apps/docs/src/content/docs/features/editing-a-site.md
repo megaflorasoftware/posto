@@ -54,6 +54,8 @@ If a file has formatting that the visual editor might change around an edit, it 
 
 A file you have open can also be changed by a pull, a branch switch, another window, or another editor. On desktop, Posto shows the new version. If you were editing at the time, it keeps both sets of changes, or asks which version to keep when they touch the same lines.
 
+An entry of a data file stays open when the file changes around it. If it's removed, or changed so that Posto can't tell which one it was, the form says so and keeps its values for you to copy or add again. See [data files](/frameworks/describing-collections/#data-files).
+
 ## Typed frontmatter
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
