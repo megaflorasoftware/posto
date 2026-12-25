@@ -47,7 +47,17 @@ impl Schemas {
             previous.and_then(|schemas| schemas.posto.clone())
         });
         let layout = adapter.layout(root, io);
-        let config = resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        let mut config =
+            resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        // An entry's path means nothing to a framework that has names for
+        // them. One with schemas of its own says itself how references are
+        // written.
+        let untyped = adapter.schema_sources(root, io).is_none();
+        if untyped && adapter.capabilities().entry_ids.is_some() {
+            for collection in &mut config.content {
+                name_entries(&mut collection.fields);
+            }
+        }
         Schemas {
             root: root.to_string(),
             project: adapter.kind(),
@@ -163,12 +173,6 @@ fn resolve_effective_config(
         config.media = layout.media();
     }
     config.layout = layout;
-    // An entry's path means nothing to a framework that has names for them.
-    if adapter.capabilities().entry_ids.is_some() {
-        for collection in &mut config.content {
-            name_entries(&mut collection.fields);
-        }
-    }
     if let Some(posto) = posto {
         let mut found = posto.diagnostics.clone();
         // Until the framework has generated its schemas, any name may be one

@@ -130,7 +130,7 @@ When a file fits several collections, it belongs to the most specific one: a `fi
 | `reference` | Entry of another collection | `collection`; `value` and `label` templates            |
 | `object`    | Group of its own `fields`   |                                                        |
 
-A reference stores the ID of an entry of a data file, and otherwise the name that Astro or Hugo has for the entry, such as `ada` for `authors/ada.md`. In other sites it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
+A reference stores the ID of an entry of a data file, and in a Hugo site the name of the entry, such as `ada` for `authors/ada/_index.md`. Otherwise it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
 
 Any field also takes:
 

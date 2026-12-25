@@ -567,3 +567,32 @@ fn a_form_offers_the_terms_of_the_site() {
     // What only this page has can be edited too.
     assert!(form.set_text(&["mood".into()], "fine").is_some());
 }
+
+/// Finding F12: a reference stored a file's path, which Hugo can't use.
+#[test]
+fn a_reference_in_a_hugo_site_is_an_entrys_name() {
+    let (site, _) = hugo_site(&[
+        ("hugo.toml", "[taxonomies]\nauthor = 'authors'\n"),
+        ("content/authors/ada/_index.md", "---\ntitle: Ada\n---\n"),
+        ("content/posts/a.md", PAGE),
+        (
+            ".posto/collections/posts.json",
+            r#"{ "fields": { "lead": { "type": "reference", "options": { "collection": "authors" } } } }"#,
+        ),
+    ]);
+    let groups = site.groups();
+    let adapter = project_adapter(ProjectType::Hugo);
+    let rows = site.form("content/posts/a.md").rows(&FormContext {
+        entry_ids: adapter.capabilities().entry_ids,
+        ..context(&site, &groups)
+    });
+    let lead = rows.iter().find(|row| row.key == "lead").expect("lead");
+    let Control::Reference { options, .. } = &lead.control else {
+        panic!("{lead:?}");
+    };
+    let options: Vec<_> = options
+        .iter()
+        .map(|option| (option.value.as_str(), option.label.as_str()))
+        .collect();
+    assert_eq!(options, [("ada", "Ada")]);
+}
