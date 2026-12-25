@@ -22,6 +22,18 @@ pub struct Tool {
     pub version_argument: &'static str,
     /// What to say when it's missing.
     pub missing: &'static str,
+    /// What it prints when it's there but the site's packages for it aren't,
+    /// and what to say then.
+    pub packages: Option<(&'static str, &'static str)>,
+}
+
+impl Tool {
+    /// What to tell the user if missing packages are why the server ended.
+    pub fn lacks_packages(&self, output: &[String]) -> Option<String> {
+        let (printed, told) = self.packages?;
+        let lacks = output.iter().any(|line| line.contains(printed));
+        lacks.then(|| told.to_string())
+    }
 }
 
 /// A framework that refuses to serve a site twice, while the user may well be

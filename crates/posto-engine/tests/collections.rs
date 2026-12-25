@@ -96,6 +96,7 @@ fn context<'a>(site: &'a Site, groups: &'a [FileGroup]) -> FormContext<'a> {
         groups,
         entry_ids: Some(&PATH_ENTRY_IDS),
         developer_mode: false,
+        choices: None,
     }
 }
 

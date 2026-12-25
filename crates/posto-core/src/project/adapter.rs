@@ -16,7 +16,7 @@ use chrono::{DateTime, FixedOffset};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub type ProjectDiagnostic = Diagnostic;
@@ -318,42 +318,44 @@ pub trait ProjectAdapter: Send + Sync {
     fn capabilities(&self) -> Capabilities;
 }
 
-fn matches(path: &str, matcher: &PathMatcher) -> bool {
-    if matcher
-        .exact
-        .as_deref()
-        .is_some_and(|exact| !exact.is_empty() && path == exact)
-    {
-        return true;
-    }
-    if matcher
-        .prefix
-        .as_deref()
-        .is_some_and(|prefix| !prefix.is_empty() && path.starts_with(prefix))
-    {
-        return true;
-    }
-    if let Some(glob) = matcher.glob.as_deref().filter(|glob| !glob.is_empty()) {
-        // JavaScript's `.` stops at line terminators.
-        const ANY: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
-        let mut pattern = String::from("^");
-        let mut chars = glob.chars().peekable();
-        while let Some(char) = chars.next() {
-            match char {
-                '*' if chars.peek() == Some(&'*') => {
-                    chars.next();
-                    pattern.push_str(ANY);
-                    pattern.push('*');
-                }
-                '*' => pattern.push_str("[^/]*"),
-                '?' => pattern.push_str("[^/]"),
-                char => pattern.push_str(&regex::escape(&char.to_string())),
+/// A glob as a regular expression.
+fn glob_pattern(glob: &str) -> String {
+    // JavaScript's `.` stops at line terminators.
+    const ANY: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
+    let mut pattern = String::from("^");
+    let mut chars = glob.chars().peekable();
+    while let Some(char) = chars.next() {
+        match char {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                pattern.push_str(ANY);
+                pattern.push('*');
             }
+            '*' => pattern.push_str("[^/]*"),
+            '?' => pattern.push_str("[^/]"),
+            char => pattern.push_str(&regex::escape(&char.to_string())),
         }
-        pattern.push('$');
-        return Regex::new(&pattern).is_ok_and(|regex| regex.is_match(path));
     }
-    false
+    pattern.push('$');
+    pattern
+}
+
+/// Whether any of the paths matches any of the matchers.
+fn any_match<S: AsRef<str>>(paths: &[S], matchers: &[PathMatcher]) -> bool {
+    let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+    let exact: HashSet<_> = matchers.iter().filter_map(|m| given(&m.exact)).collect();
+    let prefixes: Vec<_> = matchers.iter().filter_map(|m| given(&m.prefix)).collect();
+    let plain = paths
+        .iter()
+        .map(AsRef::as_ref)
+        .any(|path| exact.contains(path) || prefixes.iter().any(|prefix| path.starts_with(prefix)));
+    if plain {
+        return true;
+    }
+    // Compiling takes far longer than matching, so it's done once for all paths.
+    let globs = matchers.iter().filter_map(|matcher| given(&matcher.glob));
+    let mut globs = globs.filter_map(|glob| Regex::new(&glob_pattern(&glob)).ok());
+    globs.any(|glob| paths.iter().any(|path| glob.is_match(path.as_ref())))
 }
 
 /// Refresh scopes for the rules some changed path matches, de-duplicated in
@@ -364,12 +366,7 @@ pub fn invalidation_scopes_for_rules<S: AsRef<str>>(
 ) -> Vec<InvalidationScope> {
     let mut scopes = Vec::new();
     for rule in rules {
-        let hit = paths.iter().any(|path| {
-            rule.paths
-                .iter()
-                .any(|matcher| matches(path.as_ref(), matcher))
-        });
-        if hit && !scopes.contains(&rule.refresh) {
+        if !scopes.contains(&rule.refresh) && any_match(paths, &rule.paths) {
             scopes.push(rule.refresh);
         }
     }
@@ -383,5 +380,8 @@ pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
     paths: &[S],
     config: Option<&SiteConfig>,
 ) -> Vec<InvalidationScope> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
     invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
 }

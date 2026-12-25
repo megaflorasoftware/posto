@@ -116,4 +116,6 @@ Select the expand control in the editor header, or use **View → Toggle Fullscr
 
 Enable developer mode in **Settings** (`Cmd/Ctrl + ,`) to reveal the raw-source control and project-level Posto configuration tools. These tools can change collection labels and ordering, pin or sort entries, and add field or filename templates. Posto stores those presentation preferences in the project's `.posto/` directory so collaborators share them.
 
+Posto offers the raw source without developer mode when a file needs it: when it has a value that Posto has no control for, or when editing it visually could change its formatting.
+
 Raw editing is an escape hatch: it changes the stored file directly and does not provide schema controls or rich-text safeguards. It remains available automatically when a file cannot be edited visually.

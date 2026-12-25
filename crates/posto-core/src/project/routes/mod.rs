@@ -8,6 +8,10 @@
 //! [`ProjectAdapter::file_routes`]: crate::project::adapter::ProjectAdapter::file_routes
 //! [`ProjectAdapter::page_list`]: crate::project::adapter::ProjectAdapter::page_list
 
+mod changes;
+
+pub use changes::pages_may_change;
+
 use crate::js::decode_uri_component;
 use crate::types::{FileEntry, FileGroup, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};

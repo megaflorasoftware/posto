@@ -35,6 +35,7 @@ static HUGO: Tool = Tool {
     version_argument: "version",
     missing: "Not found. Install it as described at gohugo.io/installation \
               (on a Mac: brew install hugo), then retry.",
+    packages: None,
 };
 
 pub struct HugoAdapter;

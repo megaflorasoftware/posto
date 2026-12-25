@@ -16,6 +16,9 @@ use posto_core::{Field, PathSegment};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 
+/// Why a value isn't in a document whose format can't take it.
+pub(super) const REFUSED: &str = "Posto can't write this here. Use the raw file view";
+
 #[derive(Clone, Debug)]
 pub(super) struct Held {
     path: Vec<PathSegment>,
@@ -188,6 +191,19 @@ impl Form {
             .collect()
     }
 
+    /// Opens the list items that values which aren't in the document are in.
+    pub fn open_unsaved(&mut self) {
+        let held = self.held.iter().filter(|held| held.error.is_some());
+        let paths: Vec<_> = held.map(|held| held.path.clone()).collect();
+        for path in paths {
+            for (depth, segment) in path.iter().enumerate() {
+                if let PathSegment::Index(index) = segment {
+                    self.set_item_expanded(&path[..depth], *index, true);
+                }
+            }
+        }
+    }
+
     fn put(&mut self, held: Held) {
         self.held.retain(|other| other.path != held.path);
         self.held.push(held);
@@ -309,7 +325,7 @@ impl Form {
             path: path.to_vec(),
             value: Some(value.clone()),
             item,
-            error: Some("Posto can't write this here. Use the raw file view".to_string()),
+            error: REFUSED.to_string().into(),
         });
     }
 
