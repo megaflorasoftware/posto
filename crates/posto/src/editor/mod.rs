@@ -27,6 +27,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{prelude::*, *};
+use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
@@ -294,10 +295,13 @@ impl EditorPane {
             Some(data) => config
                 .content
                 .iter()
-                .find(|entry| entry.name == data.collection),
-            None => match_entry(config, &site.root(), path),
+                .find(|entry| entry.name == data.collection)
+                .cloned(),
+            None => {
+                let root = site.root();
+                match_entry(config, &root, path).map(|entry| for_file(entry, &root, path))
+            }
         }
-        .cloned()
     }
 
     fn show(
