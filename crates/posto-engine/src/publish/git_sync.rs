@@ -111,8 +111,8 @@ pub fn check_upstream(root: &str) -> bool {
     posto_backend::git::fetch_upstream(root.to_string()).unwrap_or(false)
 }
 
-/// What to tell the user about a publish that stopped partway, such as when
-/// the app quit while uploading. When `reload` is set the working tree
+/// What to tell the user about a publish or an update that stopped partway,
+/// such as when the app quit while uploading. When `reload` is set the working tree
 /// changed: reload open content and image libraries, then refresh local
 /// changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,14 +121,19 @@ pub struct RecoveryNotice {
     pub reload: bool,
 }
 
-/// Resolves a publish that stopped partway. `None` when there was none, or
-/// when recovery itself couldn't run.
+/// Resolves a publish that stopped partway, and puts back changes that an
+/// update had set aside when it did. `None` when there was neither, or when
+/// recovery itself couldn't run.
 pub fn recover_interrupted_publish(root: &str) -> Option<RecoveryNotice> {
     match posto_backend::media::media_publish_recover(root.to_string()).ok()? {
         RecoveryOutcome::Clean => None,
         RecoveryOutcome::Blocked { message } => Some(RecoveryNotice {
             status: StatusMessage::new(message, Severity::Error),
             reload: false,
+        }),
+        RecoveryOutcome::Restored { message } => Some(RecoveryNotice {
+            status: StatusMessage::new(message, Severity::Success),
+            reload: true,
         }),
         RecoveryOutcome::RolledBack => Some(RecoveryNotice {
             status: StatusMessage::new(

@@ -683,19 +683,26 @@ pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Where to keep the user's version of a file beside another one:
-/// `post (yours).md` for `post.md`.
-pub(crate) fn path_for_yours(path: &Path) -> PathBuf {
+/// Where the user's version of a file can go beside another one:
+/// `post (yours).md` for `post.md`, then `post (yours 2).md`.
+pub(crate) fn paths_for_yours(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
         Some(dot) => name.split_at(dot),
         None => (&*name, ""),
     };
-    let numbered = |number: usize| match number {
-        1 => format!("{stem} (yours){extension}"),
-        _ => format!("{stem} (yours {number}){extension}"),
-    };
-    let mut paths = (1..).map(|number| path.with_file_name(numbered(number)));
+    let (stem, extension) = (stem.to_string(), extension.to_string());
+    (1..).map(move |number| {
+        path.with_file_name(match number {
+            1 => format!("{stem} (yours){extension}"),
+            _ => format!("{stem} (yours {number}){extension}"),
+        })
+    })
+}
+
+/// The first of [`paths_for_yours`] that isn't taken.
+pub(crate) fn path_for_yours(path: &Path) -> PathBuf {
+    let mut paths = paths_for_yours(path);
     let free = paths.find(|path| std::fs::symlink_metadata(path).is_err());
     free.unwrap_or_else(|| path.to_path_buf())
 }
