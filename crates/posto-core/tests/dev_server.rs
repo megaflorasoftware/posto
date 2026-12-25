@@ -91,6 +91,8 @@ fn a_configured_command_wins_over_everything() {
     ];
     assert_eq!(needs(&files), (command.clone(), false, None));
     assert_eq!(needs(&files[..1]), (command, false, None));
+    let bun = r#"{"dev":{"command":"bunx --bun vite --port {port}"}}"#;
+    assert!(needs(&[(".posto/index.json", bun)]).1);
 }
 
 #[test]

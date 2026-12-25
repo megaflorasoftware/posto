@@ -319,14 +319,16 @@ fn setup_steps(environment: &env::EnvCheck) -> Vec<SetupStep> {
         steps.push(step(StepId::Tool, tool.label, status, detail));
     }
     if let Some(node) = &environment.node {
-        let tool = |id, label: String, version: &Option<String>| match version {
-            Some(version) => step(id, label, StepStatus::Done, version.clone()),
-            None => step(
-                id,
-                label,
-                StepStatus::Pending,
-                "Not found — will be installed",
-            ),
+        let tool = |id, label: String, version: &Option<String>, missing: Option<&'static str>| {
+            let (status, detail) = match (version, missing) {
+                (Some(version), _) => (StepStatus::Done, version.clone()),
+                (None, Some(missing)) => (StepStatus::Error, missing.to_string()),
+                (None, None) => {
+                    let detail = "Not found — will be installed";
+                    (StepStatus::Pending, detail.to_string())
+                }
+            };
+            step(id, label, status, detail)
         };
         let dependencies = if node.needs_install {
             (StepStatus::Pending, "Will be installed")
@@ -334,11 +336,12 @@ fn setup_steps(environment: &env::EnvCheck) -> Vec<SetupStep> {
             (StepStatus::Done, "")
         };
         steps.extend([
-            tool(StepId::Node, "Node.js".to_string(), &node.version),
+            tool(StepId::Node, "Node.js".to_string(), &node.version, None),
             tool(
                 StepId::PackageManager,
                 format!("Package manager ({})", node.package_manager),
                 &node.package_manager_version,
+                node.package_manager_missing,
             ),
             step(
                 StepId::Dependencies,
@@ -361,6 +364,7 @@ mod tests {
             version: installed.then(|| "v22.0.0".to_string()),
             package_manager: "pnpm".to_string(),
             package_manager_version: Some("10.0.0".to_string()),
+            package_manager_missing: None,
             needs_install: !modules,
         }
     }
@@ -389,6 +393,20 @@ mod tests {
         assert_eq!(
             statuses(Some(node(false, false)), None),
             [Pending, Done, Pending, Pending]
+        );
+    }
+
+    #[test]
+    fn a_package_manager_posto_cannot_install_is_left_to_the_user() {
+        use StepStatus::{Done, Error, Pending};
+        let missing = env::NodeCheck {
+            package_manager_version: None,
+            package_manager_missing: Some("Install it"),
+            ..node(true, false)
+        };
+        assert_eq!(
+            statuses(Some(missing), None),
+            [Done, Error, Pending, Pending]
         );
     }
 

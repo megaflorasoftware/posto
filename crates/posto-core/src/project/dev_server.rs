@@ -88,7 +88,7 @@ pub fn dev_server(
         .is_some_and(|package| package.dependencies().next().is_some());
     let needs_node = is_script
         || has_packages
-        || ["node", "npm", "npx", "pnpm", "yarn"]
+        || ["node", "npm", "npx", "pnpm", "yarn", "bun", "bunx"]
             .iter()
             .any(|program| runs(&command, program));
     let tool = framework.tool.filter(|tool| {

@@ -11,10 +11,10 @@ When you open a site, Posto:
 
 1. **Detects the toolchain** the selected project needs. A site without npm packages, such as a plain Hugo site, isn't asked to install Node.
 2. **Installs Node and the package manager** if they're needed and missing, in Posto's managed environment, without changing a system-wide Node installation.
-3. **Installs the project's dependencies** with its detected package manager.
+3. **Installs the project's dependencies** with its package manager: the one in `packageManager` in `package.json`, or else the one whose lockfile the project has (npm, pnpm, Yarn, or Bun).
 4. **Starts the development server** and connects the preview pane to it.
 
-Posto doesn't install Hugo or Ruby. If one is missing, the preview says where to get it; select **Retry** once it's installed.
+Posto doesn't install Bun, Hugo, or Ruby. If one is missing, the preview says where to get it; select **Retry** once it's installed.
 
 Posto shows each setup step as it runs. The first setup takes the longest; later sessions reuse the installed toolchain and dependencies.
 
