@@ -3,7 +3,8 @@
 mod project_support;
 
 use posto_core::schema::filename::{
-    entry_filename_pattern, generate_filename, renamed_filename, DEFAULT_FILENAME_PATTERN,
+    entry_filename_pattern, generate_filename, new_entry_values, renamed_filename,
+    DEFAULT_FILENAME_PATTERN,
 };
 use posto_core::{Collection, EntryType};
 use project_support::field;
@@ -92,4 +93,69 @@ fn renames_keep_the_dates_in_the_current_name() {
         ),
         None
     );
+}
+
+/// The entry's values with today's date as `today`.
+fn starting(fields: Value) -> Value {
+    let entry = Collection {
+        fields: serde_json::from_value(fields).unwrap(),
+        ..blog()
+    };
+    let today = generate_filename("{year}-{month}-{day}", &entry, &Map::new(), None);
+    let values = new_entry_values(DEFAULT_FILENAME_PATTERN, &entry);
+    let text = serde_json::to_string(&values).unwrap();
+    serde_json::from_str(&text.replace(&today, "today")).unwrap()
+}
+
+#[test]
+fn only_a_text_field_is_untitled() {
+    // As the sidebar shows it, whatever comes first.
+    assert_eq!(
+        starting(json!([
+            {"name": "draft", "type": "boolean"},
+            {"name": "role", "type": "string"},
+            {"name": "name", "type": "string"},
+        ])),
+        json!({ "name": "Untitled" })
+    );
+    // Without a title or name, the text its filename comes from.
+    assert_eq!(
+        starting(json!([
+            {"name": "cover", "type": "image", "required": true},
+            {"name": "heading", "type": "string"},
+        ])),
+        json!({ "heading": "Untitled" })
+    );
+    for kind in ["number", "select", "boolean", "image", "reference"] {
+        let fields = json!([{"name": "first", "type": kind}]);
+        assert_eq!(starting(fields), json!({}), "{kind}");
+    }
+    let list = json!([{"name": "title", "type": "string", "list": true}]);
+    assert_eq!(starting(list), json!({}));
+    // A title that can't be "Untitled" is for the user to give.
+    let short =
+        json!([{"name": "title", "type": "string", "required": true, "options": {"maxlength": 5}}]);
+    assert_eq!(starting(short), json!({ "title": "" }));
+}
+
+#[test]
+fn dates_a_new_entry_needs_are_today() {
+    assert_eq!(
+        starting(json!([
+            {"name": "title", "type": "string"},
+            {"name": "date", "type": "date", "required": true},
+            {"name": "updated", "type": "date"},
+        ])),
+        json!({ "title": "Untitled", "date": "today" })
+    );
+    let timed = json!([{"name": "at", "type": "date", "required": true, "options": {"time": true, "quoted": true}}]);
+    let at = starting(timed)["at"].as_str().unwrap().to_string();
+    assert!(at.ends_with('Z') && at.contains('T'), "{at}");
+}
+
+#[test]
+fn a_filename_never_has_a_hole_where_the_title_goes() {
+    let entry = blog();
+    let name = generate_filename("{primary}.md", &entry, &Map::new(), None);
+    assert_eq!(name, "untitled.md");
 }

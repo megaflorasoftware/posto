@@ -1,10 +1,12 @@
 //! Form helpers shared by the frontmatter form, the data-entry form and the
 //! new-entry draft. Ported from `formModel.ts`.
 
-use posto_core::document::{EditableDoc, SetOptions};
+use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
 use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::schema::field_applies;
 use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::values::{empty_value, new_object};
 use posto_core::yaml::js_value;
 use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
@@ -27,6 +29,78 @@ pub fn field_at<'a>(fields: &'a [Field], path: &[PathSegment]) -> Option<&'a Fie
         found = Some(field);
     }
     found
+}
+
+/// [`field_at`] for the values a form holds, which decide between the
+/// branches of a union.
+pub fn field_for<'a>(
+    fields: &'a [Field],
+    values: &Map<String, Value>,
+    path: &[PathSegment],
+) -> Option<&'a Field> {
+    let empty = Map::new();
+    let mut scope = fields;
+    let mut value: Option<&Value> = None;
+    let mut found: Option<&Field> = None;
+    for segment in path {
+        match segment {
+            PathSegment::Key(key) => {
+                let record = match found {
+                    None => values,
+                    Some(_) => value.and_then(Value::as_object).unwrap_or(&empty),
+                };
+                let field = scope
+                    .iter()
+                    .find(|field| field.name == *key && field_applies(field, record))?;
+                scope = field.fields.as_deref().unwrap_or_default();
+                found = Some(field);
+                value = record.get(key);
+            }
+            PathSegment::Index(index) => value = value.and_then(|value| value.get(index)),
+        }
+    }
+    found
+}
+
+/// A value as a document in this format can say it: TOML has no `null`.
+pub(crate) fn writable(field: &Field, value: &Value, format: DocumentFormat) -> Option<Value> {
+    if value.is_null() && format == DocumentFormat::Toml {
+        return empty_value(field, false);
+    }
+    Some(value.clone())
+}
+
+/// The object at `base`, as plain values; empty when there is none.
+pub(crate) fn values_at(doc: &EditableDoc, base: &[PathSegment]) -> Map<String, Value> {
+    if base.is_empty() {
+        return doc.plain_values();
+    }
+    match doc.get(base) {
+        Some(Value::Object(values)) => values,
+        _ => Map::new(),
+    }
+}
+
+/// Writes `null` for the keys Astro requires but lets be empty, where an
+/// object there is lacks them. Without them the site doesn't build, and there
+/// is nothing for the user to decide. Defaults aren't written.
+pub(crate) fn write_nulls(doc: &mut EditableDoc, fields: &[Field], base: &[PathSegment]) {
+    let record = values_at(doc, base);
+    for field in fields.iter().filter(|field| field.name != "body") {
+        let mut path = base.to_vec();
+        path.push(PathSegment::Key(field.name.clone()));
+        match record.get(&field.name) {
+            None if field.options.empty_as_null == Some(true) && field_applies(field, &record) => {
+                if let Some(value) = writable(field, &Value::Null, doc.format()) {
+                    doc.set(&path, &value, SetOptions::default());
+                }
+            }
+            Some(Value::Object(_)) if field.kind == "object" => {
+                write_nulls(doc, field.fields.as_deref().unwrap_or_default(), &path);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
@@ -54,17 +128,21 @@ pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
         .collect()
 }
 
-/// Recomputes every controlled field after an edit. Repeated passes let
-/// controlled fields feed one another.
-pub fn apply_controlled_templates(doc: &mut EditableDoc, entry: Option<&Collection>) {
+/// Recomputes every controlled field of the entry at `base` after an edit.
+/// Repeated passes let controlled fields feed one another.
+pub fn apply_controlled_templates(
+    doc: &mut EditableDoc,
+    base: &[PathSegment],
+    entry: Option<&Collection>,
+) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
         let mut changed = false;
         for (name, template) in &controlled {
-            let Some(expanded) = expand_field_template(template, &doc.plain_values()) else {
+            let Some(expanded) = expand_field_template(template, &values_at(doc, base)) else {
                 continue;
             };
-            let path = dotted_path(name);
+            let path = [base, &dotted_path(name)].concat();
             let expanded = Value::String(expanded);
             if doc.get(&path).as_ref() == Some(&expanded) {
                 continue;
@@ -88,28 +166,20 @@ fn present(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| !value.is_null())
 }
 
-/// The value a newly added list item starts with, built from nested
-/// defaults.
-pub fn new_item_value(field: &Field) -> Value {
+/// The value a newly added list item starts with. `None` when it has to come
+/// from the user, as text or a number does.
+pub fn new_item_value(field: &Field) -> Option<Value> {
     if field.kind == "object" {
-        let mut item = Map::new();
-        for child in field.fields.iter().flatten() {
-            let value = match present(child.default.as_ref()) {
-                Some(default) => default.clone(),
-                None if child.kind == "object" => new_item_value(child),
-                None => Value::String(String::new()),
-            };
-            item.insert(child.name.clone(), value);
-        }
         // Built as a JavaScript object, so index-like keys come first.
-        return js_value(&Value::Object(item));
+        return Some(js_value(&Value::Object(new_object(field, true))));
     }
-    // Differs from the TypeScript on purpose: a list's default is the whole
-    // list, and adding an item put that list inside itself.
+    if field.kind == "boolean" {
+        return Some(Value::Bool(false));
+    }
+    // A list's default is the whole list, not an item.
     present(field.default.as_ref())
         .filter(|default| !default.is_array())
         .cloned()
-        .unwrap_or_else(|| Value::String(String::new()))
 }
 
 /// One choice in a select.
@@ -150,6 +220,24 @@ pub fn select_values(field: &Field) -> Vec<SelectValue> {
             },
         })
         .collect()
+}
+
+/// The value a choice stands for, in its own type: `1` for a number, not
+/// `"1"`.
+pub(crate) fn select_value(field: &Field, choice: &str) -> Option<Value> {
+    let mut values = field
+        .options
+        .values
+        .iter()
+        .flatten()
+        .map(|item| match item {
+            Value::Object(object) => present(object.get("value")).or(object.get("name")),
+            item => Some(item),
+        });
+    values
+        .find(|value| as_string(*value) == choice)
+        .flatten()
+        .cloned()
 }
 
 /// `text.slice(count)` counting UTF-16 units, as JavaScript does.
@@ -284,26 +372,34 @@ mod tests {
     }
 
     #[test]
-    fn new_items_start_from_nested_defaults() {
+    fn new_items_start_with_defaults_and_what_is_required() {
         let list = field(json!({
             "name": "links", "type": "object", "list": true,
             "fields": [
                 {"name": "label", "type": "string"},
                 {"name": "kind", "type": "string", "default": "web"},
                 {"name": "meta", "type": "object", "fields": [{"name": "rel", "type": "string"}]},
-                {"name": "none", "type": "string", "default": null}
+                {"name": "none", "type": "string", "default": null},
+                {"name": "name", "type": "string", "required": true},
+                {"name": "weight", "type": "number", "required": true},
+                {"name": "seo", "type": "object", "required": true, "fields": [
+                    {"name": "title", "type": "string", "required": true},
+                    {"name": "index", "type": "boolean", "required": true},
+                    {"name": "note", "type": "string"}
+                ]}
             ]
         }));
         assert_eq!(
             new_item_value(&list),
-            json!({"label": "", "kind": "web", "meta": {"rel": ""}, "none": ""})
+            Some(json!({"kind": "web", "name": "", "seo": {"title": "", "index": false}}))
         );
+        let item = |value: Value| new_item_value(&field(value));
+        assert_eq!(item(json!({"name": "tags", "type": "string"})), None);
+        assert_eq!(item(json!({"name": "days", "type": "date"})), None);
         assert_eq!(
-            new_item_value(&field(json!({"name": "tags", "type": "string"}))),
-            json!("")
+            item(json!({"name": "tags", "type": "string", "list": true, "default": []})),
+            None
         );
-        let empty = json!({"name": "tags", "type": "string", "list": true, "default": []});
-        assert_eq!(new_item_value(&field(empty)), json!(""));
     }
 
     #[test]
@@ -422,7 +518,7 @@ mod tests {
             ]),
             ..Collection::default()
         };
-        apply_controlled_templates(&mut doc, Some(&entry));
+        apply_controlled_templates(&mut doc, &[], Some(&entry));
         assert_eq!(
             doc.plain_values(),
             *json!({"title": "Hello World", "slug": "hello-world", "permalink": "/hello-world"})

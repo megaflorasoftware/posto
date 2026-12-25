@@ -469,25 +469,6 @@ impl EditableDoc {
         };
     }
 
-    /// Writes schema defaults for absent keys, recursing into present objects
-    /// that aren't lists. Forms run this on the first real edit, so opening a
-    /// file never changes it.
-    pub fn materialize_defaults(&mut self, fields: &[Field], base: &[PathSegment]) {
-        for field in fields.iter().filter(|field| field.name != "body") {
-            let mut path = base.to_vec();
-            path.push(field.name.as_str().into());
-            if self.get(&path).is_none() {
-                if let Some(default) = &field.default {
-                    self.set_field(&path, field, default);
-                }
-            } else if field.kind == "object" && !field.is_list() {
-                if let Some(children) = &field.fields {
-                    self.materialize_defaults(children, &path);
-                }
-            }
-        }
-    }
-
     /// Non-empty top-level scalars as the sidebar shows and sorts them, in
     /// document order. Maps, lists and nulls are left out.
     pub fn scalars(&self) -> Vec<(String, String)> {

@@ -3,6 +3,7 @@
 //! `EditorPane.tsx`.
 
 use crate::editor_tabs::{editor_tabs_for_file, frontmatter_error, resolve_editor_tab, EditorTab};
+use crate::form::Unsaved;
 use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, TemplateEditBehavior};
 
 /// What fills the pane below the header.
@@ -157,6 +158,29 @@ pub fn filename_commit(draft: &str, current: &str) -> FilenameCommit {
     } else {
         FilenameCommit::Rename(next.to_string())
     }
+}
+
+/// `Price (Must be at least 1), Title (Title is required)`.
+fn unsaved_list(unsaved: &[Unsaved]) -> Option<String> {
+    let fields: Vec<_> = unsaved
+        .iter()
+        .map(|field| format!("{} ({})", field.label, field.error))
+        .collect();
+    (!fields.is_empty()).then(|| fields.join(", "))
+}
+
+/// What the open file's fields show that isn't in the file.
+pub fn unsaved_notice(unsaved: &[Unsaved]) -> Option<String> {
+    unsaved_list(unsaved).map(|fields| format!("Not saved: {fields}"))
+}
+
+/// The same once the file at `path` is no longer shown.
+pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let fields = unsaved_list(unsaved)?;
+    Some(format!(
+        "Not saved in {name}: {fields}. Open it again before you quit Posto to finish."
+    ))
 }
 
 #[cfg(test)]

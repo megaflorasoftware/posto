@@ -224,7 +224,7 @@ fn an_immediate_flush_writes_the_latest_edit() {
     open(&mut file, &mut disk, "/site/post.md");
 
     file.on_edit("first".into());
-    file.on_form_edit("latest form edit".into(), true);
+    file.on_edit("latest form edit".into());
     let flush = file.flush_pending_save();
     let events = settle(&mut file, &mut disk);
 
@@ -234,23 +234,6 @@ fn an_immediate_flush_writes_the_latest_edit() {
     );
     assert!(events.contains(&FileEvent::Flushed { request: flush }));
     assert_eq!(file.save_state(), SaveState::Saved);
-}
-
-#[test]
-fn an_invalid_form_edit_updates_the_content_without_saving() {
-    let mut disk = site();
-    let mut file = CurrentFile::new();
-    open(&mut file, &mut disk, "/site/post.md");
-
-    let token = file.on_edit("valid".into());
-    assert!(file.on_form_edit("invalid draft".into(), false).is_none());
-    file.autosave_elapsed(token);
-    file.flush_pending_save();
-    settle(&mut file, &mut disk);
-
-    assert_eq!(file.content(), "invalid draft");
-    assert_eq!(file.save_state(), SaveState::Invalid);
-    assert!(disk.writes().is_empty());
 }
 
 #[test]
@@ -295,15 +278,18 @@ fn reloading_does_not_clobber_a_pending_edit() {
 }
 
 #[test]
-fn reloading_does_not_clobber_an_invalid_draft_or_a_failed_save() {
+fn reloading_does_not_clobber_a_failed_save() {
     let mut disk = site();
     let mut file = CurrentFile::new();
     open(&mut file, &mut disk, "/site/post.md");
-    file.on_form_edit("invalid draft".into(), false);
+    let token = file.on_edit("unsaved".into());
+    file.autosave_elapsed(token);
+    let write = hold(&mut file);
+    file.finish(write.id, Err("disk full".into()));
     disk.files.insert("/site/post.md".into(), "pulled".into());
     file.reload_from_disk();
     settle(&mut file, &mut disk);
-    assert_eq!(file.content(), "invalid draft");
+    assert_eq!(file.content(), "unsaved");
 }
 
 #[test]
@@ -405,21 +391,6 @@ fn closing_after_save_writes_pending_edits_before_closing() {
     assert_eq!(close_outcome(&events, close), Some(CloseOutcome::Closed));
     assert_eq!(disk.writes(), [("/site/post.md".into(), "changed".into())]);
     assert_eq!(file.file_path(), None);
-}
-
-#[test]
-fn closing_keeps_a_file_open_when_its_edits_could_not_be_saved() {
-    let mut disk = site();
-    let mut file = CurrentFile::new();
-    open(&mut file, &mut disk, "/site/post.md");
-    file.on_form_edit("invalid draft".into(), false);
-
-    let close = file.close_file_after_save();
-    let events = settle(&mut file, &mut disk);
-
-    assert_eq!(close_outcome(&events, close), Some(CloseOutcome::Unsaved));
-    assert_eq!(file.file_path(), Some("/site/post.md"));
-    assert_eq!(file.content(), "invalid draft");
 }
 
 #[test]
@@ -922,12 +893,7 @@ impl Lcg {
 }
 
 /// Checks events from the randomized run as they come.
-fn track(
-    events: &[FileEvent],
-    disk: &Disk,
-    last_edit: &mut BTreeMap<char, (String, bool)>,
-    seed: u64,
-) {
+fn track(events: &[FileEvent], disk: &Disk, last_edit: &mut BTreeMap<char, String>, seed: u64) {
     for event in events {
         match event {
             FileEvent::Saved { path, content } => {
@@ -941,16 +907,14 @@ fn track(
                 }
             }
             FileEvent::Opened { content, .. } => {
-                // Reopening reads every valid edit back. An invalid draft is
-                // dropped when its file is switched away from, as in the
-                // TypeScript.
+                // Reopening reads every edit back.
                 let Some(identity) = content.chars().next() else {
                     continue;
                 };
-                if let Some((last, true)) = last_edit.get(&identity) {
+                if let Some(last) = last_edit.get(&identity) {
                     assert_eq!(last, content, "seed {seed}: reopened {identity}");
                 }
-                last_edit.insert(identity, (content.clone(), true));
+                last_edit.insert(identity, content.clone());
             }
             _ => {}
         }
@@ -960,7 +924,7 @@ fn track(
 /// Random edits, timers, opens, renames, reloads, closes and step results.
 /// Every file's content starts with its identity; whatever happens, a write
 /// must go to the file it was typed into, never recreate a moved file, and
-/// the last valid edit to each file must end up on disk.
+/// the last edit to each file must end up on disk.
 #[test]
 fn random_interleavings_never_lose_or_misdirect_typing() {
     for seed in 0..500 {
@@ -969,8 +933,8 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
         let mut file = CurrentFile::new();
         let mut tokens = Vec::new();
         let mut held: Option<Step> = None;
-        // Per identity: the last edit, and whether it was valid.
-        let mut last_edit: BTreeMap<char, (String, bool)> = BTreeMap::new();
+        // The last edit, per identity.
+        let mut last_edit: BTreeMap<char, String> = BTreeMap::new();
         let mut counter = 0;
         let mut renames = 0;
 
@@ -985,11 +949,8 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
                     if let Some(identity) = open {
                         counter += 1;
                         let content = format!("{identity}:{counter}");
-                        let valid = rng.next(5) != 0;
-                        if let Some(token) = file.on_form_edit(content.clone(), valid) {
-                            tokens.push(token);
-                        }
-                        last_edit.insert(identity, (content, valid));
+                        tokens.push(file.on_edit(content.clone()));
+                        last_edit.insert(identity, content);
                     }
                 }
                 2 => {
@@ -1054,25 +1015,13 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
             disk.resurrections
         );
         assert_eq!(disk.files.len(), 3, "seed {seed}: no files appeared");
-        for (identity, (content, valid)) in &last_edit {
+        for (identity, content) in &last_edit {
             let on_disk = disk
                 .files
                 .values()
                 .find(|text| text.starts_with(*identity))
                 .expect("every file still exists");
-            let open_identity = file
-                .content()
-                .chars()
-                .next()
-                .filter(|_| file.file_path().is_some());
-            if *valid {
-                assert_eq!(
-                    on_disk, content,
-                    "seed {seed}: last valid edit to {identity}"
-                );
-            } else if open_identity == Some(*identity) {
-                assert_eq!(file.content(), content, "seed {seed}: invalid draft kept");
-            }
+            assert_eq!(on_disk, content, "seed {seed}: last edit to {identity}");
         }
     }
 }

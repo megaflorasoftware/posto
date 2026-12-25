@@ -1,8 +1,10 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
+use super::validate::validate_value;
+use super::values::starting_value;
 use crate::jsext::js_trim;
-use crate::types::{Collection, Field};
+use crate::types::{Collection, Field, UNSUPPORTED};
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -35,13 +37,19 @@ pub fn collection_extension(entry: &Collection) -> Option<String> {
 }
 
 /// The field new-entry filenames derive from: the one named `title`, else the
-/// first non-object field.
+/// first that can name something, which a switch, an image or a list can't.
 pub fn primary_field(entry: &Collection) -> Option<&Field> {
     entry
         .fields
         .iter()
         .find(|field| field.name == "title")
-        .or_else(|| entry.fields.iter().find(|field| field.kind != "object"))
+        .or_else(|| {
+            let mut fields = entry.fields.iter();
+            fields.find(|field| {
+                let unnamed = ["object", "boolean", "image", UNSUPPORTED];
+                !unnamed.contains(&field.kind.as_str()) && !field.is_list()
+            })
+        })
 }
 
 /// Slugification for filenames: lowercase, non-alphanumerics collapsed to `-`.
@@ -205,12 +213,13 @@ pub fn generate_filename(
             let Some(name) = filename_field_name(entry, token, explicit_field) else {
                 return "untitled".to_string(); // `{primary}` with no primary field
             };
+            let alias = !explicit_field && (token == "primary" || token == "slug");
             let text = scalar_string(values.get(&name));
             if text.is_empty() {
-                return String::new();
+                let missing = if alias { "untitled" } else { "" };
+                return missing.to_string();
             }
-            let slugged = captures.get(2).is_some()
-                || (!explicit_field && (token == "primary" || token == "slug"));
+            let slugged = captures.get(2).is_some() || alias;
             if slugged {
                 slugify(&text)
             } else {
@@ -233,42 +242,54 @@ pub fn pattern_fields(pattern: &str, entry: &Collection) -> Vec<String> {
     names
 }
 
-/// Initial frontmatter values for a new entry: field `default`s, today's date for date fields
-/// the filename pattern needs, and "Untitled" for the primary field — so a
-/// new file always has enough to derive a filename from.
+/// The text field an entry is known by: `title` or `name`, as the sidebar
+/// shows it, else the one its filename derives from.
+fn title_field(entry: &Collection) -> Option<&Field> {
+    let text =
+        |field: &&Field| matches!(field.kind.as_str(), "string" | "text") && !field.is_list();
+    ["title", "name"]
+        .iter()
+        .find_map(|name| {
+            let mut fields = entry.fields.iter();
+            fields.find(|field| field.name == *name).filter(text)
+        })
+        .or_else(|| primary_field(entry).filter(text))
+}
+
+/// Today, as a date field holds it.
+fn today(field: &Field) -> Value {
+    let text = if field.options.time == Some(true) {
+        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+    } else {
+        // The day it is here, as in the filename.
+        chrono::Local::now().format("%Y-%m-%d")
+    };
+    Value::String(text.to_string())
+}
+
+/// What a new entry's file starts with: field defaults, "Untitled" for its
+/// title, today for the dates it needs, and empty values for what else is
+/// required and can be empty. The rest is left out for the user to fill in.
 pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value> {
+    let named = pattern_fields(pattern, entry);
+    let title = title_field(entry).map(|field| &field.name);
     let mut values = Map::new();
-    for field in &entry.fields {
-        if field.name == "body" {
-            continue;
+    for field in entry.fields.iter().filter(|field| field.name != "body") {
+        let in_name = named.contains(&field.name);
+        let mut value = starting_value(field, &values, true);
+        let empty = |value: &Value| value.is_null() || value.as_str() == Some("");
+        if value.as_ref().is_none_or(empty) && !field.is_list() {
+            let untitled = Value::String("Untitled".into());
+            if title == Some(&field.name) && validate_value(field, &untitled).is_none() {
+                value = Some(untitled);
+            } else if field.kind == "date" && (in_name || field.required == Some(true)) {
+                value = Some(today(field));
+            } else if let Some(default) = field.options.build_default.as_ref().filter(|_| in_name) {
+                value = Some(default.clone());
+            }
         }
-        if let Some(default) = &field.default {
-            values.insert(field.name.clone(), default.clone());
-        }
-    }
-    // `toISOString` is UTC.
-    let today = Value::String(chrono::Utc::now().format("%Y-%m-%d").to_string());
-    for name in pattern_fields(pattern, entry) {
-        if values.contains_key(&name) {
-            continue;
-        }
-        if entry
-            .fields
-            .iter()
-            .find(|field| field.name == name)
-            .is_some_and(|field| field.kind == "date")
-        {
-            values.insert(name, today.clone());
-        }
-    }
-    if let Some(primary) = primary_field(entry) {
-        if !values.contains_key(&primary.name) {
-            let value = if primary.kind == "date" {
-                today
-            } else {
-                Value::String("Untitled".into())
-            };
-            values.insert(primary.name.clone(), value);
+        if let Some(value) = value {
+            values.insert(field.name.clone(), value);
         }
     }
     // JavaScript lists index-like keys first, and the form iterates in order.

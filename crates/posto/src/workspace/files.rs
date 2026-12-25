@@ -432,8 +432,8 @@ impl Workspace {
             dialog
                 .title("Discard unsaved changes?")
                 .description(
-                    "Some edits to this file could not be saved because a field is invalid or \
-                     the last save failed. Closing the editor will discard them.",
+                    "Some edits to this file could not be saved because the last save failed. \
+                     Closing the editor will discard them.",
                 )
                 .button_props(
                     DialogButtonProps::default()

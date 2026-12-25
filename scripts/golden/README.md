@@ -51,6 +51,8 @@ operations stand for) over the real `@posto/core` and editor modules, plus
 node scripts/golden/forms.mjs
 ```
 
-`tests/forms_golden.rs` checks every write byte for byte, except cases marked
-`exact: false`, where npm `yaml` or smol-toml reformats bytes the port leaves
-alone on purpose; those compare the values and body instead.
+The form has since moved on from the TypeScript: it leaves out defaults and
+empty items, and keeps required text that was cleared. So take new cases from
+this script, not its results; `POSTO_RECORD=1 cargo test -p posto-engine --test
+forms_golden` records those. `tests/forms_golden.rs` checks every write byte for
+byte.

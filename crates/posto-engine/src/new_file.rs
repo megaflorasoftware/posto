@@ -2,6 +2,7 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
+use crate::form_model::writable;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
@@ -69,9 +70,8 @@ fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
 }
 
 /// The path and content for a new file in a sidebar folder. In a
-/// collection the name comes from its template over default values
-/// ("Untitled" for the primary field, today for dates the template needs,
-/// schema defaults for the rest), and the content carries those defaults.
+/// collection the name comes from its template over the values a new entry
+/// starts with ([`new_entry_values`]), and the content carries those.
 /// Elsewhere it's `untitled.md` titled "Untitled".
 pub fn build_new_file(
     root: &str,
@@ -123,9 +123,10 @@ pub fn build_new_file_from_values(
     let mut file = ParsedFile::with_format(format, "");
     if can_have_frontmatter(&name) {
         for field in entry.fields.iter().filter(|field| field.name != "body") {
-            if let Some(value) = values.get(&field.name) {
+            let value = values.get(&field.name);
+            if let Some(value) = value.and_then(|value| writable(field, value, file.doc.format())) {
                 file.doc
-                    .set_field(&[field.name.as_str().into()], field, value);
+                    .set_field(&[field.name.as_str().into()], field, &value);
             }
         }
     }

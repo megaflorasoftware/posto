@@ -128,11 +128,10 @@ struct Dropping {
 type RenderedPages = Arc<Mutex<HashMap<String, Arc<str>>>>;
 
 impl Details {
-    /// What the fields say, or while that isn't valid, what's saved.
+    /// What the fields say, as far as it can be saved.
     fn metadata(&self, cx: &App) -> Map<String, Value> {
-        let form = self.fields.as_ref().map(|fields| fields.read(cx).form());
-        match form.filter(|form| form.is_valid()) {
-            Some(form) => form.values().clone(),
+        match &self.fields {
+            Some(fields) => fields.read(cx).form().draft_values(),
             None => self.read.clone(),
         }
     }
@@ -580,7 +579,7 @@ impl LibraryPane {
         let (Some(fields), Place::Library { library, .. }) = (&details.fields, &self.place) else {
             return;
         };
-        let mut typed = fields.read(cx).form().values().clone();
+        let mut typed = fields.read(cx).form().draft_values();
         // Where the image is changed with its name.
         if let Some(key) = library.image_field_path.first() {
             match saved.get(key) {
@@ -612,8 +611,9 @@ impl LibraryPane {
                 if details.read != metadata && !editing {
                     details.read = metadata.clone();
                     let fields = details.fields.as_ref();
-                    let differs =
-                        |fields: &&Entity<FieldForm>| *fields.read(cx).form().values() != metadata;
+                    let differs = |fields: &&Entity<FieldForm>| {
+                        fields.read(cx).form().draft_values() != metadata
+                    };
                     if let Some(fields) = fields.filter(differs) {
                         fields.update(cx, |fields, cx| {
                             fields.update_form(cx, |form| form.set_values(metadata))
@@ -637,10 +637,10 @@ impl LibraryPane {
         .detach();
         let fields = match (&entry.item, &self.place, &entry.problems) {
             (MediaItem::Asset(asset), Place::Library { library, .. }, None) => {
-                let form = Form::props(
+                let form = Form::record(
                     &asset.metadata_path,
                     image_library_metadata_fields(library),
-                    metadata.clone(),
+                    &metadata,
                 );
                 let fields = metadata_form(&self.context, form, window, cx);
                 cx.subscribe(&fields, |this, _, event, cx| {
@@ -713,12 +713,10 @@ impl LibraryPane {
         let (Some(fields), path) = (&details.fields, details.entry.item.id()) else {
             return;
         };
-        let content = serialized(path, fields.read(cx).form());
-        let index = self.context.index(cx);
-        index.update(cx, |index, cx| match content {
-            Some(content) => index.edit_entry(path, content, cx),
-            None => index.drop_entry_edit(path),
-        });
+        if let Some(content) = serialized(path, fields.read(cx).form()) {
+            let index = self.context.index(cx);
+            index.update(cx, |index, cx| index.edit_entry(path, content, cx));
+        }
         cx.notify();
     }
 
@@ -1943,11 +1941,11 @@ fn alt(metadata: &Map<String, Value>) -> Option<String> {
     metadata.get("alt")?.as_str().map(str::to_string)
 }
 
-/// A library entry's file as its form has it, unless that isn't valid.
+/// A library entry's file as its form has it.
 fn serialized(path: &str, form: &Form) -> Option<String> {
     let extension = metadata_extension(path).ok()?;
-    form.is_valid()
-        .then(|| serialize_image_library_metadata(form.values(), extension))
+    let values = form.draft_values();
+    Some(serialize_image_library_metadata(&values, extension))
 }
 
 /// What identifies a file once it has this name. A library's entry is known by

@@ -1,9 +1,13 @@
 //! Validates plain frontmatter values (`doc.toJS()` output) against the schema.
 //! Keys are dotted paths ("author.email", "images.1.alt") so the form can show
 //! errors next to the offending control.
+//!
+//! Required means the key is there with a value of the right kind. Empty text
+//! and an empty list are values, unless the schema asks for more.
 
-use crate::jsext::{js_string, js_trim};
-use crate::types::{Field, Label, ListOption, Pattern};
+use super::field_applies;
+use crate::jsext::js_trim;
+use crate::types::{Field, Label, ListOption, Pattern, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
 
 /// Errors by dotted path, in the order they were found. A JavaScript `Map`
@@ -12,7 +16,7 @@ use serde_json::{Map, Number, Value};
 pub struct Errors(Vec<(String, String)>);
 
 impl Errors {
-    fn set(&mut self, key: &str, message: String) {
+    pub fn set(&mut self, key: &str, message: String) {
         match self.0.iter_mut().find(|(existing, _)| existing == key) {
             Some(entry) => entry.1 = message,
             None => self.0.push((key.to_string(), message)),
@@ -50,16 +54,21 @@ impl IntoIterator for Errors {
     }
 }
 
-fn is_empty(value: Option<&Value>) -> bool {
+fn is_blank(value: &Value) -> bool {
+    matches!(value, Value::String(text) if js_trim(text).is_empty())
+}
+
+/// Whether a field has nothing a build could read: no key, `null`, or blank
+/// text where text isn't what it takes.
+fn is_missing(field: &Field, value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => true,
-        Some(Value::String(text)) => js_trim(text).is_empty(),
-        Some(Value::Array(items)) => items.is_empty(),
-        _ => false,
+        // Only a path or an ID says something here.
+        Some(value) => matches!(field.kind.as_str(), "image" | "reference") && is_blank(value),
     }
 }
 
-fn field_label(field: &Field) -> &str {
+pub fn field_label(field: &Field) -> &str {
     match &field.label {
         Some(Label::Text(label)) => label,
         _ => &field.name,
@@ -74,14 +83,43 @@ fn limit(option: &Option<Number>) -> Option<f64> {
     option.as_ref().and_then(Number::as_f64)
 }
 
-fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut Errors) {
-    if is_empty(value) {
-        if field.required == Some(true) {
-            errors.set(key, format!("{} is required", field_label(field)));
-        }
-        return;
+/// What's wrong with a value of another kind than the field's. Text that holds
+/// a number isn't listed: a schema that takes either is a text field too.
+fn wrong_kind(field: &Field, value: &Value) -> Option<&'static str> {
+    let nested = value.is_array() || value.is_object();
+    match field.kind.as_str() {
+        "number" if !value.is_number() => Some("Must be a number"),
+        "boolean" if !value.is_boolean() => Some("Must be true or false"),
+        "date" if nested || value.is_boolean() || is_blank(value) => Some("Must be a date"),
+        "string" | "text" if nested => Some("Must be text"),
+        "object" if !value.is_object() => Some("Must be a group of fields"),
+        _ => None,
     }
-    let Some(value) = value else { return };
+}
+
+/// Whether a select offers this value, as this kind: `"1"` isn't `1`.
+fn is_choice(options: &[Value], value: &Value) -> bool {
+    options.iter().any(|option| {
+        let option = match option {
+            Value::Object(record) => match record.get("value") {
+                None | Some(Value::Null) => record.get("name").unwrap_or(&Value::Null),
+                Some(chosen) => chosen,
+            },
+            option => option,
+        };
+        match (option, value) {
+            (Value::Number(option), Value::Number(value)) => option.as_f64() == value.as_f64(),
+            _ => option == value,
+        }
+    })
+}
+
+/// What's wrong with a value that isn't a list or an object, by itself.
+pub fn validate_value(field: &Field, value: &Value) -> Option<String> {
+    if let Some(message) = wrong_kind(field, value) {
+        return Some(message.to_string());
+    }
+    let options = &field.options;
     if let (Value::String(text), Some(pattern)) = (value, &field.pattern) {
         let (regex, message) = match pattern {
             Pattern::Regex(regex) => (regex.as_str(), None),
@@ -90,105 +128,127 @@ fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut
                 message.as_deref().filter(|message| !message.is_empty()),
             ),
         };
-        // An invalid regex in the config doesn't block the user's content.
+        // An invalid regex in the config doesn't count against the user's
+        // content.
         if let Ok(compiled) = fancy_regex::Regex::new(regex) {
             if compiled.is_match(text).is_ok_and(|matched| !matched) {
-                let message =
-                    message.map_or_else(|| format!("Must match pattern {regex}"), str::to_string);
-                errors.set(key, message);
-                return;
+                return Some(
+                    message.map_or_else(|| format!("Must match pattern {regex}"), str::to_string),
+                );
             }
         }
     }
-    let options = &field.options;
-    // A select's value must be one of its options (zod enums enforce this at
-    // build time; the dropdown only constrains *new* input, not existing data).
-    if field.kind == "select" {
-        if let Some(values) = &options.values {
-            let allowed: Vec<String> = values
-                .iter()
-                .map(|option| match option {
-                    Value::Object(record) => {
-                        let chosen = match record.get("value") {
-                            None | Some(Value::Null) => record.get("name"),
-                            chosen => chosen,
-                        };
-                        match chosen {
-                            Some(Value::String(text)) => text.clone(),
-                            Some(scalar @ (Value::Number(_) | Value::Bool(_))) => js_string(scalar),
-                            _ => String::new(),
-                        }
-                    }
-                    option => js_string(option),
-                })
-                .collect();
-            if !allowed.contains(&js_string(value)) {
-                errors.set(
-                    key,
-                    format!("{} must be one of the allowed options", field_label(field)),
-                );
-                return;
-            }
+    // Zod enums enforce this at build time; the dropdown only constrains *new*
+    // input, not existing data.
+    if let ("select", Some(values)) = (field.kind.as_str(), &options.values) {
+        if !is_choice(values, value) {
+            return Some(format!(
+                "{} must be one of the allowed options",
+                field_label(field)
+            ));
         }
     }
     if let Value::String(text) = value {
         // JavaScript lengths count UTF-16 code units.
         let length = text.encode_utf16().count() as f64;
+        let plural = |limit: f64| if limit == 1.0 { "" } else { "s" };
         if let Some(min) = limit(&options.min_length).filter(|min| length < *min) {
-            errors.set(
-                key,
-                format!("Must be at least {} characters", number_text(min)),
-            );
-        } else if let Some(max) = limit(&options.max_length).filter(|max| length > *max) {
-            errors.set(
-                key,
-                format!("Must be at most {} characters", number_text(max)),
-            );
+            return Some(format!(
+                "Must be at least {} character{}",
+                number_text(min),
+                plural(min)
+            ));
+        }
+        if let Some(max) = limit(&options.max_length).filter(|max| length > *max) {
+            return Some(format!(
+                "Must be at most {} character{}",
+                number_text(max),
+                plural(max)
+            ));
         }
     }
-    if let (true, Some(number)) = (field.kind == "number", value.as_f64()) {
-        if let Some(min) = limit(&options.min).filter(|min| number < *min) {
-            errors.set(key, format!("Must be at least {}", number_text(min)));
-        } else if let Some(max) = limit(&options.max).filter(|max| number > *max) {
-            errors.set(key, format!("Must be at most {}", number_text(max)));
+    if let ("number", Some(number)) = (field.kind.as_str(), value.as_f64()) {
+        let above = options.exclusive_min == Some(true);
+        let below = options.exclusive_max == Some(true);
+        let min = limit(&options.min).filter(|min| number < *min || (above && number == *min));
+        let max = limit(&options.max).filter(|max| number > *max || (below && number == *max));
+        if let Some(min) = min {
+            let bound = if above { "more than" } else { "at least" };
+            return Some(format!("Must be {bound} {}", number_text(min)));
+        }
+        if let Some(max) = max {
+            let bound = if below { "less than" } else { "at most" };
+            return Some(format!("Must be {bound} {}", number_text(max)));
+        }
+        if options.integer == Some(true) && number.fract() != 0.0 {
+            return Some("Must be a whole number".to_string());
+        }
+    }
+    None
+}
+
+fn required(field: &Field) -> String {
+    format!("{} is required", field_label(field))
+}
+
+/// A gentler word about a value that's valid, but likely a mistake.
+pub fn hint(field: &Field, value: Option<&Value>) -> Option<String> {
+    let text = matches!(field.kind.as_str(), "string" | "text") && !field.is_list();
+    let blank = text && field.required == Some(true) && value.is_some_and(is_blank);
+    blank.then(|| format!("{} is empty", field_label(field)))
+}
+
+fn validate_object(field: &Field, record: &Map<String, Value>, key: &str, errors: &mut Errors) {
+    for child in field.fields.iter().flatten() {
+        if field_applies(child, record) {
+            let child_key = format!("{key}.{}", child.name);
+            validate_field(child, record.get(&child.name), &child_key, errors);
         }
     }
 }
 
 fn validate_one(field: &Field, value: Option<&Value>, key: &str, errors: &mut Errors) {
-    if field.kind == "object" {
-        if is_empty(value) {
-            if field.required == Some(true) {
-                errors.set(key, format!("{} is required", field_label(field)));
+    let is_required = field.required == Some(true);
+    let Some(value) = value.filter(|_| !is_missing(field, value)) else {
+        if is_required {
+            let found = errors.len();
+            // What the object needs says more than that it isn't there.
+            if field.kind == "object" {
+                validate_object(field, &Map::new(), key, errors);
             }
-            return;
-        }
-        let record = value.and_then(Value::as_object);
-        for child in field.fields.iter().flatten() {
-            let child_value = record.and_then(|record| record.get(&child.name));
-            validate_field(child, child_value, &format!("{key}.{}", child.name), errors);
+            if errors.len() == found {
+                errors.set(key, required(field));
+            }
         }
         return;
+    };
+    if let (Value::Object(record), "object") = (value, field.kind.as_str()) {
+        validate_object(field, record, key, errors);
+    } else if let Some(message) = validate_value(field, value) {
+        let empty = is_required && is_blank(value);
+        errors.set(key, if empty { required(field) } else { message });
     }
-    validate_scalar(field, value, key, errors);
 }
 
 fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut Errors) {
+    // Nobody could fix it in the form, so it never keeps a file from saving.
+    if field.kind == UNSUPPORTED {
+        return;
+    }
     if !field.is_list() {
         validate_one(field, value, key, errors);
         return;
     }
-    let items: Vec<Option<&Value>> = match value {
-        Some(Value::Array(items)) => items.iter().map(Some).collect(),
-        value if is_empty(value) => Vec::new(),
-        value => vec![value],
-    };
-    if items.is_empty() {
-        if field.required == Some(true) {
-            errors.set(key, format!("{} is required", field_label(field)));
+    let items: Vec<&Value> = match value {
+        None | Some(Value::Null) => {
+            if field.required == Some(true) {
+                errors.set(key, required(field));
+            }
+            return;
         }
-        return;
-    }
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(value) => vec![value],
+    };
     if let Some(ListOption::Limits { min, max }) = &field.list {
         let count = items.len() as f64;
         let plural = |limit: f64| if limit == 1.0 { "" } else { "s" };
@@ -205,7 +265,10 @@ fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut 
         }
     }
     for (index, item) in items.into_iter().enumerate() {
-        validate_one(field, item, &format!("{key}.{index}"), errors);
+        // Whether an item may be `null` isn't part of the schema.
+        if !item.is_null() {
+            validate_one(field, Some(item), &format!("{key}.{index}"), errors);
+        }
     }
 }
 
@@ -213,7 +276,7 @@ fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut 
 pub fn validate_form(fields: &[Field], values: &Map<String, Value>) -> Errors {
     let mut errors = Errors::default();
     for field in fields {
-        if field.name == "body" {
+        if field.name == "body" || !field_applies(field, values) {
             continue;
         }
         validate_field(field, values.get(&field.name), &field.name, &mut errors);
