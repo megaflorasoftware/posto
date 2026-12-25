@@ -30,6 +30,8 @@ export interface FileEntry {
   collection?: string | null;
   /** The folder that is all of the entry, which goes by its name. */
   folder?: string | null;
+  /** What the collection's template for labels calls it. */
+  label?: string | null;
 }
 
 export interface FileGroup {
@@ -42,6 +44,51 @@ export interface FileGroup {
   dataCollection?: string;
   /** The collection a new file in it would join, by name. */
   collection?: string | null;
+}
+
+/** The sidebar as Rust lays it out (crates/posto-engine/src/mobile/sidebar.rs). */
+export interface Sidebar {
+  /** In order. Files outside of any folder are in nodes without a label. */
+  nodes: SidebarNode[];
+  /** Those whose order can be changed, as it is now. */
+  collections: SidebarCollection[];
+}
+
+export interface SidebarCollection {
+  name: string;
+  label: string;
+}
+
+/** A folder, or a data file with its entries. */
+export interface SidebarNode {
+  key: string;
+  label: string;
+  path: string;
+  kind: string | null;
+  /** The collection whose entries are in the data file. */
+  dataCollection: string | null;
+  /** The collection that this is all of, which has settings. */
+  collection: SidebarCollection | null;
+  canCreate: boolean;
+  /** How it starts out. */
+  open: boolean;
+  files: SidebarFile[];
+  children: SidebarNode[];
+}
+
+export interface SidebarFile {
+  /** Its key among the listed files. */
+  key: string;
+  path: string;
+  name: string;
+  label: string;
+  pinned: boolean;
+}
+
+/** The site's files, and how they're listed. */
+export interface SiteListing {
+  groups: FileGroup[];
+  sidebar: Sidebar;
 }
 
 export interface ChangedFile {

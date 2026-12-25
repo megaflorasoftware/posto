@@ -212,7 +212,8 @@ fn references_offer_the_id_and_title_an_entry_gives_itself() {
         &context,
         project_adapter(ProjectType::Astro),
     )
-    .expect("created");
+    .expect("created")
+    .value;
     assert!(value.starts_with("authors/"), "{value}");
     assert!(site
         .read(&format!("src/content/{value}.md"))

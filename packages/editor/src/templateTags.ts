@@ -1,4 +1,7 @@
-/** Hugo's shortcodes, and the tags of Liquid and Nunjucks. */
+import type { TemplateTags } from "@posto/core/project/project";
+
+/** Hugo's shortcodes, and the tags of Liquid and Nunjucks. A site has those
+ * that Rust says. */
 const FORMS = [
   { open: "{{<", close: ">}}" },
   { open: "{{%", close: "%}}" },
@@ -8,9 +11,6 @@ const FORMS = [
   { open: "{#", close: "#}" },
 ];
 
-/** Tags whose content isn't Markdown, up to the one that ends them. */
-const VERBATIM = new Set(["raw", "verbatim", "highlight", "comment", "javascript", "css", "js"]);
-
 interface Tag {
   raw: string;
   open: string;
@@ -18,8 +18,9 @@ interface Tag {
   name: string;
 }
 
-function scanTag(source: string): Tag | null {
-  const form = FORMS.find(({ open }) => source.startsWith(open));
+function scanTag(source: string, tags: TemplateTags): Tag | null {
+  const used = FORMS.filter(({ open }) => tags.openings.includes(open));
+  const form = used.find(({ open }) => source.startsWith(open));
   if (!form) return null;
   let quote: string | null = null;
   for (let at = form.open.length; at < source.length; at += 1) {
@@ -41,11 +42,13 @@ function scanTag(source: string): Tag | null {
 
 /** The template tag that `source` starts with. What's between two tags is part
  * of it when it isn't Markdown. */
-export function scanTemplate(source: string): string | null {
-  const tag = scanTag(source);
+export function scanTemplate(source: string, tags: TemplateTags): string | null {
+  const tag = scanTag(source, tags);
   if (!tag) return null;
   const isShortcode = tag.open === "{{<";
-  if (isShortcode ? /^\/|^$/.test(tag.name) : tag.open !== "{%" || !VERBATIM.has(tag.name)) {
+  if (
+    isShortcode ? /^\/|^$/.test(tag.name) : tag.open !== "{%" || !tags.verbatim.includes(tag.name)
+  ) {
     return tag.raw;
   }
   if (isShortcode && /\/\s*>}}$/.test(tag.raw)) return tag.raw;
@@ -53,7 +56,7 @@ export function scanTemplate(source: string): string | null {
   let depth = 0;
   let at = tag.raw.length;
   while ((at = source.indexOf(tag.open, at)) !== -1) {
-    const next = scanTag(source.slice(at));
+    const next = scanTag(source.slice(at), tags);
     if (!next) break;
     at += next.raw.length;
     if (next.name === end) {
@@ -67,8 +70,8 @@ export function scanTemplate(source: string): string | null {
 }
 
 /** The template that's a paragraph of its own at the start of `source`. */
-export function scanTemplateBlock(source: string): string | null {
-  const raw = scanTemplate(source);
+export function scanTemplateBlock(source: string, tags: TemplateTags): string | null {
+  const raw = scanTemplate(source, tags);
   if (!raw) return null;
   const after = source.slice(raw.length);
   // Content with empty lines in it is never part of a paragraph.
@@ -77,11 +80,14 @@ export function scanTemplateBlock(source: string): string | null {
 }
 
 /** The templates in a text, with their places. */
-export function findTemplates(text: string): { index: number; source: string }[] {
+export function findTemplates(
+  text: string,
+  tags: TemplateTags,
+): { index: number; source: string }[] {
   const found = [];
   let at = 0;
   while ((at = text.indexOf("{", at)) !== -1) {
-    const source = scanTemplate(text.slice(at));
+    const source = scanTemplate(text.slice(at), tags);
     if (source) found.push({ index: at, source });
     at += source?.length ?? 1;
   }

@@ -19,19 +19,19 @@ export interface ProjectCapabilities {
   entryIds: boolean;
 }
 
-/** Folders of a collection, relative to the site. */
-export interface CollectionFolder {
-  /** The one all of its entries are in. */
-  folder: string;
-  /** The one a new entry goes to, or null when it takes none. */
-  newEntries: string | null;
+/** The template tags that Markdown files can have, kept as they are. */
+export interface TemplateTags {
+  /** How they begin. The rest is only text. */
+  openings: string[];
+  /** Those whose content isn't Markdown either. */
+  verbatim: string[];
 }
 
 export interface LoadedProject {
   project: ProjectInfo;
   config: SiteConfig;
-  /** Per collection with a folder, by name. */
-  folders: Record<string, CollectionFolder>;
+  /** Where new entries go, by collection, relative to the site. */
+  newEntryFolders: Record<string, string>;
   /** What couldn't be read. The config lacks it then. */
   error: string | null;
   hasDerived: boolean;
@@ -39,6 +39,7 @@ export interface LoadedProject {
   frontmatter: "yaml" | "toml" | "json" | "fenced-json";
   /** Those with media, for people to browse. New files go in the first. */
   staticFolders: Array<{ path: string; label: string }>;
+  templates: TemplateTags;
   watch: { workspace: string[]; ignore: Array<{ path: string; except: string[] }> };
 }
 
@@ -183,11 +184,12 @@ export interface EntryDeletion {
 export const EMPTY_PROJECT: LoadedProject = {
   project: { type: "generic", signals: [], hasPostoDir: false },
   config: { media: [], content: [] },
-  folders: {},
+  newEntryFolders: {},
   error: null,
   hasDerived: false,
   capabilities: { derivesCollections: false, componentBlocks: false, entryIds: false },
   frontmatter: "yaml",
   staticFolders: [{ path: "public", label: "public" }],
+  templates: { openings: [], verbatim: [] },
   watch: { workspace: [], ignore: [] },
 };

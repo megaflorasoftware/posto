@@ -3,16 +3,9 @@
  * list or form, because a call takes a round trip and the interface is drawn
  * without waiting: ask when the answer can change, and keep it.
  */
-import { invoke, type FileEntry, type FileGroup } from "@posto/ipc";
+import { invoke, type FileEntry, type FileGroup, type SiteListing } from "@posto/ipc";
 import type { Collection, Field, FieldTemplateSchema, SiteConfig } from "@posto/core/site/config";
-import { applyCollectionPrefs } from "./collectionPrefs";
-import {
-  namesByTitle,
-  referenceOptions,
-  referenceTemplate,
-  referenceValue,
-  type SelectValue,
-} from "./formModel";
+import type { SelectValue } from "./formModel";
 import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
 import {
   EMPTY_PROJECT,
@@ -51,8 +44,8 @@ export async function loadProject(root: string, previous?: LoadedProject): Promi
 }
 
 /** The site's files and the entries of its data files, each with the
- * collection it belongs to. */
-export function listSite(root: string, config: SiteConfig): Promise<FileGroup[]> {
+ * collection it belongs to, and the sidebar that shows them. */
+export function listSite(root: string, config: SiteConfig): Promise<SiteListing> {
   return invoke("list_site", { root, config });
 }
 
@@ -99,6 +92,13 @@ export function formFields(input: {
   );
 }
 
+/** Saves a file with `content`, which was made from `base`. What changed
+ * elsewhere since stays, but the user's edit wins in the lines that both changed.
+ * Resolves to what the file has now. */
+export function saveFile(path: string, base: string, content: string): Promise<string> {
+  return invoke("save_file", { path, base, content });
+}
+
 /** Saves a data file with an edit of an entry. What changed elsewhere stays, but
  * the user's edit wins in the values that both changed. */
 export function saveDataEntry(input: {
@@ -135,27 +135,6 @@ export function siteUrl(root: string, project: ProjectType): Promise<string | nu
   return invoke("site_url", { root, project });
 }
 
-export interface ReferenceEntry {
-  path: string;
-  /** The ID the framework gives it, where it gives one. */
-  id: string | null;
-}
-
-/** The files among `files` that a reference to `collection` can name. */
-export function referenceEntries(
-  root: string,
-  project: ProjectType,
-  collection: Collection,
-  files: FileEntry[],
-): Promise<ReferenceEntry[]> {
-  return invoke("reference_entries", {
-    root,
-    project,
-    collection,
-    files: files.map((file) => ({ path: file.path, slug: file.frontmatter?.slug ?? null })),
-  });
-}
-
 /** The files of the site that could be a collection's, before Rust says. */
 function filesNear(root: string, collection: Collection, groups: FileGroup[]): FileEntry[] {
   if (collection.dataFile) {
@@ -177,53 +156,26 @@ export async function referenceChoices(input: {
   field: Field;
 }): Promise<SelectValue[]> {
   const { root, project, collection, field } = input;
-  const files = filesNear(root, collection, input.groups);
-  const entries =
-    collection.dataFile || files.length === 0
-      ? []
-      : await referenceEntries(root, project.project.type, collection, files);
-  return referenceOptions({ files: applyCollectionPrefs(files, collection), field, root, entries });
+  return invoke("reference_options", {
+    root,
+    project: project.project.type,
+    collection,
+    field,
+    files: filesNear(root, collection, input.groups),
+  });
 }
 
 /** Creates the entry a reference field needs. `value` is what the field stores
  * for it. */
-export async function createReferencedEntry(input: {
+export function createReferencedEntry(input: {
   root: string;
   project: LoadedProject;
-  collection: Collection;
-  field: Field | null;
+  collection: string;
+  field: Field;
   values: Record<string, unknown>;
 }): Promise<{ value: string; notices: string[] }> {
-  const { root, project, collection, field, values } = input;
-  const template = typeof field?.options?.value === "string" ? field.options.value : null;
-  const byId = field?.options?.idScheme === "framework";
-  if (collection.dataFile?.positional && (byId || !namesByTitle(template))) {
-    throw new Error(`Entries of ${collection.label ?? collection.name} have no ID to refer to.`);
-  }
-  const created = await createEntry(root, project, collection.name, values);
-  const scalars = Object.entries(values).flatMap(([key, value]) =>
-    ["string", "number", "boolean"].includes(typeof value) ? [[key, String(value)]] : [],
-  );
-  const frontmatter = Object.fromEntries(scalars) as Record<string, string>;
-  const file: FileEntry = {
-    name: created.path.slice(created.path.lastIndexOf("/") + 1),
-    path: created.path,
-    title: frontmatter.title ?? frontmatter.name ?? null,
-    frontmatter,
-  };
-  if (created.dataEntry) {
-    const { id } = created.dataEntry;
-    const value =
-      byId || !template
-        ? id
-        : referenceTemplate(template, root, { ...file, name: id, dataEntry: created.dataEntry });
-    return { value, notices: created.notices };
-  }
-  const [entry] = byId
-    ? await referenceEntries(root, project.project.type, collection, [file])
-    : [];
-  const value = referenceValue({ id: entry?.id ?? null, template, root, file });
-  return { value, notices: created.notices };
+  const { project, config } = input.project;
+  return invoke("create_referenced_entry", { ...input, project: project.type, config });
 }
 
 export function listComponents(
@@ -263,21 +215,15 @@ export function componentFields(
 export function createFile(
   root: string,
   loaded: LoadedProject,
-  group: FileGroup,
+  folder: { path: string; label: string; dataCollection?: string | null },
 ): Promise<CreatedEntry> {
   const { project, config } = loaded;
-  return invoke("create_file", { root, project: project.type, config, group });
-}
-
-/** A new entry of a collection with the values the user gave it. */
-function createEntry(
-  root: string,
-  loaded: LoadedProject,
-  collection: string,
-  values: Record<string, unknown>,
-): Promise<CreatedEntry> {
-  const { project, config } = loaded;
-  return invoke("create_entry", { root, project: project.type, config, collection, values });
+  return invoke("create_file", {
+    root,
+    project: project.type,
+    config,
+    group: { ...folder, files: [] },
+  });
 }
 
 /** Has a saved entry's name follow its fields, where a template says so. */

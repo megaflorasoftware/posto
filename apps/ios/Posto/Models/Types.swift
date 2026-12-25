@@ -151,6 +151,7 @@ struct TreeNode: Codable, Hashable, Identifiable, Sendable {
     let label: String
     let path: String
     let kind: String?
+    let dataCollection: String?
     let canCreate: Bool
     let collection: CollectionRef?
     let defaultOpen: Bool
@@ -158,10 +159,6 @@ struct TreeNode: Codable, Hashable, Identifiable, Sendable {
     let children: [TreeNode]
 
     var isData: Bool { kind == "data" }
-    var dataCollection: String? {
-        guard isData, let hash = id.lastIndex(of: "#") else { return nil }
-        return String(id[id.index(after: hash)...])
-    }
 }
 
 struct CollectionRef: Codable, Hashable, Identifiable, Sendable {

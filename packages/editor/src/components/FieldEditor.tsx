@@ -19,7 +19,6 @@ import {
   resolveMediaForValue,
   UNSUPPORTED,
 } from "@posto/core/site/config";
-import { expandEntryName } from "@posto/core/posto/config";
 import { isLockedField } from "@posto/core/posto/annotations";
 import {
   dateControlValue,
@@ -34,7 +33,6 @@ import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm, type FormStore } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
 import {
-  collectionNamed,
   createReferencedEntry,
   EMPTY_PROJECT,
   referenceChoices,
@@ -116,10 +114,10 @@ function ReferenceEntryDraft(props: {
     const doc = new Document(newEntryValues(entryFilenamePattern(collection), collection));
     return serializeFile({ doc, body: "", hadFrontmatter: true });
   });
-  const folder = project.folders[collection.name];
+  const folder = project.newEntryFolders[collection.name] ?? collection.path;
   const provisionalPath = collection.dataFile
     ? `${ctx.root}/${collection.dataFile.path}`
-    : `${ctx.root}/${folder?.newEntries ?? collection.path}/untitled.md`;
+    : `${ctx.root}/${folder}/untitled.md`;
   const { form, values, context } = useFileForm({
     root: ctx.root,
     path: provisionalPath,
@@ -146,7 +144,7 @@ function ReferenceEntryDraft(props: {
       const created = await createReferencedEntry({
         root: ctx.root,
         project,
-        collection,
+        collection: collection.name,
         field: props.field,
         values,
       });
@@ -681,7 +679,7 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
       ids: [...current.ids, `${rowIdPrefix}:${current.nextId}`],
       nextId: current.nextId + 1,
     }));
-    props.ctx.listAppend(props.path, newItemValue(props.field));
+    props.ctx.listAppend(props.path, newItemValue(props.field) ?? "");
     if (isObjectList) setItemExpanded(newIndex, true);
   }
 
@@ -983,13 +981,7 @@ function referenceLabel(ctx: FieldContext, value: string): string {
   const path = ctx.root + "/" + value;
   for (const group of ctx.groups) {
     const file = group.files.find((f) => f.path === path);
-    if (file) {
-      const collection = collectionNamed(ctx.config, file.collection);
-      const label = collection?.entryName
-        ? expandEntryName(collection.entryName, file.frontmatter)
-        : null;
-      return label || file.title || file.name;
-    }
+    if (file) return file.label || file.title || file.name;
   }
   return value;
 }

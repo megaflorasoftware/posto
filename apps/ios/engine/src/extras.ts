@@ -26,7 +26,6 @@ import {
 } from "@posto/core/mdx/mdx";
 import { jsValueProp, propJsValue, UNPARSED, valueFits } from "@posto/core/mdx/propFields";
 import { LABEL_SORT } from "@posto/core/posto/config";
-import { orderableCollections } from "../../../../packages/editor/src/sidebarTree";
 import {
   componentFields,
   listComponents as componentsOf,
@@ -112,10 +111,7 @@ function collection(repo: RepoSession, name: string): Collection {
 export async function collectionSettings(repo: RepoSession, name: string) {
   const entry = collection(repo, name);
   const settings = await loadCollectionPreferences(repo.root, entry.name);
-  const folder = `${repo.root}/${repo.project.folders[entry.name]?.folder}`;
-  const group = repo.files.groups.find(
-    (candidate) => candidate.path === folder || candidate.dataCollection === entry.name,
-  );
+  const node = repo.files.sidebar.nodes.find(({ collection: own }) => own?.name === entry.name);
   return {
     name: entry.name,
     label: entry.label ?? entry.name,
@@ -133,7 +129,7 @@ export async function collectionSettings(repo: RepoSession, name: string) {
           label: typeof field.label === "string" ? field.label : field.name,
         })),
     ],
-    fileNames: group?.files.map((file) => file.name) ?? [],
+    fileNames: node?.files.map((file) => file.name) ?? [],
   };
 }
 
@@ -159,10 +155,7 @@ export async function saveCollectionSettings(
 }
 
 export function collectionOrder(repo: RepoSession) {
-  return orderableCollections(repo.config).map((entry) => ({
-    name: entry.name,
-    label: entry.label ?? entry.name,
-  }));
+  return repo.files.sidebar.collections;
 }
 
 export async function saveCollectionOrder(repo: RepoSession, order: string[]): Promise<void> {

@@ -7,9 +7,13 @@
 
 mod entries;
 mod media;
+mod references;
+mod sidebar;
 
 pub use entries::*;
 pub use media::*;
+pub use references::*;
+pub use sidebar::*;
 
 use crate::changes;
 use crate::file_groups::{load_data_groups, load_physical_groups};
@@ -17,15 +21,17 @@ use crate::new_file::EntryName;
 use crate::schemas::Schemas;
 use crate::sidebar_tree::with_folder_entries;
 use crate::site_url::resolve_site_url;
-use posto_backend::NativeIo;
+use crate::spotlight::find_favicon;
+use posto_backend::settings::get_work_dir;
+use posto_backend::{Backend, NativeIo};
 use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::mdx::import_bindings;
 use posto_core::posto::config::{
-    parse_posto_collection, update_posto_collection_source, update_posto_field_template_source,
-    update_posto_index_source, PostoCollectionSettings,
+    expand_entry_name, parse_posto_collection, update_posto_collection_source,
+    update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
 };
 use posto_core::project::adapter::{
-    ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope,
+    ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope, ProjectAdapter,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
@@ -36,8 +42,7 @@ use posto_core::project::workspace::{
     WorkspaceDecision,
 };
 use posto_core::schema::matching::{
-    belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
-    path_in_collection, takes_entries,
+    match_collection_for_dir, match_entry, new_entry_folder, takes_entries,
 };
 use posto_core::shortcodes::TagForm;
 use posto_core::{
@@ -54,8 +59,8 @@ pub struct LoadedProject {
     pub project: ProjectInfo,
     /// The framework's collections with `.posto/` merged on top.
     pub config: SiteConfig,
-    /// Per collection with a folder, by name.
-    pub folders: BTreeMap<String, CollectionFolder>,
+    /// Where new entries go, by collection, relative to the site.
+    pub new_entry_folders: BTreeMap<String, String>,
     /// What couldn't be read. The config lacks it then.
     pub error: Option<String>,
     /// Whether the framework's own schemas were found.
@@ -65,28 +70,46 @@ pub struct LoadedProject {
     pub frontmatter: FrontmatterFormat,
     /// Those with media, for people to browse. New files go in the first.
     pub static_folders: Vec<StaticMediaFolder>,
+    pub templates: TemplateTags,
     pub watch: WatchRules,
 }
 
-/// Folders of a collection, relative to the site.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionFolder {
-    /// The one all of its entries are in.
-    pub folder: String,
-    /// The one a new entry goes to, if it takes any.
-    pub new_entries: Option<String>,
+/// The template tags that Markdown files can have, which editors keep as they
+/// are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateTags {
+    /// How they begin. The rest is only text.
+    pub openings: Vec<String>,
+    /// Those whose content isn't Markdown either.
+    pub verbatim: Vec<String>,
 }
 
-fn collection_folders(config: &SiteConfig) -> BTreeMap<String, CollectionFolder> {
-    let folders = config.content.iter().filter_map(|entry| {
-        let folder = CollectionFolder {
-            folder: collection_folder(entry)?,
-            new_entries: new_entry_folder(entry).filter(|_| takes_entries(entry)),
-        };
-        Some((entry.name.clone(), folder))
-    });
-    folders.collect()
+impl TemplateTags {
+    fn of(adapter: &dyn ProjectAdapter) -> Self {
+        let syntax = adapter
+            .body_syntax("page.md", &Default::default())
+            .templates;
+        let openings = [
+            ("{{<", syntax.shortcodes),
+            ("{{%", syntax.shortcodes),
+            ("{{{", syntax.output),
+            ("{{", syntax.output),
+            ("{%", syntax.tags),
+            ("{#", syntax.comments),
+        ];
+        let used = openings.into_iter().filter(|(_, used)| *used);
+        Self {
+            openings: used.map(|(opening, _)| opening.to_string()).collect(),
+            verbatim: syntax.verbatim.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+fn new_entry_folders(config: &SiteConfig) -> BTreeMap<String, String> {
+    let taking = config.content.iter().filter(|entry| takes_entries(entry));
+    taking
+        .filter_map(|entry| Some((entry.name.clone(), new_entry_folder(entry)?)))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +156,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
         frontmatter: (schemas.config.frontmatter)
             .or(schemas.config.usual_frontmatter)
             .unwrap_or_default(),
+        templates: TemplateTags::of(adapter),
         watch: WatchRules {
             workspace: workspace_files().into_iter().map(String::from).collect(),
             ignore: ignore
@@ -143,7 +167,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
                 .collect(),
         },
         static_folders: static_media_folders(&schemas.config),
-        folders: collection_folders(&schemas.config),
+        new_entry_folders: new_entry_folders(&schemas.config),
         config: (*schemas.config).clone(),
         error: schemas.error,
         project,
@@ -197,6 +221,8 @@ pub struct SiteEntry {
     pub file: FileEntry,
     /// The collection it belongs to, by name.
     pub collection: Option<String>,
+    /// What the collection's template for labels calls it.
+    pub label: Option<String>,
 }
 
 /// Where a file belongs.
@@ -225,26 +251,34 @@ fn name_of(collection: Option<&Collection>) -> Option<String> {
 /// The site's files and the entries of its data files, each with the
 /// collection it belongs to. An entry that is a folder is listed as one file in
 /// the folder above, by the folder's name.
-pub fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, String> {
+pub fn list_site(root: String, config: SiteConfig) -> Result<SiteListing, String> {
     let mut groups = load_physical_groups(&root)?;
     groups.extend(load_data_groups(&root, Some(&config)));
+    let sidebar = Sidebar::new(&root, &config, &groups);
     if let Some(shown) = with_folder_entries(&groups, &config, &root) {
         groups = shown.into_iter().map(Cow::into_owned).collect();
     }
     let group = |group: FileGroup| {
         // One data file can hold several collections' entries, one group each.
         let data = group.data_collection.clone();
-        let listed = |file: FileEntry| match &data {
-            Some(collection) => SiteEntry {
-                collection: Some(collection.clone()),
-                file,
-            },
-            None => {
-                let EntryPlace { collection, folder } = EntryPlace::of(&root, &config, &file.path);
-                SiteEntry {
-                    collection,
-                    file: FileEntry { folder, ..file },
-                }
+        let listed = |file: FileEntry| {
+            let EntryPlace { collection, folder } = match &data {
+                Some(name) => EntryPlace {
+                    collection: Some(name.clone()),
+                    folder: None,
+                },
+                None => EntryPlace::of(&root, &config, &file.path),
+            };
+            let entry = config
+                .content
+                .iter()
+                .find(|entry| Some(&entry.name) == collection.as_ref());
+            let template = entry.and_then(|entry| entry.entry_name.as_deref());
+            SiteEntry {
+                label: template
+                    .and_then(|template| expand_entry_name(template, file.frontmatter.as_ref())),
+                collection,
+                file: FileEntry { folder, ..file },
             }
         };
         SiteGroup {
@@ -258,22 +292,16 @@ pub fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, Str
             data_collection: group.data_collection,
         }
     };
-    Ok(groups.into_iter().map(group).collect())
+    Ok(SiteListing {
+        groups: groups.into_iter().map(group).collect(),
+        sidebar,
+    })
 }
 
 /// Where files belong, in the order they were asked for.
 pub fn match_files(root: String, config: SiteConfig, paths: Vec<String>) -> Vec<EntryPlace> {
     let place = |path: &String| EntryPlace::of(&root, &config, path);
     paths.iter().map(place).collect()
-}
-
-/// A file that a reference may name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct EntryFile {
-    pub path: String,
-    /// Its own `slug`, which some frameworks take for the ID.
-    pub slug: Option<String>,
 }
 
 /// A page of the site.
@@ -330,36 +358,10 @@ pub fn file_of_page(
     Ok(index.file_at(&route).map(str::to_string))
 }
 
-/// A file a reference to a collection can name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReferenceEntry {
-    pub path: String,
-    /// The ID the framework gives it, where it gives one.
-    pub id: Option<String>,
-}
-
-/// The files among `files` that a reference to `collection` can name.
-pub fn reference_entries(
-    root: String,
-    project: ProjectType,
-    collection: Collection,
-    files: Vec<EntryFile>,
-) -> Vec<ReferenceEntry> {
-    let ids = project_adapter(project)
-        .capabilities()
-        .entry_ids
-        .filter(|_| collection.opaque_entry_ids != Some(true));
-    files
-        .into_iter()
-        .filter(|file| belongs(&collection, &root, &file.path))
-        .map(|file| ReferenceEntry {
-            id: ids.and_then(|ids| {
-                let inner = path_in_collection(&collection, &root, &file.path)?;
-                Some(ids.derive(inner, file.slug.as_deref()))
-            }),
-            path: file.path,
-        })
-        .collect()
+/// The picture of a downloaded repository's site, if it has one.
+pub fn favicon(backend: &Backend, root: String) -> Option<String> {
+    let work_dir = get_work_dir(backend, root.clone()).unwrap_or(root);
+    find_favicon(&work_dir)
 }
 
 /// The site's address, as its own files give it.

@@ -283,7 +283,7 @@ final class RepoModel {
 
     func createRootFile() async {
         guard let view else { return }
-        let root = TreeNode(id: "root", label: "", path: view.root, kind: nil, canCreate: true, collection: nil, defaultOpen: true, files: [], children: [])
+        let root = TreeNode(id: "root", label: "", path: view.root, kind: nil, dataCollection: nil, canCreate: true, collection: nil, defaultOpen: true, files: [], children: [])
         await createFile(in: root)
     }
 

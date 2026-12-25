@@ -2,18 +2,21 @@
 //! `posto_engine::mobile`.
 
 use posto_backend::fs::{FileEntry, FileGroup};
+use posto_backend::Backend;
 use posto_core::project::adapter::{ComponentFields, ComponentRef, InvalidationScope};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::media_library::ImageLibraryAsset;
-use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, SiteConfig};
+use posto_core::{Collection, DataEntryRef, Field, FieldTemplateSchema, SiteConfig};
+use posto_engine::form_model::SelectValue;
 use posto_engine::mobile::{
-    self, CollectionPreferences, CreatedEntry, EntryDeletion, EntryFile, EntryPlace, FormFields,
+    self, CollectionPreferences, CreatedEntry, EntryDeletion, EntryPlace, FormFields,
     ImportedComponent, InsertableComponent, KnownEntry, LoadedProject, MediaPublishPlan,
-    MediaQuestion, Page, ReferenceEntry, RenamedEntry, RepositoryProjects, SavedDataFile,
-    SiteGroup,
+    MediaQuestion, Page, RenamedEntry, RepositoryProjects, SavedDataFile, SiteListing,
 };
+use posto_engine::reference_entry::CreatedReference;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use tauri::State;
 
 use crate::blocking;
 
@@ -38,7 +41,7 @@ pub async fn affected_by(
 }
 
 #[tauri::command]
-pub async fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, String> {
+pub async fn list_site(root: String, config: SiteConfig) -> Result<SiteListing, String> {
     blocking(move || mobile::list_site(root, config)).await
 }
 
@@ -72,18 +75,45 @@ pub async fn file_of_page(
 }
 
 #[tauri::command]
-pub async fn reference_entries(
+pub async fn reference_options(
     root: String,
     project: ProjectType,
     collection: Collection,
-    files: Vec<EntryFile>,
-) -> Result<Vec<ReferenceEntry>, String> {
-    blocking(move || Ok(mobile::reference_entries(root, project, collection, files))).await
+    field: Field,
+    files: Vec<FileEntry>,
+) -> Result<Vec<SelectValue>, String> {
+    blocking(move || {
+        Ok(mobile::reference_options(
+            root, project, collection, field, files,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_referenced_entry(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    collection: String,
+    field: Field,
+    values: Map<String, Value>,
+) -> Result<CreatedReference, String> {
+    blocking(move || {
+        mobile::create_referenced_entry(root, project, config, collection, field, values)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn site_url(root: String, project: ProjectType) -> Result<Option<String>, String> {
     blocking(move || mobile::site_url(root, project)).await
+}
+
+#[tauri::command]
+pub async fn favicon(backend: State<'_, Backend>, root: String) -> Result<Option<String>, String> {
+    let backend = backend.inner().clone();
+    blocking(move || Ok(mobile::favicon(&backend, root))).await
 }
 
 #[tauri::command]
@@ -139,6 +169,11 @@ pub async fn form_fields(
 }
 
 #[tauri::command]
+pub async fn save_file(path: String, base: String, content: String) -> Result<String, String> {
+    blocking(move || mobile::save_file(path, base, content)).await
+}
+
+#[tauri::command]
 pub async fn save_data_entry(
     path: String,
     base: String,
@@ -156,17 +191,6 @@ pub async fn create_file(
     group: FileGroup,
 ) -> Result<CreatedEntry, String> {
     blocking(move || mobile::create_file(root, project, config, group)).await
-}
-
-#[tauri::command]
-pub async fn create_entry(
-    root: String,
-    project: ProjectType,
-    config: SiteConfig,
-    collection: String,
-    values: Map<String, Value>,
-) -> Result<CreatedEntry, String> {
-    blocking(move || mobile::create_entry(root, project, config, collection, values)).await
 }
 
 #[tauri::command]

@@ -3,109 +3,140 @@ import { fieldApplies, UNSUPPORTED, type Field } from "./config";
 // Validates plain frontmatter values (doc.toJS() output) against the schema.
 // Keys are dotted paths ("author.email", "images.1.alt") so the form can show
 // errors next to the offending control.
+//
+// The rules are Rust's (posto_core::schema::validate). They're here as well
+// because an edit has to know at once whether the file can take a value, and
+// Rust answers later. crates/posto-engine/tests/golden/field_rules.json holds
+// both to the same answers.
 
 export type Errors = Map<string, string>;
 
-function isEmpty(value: unknown): boolean {
-  return (
-    value === undefined ||
-    value === null ||
-    (typeof value === "string" && value.trim() === "") ||
-    (Array.isArray(value) && value.length === 0)
-  );
+type Values = Record<string, unknown>;
+
+const isNothing = (value: unknown) => value === undefined || value === null;
+
+const isBlank = (value: unknown) => typeof value === "string" && value.trim() === "";
+
+/** An object of values. TOML's dates are JavaScript objects too. */
+const isRecord = (value: unknown): value is Values =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+const isNumber = (value: unknown) => typeof value === "number" || typeof value === "bigint";
+
+/** Whether a field has nothing a build could read. */
+function isMissing(field: Field, value: unknown): boolean {
+  // Only a path or an ID says something here.
+  return isNothing(value) || (["image", "reference"].includes(field.type) && isBlank(value));
 }
 
 export function fieldLabel(field: Field): string {
   return typeof field.label === "string" ? field.label : field.name;
 }
 
-function validateScalar(field: Field, value: unknown, key: string, errors: Errors): void {
-  if (isEmpty(value)) {
-    if (field.required) errors.set(key, `${fieldLabel(field)} is required`);
-    return;
+/** What's wrong with a value of another kind than the field's. Text that holds a
+ * number isn't listed: a schema that takes either is a text field too. */
+function wrongKind(field: Field, value: unknown): string | null {
+  const nested = Array.isArray(value) || isRecord(value);
+  switch (field.type) {
+    case "number":
+      return isNumber(value) ? null : "Must be a number";
+    case "boolean":
+      return typeof value === "boolean" ? null : "Must be true or false";
+    case "date":
+      return nested || typeof value === "boolean" || isBlank(value) ? "Must be a date" : null;
+    case "string":
+    case "text":
+      return nested ? "Must be text" : null;
+    case "object":
+      return isRecord(value) ? null : "Must be a group of fields";
+    default:
+      return null;
   }
+}
+
+/** Whether a select offers this value, as this kind: `"1"` isn't `1`. */
+function isChoice(options: unknown[], value: unknown): boolean {
+  return options.some((option) => {
+    const chosen = isRecord(option) ? (option.value ?? option.name ?? null) : option;
+    return (
+      chosen === value || (isNumber(chosen) && isNumber(value) && Number(chosen) === Number(value))
+    );
+  });
+}
+
+const plural = (count: number) => (count === 1 ? "" : "s");
+
+/** What's wrong with a value that isn't a list or an object, by itself. */
+export function valueError(field: Field, value: unknown): string | null {
+  const kind = wrongKind(field, value);
+  if (kind !== null) return kind;
+  const options = field.options ?? {};
   if (typeof value === "string" && field.pattern) {
-    const regex = typeof field.pattern === "string" ? field.pattern : field.pattern.regex;
-    const message =
-      typeof field.pattern === "object" && field.pattern.message
-        ? field.pattern.message
-        : `Must match pattern ${regex}`;
+    const { regex, message } =
+      typeof field.pattern === "string" ? { regex: field.pattern, message: "" } : field.pattern;
     try {
-      if (!new RegExp(regex).test(value)) {
-        errors.set(key, message);
-        return;
-      }
+      if (!new RegExp(regex).test(value)) return message || `Must match pattern ${regex}`;
     } catch {
-      // Invalid regex in the config; don't block the user's content on it.
+      // An invalid regex in the config doesn't count against the user's content.
     }
   }
-  const options = field.options ?? {};
-  // A select's value must be one of its options (zod enums enforce this at
-  // build time; the dropdown only constrains *new* input, not existing data).
   if (field.type === "select" && Array.isArray(options.values)) {
-    const allowed = options.values.map((v) => {
-      if (v && typeof v === "object") {
-        const rec = v as Record<string, unknown>;
-        const opt = rec.value ?? rec.name;
-        if (typeof opt === "string") return opt;
-        return typeof opt === "number" || typeof opt === "boolean" || typeof opt === "bigint"
-          ? String(opt)
-          : "";
-      }
-      return String(v);
-    });
-    if (!allowed.includes(String(value))) {
-      errors.set(key, `${fieldLabel(field)} must be one of the allowed options`);
-      return;
+    if (!isChoice(options.values, value)) {
+      return `${fieldLabel(field)} must be one of the allowed options`;
     }
   }
   if (typeof value === "string") {
-    const minlength = options.minlength;
-    const maxlength = options.maxlength;
-    if (typeof minlength === "number" && value.length < minlength) {
-      errors.set(key, `Must be at least ${minlength} characters`);
-    } else if (typeof maxlength === "number" && value.length > maxlength) {
-      errors.set(key, `Must be at most ${maxlength} characters`);
+    const { minlength: min, maxlength: max } = options;
+    if (typeof min === "number" && value.length < min) {
+      return `Must be at least ${min} character${plural(min)}`;
+    }
+    if (typeof max === "number" && value.length > max) {
+      return `Must be at most ${max} character${plural(max)}`;
     }
   }
-  if (field.type === "number" && typeof value === "number") {
+  if (field.type === "number" && isNumber(value)) {
+    const number = Number(value);
     const { min, max } = options;
     const above = options.exclusiveMin === true;
     const below = options.exclusiveMax === true;
-    if (typeof min === "number" && (value < min || (above && value === min))) {
-      errors.set(key, `Must be ${above ? "more than" : "at least"} ${min}`);
-    } else if (typeof max === "number" && (value > max || (below && value === max))) {
-      errors.set(key, `Must be ${below ? "less than" : "at most"} ${max}`);
-    } else if (options.integer === true && !Number.isInteger(value)) {
-      errors.set(key, "Must be a whole number");
+    if (typeof min === "number" && (number < min || (above && number === min))) {
+      return `Must be ${above ? "more than" : "at least"} ${min}`;
     }
+    if (typeof max === "number" && (number > max || (below && number === max))) {
+      return `Must be ${below ? "less than" : "at most"} ${max}`;
+    }
+    if (options.integer === true && !Number.isInteger(number)) return "Must be a whole number";
   }
+  return null;
 }
 
-/** Why one value, not a list or an object, can't be a field's. */
-export function valueError(field: Field, value: unknown): string | null {
-  const errors: Errors = new Map();
-  if (field.type !== UNSUPPORTED) validateScalar(field, value, "", errors);
-  return errors.get("") ?? null;
+const requiredError = (field: Field) => `${fieldLabel(field)} is required`;
+
+function validateObject(field: Field, record: Values, key: string, errors: Errors): void {
+  for (const child of field.fields ?? []) {
+    if (fieldApplies(child, record)) {
+      validateField(child, record[child.name], `${key}.${child.name}`, errors);
+    }
+  }
 }
 
 function validateOne(field: Field, value: unknown, key: string, errors: Errors): void {
-  if (field.type === "object") {
-    if (isEmpty(value)) {
-      if (field.required) errors.set(key, `${fieldLabel(field)} is required`);
-      return;
-    }
-    const record =
-      value && typeof value === "object" && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : {};
-    for (const child of field.fields ?? []) {
-      if (!fieldApplies(child, record)) continue;
-      validateField(child, record[child.name], `${key}.${child.name}`, errors);
-    }
+  if (isMissing(field, value)) {
+    if (!field.required) return;
+    const found = errors.size;
+    // What the object needs says more than that it isn't there.
+    if (field.type === "object") validateObject(field, {}, key, errors);
+    if (errors.size === found) errors.set(key, requiredError(field));
     return;
   }
-  validateScalar(field, value, key, errors);
+  if (field.type === "object" && isRecord(value)) {
+    validateObject(field, value, key, errors);
+    return;
+  }
+  const error = valueError(field, value);
+  if (error !== null) {
+    errors.set(key, field.required && isBlank(value) ? requiredError(field) : error);
+  }
 }
 
 function validateField(field: Field, value: unknown, key: string, errors: Errors): void {
@@ -115,24 +146,27 @@ function validateField(field: Field, value: unknown, key: string, errors: Errors
     validateOne(field, value, key, errors);
     return;
   }
-  const items = Array.isArray(value) ? value : isEmpty(value) ? [] : [value];
-  if (items.length === 0) {
-    if (field.required) errors.set(key, `${fieldLabel(field)} is required`);
+  if (isNothing(value)) {
+    if (field.required) errors.set(key, requiredError(field));
     return;
   }
+  const items: unknown[] = Array.isArray(value) ? value : [value];
   if (typeof field.list === "object") {
     const { min, max } = field.list;
     if (typeof min === "number" && items.length < min) {
-      errors.set(key, `Needs at least ${min} item${min === 1 ? "" : "s"}`);
+      errors.set(key, `Needs at least ${min} item${plural(min)}`);
     } else if (typeof max === "number" && items.length > max) {
-      errors.set(key, `Allows at most ${max} item${max === 1 ? "" : "s"}`);
+      errors.set(key, `Allows at most ${max} item${plural(max)}`);
     }
   }
-  items.forEach((item, i) => validateOne(field, item, `${key}.${i}`, errors));
+  items.forEach((item, i) => {
+    // Whether an item may be `null` isn't part of the schema.
+    if (!isNothing(item)) validateOne(field, item, `${key}.${i}`, errors);
+  });
 }
 
 /** Validates all frontmatter fields against `values` (plain doc.toJS()). */
-export function validateForm(fields: Field[], values: Record<string, unknown>): Errors {
+export function validateForm(fields: Field[], values: Values): Errors {
   const errors: Errors = new Map();
   for (const field of fields) {
     if (field.name === "body" || !fieldApplies(field, values)) continue;

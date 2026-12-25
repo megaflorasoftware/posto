@@ -213,7 +213,7 @@ struct RepoSidebarView: View {
         if let view = repo.view, !view.loading {
             if let results = searchResults(view) {
                 if results.isEmpty { ContentUnavailableView.search(text: query) }
-            } else if listedFileCount(view) == 0, view.error == nil, view.repairError == nil, view.workspaceCandidates == nil {
+            } else if view.tree.isEmpty, listedFileCount(view) == 0, view.error == nil, view.repairError == nil, view.workspaceCandidates == nil {
                 #if os(iOS)
                 let readme = view.readme
                 #else

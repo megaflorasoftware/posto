@@ -5,7 +5,7 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::registry::project_adapter;
-use posto_core::SiteConfig;
+use posto_core::{Field, SiteConfig};
 use posto_engine::file_groups::load_physical_groups;
 use posto_engine::mobile;
 use posto_engine::schemas::Schemas;
@@ -87,8 +87,14 @@ impl Site {
     fn create(&self, collection: &str, values: Value) -> String {
         let (root, config) = (self.root.clone(), self.config.clone());
         let values = values.as_object().expect("values").clone();
-        let made = mobile::create_entry(root, self.kind, config, collection.into(), values);
-        self.short(&made.expect("made").path)
+        // Without a scheme of its own, it stores the path.
+        let field = Field {
+            kind: "reference".into(),
+            ..Field::default()
+        };
+        let (kind, collection) = (self.kind, collection.into());
+        let made = mobile::create_referenced_entry(root, kind, config, collection, field, values);
+        made.expect("made").value
     }
 }
 

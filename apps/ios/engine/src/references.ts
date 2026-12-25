@@ -57,7 +57,7 @@ export async function startReferenceDraft(repo: RepoSession, path: ValuePath) {
  * the collection's folder. */
 function provisionalPath(repo: RepoSession, collection: Collection): string {
   if (collection.dataFile) return `${repo.root}/${collection.dataFile.path}`;
-  const folder = repo.project.folders[collection.name]?.newEntries ?? collection.path;
+  const folder = repo.project.newEntryFolders[collection.name] ?? collection.path;
   return `${repo.root}/${folder}/untitled.md`;
 }
 
@@ -101,15 +101,16 @@ export async function finishReferenceDraft(repo: RepoSession): Promise<void> {
   if (form.errors().size > 0) throw new Error("Fix the highlighted fields first.");
   const document = repo.requireDocument();
   const target = referenceField(repo, path);
+  if (!target) throw new Error("The field for this entry is gone.");
   const created = await createReferencedEntry({
     root: repo.root,
     project: repo.project,
-    collection,
+    collection: collection.name,
     field: target,
     values: form.values(),
   });
   await repo.files.refresh(repo.root, repo.config).catch(() => {});
-  if (target?.list) document.listAppend(path, created.value);
+  if (target.list) document.listAppend(path, created.value);
   else document.edit(path, created.value);
   draft = null;
   repo.warn(created.notices);

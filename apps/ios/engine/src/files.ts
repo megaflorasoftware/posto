@@ -3,43 +3,34 @@
  * files that hold many entries. Rust lists them with the collection each
  * belongs to.
  */
-import type { FileEntry, FileGroup } from "@posto/ipc";
+import type { FileEntry, FileGroup, Sidebar } from "@posto/ipc";
 import type { CreatedEntry } from "@posto/core/project/project";
 import type { SiteConfig } from "@posto/core/site/config";
-import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 import { isMade } from "../../../../packages/editor/src/openEntry";
 import { listSite } from "../../../../packages/editor/src/project";
 
 export class FileGroups {
   groups: FileGroup[] = [];
+  sidebar: Sidebar = { nodes: [], collections: [] };
+  private refreshes = 0;
 
   get fileCount(): number {
     return this.groups.reduce((total, group) => total + group.files.length, 0);
   }
 
   async refresh(dir: string, config: SiteConfig): Promise<void> {
-    try {
-      this.groups = await listSite(dir, config);
-    } catch (error) {
-      this.groups = [];
-      throw error;
-    }
-  }
-
-  /** Keeps a saved file's sidebar title and frontmatter current. */
-  updateTitle(path: string, content: string): void {
-    const frontmatter = /\.(md|mdx|markdown)$/i.test(path) ? scalarFrontmatter(content) : null;
-    const title = frontmatter?.title ?? frontmatter?.name ?? null;
-    this.groups = this.groups.map((group) =>
-      group.kind !== "data" && group.files.some((file) => file.path === path)
-        ? {
-            ...group,
-            files: group.files.map((file) =>
-              file.path === path ? { ...file, title, frontmatter } : file,
-            ),
-          }
-        : group,
-    );
+    const refresh = ++this.refreshes;
+    const nothing = { groups: [], sidebar: { nodes: [], collections: [] } };
+    let failure: { error: unknown } | null = null;
+    const listing = await listSite(dir, config).catch((error: unknown) => {
+      failure = { error };
+      return nothing;
+    });
+    // The latest one has what changed in the meantime.
+    if (refresh !== this.refreshes) return;
+    this.groups = listing.groups;
+    this.sidebar = listing.sidebar;
+    if (failure) throw (failure as { error: unknown }).error;
   }
 
   /** An entry that was just made, once it's listed. */
