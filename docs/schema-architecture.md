@@ -101,8 +101,7 @@ the whole schema. Existing files keep working unchanged.
 
 ## What an adapter provides
 
-Beyond detection, derived config, routes, invalidation, site URL sources,
-components and entry IDs, which exist today:
+Beyond detection, derived config, invalidation, components and entry IDs, which exist today:
 
 - **Layout:** the static folder and its public URL (Astro `public/`, Hugo
   `static/`), folders the build writes (skipped when listing and watching), and
@@ -115,6 +114,14 @@ components and entry IDs, which exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+
+- **Routes:** which page each file makes, by the framework's conventions
+  (`file_routes`), and the command with which the framework lists its pages
+  itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
+  up pages by file and files by page. A route that isn't certain is only used
+  once the dev server has served it.
+- **Address:** what the config says the site's public address is, and the static
+  folders, which can have a `CNAME`.
 
 Detection markers and skipped folders have one definition, in `posto-core`,
 which the backend uses too.
