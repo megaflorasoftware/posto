@@ -25,7 +25,7 @@ pub fn is_skipped_folder(name: &str) -> bool {
 }
 
 /// Whether `path` is `folder` or something in it.
-fn is_within(path: &str, folder: &str) -> bool {
+pub fn is_within(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -43,6 +43,29 @@ pub fn watch_ignores(
         path,
         except: Vec::new(),
     }));
+    rules
+}
+
+/// Written at the top of a site that's deployed from this machine.
+const DEPLOYED: [&str; 2] = [".vercel", ".netlify"];
+
+/// What the tools of the site at `root` write into it, which isn't published
+/// unless the site commits it. The folders with a common name count only at
+/// the site's top: deeper down, `build` may well be a page's.
+pub fn unpublished(
+    adapter: &dyn ProjectAdapter,
+    root: &str,
+    io: &dyn ProjectIo,
+) -> Vec<IgnoreRule> {
+    let mut rules = watch_ignores(adapter, root, io);
+    for folder in SKIPPED_FOLDERS.into_iter().chain(DEPLOYED) {
+        if !rules.iter().any(|rule| rule.path == folder) {
+            rules.push(IgnoreRule {
+                path: folder.into(),
+                except: Vec::new(),
+            });
+        }
+    }
     rules
 }
 

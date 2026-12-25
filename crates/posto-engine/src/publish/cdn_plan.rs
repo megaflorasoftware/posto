@@ -13,6 +13,7 @@ use crate::media::image_library_references::{
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
+use posto_backend::NativeIo;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, ParsedFile, SetOptions,
 };
@@ -28,10 +29,12 @@ use posto_core::project::data_document::{
     data_document_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, ParsedDataDocument,
 };
+use posto_core::project::detect::detect_project;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, uses_placeholder,
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::project::registry::project_adapter;
 use posto_core::{
     CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
     PathSegment, SiteConfig,
@@ -47,16 +50,6 @@ use std::collections::{HashMap, HashSet};
 const REFERENCE_EXTENSIONS: [&str; 22] = [
     "astro", "cjs", "css", "html", "js", "json", "jsx", "less", "markdown", "md", "mdx", "mjs",
     "njk", "sass", "scss", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml",
-];
-const CONTENT_CONFIG_PATHS: [&str; 8] = [
-    "src/content.config.ts",
-    "src/content.config.mts",
-    "src/content.config.js",
-    "src/content.config.mjs",
-    "src/content/config.ts",
-    "src/content/config.mts",
-    "src/content/config.js",
-    "src/content/config.mjs",
 ];
 
 /// A CDN object whose library entry was deleted, removed after Publish lands.
@@ -244,12 +237,17 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
     if resolved {
         return Ok(Vec::new());
     }
-    for path in CONTENT_CONFIG_PATHS {
+    let project = detect_project(context.root, &NativeIo)?;
+    let Some(schemas) = project_adapter(project.kind).schema_sources() else {
+        return Ok(Vec::new());
+    };
+    for path in schemas.definitions {
         let source =
             posto_backend::fs::read_text_file_optional(format!("{}/{path}", context.root))?;
         if source.is_some_and(|source| source.contains("value=posto.media.")) {
             return Ok(vec![format!(
-                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit .astro/collections, then publish again."
+                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit {}, then publish again.",
+                schemas.generated
             )]);
         }
     }
@@ -944,7 +942,8 @@ pub fn plan_cdn_publish(
     .into_iter()
     .map(|file| file.path)
     .collect();
-    // Ignored files, such as build caches, never reach the site.
+    // Ignored files and what the site's tools write, such as a build, don't
+    // reach the site.
     let ignored: HashSet<String> =
         posto_backend::git::ignored_paths(root.to_string(), listed.clone())
             .unwrap_or_default()
