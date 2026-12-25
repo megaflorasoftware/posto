@@ -311,6 +311,16 @@ pub struct DataFile {
     pub path: String,
 }
 
+/// How a collection's entries are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryLayout {
+    /// One file per entry.
+    File,
+    /// A folder per entry, holding an index file and its images.
+    Bundle,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Collection {
@@ -322,6 +332,19 @@ pub struct Collection {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subfolders: Option<bool>,
+    /// Globs relative to `path` for the files that belong. Every content file
+    /// does without them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// Globs relative to `path` for files that don't belong.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<EntryLayout>,
+    /// Where the entries are couldn't be determined. `path` is then empty, no
+    /// file belongs to the collection, and a diagnostic says why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved: Option<bool>,
     /// Filename template for new entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
