@@ -312,6 +312,18 @@ fn a_build_that_the_server_forgot_is_not_published_again() {
 }
 
 #[test]
+fn a_file_that_is_no_longer_new_is_not_deleted_as_one() {
+    let f = fixture();
+    write(&f.local, "posts/new.md", "new\n");
+    let client = open(&f.local);
+    commit_all(&f.local, "in a terminal");
+    assert!(client
+        .revert_file_with_status("posts/new.md", Some("??"))
+        .is_err());
+    assert_eq!(read(&f.local, "posts/new.md"), "new\n");
+}
+
+#[test]
 fn a_new_file_on_both_sides_does_not_cost_the_other_edits() {
     let f = fixture();
     write(&f.local, "posts/[slug].md", "new here\n");
@@ -323,7 +335,11 @@ fn a_new_file_on_both_sides_does_not_cost_the_other_edits() {
     assert_eq!(read(&f.local, "posts/[slug].md"), "new on the server\n");
     assert_eq!(read(&f.local, "posts/draft.md"), "a draft\n");
     assert_eq!(read(&f.local, "index.md"), "# home, local draft\n");
-    assert_eq!(paths(&client), ["index.md", "posts/draft.md"]);
+    assert_eq!(read(&f.local, "posts/[slug] (yours).md"), "new here\n");
+    assert_eq!(
+        paths(&client),
+        ["index.md", "posts/[slug] (yours).md", "posts/draft.md"]
+    );
     assert_eq!(stash_count(git2::Repository::open(&f.local).unwrap()), 0);
 }
 

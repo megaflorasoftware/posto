@@ -67,21 +67,68 @@ fn dirty_tree_pull_keeps_non_conflicting_local_edits() {
 }
 
 #[test]
-fn conflicting_uncommitted_edits_lose_to_server() {
+fn conflicting_uncommitted_edits_go_beside_the_servers() {
     let f = fixture();
     // Local uncommitted edit and server commit touch the same file.
     write(&f.local, "posts/first.md", "local draft\n");
     server_change(&f, "posts/first.md", "server version\n", "server edit");
 
     let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
-    assert_eq!(client.pull().unwrap(), "Updated from server.");
     assert_eq!(
-        read(&f.local, "posts/first.md"),
-        "server version\n",
-        "server wins"
+        client.pull().unwrap(),
+        "Updated from server. posts/first.md changed there too, so your version is now \
+         posts/first (yours).md."
     );
+    assert_eq!(read(&f.local, "posts/first.md"), "server version\n");
+    assert_eq!(read(&f.local, "posts/first (yours).md"), "local draft\n");
     let repo = git2::Repository::open(&f.local).unwrap();
     assert_eq!(stash_count(repo), 0, "stash dropped, not left behind");
+}
+
+#[test]
+fn an_edited_file_that_the_server_deleted_stays() {
+    let f = fixture();
+    write(&f.local, "posts/first.md", "local draft\n");
+    std::fs::remove_file(f.other.join("posts/first.md")).unwrap();
+    commit_all(&f.other, "delete");
+    push(&f.other);
+
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    let message = client.pull().unwrap();
+    assert!(message.contains("still here"), "{message}");
+    assert_eq!(read(&f.local, "posts/first.md"), "local draft\n");
+    let new = ("??".to_string(), "posts/first.md".to_string());
+    assert_eq!(status_pairs(&client), [new]);
+}
+
+#[test]
+fn every_version_that_loses_to_the_server_is_kept() {
+    let f = fixture();
+    write(&f.local, "posts/first.md", "local draft\n");
+    write(&f.local, "posts/first (yours).md", "from the last time\n");
+    write(&f.local, "notes", "local notes\n");
+    write(&f.local, "same.md", "same\n");
+    write(&f.other, "posts/first.md", "server version\n");
+    write(&f.other, "notes", "server notes\n");
+    server_change(&f, "same.md", "same\n", "server edit");
+
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    let message = client.pull().unwrap();
+    assert!(
+        message.ends_with("Your versions are: notes (yours), posts/first (yours 2).md."),
+        "{message}"
+    );
+    for (path, content) in [
+        ("posts/first.md", "server version\n"),
+        ("posts/first (yours 2).md", "local draft\n"),
+        ("posts/first (yours).md", "from the last time\n"),
+        ("notes", "server notes\n"),
+        ("notes (yours)", "local notes\n"),
+        ("same.md", "same\n"),
+    ] {
+        assert_eq!(read(&f.local, path), content, "{path}");
+    }
+    assert!(!f.local.join("same (yours).md").exists());
 }
 
 #[test]
@@ -113,21 +160,20 @@ fn untracked_files_survive_the_stash_round_trip() {
     server_change(&f, "index.md", "# home, server\n", "server edit");
 
     let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
-    assert_eq!(client.pull().unwrap(), "Updated from server.");
-    assert_eq!(
-        read(&f.local, "index.md"),
-        "# home, server\n",
-        "server wins the conflict"
-    );
+    let message = client.pull().unwrap();
+    assert!(message.contains("index (yours).md"), "{message}");
+    assert_eq!(read(&f.local, "index.md"), "# home, server\n");
+    assert_eq!(read(&f.local, "index (yours).md"), "# home, local draft\n");
     assert_eq!(
         read(&f.local, "posts/draft.md"),
         "untracked draft\n",
         "untracked file survives"
     );
-    let changed = client.changed_files().unwrap();
-    assert_eq!(changed.len(), 1);
-    assert_eq!(changed[0].path, "posts/draft.md");
-    assert_eq!(changed[0].status, "??");
+    let new = |path: &str| ("??".to_string(), path.to_string());
+    assert_eq!(
+        status_pairs(&client),
+        [new("index (yours).md"), new("posts/draft.md")]
+    );
 }
 
 #[test]
