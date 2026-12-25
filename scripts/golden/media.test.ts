@@ -1376,7 +1376,7 @@ test("records media and publish writes", async () => {
     [...cdnDocs, "src/content/posts/broken.md"],
   );
   await cdnCase(
-    "a Pages CMS media folder named after the source",
+    "a media folder named after the source",
     {
       files: {
         "public/uploads/used one.jpg": "IMAGE",

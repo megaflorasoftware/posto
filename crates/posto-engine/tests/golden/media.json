@@ -5394,7 +5394,7 @@
     }
   },
   {
-    "name": "a Pages CMS media folder named after the source",
+    "name": "a media folder named after the source",
     "kind": "cdnPlan",
     "site": {
       "files": {
