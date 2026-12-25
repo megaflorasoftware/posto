@@ -157,6 +157,14 @@ fn moved_removed_and_added_blocks() {
     assert_eq!(change(&|blocks| blocks.clear()), "");
 }
 
+#[test]
+fn definitions_stay_when_what_is_around_them_goes() {
+    let markdown = "[a][r]\n> b\nlazy\n{% if a %}\nc\n{% endif %}\n[r]: /u 'v'";
+    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| blocks.truncate(1));
+    assert_eq!(editor.save(), "[a][r]\n\n[r]: /u 'v'");
+}
+
 /// Blocks that mean something else somewhere else are written anew there.
 #[test]
 fn blocks_that_need_their_place() {
@@ -319,6 +327,17 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
     Arc::new(doc)
 }
 
+/// Markdown can't have a list right below another like it.
+fn has_adjacent_lists(node: &Node) -> bool {
+    let is_shown = |node: &&Arc<Node>| !node.content.is_empty() || node.is_atom();
+    let shown: Vec<_> = node.content.iter().filter(is_shown).collect();
+    let is_list = |node: &Node| node.kind.is_list();
+    shown
+        .windows(2)
+        .any(|pair| is_list(pair[0]) && is_list(pair[1]))
+        || shown.iter().any(|node| has_adjacent_lists(node))
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1500, ..ProptestConfig::default() })]
 
@@ -347,24 +366,26 @@ proptest! {
         for (kind, at, to) in changes {
             doc = change(&doc, kind, at, to);
         }
-        // Markdown can't have a list right below another like it.
-        let shown = doc.content.iter().filter(|block| !block.content.is_empty() || block.is_atom());
-        let shown: Vec<_> = shown.map(|block| block.kind).collect();
-        prop_assume!(!shown.windows(2).any(|pair| pair[0].is_list() && pair[1].is_list()));
+        prop_assume!(!has_adjacent_lists(&doc));
         let saved = body.compose(&doc);
         let style = body.original.style().clone();
         let anew = |doc: &Node| {
             let text = posto_richtext::markdown::serialize_with(doc, syntax, &style);
-            // How many empty lines there are doesn't matter here.
-            let lines = text.split("\n\n").map(|part| part.trim_matches('\n'));
-            lines.filter(|part| !part.is_empty() && *part != "&nbsp;").collect::<Vec<_>>().join("\n\n")
+            // How many empty lines there are doesn't matter here, nor does the
+            // space at the ends of texts.
+            let lines = text.split('\n').map(|line| if line.trim().is_empty() { "" } else { line });
+            let text = lines.collect::<Vec<_>>().join("\n");
+            let parts = text.split("\n\n").map(|part| part.trim_matches('\n').trim_end());
+            let shown = parts.filter(|part| !part.is_empty() && *part != "&nbsp;");
+            shown.collect::<Vec<_>>().join("\n\n")
         };
         let expected = anew(&doc);
         let read = anew(&parse(&saved, syntax));
-        // Writing all of it anew can put two lists together.
-        let again = anew(&parse(&expected, syntax));
+        // Text can lose the space at the start of its lines.
+        let settled = |text: &str| anew(&parse(&anew(&parse(text, syntax)), syntax));
+        let (read, expected) = (settled(&read), settled(&expected));
         prop_assert!(
-            read == expected || read == again,
+            read == expected,
             "file:\n{markdown}\n\nsaved:\n{saved}\n\nreads:\n{read}\n\nexpected:\n{expected}"
         );
     }

@@ -171,7 +171,7 @@ fn comment_length(src: &str) -> Option<usize> {
     if !inner.starts_with(|ch: char| ch.is_whitespace() || ch == '-') {
         // `{#id}` is a heading's.
         let end = inner.find('}')?;
-        return inner[..end].ends_with('#').then_some(end + 3);
+        return (end > 1 && inner[..end].ends_with('#')).then_some(end + 3);
     }
     Some(inner.find("#}")? + 4)
 }
@@ -373,6 +373,7 @@ mod tests {
             "{{ a",
             "{a}",
             "{#a}",
+            "{##}",
             "{#a} b #}",
             "{% %}",
             "{{ a\n\nb }}",

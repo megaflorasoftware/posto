@@ -41,6 +41,7 @@ fn registered(syntax: BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
 pub(crate) fn lexer(syntax: BodySyntax) -> Lexer {
     let mut lexer = Lexer::new(registered(syntax));
     lexer.templates = syntax.templates;
+    lexer.keeps_empty_lines = true;
     lexer
 }
 
@@ -407,8 +408,8 @@ impl TokenizerExtension for OrderedList {
         None
     }
     fn tokenize(&self, src: &str, lexer: &mut Lexer) -> Option<Token> {
+        let first = OrderedMarker::read(src.split('\n').next()?)?;
         let lines: Vec<&str> = src.split('\n').collect();
-        let first = OrderedMarker::read(lines[0])?;
         let mut items = Vec::new();
         let mut at = 0;
         while let Some(marker) = lines.get(at).copied().and_then(OrderedMarker::read) {

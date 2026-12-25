@@ -28,6 +28,9 @@ pub(super) fn escape(node: &Node, parent: Option<&Node>, jsx: bool, style: &Styl
         text.escape_characters();
         text.escape_line_starts(node.kind, first);
         text.escape_brackets();
+        if node.kind == NodeKind::Paragraph {
+            text.escape_definition();
+        }
         text.escape_code();
         for delimiter in ['*', '_', '~'] {
             text.escape_formatting(delimiter);
@@ -240,7 +243,7 @@ impl<'a> Text<'a> {
                 .collect();
             let pattern = match first {
                 true => js_re!(
-                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-_*])[-_* \t]*$|\d{1,9}([.)])(?:\s|$)|(>)|(`{3}|~{3})|(\[)[^\]^][^\]]*\]:)"
+                    r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-_*])[-_* \t]*$|\d{1,9}([.)])(?:\s|$)|(>)|(`{3}|~{3}))"
                 ),
                 false => js_re!(
                     r"^ {0,3}(?:(#{1,6}|[-+*])(?:\s|$)|([-=_*])[-=_* \t]*$|(-)[-|: \t]*[|:][-|: \t]*$|([|:])[-|: \t]*-[-|: \t]*$|1([.)])\s|(>)|(`{3}|~{3}))"
@@ -253,9 +256,6 @@ impl<'a> Text<'a> {
                     .next()
                     .map(|found| found.start())
             });
-            // A definition with a template in it isn't one here.
-            let found = found
-                .filter(|start| !line[*start..].starts_with('[') || !line.contains(is_stand_in));
             let task = (first && in_item && js_re!(r"^\[[ xX]\] ").is_match(&line)).then_some(0);
             let Some(start) = found.or(task) else {
                 continue;
@@ -329,6 +329,27 @@ impl<'a> Text<'a> {
         }
     }
 
+    /// A name and a colon at the start, which define a link. Footnotes do too,
+    /// and those are meant to.
+    fn escape_definition(&mut self) {
+        let start = (0..self.cells.len()).find(|at| self.char(*at) != Some(' '));
+        let Some(start) = start.filter(|at| self.char(*at) == Some('[')) else {
+            return;
+        };
+        let end = (start..self.cells.len()).find(|at| self.char(*at) == Some(']'));
+        let Some(end) = end.filter(|end| self.char(end + 1) == Some(':')) else {
+            return;
+        };
+        let label: Vec<Option<char>> = (start + 1..end).map(|at| self.char(at)).collect();
+        let spaced = label.iter().any(|ch| ch.is_none_or(char::is_whitespace));
+        let footnote = label.len() > 1 && label[0] == Some('^') && !spaced;
+        // One with a template in it isn't one here.
+        let template = (start..self.cells.len()).any(|at| self.char(at).is_some_and(is_stand_in));
+        if !footnote && !template {
+            self.backslash(start);
+        }
+    }
+
     /// Backticks that something closes.
     fn escape_code(&mut self) {
         let runs = self.runs('`');
@@ -366,14 +387,18 @@ impl<'a> Text<'a> {
         for (index, (run, open, close)) in runs.iter().enumerate() {
             let inside = match delimiter {
                 '~' => self.has(run.start, MarkKind::Strike),
-                '_' if run.len() < 2 => false,
                 _ => self.has(run.start, MarkKind::Bold) || self.has(run.start, MarkKind::Italic),
             };
             let touches =
                 self.before(run.start) == delimiter || self.after(run.end - 1) == delimiter;
             let paired = *open && runs[index + 1..].iter().any(|(_, _, close)| *close)
                 || *close && runs[..index].iter().any(|(_, open, _)| *open);
-            if touches || paired || inside && (*open || *close) {
+            let unread = match delimiter {
+                // marked takes any pair of these for the end of what's around it.
+                '_' => run.len() > 1,
+                _ => *open || *close,
+            };
+            if touches || paired || inside && unread {
                 for at in run.clone() {
                     self.backslash(at);
                 }

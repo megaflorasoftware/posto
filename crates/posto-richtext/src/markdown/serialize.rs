@@ -477,7 +477,10 @@ impl Renderer {
                         String::new()
                     };
                 }
-                children(&node.content, "")
+                // Space at its start isn't part of a text, and makes code of it
+                // or puts it in the list above.
+                let text = children(&node.content, "");
+                text.trim_start_matches(' ').to_string()
             }
             NodeKind::Heading => {
                 if node.content.is_empty() {

@@ -86,6 +86,10 @@ fn kinds() {
     use NodeKind::{CodeBlock, Paragraph, RawBlock};
     assert_eq!(kinds("{{< a >}}\n\nb"), [RawBlock, Paragraph]);
     assert_eq!(kinds("b\n{% a %}\nc"), [Paragraph, RawBlock, Paragraph]);
+    // Tags aren't part of the quote or list above them.
+    assert_eq!(kinds("> b\n{% a %}"), [NodeKind::Blockquote, RawBlock]);
+    assert_eq!(kinds("- b\n{% a %}"), [NodeKind::BulletList, RawBlock]);
+    assert_eq!(kinds("1. b\n{% a %}"), [NodeKind::OrderedList, RawBlock]);
     assert_eq!(kinds("{{ a }}"), [RawBlock]);
     // A value among text is part of it.
     assert_eq!(kinds("b\n{{ a }}\nc"), [Paragraph]);

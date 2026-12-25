@@ -85,6 +85,8 @@ pub struct Lexer {
     pub state: LexerState,
     /// Template syntax to read as the `template` tokens marked doesn't have.
     pub(crate) templates: TemplateSyntax,
+    /// Leave the empty lines below a definition that turns out to be text.
+    pub(crate) keeps_empty_lines: bool,
     pub(super) links: HashMap<String, LinkDef>,
     /// Definitions from elsewhere, for when the source is part of a longer one.
     pub(crate) known_links: Arc<HashMap<String, LinkDef>>,
@@ -114,6 +116,7 @@ impl Lexer {
         Lexer {
             state: LexerState::default(),
             templates: TemplateSyntax::NONE,
+            keeps_empty_lines: false,
             links: HashMap::new(),
             known_links: Arc::default(),
             block_exts: block_starts.iter().rev().cloned().collect(),
@@ -359,7 +362,15 @@ impl Lexer {
                 continue;
             }
 
-            if let Some(token) = self.tok_def(src) {
+            if let Some(mut token) = self.tok_def(src) {
+                // Below text it's only more text. marked also takes the empty
+                // line after it, and what comes next with that.
+                let in_text = tokens
+                    .last()
+                    .is_some_and(|last| last.kind == "paragraph" || last.kind == "text");
+                if in_text && self.keeps_empty_lines {
+                    token.raw.truncate(token.raw.trim_end_matches('\n').len());
+                }
                 src = advance(src, token.raw.len());
                 match tokens.last_mut() {
                     Some(last) if last.kind == "paragraph" || last.kind == "text" => {

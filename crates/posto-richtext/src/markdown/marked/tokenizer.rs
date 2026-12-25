@@ -112,6 +112,14 @@ impl Lexer {
             .split('\n')
             .map(str::to_string)
             .collect();
+        // A template tag isn't text that goes on in the quote.
+        let mut at = 0;
+        let tag = lines.iter().position(|line| {
+            let start = at;
+            at += line.len() + 1;
+            start > 0 && is_tag_line(&src[start..], self.templates)
+        });
+        lines.truncate(tag.unwrap_or(lines.len()));
         let mut raw = String::new();
         let mut text = String::new();
         let mut tokens: Vec<Token> = Vec::new();

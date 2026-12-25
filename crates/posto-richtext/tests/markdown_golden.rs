@@ -162,6 +162,10 @@ const KEPT: &[&str] = &[
 /// `ordered-with-code` is indented properly here, without the blank line it
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
+    // Space at the start of a paragraph isn't part of it.
+    "paragraph-leading-spaces",
+    "image-leading-spaces",
+    "mdx-component-inline-start",
     // Components and HTML can be up to three spaces in.
     "mdx-component-leading-indent",
     // An image between blocks is a block itself.
@@ -233,12 +237,13 @@ const UNESCAPED: &[&str] = &[
     "mdx-component-fragment",
     "html-lt-not-tag",
     "html-lt-number",
-    "mdx-export-multiline",
     "escape-all-punctuation",
 ];
 
 /// Has `\{` among escapes that aren't needed.
 const INTENTIONAL_IN_MDX: &[&str] = &[
+    // Space at the start of a paragraph isn't part of it.
+    "mdx-export-multiline",
     "escape-all-punctuation",
     // TypeScript keeps one of the line breaks as it was.
     "mdx-import-crlf",
