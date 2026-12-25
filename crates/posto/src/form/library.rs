@@ -10,7 +10,7 @@ use gpui_kit::component::{v_flex, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
 use posto_core::{MediaLibrary, ValuePath};
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
@@ -69,6 +69,13 @@ impl LibraryField {
             self.value = value;
             cx.notify();
         }
+    }
+
+    /// What was typed about the image but couldn't be saved, and its file.
+    pub(super) fn unsaved(&self, cx: &App) -> Option<(String, Vec<Unsaved>)> {
+        let details = self.details.as_ref()?;
+        let unsaved = details.fields.read(cx).form().unsaved();
+        Some((details.path.clone(), unsaved))
     }
 
     /// Saves the details now, before the field names another image.

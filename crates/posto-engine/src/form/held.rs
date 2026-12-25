@@ -31,9 +31,19 @@ pub(super) struct Held {
 /// A value the user gave that isn't in the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsaved {
+    /// The field's path, as errors are keyed.
+    pub key: String,
     /// The field's label.
     pub label: String,
     pub error: String,
+}
+
+/// An error away from its field, so it has to say which one it's about.
+pub fn named_error(label: &str, error: &str) -> String {
+    match error.starts_with(label) {
+        true => error.to_string(),
+        false => format!("{label}: {error}"),
+    }
 }
 
 /// Whether the key has to be there, if only as `null`.
@@ -167,6 +177,7 @@ impl Form {
                 let error = held.error.clone()?;
                 let label = self.field(&held.path);
                 Some(Unsaved {
+                    key: key_of(&held.path),
                     label: label.map_or_else(
                         || key_of(&held.path),
                         |field| field_label(&field).to_string(),

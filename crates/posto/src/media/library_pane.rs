@@ -27,7 +27,7 @@ use posto_backend::devserver::DevServerSession;
 use posto_core::project::adapter::routes_equal;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::MediaLibrary;
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
@@ -270,6 +270,15 @@ impl LibraryPane {
             Place::Library { library, .. } => Some(library),
             Place::Folder(_) => None,
         }
+    }
+
+    /// What was typed about the file shown but couldn't be saved.
+    pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let details = self.details.as_ref();
+        let fields =
+            details.and_then(|details| Some((&details.entry.name, details.fields.as_ref()?)));
+        let found = fields.map(|(name, fields)| fields.read(cx).unsaved(name, cx));
+        found.unwrap_or_default()
     }
 
     pub fn label(&self) -> SharedString {

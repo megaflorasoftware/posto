@@ -50,7 +50,7 @@ Posto only writes the fields you change. An optional field you leave alone, or a
 
 If a value doesn't fit the schema, such as a price below the minimum, Posto says **Not saved** and why under the field. The file keeps the value it had. Everything else you edit, including the body, is saved as usual, and a warning in the toolbar lists the fields that aren't.
 
-If you open another file meanwhile, Posto keeps what you typed until you come back to it, or until you quit.
+If you open another file meanwhile, Posto keeps what you typed until you come back to it. Closing the window or quitting would lose it, so Posto names the fields and asks first.
 
 A problem that was already in the file is shown under its field too, but doesn't stop you from editing the rest.
 

@@ -39,6 +39,15 @@ pub struct Control {
     kind: Kind,
 }
 
+impl Control {
+    pub(super) fn library(&self) -> Option<&Entity<LibraryField>> {
+        match &self.kind {
+            Kind::Library(field) => Some(field),
+            _ => None,
+        }
+    }
+}
+
 enum Kind {
     Text(Entity<InputState>),
     Number(Entity<InputState>, Range),

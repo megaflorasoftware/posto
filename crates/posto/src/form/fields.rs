@@ -20,6 +20,7 @@ use posto_core::media::paths::media_output_path;
 use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
     Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext, ImageControl,
+    Unsaved,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -147,6 +148,15 @@ impl FieldForm {
 
     pub fn form(&self) -> &Form {
         &self.form
+    }
+
+    /// The values here that couldn't be saved, by file: this form's, called
+    /// `name`, and those of the library images its fields show.
+    pub fn unsaved(&self, name: &str, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let libraries = self.controls.values().filter_map(ControlState::library);
+        let mut files = vec![(name.to_string(), self.form.unsaved())];
+        files.extend(libraries.filter_map(|library| library.read(cx).unsaved(cx)));
+        files
     }
 
     /// Changes the form because of something other than its own controls, and

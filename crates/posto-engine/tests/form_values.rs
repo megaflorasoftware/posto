@@ -503,6 +503,27 @@ fn new_files_start_with_values_of_the_right_kind() {
     }
 }
 
+/// `z.any()`, which has no control but has to be there.
+#[test]
+fn a_required_value_of_any_kind_is_null_where_the_format_has_it() {
+    let extra = json!({"name": "extra", "type": "unsupported", "options": {"emptyAsNull": true}});
+    let entry = collection(json!([
+        {"name": "title", "type": "string"},
+        extra,
+        {"name": "rows", "type": "object", "list": true, "fields": [extra]}
+    ]));
+    for format in FORMATS {
+        let content = file(format, &json!({"title": "T"}), "Body\n");
+        let mut form = Form::frontmatter(FILE, &content, Some(entry.clone()));
+        form.list_append(&path("rows"));
+        let expected = match format {
+            FrontmatterFormat::Toml => json!({"title": "T", "rows": [{}]}),
+            _ => json!({"title": "T", "extra": null, "rows": [{"extra": null}]}),
+        };
+        assert_eq!(saved(&form), expected, "{format:?}");
+    }
+}
+
 struct Lcg(u64);
 
 impl Lcg {

@@ -36,7 +36,7 @@ use posto_engine::editor_pane::{
     PaneContent,
 };
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
-use posto_engine::form::{Form, FormChange};
+use posto_engine::form::{Form, FormChange, Unsaved};
 use posto_richtext::markdown::MarkdownOptions;
 use props::DocumentContext;
 use std::collections::HashMap;
@@ -197,8 +197,8 @@ impl EditorPane {
             }
         }));
         self.site = Some(site);
-        self.file = None;
-        self.left.clear();
+        // By absolute path, so they're still there if the site is opened again.
+        self.stash(cx);
         self.library = None;
         cx.notify();
     }
@@ -326,14 +326,36 @@ impl EditorPane {
     /// Puts the open file away. Values that couldn't be saved are kept for
     /// when it's opened again, and the user is told.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file.take() else { return };
+        if let Some(notice) = self.stash(cx) {
+            window.push_notification(Notification::warning(notice), cx);
+        }
+    }
+
+    fn stash(&mut self, cx: &App) -> Option<String> {
+        let file = self.file.take()?;
         let form = file.fields.read(cx).form();
-        let Some(notice) = left_unsaved_notice(&file.path, &form.unsaved()) else {
-            return;
-        };
+        let notice = left_unsaved_notice(&file.path, &form.unsaved())?;
         let entry = file.data_entry.map(|entry| entry.id);
         self.left.insert((file.path, entry), form.clone());
-        window.push_notification(Notification::warning(notice), cx);
+        Some(notice)
+    }
+
+    /// The values typed in this window that couldn't be saved, by file.
+    pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let mut files: Vec<_> = self
+            .left
+            .iter()
+            .map(|((path, _), form)| (path.clone(), form.unsaved()))
+            .collect();
+        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+        if let Some(file) = &self.file {
+            files.extend(file.fields.read(cx).unsaved(&file.path, cx));
+        }
+        if let Some(library) = &self.library {
+            files.extend(library.read(cx).unsaved(cx));
+        }
+        files.retain(|(_, unsaved)| !unsaved.is_empty());
+        files
     }
 
     fn show(

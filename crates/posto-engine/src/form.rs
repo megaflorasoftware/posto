@@ -61,7 +61,7 @@ use std::sync::LazyLock;
 mod held;
 
 use held::Held;
-pub use held::Unsaved;
+pub use held::{named_error, Unsaved};
 
 /// What an edit produced: the file's new text, which can always be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]

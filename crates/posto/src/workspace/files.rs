@@ -1,12 +1,12 @@
 //! Opening, saving, renaming, creating and deleting files.
 
+use super::unsaved::confirm_loss;
 use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
 use crate::media::LibraryEvent;
 use crate::sidebar::FilesEvent;
 use crate::ui::notify_error;
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
@@ -427,28 +427,14 @@ impl Workspace {
 
     fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let session = session.clone();
-            dialog
-                .title("Discard unsaved changes?")
-                .description(
-                    "Some edits to this file could not be saved because the last save failed. \
-                     Closing the editor will discard them.",
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text("Keep editing")
-                        .ok_variant(ButtonVariant::Danger)
-                        .ok_text("Discard and close"),
-                )
-                .on_ok(move |_, _, cx| {
-                    session.update(cx, |session, cx| {
-                        session.update_file(cx, |file| file.close_file());
-                    });
-                    true
-                })
-        });
+        let close = move |_: &mut Window, cx: &mut App| {
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |file| file.close_file());
+            });
+        };
+        let notice = "Some edits to this file could not be saved because the last save failed. \
+                      Closing the editor will discard them.";
+        confirm_loss(notice, "Discard and close", close, |_| {}, window, cx);
     }
 
     /// The file changed on disk in the lines being edited, so only one version
