@@ -26,6 +26,9 @@ pub enum PreviewEvent {
     Leaving,
     /// The site's dev server runs, perhaps again.
     ServerStarted,
+    /// The user wants to see the file, given in full, that keeps the site's
+    /// dev server from starting.
+    OpenFailed(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,8 +168,15 @@ impl PreviewPane {
         self.seo.update(cx, SeoPreview::file_saved);
     }
 
-    /// Files of the site changed. A dev server tells its pages itself.
-    pub fn files_changed(&mut self, cx: &mut Context<Self>) {
+    /// Files of the site changed. A dev server tells its pages itself, but one
+    /// that a file kept from starting has to be started again.
+    pub fn files_changed(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        let failed = self.server.read(cx).failed_file();
+        if failed.is_some_and(|failed| paths.contains(&failed)) {
+            self.logs = None;
+            self.server.update(cx, |server, cx| server.restart(cx));
+            return;
+        }
         let session = self.server.read(cx).session();
         if self.port.is_none() || !session.serves_files() {
             return;
@@ -563,15 +573,37 @@ impl PreviewPane {
                 )
             })
             .when(failed, |pane| {
-                pane.child(
-                    Button::new("retry")
-                        .outline()
+                let file = self.server.read(cx).failed_file();
+                let open = file.map(|file| {
+                    let name = file.rsplit('/').next().unwrap_or(&file).to_string();
+                    Button::new("open-failed")
+                        .primary()
                         .small()
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.server.update(cx, |server, cx| server.restart(cx))
-                        })),
+                        .label(format!("Open {name}"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PreviewEvent::OpenFailed(file.clone()))
+                        }))
+                });
+                let waits = open.is_some();
+                pane.child(
+                    h_flex().gap_2().children(open).child(
+                        Button::new("retry")
+                            .outline()
+                            .small()
+                            .label("Retry")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.server.update(cx, |server, cx| server.restart(cx))
+                            })),
+                    ),
                 )
+                .when(waits, |pane| {
+                    pane.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("The preview starts again once the file is saved."),
+                    )
+                })
             })
             // There is output only once the server has been launched.
             .when(server_failed, |pane| pane.child(self.render_logs(cx)))

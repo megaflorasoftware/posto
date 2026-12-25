@@ -516,7 +516,7 @@ impl Workspace {
                     self.reload_open_file(cx);
                 }
                 self.preview
-                    .update(cx, |preview, cx| preview.files_changed(cx));
+                    .update(cx, |preview, cx| preview.files_changed(paths, cx));
             }
             SiteEvent::ProjectsChanged => self.refresh_siblings(&site, window, cx),
             SiteEvent::Reopen => self.open_site(site, window, cx),
@@ -565,6 +565,10 @@ impl Workspace {
                 if let Some(site) = &self.site {
                     site.update(cx, |site, cx| site.list_pages(cx));
                 }
+            }
+            PreviewEvent::OpenFailed(path) => {
+                let file = self.listed_file(path, cx);
+                self.open_file(file, false, window, cx);
             }
             PreviewEvent::Leaving => cx.notify(),
         }
