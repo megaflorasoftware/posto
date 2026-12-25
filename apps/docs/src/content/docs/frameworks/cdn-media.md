@@ -51,8 +51,6 @@ For Bunny, Posto uses the storage API that works on every zone, so a zone doesn'
 
 ## Assign images to the source
 
-### Astro
-
 Add `value=posto.media.<name>` to the image field's description, where `<name>` is the source's `name` from `.posto/index.json`, not its bucket. On a [media library](/frameworks/astro/media-libraries/), this moves every image in the library:
 
 ```ts
@@ -71,19 +69,6 @@ const photos = defineCollection({
 The same annotation works on an image field in any collection. The description can include other text, as long as `value=posto.media.cdn` is a separate word.
 
 Commit the generated `.astro/collections` folder if editors use Posto on iOS. Phones can't run Astro to generate it, and Posto won't publish CDN images when it can't read the schema.
-
-### Pages CMS
-
-Name a media source in `.pages.yml` after the CDN source. Image fields that use that media source upload to the CDN:
-
-```yaml
-media:
-  - name: cdn
-    input: public/uploads
-    output: /uploads
-```
-
-The `input` folder holds images until they're published. Every image in it uploads, including ones no page uses yet, so they stay available in the image picker.
 
 ## Update templates
 
@@ -171,5 +156,5 @@ Deleting an image from a media library removes its entry right away and deletes 
 ## Current limitations
 
 - Published images can't be renamed or moved, because that would change their URLs.
-- For Pages CMS sources, the image picker can browse and choose CDN images, but Posto can't delete them from the CDN yet.
+- For image fields outside a media library, the image picker can browse and choose CDN images, but Posto can't delete them from the CDN yet.
 - Bunny's S3 API is in public preview and only works on storage zones created with S3 compatibility enabled.
