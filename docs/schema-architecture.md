@@ -107,8 +107,8 @@ components and entry IDs, which exist today:
 - **Layout:** the static folder and its public URL (Astro `public/`, Hugo
   `static/`), folders the build writes (skipped when listing and watching), and
   source media folders.
-- **Dev server:** the command and the tools it needs. Only a site whose tools
-  include Node is asked to install Node.
+- **Dev server:** the command, the tools it needs and the path the site's pages
+  are under. Only a site whose tools include Node is asked to install Node.
 - **Frontmatter:** the formats the framework reads and its default for new
   files. Posto parses YAML (`---`), TOML (`+++`) and JSON, remembers which one a
   file used, and writes the same one back.

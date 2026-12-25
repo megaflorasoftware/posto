@@ -311,7 +311,7 @@ impl SeoPreview {
 
 /// Fetches and reads the page, and finds its images. Blocks.
 fn load(session: &DevServerSession, site: &SeoSite, request: &Request) -> Result<Loaded, String> {
-    let html = session.fetch_page(request.route.to_string())?;
+    let html = session.fetch_page(request.route.to_string())?.html;
     let seo = parse_seo_head(&html);
     let cards = SeoCards::new(&seo, &request.route, request.port);
     let resolve = |src: Option<&str>| {
