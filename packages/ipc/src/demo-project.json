@@ -2,10 +2,7 @@
   "project": {
     "project": {
       "type": "astro",
-      "signals": [
-        "astro.config.mjs",
-        ".astro directory"
-      ],
+      "signals": ["astro.config.mjs", ".astro directory"],
       "hasPostoDir": true
     },
     "config": {
@@ -28,9 +25,7 @@
           "label": "Media",
           "type": "collection",
           "path": "media",
-          "include": [
-            "**/*.{yaml,yml,json}"
-          ],
+          "include": ["**/*.{yaml,yml,json}"],
           "fields": [
             {
               "name": "image",
@@ -49,9 +44,7 @@
           "label": "Posts",
           "type": "collection",
           "path": "posts",
-          "include": [
-            "**/*.md"
-          ],
+          "include": ["**/*.md"],
           "filenameFallback": "{primary}.md",
           "extension": "md",
           "fields": [
@@ -98,11 +91,7 @@
               "name": "status",
               "type": "select",
               "options": {
-                "values": [
-                  "draft",
-                  "review",
-                  "published"
-                ]
+                "values": ["draft", "review", "published"]
               }
             },
             {
@@ -277,9 +266,7 @@
             }
           ],
           "order": 0.0,
-          "pinned": [
-            "index.mdx"
-          ]
+          "pinned": ["index.mdx"]
         }
       ],
       "collectionSchemas": [
@@ -344,11 +331,7 @@
               "name": "status",
               "type": "select",
               "options": {
-                "values": [
-                  "draft",
-                  "review",
-                  "published"
-                ]
+                "values": ["draft", "review", "published"]
               }
             },
             {
@@ -407,17 +390,9 @@
         {
           "collection": "media",
           "base": "media",
-          "patterns": [
-            "**/*.{yaml,yml,json}"
-          ],
-          "metadataExtensions": [
-            "yaml",
-            "yml",
-            "json"
-          ],
-          "imageFieldPath": [
-            "image"
-          ],
+          "patterns": ["**/*.{yaml,yml,json}"],
+          "metadataExtensions": ["yaml", "yml", "json"],
+          "imageFieldPath": ["image"],
           "fields": [
             {
               "name": "image",
@@ -482,18 +457,11 @@
     },
     "frontmatter": "yaml",
     "watch": {
-      "workspace": [
-        "package.json",
-        "pnpm-workspace.yaml",
-        "lerna.json",
-        "turbo.json"
-      ],
+      "workspace": ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"],
       "ignore": [
         {
           "path": ".astro",
-          "except": [
-            ".astro/collections"
-          ]
+          "except": [".astro/collections"]
         },
         {
           "path": "dist",
@@ -527,10 +495,7 @@
           "type": "select",
           "required": true,
           "options": {
-            "values": [
-              "tip",
-              "warning"
-            ],
+            "values": ["tip", "warning"],
             "mdxDeclaredType": "'tip' | 'warning'"
           }
         }

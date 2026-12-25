@@ -62,7 +62,8 @@ fn ipc_source(name: &str) -> PathBuf {
 }
 
 /// The demo has no Rust behind it, so it answers with what's recorded here.
-/// `POSTO_RECORD=1 cargo test -p posto-engine --test mobile` writes it again.
+/// `POSTO_RECORD=1 cargo test -p posto-engine --test mobile` writes it again;
+/// then format it with `pnpm exec vp fmt packages/ipc`.
 #[test]
 fn the_demo_answers_what_rust_does() {
     const ROOT: &str = "/mock/site";
