@@ -5,9 +5,11 @@ use posto_core::js::scalar_string;
 use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
-use posto_core::schema::plain_date_field;
+use posto_core::schema::{field_applies, plain_date_field};
 use posto_core::yaml::{js_value, YamlDoc};
-use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
+use posto_core::{
+    Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior, UNSUPPORTED,
+};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -30,6 +32,37 @@ pub fn field_at<'a>(fields: &'a [Field], path: &[PathSegment]) -> Option<&'a Fie
     found
 }
 
+/// [`field_at`] for the values a form holds, which decide between the
+/// branches of a union.
+pub fn field_for<'a>(
+    fields: &'a [Field],
+    values: &Map<String, Value>,
+    path: &[PathSegment],
+) -> Option<&'a Field> {
+    let empty = Map::new();
+    let mut scope = fields;
+    let mut value: Option<&Value> = None;
+    let mut found: Option<&Field> = None;
+    for segment in path {
+        match segment {
+            PathSegment::Key(key) => {
+                let record = match found {
+                    None => values,
+                    Some(_) => value.and_then(Value::as_object).unwrap_or(&empty),
+                };
+                let field = scope
+                    .iter()
+                    .find(|field| field.name == *key && field_applies(field, record))?;
+                scope = field.fields.as_deref().unwrap_or_default();
+                found = Some(field);
+                value = record.get(key);
+            }
+            PathSegment::Index(index) => value = value.and_then(|value| value.get(index)),
+        }
+    }
+    found
+}
+
 /// A document's top-level map as plain values; empty for anything else.
 pub fn plain_values(doc: &YamlDoc) -> Map<String, Value> {
     match doc.to_value() {
@@ -38,10 +71,27 @@ pub fn plain_values(doc: &YamlDoc) -> Map<String, Value> {
     }
 }
 
+/// What a file has to say about a key it doesn't have: the schema's default,
+/// or `null` where the key is required and may be empty.
+pub fn missing_value(field: &Field, record: &Map<String, Value>) -> Option<Value> {
+    if !field_applies(field, record) {
+        return None;
+    }
+    let null = || (field.options.empty_as_null == Some(true)).then_some(Value::Null);
+    field.default.clone().or_else(null)
+}
+
 /// Writes schema defaults for absent keys, recursing into present objects
 /// that aren't lists. Forms run this on the first real edit, so opening a
 /// file never changes it.
 pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSegment]) {
+    let record = match base {
+        [] => plain_values(doc),
+        base => match get_value(doc, base) {
+            Some(Value::Object(record)) => record,
+            _ => Map::new(),
+        },
+    };
     for field in fields {
         if field.name == "body" {
             continue;
@@ -49,11 +99,11 @@ pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSeg
         let mut path = base.to_vec();
         path.push(PathSegment::Key(field.name.clone()));
         if get_value(doc, &path).is_none() {
-            if let Some(default) = &field.default {
+            if let Some(value) = missing_value(field, &record) {
                 let options = SetOptions {
                     date_field: plain_date_field(Some(field)),
                 };
-                set_value(doc, &path, default, options);
+                set_value(doc, &path, &value, options);
             }
         } else if field.kind == "object" && !field.is_list() {
             if let Some(children) = &field.fields {
@@ -128,8 +178,16 @@ pub fn new_item_value(field: &Field) -> Value {
     if field.kind == "object" {
         let mut item = Map::new();
         for child in field.fields.iter().flatten() {
+            // Keys the build fills in, or nobody can give a value here.
+            if child.options.build_default.is_some()
+                || child.kind == UNSUPPORTED
+                || !field_applies(child, &item)
+            {
+                continue;
+            }
             let value = match present(child.default.as_ref()) {
                 Some(default) => default.clone(),
+                None if child.options.empty_as_null == Some(true) => Value::Null,
                 None if child.kind == "object" => new_item_value(child),
                 None => Value::String(String::new()),
             };
@@ -184,6 +242,24 @@ pub fn select_values(field: &Field) -> Vec<SelectValue> {
             },
         })
         .collect()
+}
+
+/// The value a choice stands for, in its own type: `1` for a number, not
+/// `"1"`.
+pub(crate) fn select_value(field: &Field, choice: &str) -> Option<Value> {
+    let mut values = field
+        .options
+        .values
+        .iter()
+        .flatten()
+        .map(|item| match item {
+            Value::Object(object) => present(object.get("value")).or(object.get("name")),
+            item => Some(item),
+        });
+    values
+        .find(|value| as_string(*value) == choice)
+        .flatten()
+        .cloned()
 }
 
 /// `text.slice(count)` counting UTF-16 units, as JavaScript does.

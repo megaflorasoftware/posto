@@ -3,6 +3,7 @@
 //! Ported from `dataEntries.ts`.
 
 use crate::date_values::js_trim;
+use crate::form_model::missing_value;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
@@ -85,8 +86,8 @@ pub fn add_data_entry(
             if field.name == "body" || field.name == "id" {
                 continue;
             }
-            if let Some(default) = &field.default {
-                value.insert(field.name.clone(), default.clone());
+            if let Some(missing) = missing_value(field, &value) {
+                value.insert(field.name.clone(), missing);
             }
         }
         let primary = ["title", "name"]
