@@ -18,6 +18,8 @@ use serde_json::{Map, Value};
 use std::sync::LazyLock;
 use toml::TomlDoc;
 
+pub(crate) use plain::get as value_at;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DocumentFormat {
@@ -234,6 +236,26 @@ trait SpliceDoc: Clone {
     }
 }
 
+/// A path into the list at `path`.
+fn item_of(path: &[PathSegment]) -> Vec<PathSegment> {
+    [path, &[PathSegment::Index(0)]].concat()
+}
+
+/// Edits a YAML document. What's in an alias is written out first, as it's
+/// edited here alone. A refused edit leaves the document as it was.
+fn edit_yaml(
+    doc: &mut YamlDoc,
+    path: &[PathSegment],
+    edit: impl FnOnce(&mut YamlDoc) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    let before = doc.clone();
+    let result = doc.write_out_around(path).and_then(|()| edit(doc));
+    if result.is_err() {
+        *doc = before;
+    }
+    result
+}
+
 /// A document in any of the formats.
 #[derive(Clone, Debug)]
 // A form holds one document; boxing its biggest variant buys nothing.
@@ -359,7 +381,7 @@ impl EditableDoc {
                 } else {
                     StringStyle::DoubleQuoted
                 };
-                doc.try_set(path, value, style)
+                edit_yaml(doc, path, |doc| doc.try_set(path, value, style))
             }
             Self::Toml(doc) => {
                 let wanted = doc.is_date(path) || (options.date_field && !was_date);
@@ -434,8 +456,11 @@ impl EditableDoc {
 
     /// Removes a key, or an item of a list.
     pub fn delete(&mut self, path: &[PathSegment]) {
+        if self.get(path).is_none() {
+            return;
+        }
         let _ = match self {
-            Self::Yaml(doc) => doc.try_delete(path),
+            Self::Yaml(doc) => edit_yaml(doc, path, |doc| doc.try_delete(path)),
             Self::Toml(doc) => doc.delete(path),
             Self::Json(doc) => doc.delete(path),
         };
@@ -444,7 +469,9 @@ impl EditableDoc {
     /// Adds to the list at `path`, making it when it's missing.
     pub fn push(&mut self, path: &[PathSegment], value: &Value) {
         let _ = match self {
-            Self::Yaml(doc) => doc.try_push(path, value, StringStyle::DoubleQuoted),
+            Self::Yaml(doc) => edit_yaml(doc, &item_of(path), |doc| {
+                doc.try_push(path, value, StringStyle::DoubleQuoted)
+            }),
             Self::Toml(doc) => doc.push(path, &toml::without_nulls(value)),
             Self::Json(doc) => doc.push(path, value),
         };
@@ -452,7 +479,7 @@ impl EditableDoc {
 
     pub fn remove_item(&mut self, path: &[PathSegment], index: usize) {
         if let Self::Yaml(doc) = self {
-            let _ = doc.try_remove_item(path, index);
+            let _ = edit_yaml(doc, &item_of(path), |doc| doc.try_remove_item(path, index));
         } else if index < self.list_len(path) {
             let mut item = path.to_vec();
             item.push(index.into());
@@ -463,7 +490,9 @@ impl EditableDoc {
     /// Moves an item; whole items move, so their comments go along.
     pub fn move_item(&mut self, path: &[PathSegment], from: usize, to: usize) {
         let _ = match self {
-            Self::Yaml(doc) => doc.try_move_item(path, from, to),
+            Self::Yaml(doc) => {
+                edit_yaml(doc, &item_of(path), |doc| doc.try_move_item(path, from, to))
+            }
             Self::Toml(doc) => SpliceDoc::move_item(doc, path, from, to),
             Self::Json(doc) => SpliceDoc::move_item(doc, path, from, to),
         };

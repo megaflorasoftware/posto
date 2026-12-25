@@ -13,9 +13,9 @@
 //! alone: untouched parts are not reformatted (npm `yaml` re-indents
 //! sequences, rewrites `007` as `7` and `1e3` as `1e+3`, and turns CRLF into
 //! LF); a comment on a replaced value's line is kept; comment lines above a
-//! deleted key stay; a replaced anchored value keeps its anchor, so aliases
-//! follow it (npm `yaml` drops the anchor and then can't serialize); setting a
-//! key under a null value (`parent:` with nothing after it) replaces the null
+//! deleted key stay; a value that aliases elsewhere stand for can be edited,
+//! moved and deleted, and they get the value it had (`aliases.rs`; npm `yaml`
+//! drops the anchor and then can't serialize); setting a key under a null value (`parent:` with nothing after it) replaces the null
 //! with a map instead of throwing; and replacing a block list or map with a
 //! non-empty value of the same kind updates it entry by entry so comments
 //! between entries survive (keys that stay keep their order).
@@ -26,6 +26,7 @@
 //! comment or `...` is double-quoted instead; and a comment that followed a
 //! value replaced by a block scalar moves onto the `|` header line.
 
+mod aliases;
 mod edit;
 mod empties;
 mod model;
@@ -88,7 +89,7 @@ pub enum EditError {
     NotACollection,
     /// A list index past the end.
     OutOfRange,
-    /// The edit would delete a node an alias elsewhere still refers to.
+    /// An alias elsewhere refers to the node, and can't be written out.
     AliasInUse,
     /// The splice can't express this edit (the document is rewritten instead).
     Unsupported,
@@ -185,7 +186,9 @@ impl YamlDoc {
         if path.is_empty() && self.tree.is_blank() {
             return self.implicit_map.then(|| Value::Object(Map::new()));
         }
-        locate(&self.tree, path).map(|(node, _)| node.value.clone())
+        let (node, _, depth) = deepest(&self.tree, path)?;
+        // An alias has the parts of what it stands for.
+        crate::document::value_at(&node.value, &path[depth..]).cloned()
     }
 
     /// A scalar's source text, e.g. `007`.
@@ -319,6 +322,7 @@ impl YamlDoc {
             }
         }
         self.run(
+            path,
             style,
             |model| model.set(path, value),
             |editor| editor.set(path, value),
@@ -395,6 +399,7 @@ impl YamlDoc {
         };
         let empties_block = self.empties_block(path);
         self.run(
+            path,
             StringStyle::DoubleQuoted,
             |model| {
                 model.delete(path);
@@ -429,7 +434,10 @@ impl YamlDoc {
         if len == 0 && self.block_empties.contains(path) {
             return self.try_set(path, &Value::Array(vec![value.clone()]), style);
         }
+        let mut item_path = path.to_vec();
+        item_path.push(PathSegment::Index(len));
         self.run(
+            &item_path,
             style,
             |model| {
                 model
@@ -443,8 +451,6 @@ impl YamlDoc {
                 editor.push(seq, value)
             },
         )?;
-        let mut item_path = path.to_vec();
-        item_path.push(PathSegment::Index(len));
         self.block_empties.on_set(&item_path, value);
         Ok(())
     }
@@ -461,6 +467,7 @@ impl YamlDoc {
         item_path.push(PathSegment::Index(index));
         let empties_block = self.empties_block(&item_path);
         self.run(
+            &item_path,
             StringStyle::DoubleQuoted,
             |model| {
                 model
@@ -495,6 +502,7 @@ impl YamlDoc {
             _ => return Ok(()),
         }
         self.run(
+            path,
             StringStyle::DoubleQuoted,
             |model| {
                 let items = model.seq_mut(path).ok_or(EditError::NotACollection)?;
@@ -532,15 +540,32 @@ impl YamlDoc {
 
     /// Applies an edit to the model and to the text, and keeps the text only
     /// if it reads back as the model's value.
+    /// `path` is what the edit changes.
     fn run(
         &mut self,
+        path: &[PathSegment],
         style: StringStyle,
-        on_model: impl FnOnce(&mut MNode) -> Result<(), EditError>,
-        on_text: impl FnOnce(&Editor) -> Result<Spliced, EditError>,
+        on_model: impl Fn(&mut MNode) -> Result<(), EditError>,
+        on_text: impl Fn(&Editor) -> Result<Spliced, EditError>,
     ) -> Result<(), EditError> {
         let mut model = self.model();
         on_model(&mut model)?;
-        let expected = model.value().ok_or(EditError::AliasInUse)?;
+        let expected = model.value();
+        if self.has_aliases() {
+            let mut plain = MNode::from_value(&self.to_value());
+            on_model(&mut plain)?;
+            if plain.value() != expected {
+                let before = self.clone();
+                let result = self
+                    .write_out_aliases(path)
+                    .and_then(|()| self.run(path, style, on_model, on_text));
+                if result.is_err() {
+                    *self = before;
+                }
+                return result;
+            }
+        }
+        let expected = expected.ok_or(EditError::AliasInUse)?;
         let editor = Editor {
             text: &self.text,
             tree: &self.tree,
