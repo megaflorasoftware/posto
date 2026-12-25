@@ -159,6 +159,18 @@ impl PreviewPane {
         self.seo.update(cx, SeoPreview::file_saved);
     }
 
+    /// Files of the site changed. A dev server tells its pages itself.
+    pub fn files_changed(&mut self, cx: &mut Context<Self>) {
+        let session = self.server.read(cx).session();
+        if self.port.is_none() || !session.serves_files() {
+            return;
+        }
+        if let Some(page) = &self.page {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+        self.seo.update(cx, |seo, cx| seo.reload(cx));
+    }
+
     fn set_tab(&mut self, tab: PreviewTab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.update_page_shown(cx);

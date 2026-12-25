@@ -137,7 +137,13 @@ pub trait ComponentSchemaSource: Send + Sync {
         config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
     /// The statement that imports a component into a document as `local`.
-    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String;
+    fn import_for(
+        &self,
+        component: &ComponentRef,
+        document_path: &str,
+        local: &str,
+        io: &dyn ProjectIo,
+    ) -> String;
     /// The component an import in a document binds, or `None` when it binds
     /// something else or its file can't be found.
     fn imported_component(

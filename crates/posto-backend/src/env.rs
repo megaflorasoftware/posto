@@ -137,9 +137,11 @@ pub struct EnvCheck {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeCheck {
     pub version: Option<String>,
-    /// "npm", "pnpm" or "yarn", from the lockfile.
+    /// "npm", "pnpm", "yarn" or "bun".
     pub package_manager: String,
     pub package_manager_version: Option<String>,
+    /// How to get the package manager, when Posto can't install it.
+    pub package_manager_missing: Option<&'static str>,
     pub needs_install: bool,
 }
 
@@ -163,6 +165,7 @@ pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, St
             version: tool_version(backend, "node", None),
             package_manager: pm.to_string(),
             package_manager_version: tool_version(backend, pm, Some(packages)),
+            package_manager_missing: (pm == "bun").then_some(BUN_MISSING),
             needs_install: needs_install(&root),
         }
     });
@@ -240,6 +243,9 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
         // broken Node install — corepack can't help.
         return Err("npm should come with Node.js but wasn't found — reinstall Node.js".into());
     }
+    if pm == "bun" {
+        return Err(BUN_MISSING.into());
+    }
     let shim_dir = corepack_shim_dir(backend).ok_or("No app data directory available")?;
     std::fs::create_dir_all(&shim_dir).map_err(|e| format!("Failed to create shim dir: {e}"))?;
     // Corepack ships with Node. Shims go into posto's own directory — never
@@ -278,14 +284,27 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
     }
 }
 
+/// Corepack doesn't provide it.
+const BUN_MISSING: &str = "Not found. Install it as described at bun.sh/docs/installation \
+     (on a Mac: brew install oven-sh/bun/bun), then retry.";
+
+/// The one `package.json` names, else the one whose lockfile is there.
 fn package_manager(root: &Path) -> &'static str {
-    if root.join("pnpm-lock.yaml").exists() {
-        "pnpm"
-    } else if root.join("yarn.lock").exists() {
-        "yarn"
-    } else {
-        "npm"
-    }
+    const LOCKFILES: [(&str, &str); 5] = [
+        ("pnpm", "pnpm-lock.yaml"),
+        // Before Yarn's, which Bun can write too.
+        ("bun", "bun.lock"),
+        ("bun", "bun.lockb"),
+        ("yarn", "yarn.lock"),
+        ("npm", "package-lock.json"),
+    ];
+    let package = read_package(root);
+    let named = package.as_ref().and_then(PackageJson::package_manager);
+    LOCKFILES
+        .iter()
+        .find(|(name, _)| named == Some(name))
+        .or_else(|| LOCKFILES.iter().find(|(_, file)| root.join(file).exists()))
+        .map_or("npm", |(name, _)| name)
 }
 
 fn read_package(folder: &Path) -> Option<PackageJson> {
@@ -335,7 +354,7 @@ pub(crate) fn needs_install(root: &str) -> bool {
     let installed = if package_manager(dependency_root(site)) == "pnpm" {
         site.join("node_modules").exists()
     } else {
-        // npm and Yarn put a workspace's packages at its top.
+        // npm, Yarn and Bun put a workspace's packages at its top.
         package_folders(site).iter().any(|folder| folder.exists())
     };
     has_packages && !installed
@@ -386,6 +405,29 @@ mod tests {
         ] {
             assert_eq!(version_number(output), version);
         }
+    }
+
+    #[test]
+    fn the_package_manager_is_named_or_left_a_lockfile() {
+        let manager = |package: &str, lockfiles: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("package.json"), package).unwrap();
+            for name in lockfiles {
+                std::fs::write(dir.path().join(name), "").unwrap();
+            }
+            package_manager(dir.path())
+        };
+        assert_eq!(manager("{}", &[]), "npm");
+        assert_eq!(manager("{}", &["bun.lock"]), "bun");
+        assert_eq!(manager("{}", &["bun.lockb"]), "bun");
+        assert_eq!(manager("{}", &["yarn.lock"]), "yarn");
+        assert_eq!(manager("{}", &["yarn.lock", "bun.lockb"]), "bun");
+        let named = |name: &str| format!(r#"{{"packageManager":"{name}"}}"#);
+        assert_eq!(manager(&named("bun@1.3.14"), &[]), "bun");
+        assert_eq!(manager(&named("pnpm@10.4.0+sha512.abc"), &[]), "pnpm");
+        assert_eq!(manager(&named("npm@11.0.0"), &["yarn.lock"]), "npm");
+        // Nothing Posto knows how to run.
+        assert_eq!(manager(&named("vlt@1.0.0"), &["yarn.lock"]), "yarn");
     }
 
     #[test]
