@@ -25,7 +25,7 @@
 use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::parse_cdn_sources;
 use crate::types::{
-    CdnSource, CollectionSort, Diagnostic, Field, FieldTemplateSchema, PagesConfig, SortDirection,
+    CdnSource, CollectionSort, Diagnostic, Field, FieldTemplateSchema, SiteConfig, SortDirection,
     TemplateEditBehavior,
 };
 use serde_json::{Map, Value};
@@ -192,7 +192,7 @@ pub fn parse_posto_collection(source: &str) -> Option<PostoCollectionSettings> {
 /// collection name; settings for names with no entry are ignored, and entries
 /// without settings pass through unchanged (aside from `order`, which every
 /// collection named in `collection_order` receives).
-pub fn merge_posto_config(config: &PagesConfig, posto: Option<&PostoConfig>) -> PagesConfig {
+pub fn merge_posto_config(config: &SiteConfig, posto: Option<&PostoConfig>) -> SiteConfig {
     let merged = merge_collection_settings(config, posto);
     let sources = posto
         .and_then(|posto| posto.media_sources.as_deref())
@@ -217,7 +217,7 @@ fn field_media_sources(fields: &[Field], out: &mut Vec<String>) {
 
 /// Attaches connection details and reports schema bindings that have none.
 /// Media bound to an undefined source simply stays local.
-fn apply_cdn_sources(mut config: PagesConfig, sources: &[CdnSource]) -> PagesConfig {
+fn apply_cdn_sources(mut config: SiteConfig, sources: &[CdnSource]) -> SiteConfig {
     let known = |name: &str| sources.iter().any(|source| source.name == name);
     let mut bindings: Vec<(String, String)> = Vec::new();
     let mut bind = |collection: &str, source: &str| {
@@ -273,7 +273,7 @@ fn apply_cdn_sources(mut config: PagesConfig, sources: &[CdnSource]) -> PagesCon
     config
 }
 
-fn merge_collection_settings(config: &PagesConfig, posto: Option<&PostoConfig>) -> PagesConfig {
+fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -> SiteConfig {
     let Some(posto) = posto else {
         return config.clone();
     };
@@ -321,7 +321,7 @@ fn merge_collection_settings(config: &PagesConfig, posto: Option<&PostoConfig>) 
             }
             // Filename participates in the same arbitrary field-schema map while
             // the existing creation/rename pipeline continues to consume the
-            // effective ContentEntry filename template.
+            // effective Collection filename template.
             if let Some((_, schema)) = fields.iter().find(|(name, _)| name == "filename") {
                 entry.filename = schema
                     .as_ref()

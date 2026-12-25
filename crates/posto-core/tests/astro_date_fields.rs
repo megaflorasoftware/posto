@@ -2,7 +2,7 @@
 //! output those fields produce is checked with the frontmatter writer.
 
 use posto_core::astro::collections::parse_collection_schema;
-use posto_core::pagescms::config::plain_date_field;
+use posto_core::schema::plain_date_field;
 use posto_core::Field;
 use serde_json::{json, Map, Value};
 

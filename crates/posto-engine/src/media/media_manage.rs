@@ -18,7 +18,7 @@ use posto_backend::media::deletes::DeleteIntent;
 use posto_core::media::sources::cdn_object_for_url;
 use posto_core::project::entry_ids::path_entry_id;
 use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
-use posto_core::{CdnSource, FileGroup, MediaLibrary, PagesConfig, PathSegment};
+use posto_core::{CdnSource, FileGroup, MediaLibrary, PathSegment, SiteConfig};
 use serde_json::{Map, Value};
 
 fn plural(count: usize, one: &str, many: String) -> String {
@@ -154,7 +154,7 @@ pub fn filename_error(original: &str, filename: &str) -> Option<String> {
 pub fn rename_file_media_item(
     root: &str,
     media_root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
     file_path: &str,
     filename: &str,
@@ -341,7 +341,7 @@ pub fn library_filename_error(asset: &ImageLibraryAsset, filename: &str) -> Opti
 #[derive(Clone, Debug)]
 pub struct LibraryEdit<'a> {
     pub root: &'a str,
-    pub config: &'a PagesConfig,
+    pub config: &'a SiteConfig,
     pub groups: &'a [FileGroup],
     pub library: &'a MediaLibrary,
     pub asset: &'a ImageLibraryAsset,

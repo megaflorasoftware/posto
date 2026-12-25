@@ -7,7 +7,7 @@ use posto_core::posto::config::{
 };
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
-use posto_core::{MediaEntry, PagesConfig, ProjectIo};
+use posto_core::{MediaEntry, ProjectIo, SiteConfig};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -15,10 +15,10 @@ use std::sync::Arc;
 pub struct Schemas {
     root: String,
     project: ProjectType,
-    derived: Option<PagesConfig>,
+    derived: Option<SiteConfig>,
     posto: Option<PostoConfig>,
     /// The framework's collections with `.posto/` merged on top.
-    pub config: Arc<PagesConfig>,
+    pub config: Arc<SiteConfig>,
     /// What couldn't be read, for the notice above the editor.
     pub error: Option<String>,
 }
@@ -66,7 +66,7 @@ fn load_derived_config(
     root: &str,
     adapter: &dyn ProjectAdapter,
     io: &dyn ProjectIo,
-) -> Result<Option<PagesConfig>, String> {
+) -> Result<Option<SiteConfig>, String> {
     let Some(loaded) = adapter.load_derived_config(root, io)? else {
         return Ok(None);
     };
@@ -123,10 +123,10 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
 }
 
 fn resolve_effective_config(
-    derived: Option<&PagesConfig>,
+    derived: Option<&SiteConfig>,
     posto: Option<&PostoConfig>,
     default_media: &[MediaEntry],
-) -> PagesConfig {
+) -> SiteConfig {
     let mut config = derived.cloned().unwrap_or_default();
     if config.media.is_empty() {
         config.media = default_media.to_vec();
@@ -138,7 +138,7 @@ fn resolve_effective_config(
 mod tests {
     use super::*;
     use posto_core::project::registry::project_adapter;
-    use posto_core::{ContentEntry, Diagnostic, DirFile, PathKind};
+    use posto_core::{Collection, Diagnostic, DirFile, PathKind};
     use std::collections::BTreeMap;
 
     /// Files in memory. One whose content is `None` can't be read.
@@ -295,15 +295,15 @@ mod tests {
             code: "fixture".to_string(),
             message: "Fixture diagnostic".to_string(),
         };
-        let entry = |name: &str| ContentEntry {
+        let entry = |name: &str| Collection {
             name: name.to_string(),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
-        let derived = PagesConfig {
+        let derived = SiteConfig {
             media: vec![media("framework", "public", "/", None)],
             content: vec![entry("posts"), entry("authors")],
             diagnostics: Some(vec![diagnostic]),
-            ..PagesConfig::default()
+            ..SiteConfig::default()
         };
         let posto = PostoConfig {
             collection_order: Some(vec!["authors".to_string(), "posts".to_string()]),
@@ -319,9 +319,9 @@ mod tests {
         let config = resolve_effective_config(None, None, &default);
         assert_eq!(
             config,
-            PagesConfig {
+            SiteConfig {
                 media: default.to_vec(),
-                ..PagesConfig::default()
+                ..SiteConfig::default()
             }
         );
     }

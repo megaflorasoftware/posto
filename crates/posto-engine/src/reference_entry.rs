@@ -15,14 +15,14 @@ use crate::data_entries::create_data_document_entry;
 use crate::form::FormContext;
 use crate::form_model::{js_slice_from, reference_template, root_relative, utf16_len};
 use crate::new_file::build_new_file_from_values;
-use posto_core::{ContentEntry, Field, FileEntry, FileGroup};
+use posto_core::{Collection, Field, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Creates the drafted entry and returns the value the reference field
 /// stores for it. Blocks.
 pub fn create_reference_entry(
-    collection: &ContentEntry,
+    collection: &Collection,
     field: &Field,
     values: &Map<String, Value>,
     context: &FormContext,
@@ -69,7 +69,7 @@ pub fn create_reference_entry(
 /// The value a reference field stores for a file just created at `path`
 /// from `values`.
 pub fn reference_value(
-    collection: &ContentEntry,
+    collection: &Collection,
     field: &Field,
     path: &str,
     values: &Map<String, Value>,
@@ -123,7 +123,7 @@ mod tests {
     use super::*;
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
-    use posto_core::{PagesConfig, PathSegment};
+    use posto_core::{PathSegment, SiteConfig};
     use std::collections::HashMap;
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
@@ -134,7 +134,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path().to_text();
         std::fs::create_dir_all(dir.path().join("src/content/authors")).expect("authors dir");
-        let config: PagesConfig = serde_json::from_value(serde_json::json!({
+        let config: SiteConfig = serde_json::from_value(serde_json::json!({
             "content": [{
                 "name": "authors", "label": "Authors", "path": "src/content/authors", "filename": "{primary}.md",
                 "fields": [{"name": "title", "label": "Name", "type": "string", "required": true}]

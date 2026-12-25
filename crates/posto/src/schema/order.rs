@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::posto::config::POSTO_INDEX_PATH;
-use posto_core::ContentEntry;
+use posto_core::Collection;
 use posto_engine::collection_settings::CollectionOrder;
 
 pub struct CollectionOrderDialog {
@@ -27,7 +27,7 @@ impl CollectionOrderDialog {
     /// `collections` are in the order the sidebar shows them.
     pub fn open(
         root: String,
-        collections: Vec<ContentEntry>,
+        collections: Vec<Collection>,
         on_saved: OnSaved,
         window: &mut Window,
         cx: &mut App,

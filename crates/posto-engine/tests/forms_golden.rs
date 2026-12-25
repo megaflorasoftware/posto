@@ -6,7 +6,7 @@ use posto_core::pagescms::frontmatter::parse_file;
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document,
 };
-use posto_core::{ContentEntry, DataEntryRef, FileEntry, FileGroup, PagesConfig, PathSegment};
+use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use posto_engine::data_entries::document_format;
 use posto_engine::form::{Form, FormChange};
 use posto_engine::new_file::{build_new_file_from_values, rename_target_for_content};
@@ -18,11 +18,11 @@ fn path(value: &Value) -> Vec<PathSegment> {
     serde_json::from_value(value.clone()).expect("path")
 }
 
-fn config(case: &Value) -> PagesConfig {
+fn config(case: &Value) -> SiteConfig {
     serde_json::from_value(case["config"].clone()).expect("config")
 }
 
-fn entry(case: &Value) -> Option<ContentEntry> {
+fn entry(case: &Value) -> Option<Collection> {
     let name = case["collection"].as_str()?;
     let config = config(case);
     let entry = config

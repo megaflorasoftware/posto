@@ -5,7 +5,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, Diagnostic, FileEntry, FileGroup, PagesConfig};
+use posto_core::{Collection, Diagnostic, FileEntry, FileGroup, SiteConfig};
 use posto_engine::sidebar_tree::{
     can_create_file_in_group, menu_rows, orderable_collections, sidebar_display_tree, tree_cursor,
     tree_step, visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey,
@@ -22,7 +22,7 @@ pub enum FilesEvent {
     Open(Arc<FileEntry>),
     Delete(Arc<FileEntry>),
     NewFile(FileGroup),
-    CollectionSettings(Arc<ContentEntry>, Vec<FileEntry>),
+    CollectionSettings(Arc<Collection>, Vec<FileEntry>),
     /// Developer mode: the order of collections.
     CollectionOrder,
 }
@@ -84,7 +84,7 @@ impl FilesSidebar {
         &mut self,
         root: &str,
         groups: &[FileGroup],
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
         cx: &mut Context<Self>,
     ) {
         if self.root != root {

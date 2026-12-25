@@ -2,20 +2,20 @@
 
 mod project_support;
 
-use posto_core::pagescms::config::{
+use posto_core::schema::filename::{
     entry_filename_pattern, generate_filename, renamed_filename, DEFAULT_FILENAME_PATTERN,
 };
-use posto_core::{ContentEntry, EntryType};
+use posto_core::{Collection, EntryType};
 use project_support::field;
 use serde_json::{json, Map, Value};
 
-fn blog() -> ContentEntry {
-    ContentEntry {
+fn blog() -> Collection {
+    Collection {
         name: "blog".into(),
         kind: EntryType::Collection,
         path: "src/blog".into(),
         fields: vec![field("title", "string"), field("slug", "string")],
-        ..ContentEntry::default()
+        ..Collection::default()
     }
 }
 
@@ -57,12 +57,12 @@ fn produces_a_rename_target_when_the_slug_changes() {
 #[test]
 fn filename_defaults_come_from_neutral_entry_metadata() {
     assert_eq!(entry_filename_pattern(&blog()), DEFAULT_FILENAME_PATTERN);
-    let fallback = ContentEntry {
+    let fallback = Collection {
         filename_fallback: Some("{primary}.mdx".into()),
         ..blog()
     };
     assert_eq!(entry_filename_pattern(&fallback), "{primary}.mdx");
-    let explicit = ContentEntry {
+    let explicit = Collection {
         filename: Some("{fields.slug}.md".into()),
         ..fallback
     };

@@ -4,7 +4,7 @@
 
 use crate::project::detect::ProjectType;
 use crate::project::entry_ids::EntryIdSource;
-use crate::types::{Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
+use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ pub type ProjectDiagnostic = Diagnostic;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DerivedConfig {
-    pub config: PagesConfig,
+    pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
 }
 
@@ -131,7 +131,7 @@ pub trait ComponentSchemaSource: Send + Sync {
         &self,
         component: &ComponentRef,
         io: &dyn ProjectIo,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
     fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
 }
@@ -163,7 +163,7 @@ pub trait ProjectAdapter: Send + Sync {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
-    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule>;
+    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
     fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
@@ -233,7 +233,7 @@ pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
     adapter: &dyn ProjectAdapter,
     root: &str,
     paths: &[S],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Vec<InvalidationScope> {
     invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
 }

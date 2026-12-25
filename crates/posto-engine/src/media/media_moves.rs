@@ -18,7 +18,7 @@ use super::paths::{
 };
 use posto_core::project::entry_ids::path_entry_id;
 use posto_core::project::media_library::ImageLibraryAsset;
-use posto_core::{FileEntry, FileGroup, MediaLibrary, PagesConfig};
+use posto_core::{FileEntry, FileGroup, MediaLibrary, SiteConfig};
 use posto_richtext::markdown::media::public_media_output_path;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -68,7 +68,7 @@ pub(crate) fn metadata_alt(metadata: &Map<String, Value>) -> Option<String> {
 #[derive(Clone, Debug, Default)]
 pub struct FileMediaMoveInput {
     pub root: String,
-    pub config: PagesConfig,
+    pub config: SiteConfig,
     pub media_root: String,
     pub groups: Vec<FileGroup>,
     /// Every folder below the media root.
@@ -271,7 +271,7 @@ impl FileMediaMove {
 pub struct ImageLibraryMoveInput {
     pub root: String,
     pub library: MediaLibrary,
-    pub config: PagesConfig,
+    pub config: SiteConfig,
     pub groups: Vec<FileGroup>,
     pub library_root: String,
     /// Every folder in the library.

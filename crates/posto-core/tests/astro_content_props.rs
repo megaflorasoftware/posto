@@ -5,7 +5,7 @@
 
 use posto_core::mdx::*;
 use posto_core::{
-    CollectionSchema, ContentEntry, EntryType, Field, ListOption, MediaLibrary, MetadataExtension,
+    Collection, CollectionSchema, EntryType, Field, ListOption, MediaLibrary, MetadataExtension,
 };
 use serde_json::Value;
 
@@ -22,8 +22,8 @@ fn required(mut field: Field) -> Field {
     field
 }
 
-fn posts() -> ContentEntry {
-    ContentEntry {
+fn posts() -> Collection {
+    Collection {
         name: "posts".into(),
         label: Some("Posts".into()),
         kind: EntryType::Collection,
@@ -35,17 +35,17 @@ fn posts() -> ContentEntry {
                 ..field("author", "object")
             },
         ],
-        ..ContentEntry::default()
+        ..Collection::default()
     }
 }
 
-fn authors() -> ContentEntry {
-    ContentEntry {
+fn authors() -> Collection {
+    Collection {
         name: "authors".into(),
         kind: EntryType::Collection,
         path: "src/content/authors".into(),
         fields: vec![field("name", "string")],
-        ..ContentEntry::default()
+        ..Collection::default()
     }
 }
 
@@ -184,13 +184,13 @@ fn expands_a_whole_props_data_alias() {
 
 #[test]
 fn keeps_custom_generated_entry_ids_as_manual_strings() {
-    let custom = ContentEntry {
+    let custom = Collection {
         name: "customIds".into(),
         kind: EntryType::Collection,
         path: "src/data/custom".into(),
         opaque_entry_ids: Some(true),
         fields: vec![field("title", "string")],
-        ..ContentEntry::default()
+        ..Collection::default()
     };
     let context = AstroPropTypeContext {
         collections: vec![CollectionSchema {

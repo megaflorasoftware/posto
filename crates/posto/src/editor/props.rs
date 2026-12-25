@@ -8,7 +8,7 @@ use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{parse_props, scan_jsx_block, JsxBlock, MdxProp};
 use posto_core::project::adapter::ComponentFields;
-use posto_core::{ContentEntry, Field};
+use posto_core::{Collection, Field};
 use posto_engine::component_props::{
     children_source, edited_props, inline_source, prop_rows, prop_values, slot_texts, PropRow,
 };
@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 pub struct DocumentContext {
     pub site: Entity<SiteSession>,
     pub path: String,
-    pub entry: Option<ContentEntry>,
+    pub entry: Option<Collection>,
     /// The frontmatter, which media folders can be named after.
     pub frontmatter: Map<String, Value>,
 }

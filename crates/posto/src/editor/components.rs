@@ -7,7 +7,7 @@ use gpui_kit::*;
 use posto_backend::NativeIo;
 use posto_core::mdx::{import_info, resolve_import_path};
 use posto_core::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use posto_core::PagesConfig;
+use posto_core::SiteConfig;
 use posto_engine::spotlight::SpotlightItem;
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use serde_json::{json, Value};
@@ -18,7 +18,7 @@ pub fn load_components(
     source: &dyn ComponentSchemaSource,
     document_path: &str,
     imports: &[String],
-    config: &PagesConfig,
+    config: &SiteConfig,
 ) -> HashMap<String, ComponentFields> {
     let mut components = HashMap::new();
     for statement in imports {

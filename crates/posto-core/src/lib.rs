@@ -10,6 +10,7 @@ pub mod media;
 pub mod pagescms;
 pub mod posto;
 pub mod project;
+pub mod schema;
 pub mod seo;
 pub mod types;
 pub mod yaml;

@@ -3,13 +3,15 @@
 //! the template reads. Ported from `newFile.ts`.
 
 use crate::editor_tabs::is_markdown;
-use posto_core::pagescms::config::{
-    collection_extension, entry_filename_pattern, generate_filename, match_collection_for_dir,
-    match_entry, new_entry_values, plain_date_field, renamed_filename,
-};
 use posto_core::pagescms::frontmatter::{parse_file, set_value, SetOptions};
+use posto_core::schema::filename::{
+    collection_extension, entry_filename_pattern, generate_filename, new_entry_values,
+    renamed_filename,
+};
+use posto_core::schema::matching::{match_collection_for_dir, match_entry};
+use posto_core::schema::plain_date_field;
 use posto_core::yaml::YamlDoc;
-use posto_core::{EntryType, FileGroup, PagesConfig, PathSegment, TemplateEditBehavior};
+use posto_core::{EntryType, FileGroup, PathSegment, SiteConfig, TemplateEditBehavior};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -56,7 +58,7 @@ fn untitled(group: &FileGroup) -> NewFile {
 /// ("Untitled" for the primary field, today for dates the template needs,
 /// schema defaults for the rest), and the content carries those defaults.
 /// Elsewhere it's `untitled.md` titled "Untitled".
-pub fn build_new_file(root: &str, group: &FileGroup, config: &PagesConfig) -> NewFile {
+pub fn build_new_file(root: &str, group: &FileGroup, config: &SiteConfig) -> NewFile {
     let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
         return untitled(group);
     };
@@ -69,7 +71,7 @@ pub fn build_new_file(root: &str, group: &FileGroup, config: &PagesConfig) -> Ne
 pub fn build_new_file_from_values(
     root: &str,
     group: &FileGroup,
-    config: &PagesConfig,
+    config: &SiteConfig,
     values: &Map<String, Value>,
 ) -> NewFile {
     let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
@@ -137,7 +139,7 @@ pub fn rename_target_for_content(
     root: &str,
     path: &str,
     content: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
 ) -> Option<String> {
     let entry = match_entry(config, root, path)?;
     if entry.kind != EntryType::Collection {
@@ -171,7 +173,7 @@ mod tests {
     use posto_core::FileEntry;
     use serde_json::json;
 
-    fn config(entry: Value) -> PagesConfig {
+    fn config(entry: Value) -> SiteConfig {
         serde_json::from_value(json!({"media": [], "content": [entry]})).expect("config")
     }
 
@@ -204,7 +206,7 @@ mod tests {
         let created = build_new_file(
             "/site",
             &group("/site/notes", &["untitled.md"]),
-            &PagesConfig::default(),
+            &SiteConfig::default(),
         );
         assert_eq!(
             created,

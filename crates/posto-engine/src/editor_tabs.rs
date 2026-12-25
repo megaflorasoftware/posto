@@ -2,7 +2,7 @@
 //! ("content") or the file's raw text.
 
 use posto_core::pagescms::frontmatter::parse_file;
-use posto_core::{ContentEntry, DataEntryRef};
+use posto_core::{Collection, DataEntryRef};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub fn default_editor_tab_for_file(
 pub fn editor_tabs_for_file(
     file_path: Option<&str>,
     file_content: &str,
-    entry: Option<&ContentEntry>,
+    entry: Option<&Collection>,
     developer_mode: bool,
 ) -> Vec<EditorTab> {
     let Some(file_path) = file_path else {

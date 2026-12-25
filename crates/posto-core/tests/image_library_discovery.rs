@@ -3,7 +3,7 @@
 mod project_support;
 
 use posto_core::astro::collections::{build_astro_config, parse_loader_config, Loaders};
-use posto_core::{CollectionSchema, Field, ListOption, PagesConfig};
+use posto_core::{CollectionSchema, Field, ListOption, SiteConfig};
 use project_support::field;
 
 fn loaders() -> Loaders {
@@ -71,7 +71,7 @@ fn required(field: Field) -> Field {
     }
 }
 
-fn config() -> PagesConfig {
+fn config() -> SiteConfig {
     let nested = Field {
         fields: Some(vec![
             required(field("source", "string")),

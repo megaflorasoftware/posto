@@ -21,7 +21,7 @@ use posto_core::pagescms::frontmatter_scalars::scalar_frontmatter;
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document,
 };
-use posto_core::{ContentEntry, DataEntryRef, FileEntry, FileGroup, PagesConfig, PathSegment};
+use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -88,7 +88,7 @@ pub fn load_physical_groups(root: &str) -> Result<Vec<FileGroup>, String> {
 /// One group per data-document collection, each entry a sidebar file.
 /// Blocks. Missing or unreadable documents are left out, never hiding the
 /// folders.
-pub fn load_data_groups(root: &str, config: Option<&PagesConfig>, enabled: bool) -> Vec<FileGroup> {
+pub fn load_data_groups(root: &str, config: Option<&SiteConfig>, enabled: bool) -> Vec<FileGroup> {
     if !enabled {
         return Vec::new();
     }
@@ -116,7 +116,7 @@ fn path_key(path: &[PathSegment]) -> String {
 
 /// A data collection's group from its document's text; `None` when the
 /// collection has no data file or the document doesn't parse.
-pub fn data_group(root: &str, collection: &ContentEntry, source: &str) -> Option<FileGroup> {
+pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<FileGroup> {
     let data_file = collection.data_file.as_ref()?;
     let path = format!("{root}/{}", data_file.path);
     let parsed = parse_data_document(source, document_format(data_file.format));
@@ -174,7 +174,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn authors() -> ContentEntry {
+    fn authors() -> Collection {
         serde_json::from_value(json!({
             "name": "authors", "type": "collection", "path": "data",
             "dataFile": {"format": "json", "path": "data/authors.json"}, "fields": []

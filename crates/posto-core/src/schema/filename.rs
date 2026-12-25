@@ -1,0 +1,342 @@
+//! Filename templates: naming new files and renaming them as their
+//! frontmatter changes.
+
+use crate::jsext::js_trim;
+use crate::types::{Collection, Field};
+use regex::{Captures, Regex};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
+
+/// Stringifies a scalar field value. Objects/arrays have no filename-safe
+/// representation, so they're treated as empty rather than `[object Object]`.
+fn scalar_string(value: Option<&Value>) -> String {
+    value.map(crate::js::scalar_string).unwrap_or_default()
+}
+
+/// File extension the collection's entries use: the explicit `extension`
+/// setting, else the extension of its `filename` template. `None` when
+/// neither names one — callers should then accept any extension.
+pub fn collection_extension(entry: &Collection) -> Option<String> {
+    if let Some(extension) = entry
+        .extension
+        .as_ref()
+        .filter(|extension| !extension.is_empty())
+    {
+        return Some(extension.clone());
+    }
+    static EXTENSION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)$").unwrap());
+    let filename = entry.filename.as_deref()?;
+    EXTENSION
+        .captures(filename)
+        .map(|captures| captures[1].to_lowercase())
+}
+
+/// The field new-entry filenames derive from: the one named `title`, else the
+/// first non-object field.
+pub fn primary_field(entry: &Collection) -> Option<&Field> {
+    entry
+        .fields
+        .iter()
+        .find(|field| field.name == "title")
+        .or_else(|| entry.fields.iter().find(|field| field.kind != "object"))
+}
+
+/// Slugification for filenames: lowercase, non-alphanumerics collapsed to `-`.
+pub fn slugify(value: &str) -> String {
+    let decomposed: String = value
+        .to_lowercase()
+        .nfkd()
+        .filter(|c| !('\u{300}'..='\u{36F}').contains(c))
+        .collect();
+    let mut slug = String::new();
+    let mut gap = false;
+    for c in decomposed.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            if gap && !slug.is_empty() {
+                slug.push('-');
+            }
+            gap = false;
+            slug.push(c);
+        } else {
+            gap = true;
+        }
+    }
+    slug
+}
+
+/// Default filename pattern for collections without a `filename` setting.
+pub const DEFAULT_FILENAME_PATTERN: &str = "{year}-{month}-{day}-{primary}.md";
+
+const DATE_TOKENS: [&str; 6] = ["year", "month", "day", "hour", "minute", "second"];
+
+fn current_date_tokens() -> BTreeMap<String, String> {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    BTreeMap::from([
+        ("year".to_string(), now.year().to_string()),
+        ("month".to_string(), format!("{:02}", now.month())),
+        ("day".to_string(), format!("{:02}", now.day())),
+        ("hour".to_string(), format!("{:02}", now.hour())),
+        ("minute".to_string(), format!("{:02}", now.minute())),
+        ("second".to_string(), format!("{:02}", now.second())),
+    ])
+}
+
+/// Filename template for the entry's new files: the entry's `filename`
+/// setting, else an adapter-provided fallback, else the date-prefixed default.
+pub fn entry_filename_pattern(entry: &Collection) -> &str {
+    entry
+        .filename
+        .as_deref()
+        .or(entry.filename_fallback.as_deref())
+        .unwrap_or(DEFAULT_FILENAME_PATTERN)
+}
+
+/// Frontmatter field a filename token reads. `{primary}` and its historical
+/// `{slug}` alias resolve to the entry's primary field. `None` when either
+/// alias can't resolve because the entry has no primary field.
+fn filename_field_name(entry: &Collection, token: &str, explicit_field: bool) -> Option<String> {
+    if !explicit_field && (token == "primary" || token == "slug") {
+        return primary_field(entry).map(|field| field.name.clone());
+    }
+    Some(token.to_string())
+}
+
+static FIELD_TEMPLATE_TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{(?:fields\.)?([^}|]+)(\|slug)?\}").unwrap());
+
+/// Expands field tokens shared by filename and media-folder templates.
+/// `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
+/// Returns `None` while any referenced field is missing or empty.
+pub fn expand_field_template(template: &str, values: &Map<String, Value>) -> Option<String> {
+    let mut missing = false;
+    let expanded = FIELD_TEMPLATE_TOKEN.replace_all(template, |captures: &Captures| {
+        let name = &captures[1];
+        let mut value = values.get(name);
+        if value.is_none() && name.contains('.') {
+            let mut current: Option<&Value> = None;
+            let mut container = Some(values);
+            for part in name.split('.') {
+                let Some(object) = container else {
+                    current = None;
+                    break;
+                };
+                current = object.get(part);
+                container = current.and_then(Value::as_object);
+            }
+            value = current;
+        }
+        let text = scalar_string(value);
+        if js_trim(&text).is_empty() {
+            missing = true;
+            return String::new();
+        }
+        if captures.get(2).is_some() {
+            slugify(&text)
+        } else {
+            js_trim(&text).to_string()
+        }
+    });
+    (!missing).then(|| expanded.into_owned())
+}
+
+struct FilenameFieldToken {
+    name: String,
+    slugged: bool,
+}
+
+/// Field dependencies in a filename pattern. Primary/slug aliases retain
+/// their legacy slugified behavior; explicit fields are raw unless `|slug`
+/// is present.
+fn filename_field_tokens(pattern: &str, entry: &Collection) -> Vec<FilenameFieldToken> {
+    let mut tokens = Vec::new();
+    for captures in FIELD_TEMPLATE_TOKEN.captures_iter(pattern) {
+        let token = &captures[1];
+        let explicit_field = captures[0].starts_with("{fields.");
+        if !explicit_field && DATE_TOKENS.contains(&token) {
+            continue;
+        }
+        let Some(name) = filename_field_name(entry, token, explicit_field) else {
+            continue;
+        };
+        tokens.push(FilenameFieldToken {
+            name,
+            slugged: captures.get(2).is_some() || token == "primary" || token == "slug",
+        });
+    }
+    tokens
+}
+
+/// Expands a filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
+/// `{minute}`/`{second}` from the current time (or `dates` overrides), and
+/// `{primary}`/`{slug}`/`{fields.x}`/`{x}` from `values` (resolved via
+/// `filename_field_name`). Explicit fields are inserted raw; adding
+/// `|slug` slugifies them. The primary/slug aliases remain slugified for
+/// backwards compatibility.
+pub fn generate_filename(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    dates: Option<&BTreeMap<String, String>>,
+) -> String {
+    let mut date_tokens = current_date_tokens();
+    if let Some(dates) = dates {
+        date_tokens.extend(
+            dates
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    static DATE_TOKEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\{(year|month|day|hour|minute|second)\}").unwrap());
+    let dated = DATE_TOKEN.replace_all(pattern, |captures: &Captures| {
+        date_tokens
+            .get(&captures[1])
+            .cloned()
+            .unwrap_or_else(|| "undefined".to_string())
+    });
+    FIELD_TEMPLATE_TOKEN
+        .replace_all(&dated, |captures: &Captures| {
+            let token = &captures[1];
+            let explicit_field = captures[0].starts_with("{fields.");
+            let Some(name) = filename_field_name(entry, token, explicit_field) else {
+                return "untitled".to_string(); // `{primary}` with no primary field
+            };
+            let text = scalar_string(values.get(&name));
+            if text.is_empty() {
+                return String::new();
+            }
+            let slugged = captures.get(2).is_some()
+                || (!explicit_field && (token == "primary" || token == "slug"));
+            if slugged {
+                slugify(&text)
+            } else {
+                js_trim(&text).to_string()
+            }
+        })
+        .into_owned()
+}
+
+/// Frontmatter field names a filename pattern derives from (resolved via
+/// `filename_field_name`). Date tokens are excluded — they come from the
+/// clock, not from content.
+pub fn pattern_fields(pattern: &str, entry: &Collection) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for token in filename_field_tokens(pattern, entry) {
+        if !names.contains(&token.name) {
+            names.push(token.name);
+        }
+    }
+    names
+}
+
+/// Initial frontmatter values for a new entry: field `default`s, today's date for date fields
+/// the filename pattern needs, and "Untitled" for the primary field — so a
+/// new file always has enough to derive a filename from.
+pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value> {
+    let mut values = Map::new();
+    for field in &entry.fields {
+        if field.name == "body" {
+            continue;
+        }
+        if let Some(default) = &field.default {
+            values.insert(field.name.clone(), default.clone());
+        }
+    }
+    // `toISOString` is UTC.
+    let today = Value::String(chrono::Utc::now().format("%Y-%m-%d").to_string());
+    for name in pattern_fields(pattern, entry) {
+        if values.contains_key(&name) {
+            continue;
+        }
+        if entry
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .is_some_and(|field| field.kind == "date")
+        {
+            values.insert(name, today.clone());
+        }
+    }
+    if let Some(primary) = primary_field(entry) {
+        if !values.contains_key(&primary.name) {
+            let value = if primary.kind == "date" {
+                today
+            } else {
+                Value::String("Untitled".into())
+            };
+            values.insert(primary.name.clone(), value);
+        }
+    }
+    // JavaScript lists index-like keys first, and the form iterates in order.
+    let mut values = Value::Object(values);
+    crate::jsext::js_key_order(&mut values);
+    match values {
+        Value::Object(values) => values,
+        _ => Map::new(),
+    }
+}
+
+/// Filename a file should have after its frontmatter changed, per the
+/// pattern. Date/time tokens keep the values baked into the current filename
+/// when it still matches the pattern (a title edit must not move an old
+/// post's date prefix to today); only when it doesn't do they fall back to
+/// now. Returns `None` when the pattern derives from no fields, a needed
+/// field is empty (mid-edit states shouldn't produce broken names), or the
+/// name is already correct.
+pub fn renamed_filename(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    current_name: &str,
+) -> Option<String> {
+    if pattern_fields(pattern, entry).is_empty() {
+        return None;
+    }
+    for token in filename_field_tokens(pattern, entry) {
+        let text = scalar_string(values.get(&token.name));
+        if js_trim(&text).is_empty() || (token.slugged && slugify(&text).is_empty()) {
+            return None;
+        }
+    }
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").unwrap());
+    let mut captured: Vec<&str> = Vec::new();
+    let mut source = String::from("^");
+    let mut last = 0;
+    for captures in TOKEN.captures_iter(pattern) {
+        let whole = captures.get(0).map_or(0..0, |whole| whole.range());
+        source.push_str(&regex::escape(&pattern[last..whole.start]));
+        let token = captures.get(1).map_or("", |token| token.as_str());
+        if token == "year" {
+            source.push_str("([0-9]{4})");
+            captured.push(token);
+        } else if DATE_TOKENS.contains(&token) {
+            source.push_str("([0-9]{2})");
+            captured.push(token);
+        } else {
+            source.push_str("(?:[^/]*?)");
+        }
+        last = whole.end;
+    }
+    source.push_str(&regex::escape(&pattern[last..]));
+    source.push('$');
+    let mut dates = BTreeMap::new();
+    if let Some(found) = Regex::new(&source)
+        .ok()
+        .and_then(|regex| regex.captures(current_name))
+    {
+        for (index, token) in captured.iter().enumerate() {
+            if let Some(value) = found.get(index + 1) {
+                dates.insert(token.to_string(), value.as_str().to_string());
+            }
+        }
+    }
+    let next = generate_filename(pattern, entry, values, Some(&dates));
+    if next == current_name || next.is_empty() || next.contains('/') || next.starts_with('.') {
+        return None;
+    }
+    Some(next)
+}

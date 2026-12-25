@@ -5,11 +5,11 @@ mod project_support;
 use posto_core::astro::collections::{
     build_astro_config, parse_collection_schema, parse_loader_config,
 };
+use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::{
     cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
     media_source_annotation, parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
 };
-use posto_core::pagescms::config::media_input_path;
 use posto_core::posto::annotations::{field_default_annotation, FieldDefault, FieldDefaultSource};
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig,
@@ -21,7 +21,7 @@ use posto_core::project::media_library::{
 };
 use posto_core::{
     CdnSource, CollectionSchema, Field, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
-    PagesConfig,
+    SiteConfig,
 };
 use project_support::{field, strings};
 use serde_json::{json, Map, Value};
@@ -213,7 +213,7 @@ fn collection_order_updates_preserve_sources() {
     );
 }
 
-fn bindings_config() -> PagesConfig {
+fn bindings_config() -> SiteConfig {
     let loaders = parse_loader_config(
         r#"
 const photos = defineCollection({
@@ -692,7 +692,7 @@ fn a_cdn_url_never_resolves_to_a_local_media_path() {
 
 #[test]
 fn configs_without_cdn_media_pass_through_unchanged() {
-    let config = PagesConfig::default();
+    let config = SiteConfig::default();
     assert_eq!(merge_posto_config(&config, None), config);
     assert_eq!(
         merge_posto_config(&config, Some(&PostoConfig::default())),

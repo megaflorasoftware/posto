@@ -1,12 +1,12 @@
 //! The generic fallback adapter, and the Eleventy and Hugo adapters built on it.
 
-use crate::pagescms::config::default_media;
+use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
     PathMatcher, ProjectAdapter, SiteUrlSource,
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
-use crate::types::{MediaEntry, PagesConfig, ProjectIo};
+use crate::types::{MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -76,7 +76,7 @@ impl ProjectAdapter for GenericAdapter {
         Ok(None)
     }
 
-    fn invalidations(&self, root: &str, _config: Option<&PagesConfig>) -> Vec<InvalidationRule> {
+    fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
         rules.push(InvalidationRule {
             paths: vec![

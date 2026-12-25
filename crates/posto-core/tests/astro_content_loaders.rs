@@ -5,7 +5,7 @@ use posto_core::astro::collections::{
     build_astro_config, parse_loader_config, LoaderKind, Loaders,
 };
 use posto_core::mdx::{astro_prop_field, AstroPropDef, AstroPropTypeContext};
-use posto_core::{CollectionSchema, Field, PagesConfig};
+use posto_core::{CollectionSchema, Field, SiteConfig};
 
 fn loaders() -> Loaders {
     parse_loader_config(
@@ -43,7 +43,7 @@ fn schema(name: &str, field: &str, kind: &str) -> CollectionSchema {
     }
 }
 
-fn astro_config() -> PagesConfig {
+fn astro_config() -> SiteConfig {
     build_astro_config(
         &[
             schema("posts", "author", "reference"),

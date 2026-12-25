@@ -3,9 +3,9 @@
 //! against npm `yaml` recorded by scripts/golden/yaml.mjs.
 
 use posto_core::astro::collections::parse_collection_schema;
-use posto_core::pagescms::config::plain_date_field;
 use posto_core::pagescms::frontmatter::{parse_file, serialize_file, set_value, SetOptions};
 use posto_core::pagescms::frontmatter_scalars::scalar_frontmatter;
+use posto_core::schema::plain_date_field;
 use posto_core::yaml::YamlDoc;
 use posto_core::PathSegment;
 use serde_json::{json, Value};

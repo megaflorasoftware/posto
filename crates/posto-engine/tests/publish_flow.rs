@@ -6,7 +6,7 @@ mod media_common;
 
 use media_common::{commit_all, FakeMedia, Site};
 use posto_backend::git::ChangedFile;
-use posto_core::{FileGroup, PagesConfig};
+use posto_core::{FileGroup, SiteConfig};
 use posto_engine::media::media_io::{MediaCredential, MediaInspection, MediaPublishSummary};
 use posto_engine::publish::branches::{
     checkout, conflict_dialog, current_branch, list_branches, Branches, SwitchResult,
@@ -24,7 +24,7 @@ use posto_engine::publish::publish_notes::{kept_copy_notes, publish_stage_label,
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-fn config(with_library: bool) -> PagesConfig {
+fn config(with_library: bool) -> SiteConfig {
     let mut value = json!({
         "media": [],
         "content": [],
@@ -86,7 +86,7 @@ fn stages() -> (
     )
 }
 
-fn run(site: &Site, config: Option<PagesConfig>) -> PublishRun {
+fn run(site: &Site, config: Option<SiteConfig>) -> PublishRun {
     let (_, sink) = stages();
     PublishRun::new(&site.root, "ship it", config, Vec::<FileGroup>::new(), sink)
 }
@@ -277,7 +277,7 @@ fn publishes_with_git_when_nothing_needs_uploading() {
 
     // Sites without CDN sources never plan media.
     site.write("index.md", "# Third\n");
-    let plain: PagesConfig =
+    let plain: SiteConfig =
         serde_json::from_value(json!({ "media": [], "content": [] })).expect("config");
     let media = FakeMedia::default();
     assert!(finished(run(&site, Some(plain)).start(&media)).published);

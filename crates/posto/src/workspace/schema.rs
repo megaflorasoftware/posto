@@ -8,7 +8,7 @@ use crate::schema::{
     TemplateDialog,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, FileEntry, Label, PathSegment};
+use posto_core::{Collection, FileEntry, Label, PathSegment};
 use posto_engine::editor_pane::filename_schema;
 use posto_engine::field_templates::field_schema;
 use posto_engine::form_model::field_at;
@@ -32,7 +32,7 @@ impl Workspace {
 
     /// The open file's collection and the site's root, when a dialog about
     /// it can open.
-    fn open_collection(&self, cx: &App) -> Option<(String, ContentEntry)> {
+    fn open_collection(&self, cx: &App) -> Option<(String, Collection)> {
         let root = self.site.as_ref()?.read(cx).root();
         let entry = self.editor.read(cx).entry()?.clone();
         developer_mode(cx).then_some((root, entry))
@@ -96,7 +96,7 @@ impl Workspace {
 
     pub(super) fn collection_settings(
         &mut self,
-        collection: &ContentEntry,
+        collection: &Collection,
         files: &[FileEntry],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -134,7 +134,7 @@ fn field_path(field_name: &str) -> Vec<PathSegment> {
 }
 
 /// The dialogs name a field by its label, or by its name when it has none.
-fn field_target(root: String, collection: &ContentEntry, field_name: &str) -> FieldTarget {
+fn field_target(root: String, collection: &Collection, field_name: &str) -> FieldTarget {
     let field = field_at(&collection.fields, &field_path(field_name));
     let label = match field.and_then(|field| field.label.as_ref()) {
         Some(Label::Text(label)) => label.clone(),
@@ -153,7 +153,7 @@ fn field_target(root: String, collection: &ContentEntry, field_name: &str) -> Fi
 #[cfg(test)]
 mod tests {
     use super::{field_path, field_target};
-    use posto_core::{ContentEntry, Field, Label, PathSegment};
+    use posto_core::{Collection, Field, Label, PathSegment};
 
     fn field(name: &str, label: Option<Label>, fields: Option<Vec<Field>>) -> Field {
         let mut field: Field =
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn names_fields_by_label_then_name() {
-        let collection = ContentEntry {
+        let collection = Collection {
             name: "posts".into(),
             fields: vec![
                 field("title", Some(Label::Text("Post title".into())), None),
@@ -176,7 +176,7 @@ mod tests {
                     Some(vec![field("description", Some(Label::Hidden(false)), None)]),
                 ),
             ],
-            ..ContentEntry::default()
+            ..Collection::default()
         };
         let label = |name| field_target("/site".into(), &collection, name).label;
         assert_eq!(label("title"), "Post title");

@@ -54,7 +54,7 @@ mod tests {
     use posto_backend::git::ChangedFile;
     use posto_backend::paths::PathExt as _;
     use posto_core::project::media_library::ImageDetails;
-    use posto_core::{CdnSource, PagesConfig};
+    use posto_core::{CdnSource, SiteConfig};
     use posto_engine::media::media_io::{
         MediaInspection, MediaListing, MediaPublishProgress, MediaPublishRequest,
         MediaPublishSummary, ProgressSink, RemoteDeriveRequest, RemoteDerived,
@@ -230,7 +230,7 @@ mod tests {
             .expect("commit");
     }
 
-    fn cdn_config() -> PagesConfig {
+    fn cdn_config() -> SiteConfig {
         serde_json::from_value(json!({
             "media": [],
             "content": [],
@@ -268,7 +268,7 @@ mod tests {
     fn wrap_up(
         sync: &mut GitSync,
         root: &str,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
         outcome: &PublishOutcome,
     ) {
         let local = local_changes(root, config);

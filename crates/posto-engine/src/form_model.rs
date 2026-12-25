@@ -2,11 +2,12 @@
 //! new-entry draft. Ported from `formModel.ts`.
 
 use posto_core::js::scalar_string;
-use posto_core::pagescms::config::{expand_field_template, plain_date_field};
 use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
 use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::plain_date_field;
 use posto_core::yaml::{js_value, YamlDoc};
-use posto_core::{ContentEntry, Field, FileEntry, PathSegment, TemplateEditBehavior};
+use posto_core::{Collection, Field, FileEntry, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -63,7 +64,7 @@ pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSeg
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
-pub(crate) fn controlled_templates(entry: Option<&ContentEntry>) -> Vec<(&str, &str)> {
+pub(crate) fn controlled_templates(entry: Option<&Collection>) -> Vec<(&str, &str)> {
     entry
         .and_then(|entry| entry.field_schemas.as_ref())
         .into_iter()
@@ -89,7 +90,7 @@ pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
 
 /// Recomputes every controlled field after an edit. Repeated passes let
 /// controlled fields feed one another.
-pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&ContentEntry>) {
+pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&Collection>) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
         let mut changed = false;
@@ -236,7 +237,7 @@ pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> Strin
 pub fn reference_options(
     files: &[FileEntry],
     field: &Field,
-    collection: Option<&ContentEntry>,
+    collection: Option<&Collection>,
     root: &str,
     entry_ids: Option<&dyn EntryIdSource>,
 ) -> Vec<SelectValue> {
@@ -431,10 +432,10 @@ mod tests {
             "name": "author", "type": "reference",
             "options": {"collection": "authors", "idScheme": "framework"}
         }));
-        let collection = ContentEntry {
+        let collection = Collection {
             name: "authors".into(),
             path: "src/content/authors".into(),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
         let mut slugged = file("Grace Hopper.md", None);
         slugged.frontmatter = Some([("slug".to_string(), "grace".to_string())].into());
@@ -458,12 +459,12 @@ mod tests {
             edit_behavior: TemplateEditBehavior::Controlled,
             rows: None,
         };
-        let entry = ContentEntry {
+        let entry = Collection {
             field_schemas: Some(vec![
                 ("permalink".into(), schema("/{fields.slug}")),
                 ("slug".into(), schema("{fields.title|slug}")),
             ]),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
         apply_controlled_templates(&mut doc, Some(&entry));
         assert_eq!(

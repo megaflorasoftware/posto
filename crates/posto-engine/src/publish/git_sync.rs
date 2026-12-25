@@ -17,7 +17,7 @@ use crate::media::media_io::{
 };
 use posto_backend::git::{ChangedFile, PreviewWrite};
 use posto_backend::media::publish::RecoveryOutcome;
-use posto_core::{CdnSource, FileGroup, PagesConfig};
+use posto_core::{CdnSource, FileGroup, SiteConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -95,7 +95,7 @@ pub struct CredentialRequest {
 }
 
 /// The config when it has CDN sources; media planning is skipped otherwise.
-pub fn media_config(config: Option<&PagesConfig>) -> Option<&PagesConfig> {
+pub fn media_config(config: Option<&SiteConfig>) -> Option<&SiteConfig> {
     config.filter(|config| {
         config
             .cdn_sources
@@ -154,7 +154,7 @@ pub struct LocalChanges {
 }
 
 /// Reads local changes, and pending CDN media when there are none.
-pub fn local_changes(root: &str, config: Option<&PagesConfig>) -> LocalChanges {
+pub fn local_changes(root: &str, config: Option<&SiteConfig>) -> LocalChanges {
     let Ok(changed) = posto_backend::git::changed_files(root.to_string()) else {
         return LocalChanges {
             changed: None,
@@ -195,7 +195,7 @@ pub struct MediaPreview {
 /// Plans CDN media and previews the change list it would commit.
 pub fn preview_media_plan(
     root: &str,
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
     groups: &[FileGroup],
     media: &dyn MediaIo,
 ) -> MediaPreview {
@@ -287,7 +287,7 @@ pub enum PublishStep {
 pub struct PublishRun {
     root: String,
     message: String,
-    config: Option<PagesConfig>,
+    config: Option<SiteConfig>,
     groups: Vec<FileGroup>,
     on_stage: StageSink,
     plan: Option<CdnPublishPlan>,
@@ -300,7 +300,7 @@ impl PublishRun {
     pub fn new(
         root: &str,
         message: &str,
-        config: Option<PagesConfig>,
+        config: Option<SiteConfig>,
         groups: Vec<FileGroup>,
         on_stage: StageSink,
     ) -> Self {
@@ -555,13 +555,13 @@ impl GitSync {
 
     /// Opens another site (or none). Run [`recover_interrupted_publish`] and
     /// [`check_upstream`] for it next, then every [`FETCH_INTERVAL`].
-    pub fn set_root(&mut self, root: Option<&str>, config: Option<&PagesConfig>) {
+    pub fn set_root(&mut self, root: Option<&str>, config: Option<&SiteConfig>) {
         self.root = root.map(str::to_string);
         self.set_sources(config);
     }
 
     /// Keeps the sources the dialog names in step with the site's config.
-    pub fn set_sources(&mut self, config: Option<&PagesConfig>) {
+    pub fn set_sources(&mut self, config: Option<&SiteConfig>) {
         self.media.sources = media_config(config)
             .and_then(|config| config.cdn_sources.clone())
             .unwrap_or_default();

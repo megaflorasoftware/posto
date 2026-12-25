@@ -4,7 +4,7 @@
 //! imported types, …) return `None` and fall back to a raw expression input.
 
 use super::mdx::{is_js_space, js_trim, parse_type_members, AstroPropDef, MdxProp, MdxPropKind};
-use crate::types::{CollectionSchema, ContentEntry, EntryType, Field, ListOption, MediaLibrary};
+use crate::types::{Collection, CollectionSchema, EntryType, Field, ListOption, MediaLibrary};
 use serde_json::{Map, Number, Value};
 
 /// Splits a type string on top-level `|`, respecting brackets and quotes.
@@ -63,7 +63,7 @@ pub struct AstroPropTypeContext {
     /// Every collection with a schema. Collection-aware Astro utility types resolve against these.
     pub collections: Vec<CollectionSchema>,
     /// File-backed collections that can power reference pickers.
-    pub editable_collections: Option<Vec<ContentEntry>>,
+    pub editable_collections: Option<Vec<Collection>>,
     /// Collections discovered as managed image libraries.
     pub media_libraries: Option<Vec<MediaLibrary>>,
 }
@@ -81,7 +81,7 @@ fn collection_schema<'a>(
 fn editable_collection<'a>(
     context: Option<&'a AstroPropTypeContext>,
     collection: &str,
-) -> Option<&'a ContentEntry> {
+) -> Option<&'a Collection> {
     context?
         .editable_collections
         .as_ref()?

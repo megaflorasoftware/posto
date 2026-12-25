@@ -2,7 +2,7 @@
 //! component blocks from `.astro` props, and page routes.
 
 use crate::astro::collections::{
-    build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
+    astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
 use crate::jsext::js_pattern;
 use crate::mdx::mdx::{
@@ -10,7 +10,6 @@ use crate::mdx::mdx::{
     parse_astro_slots, relative_import_path, resolve_import_path, AstroPropDef,
 };
 use crate::mdx::prop_fields::{astro_prop_field, AstroPropTypeContext};
-use crate::pagescms::config::astro_media;
 use crate::pagescms::frontmatter_scalars::scalar_frontmatter;
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
@@ -19,7 +18,7 @@ use crate::project::adapter::{
 use crate::project::detect::ProjectType;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
-use crate::types::{CollectionSchema, Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
+use crate::types::{CollectionSchema, Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
@@ -128,7 +127,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         &self,
         component: &ComponentRef,
         io: &dyn ProjectIo,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String> {
         // Astro owns schemas only for .astro components. Framework islands
         // remain available in the insertion palette without being parsed as
@@ -148,7 +147,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             }));
         };
         let imported = imported_types(component, &source, io)?;
-        let empty = PagesConfig::default();
+        let empty = SiteConfig::default();
         let config = config.unwrap_or(&empty);
         let context = AstroPropTypeContext {
             collections: config.collection_schemas.clone().unwrap_or_else(|| {
@@ -323,7 +322,7 @@ impl ProjectAdapter for AstroAdapter {
         load_astro_derived_config(root, io)
     }
 
-    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule> {
+    fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         let mut rules = vec![
             InvalidationRule {
                 paths: vec![

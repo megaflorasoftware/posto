@@ -7,7 +7,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, EntryType, Field, ValuePath};
+use posto_core::{Collection, EntryType, Field, ValuePath};
 use posto_engine::form::{Form, FormContext};
 use posto_engine::form_model::field_at;
 use posto_engine::reference_entry::create_reference_entry;
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 struct ReferenceDraft {
     site: Entity<SiteSession>,
-    collection: ContentEntry,
+    collection: Collection,
     /// The field the new entry is for.
     field: Field,
     path: ValuePath,

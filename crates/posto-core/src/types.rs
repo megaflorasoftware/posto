@@ -211,7 +211,7 @@ pub struct DataFile {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ContentEntry {
+pub struct Collection {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -344,9 +344,9 @@ pub struct CdnSource {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct PagesConfig {
+pub struct SiteConfig {
     pub media: Vec<MediaEntry>,
-    pub content: Vec<ContentEntry>,
+    pub content: Vec<Collection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_schemas: Option<Vec<CollectionSchema>>,
     #[serde(skip_serializing_if = "Option::is_none")]

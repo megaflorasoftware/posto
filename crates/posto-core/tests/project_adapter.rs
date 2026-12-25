@@ -8,7 +8,7 @@ use posto_core::project::adapter::{
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
 use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER};
-use posto_core::PagesConfig;
+use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
 
@@ -165,7 +165,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             },
         ]
     );
-    let config = PagesConfig::default();
+    let config = SiteConfig::default();
     let fields = source
         .component_fields(&refs[0], &io, Some(&config))
         .unwrap()

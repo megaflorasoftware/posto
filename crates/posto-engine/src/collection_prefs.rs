@@ -4,13 +4,13 @@ use posto_core::posto::config::{
     compare_by_sort, compare_sort_values, expand_entry_name, sort_comparison_mode, sort_value,
     LABEL_SORT,
 };
-use posto_core::{ContentEntry, FileEntry};
+use posto_core::{Collection, FileEntry};
 
 /// Templated entry labels, then the frontmatter sort, then pinned entries on
 /// top, in the order they are pinned. Shared by the sidebar and by menus
 /// offering a collection's entries, so every list of one shows the same labels
 /// in the same order.
-pub fn apply_collection_prefs(files: &[FileEntry], collection: &ContentEntry) -> Vec<FileEntry> {
+pub fn apply_collection_prefs(files: &[FileEntry], collection: &Collection) -> Vec<FileEntry> {
     let mut files = files.to_vec();
     if let Some(template) = collection
         .entry_name
