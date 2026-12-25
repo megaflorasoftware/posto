@@ -6,7 +6,7 @@ use posto_core::media::paths::{
     media_input_path, media_output_path, relative_media_path, resolve_media_for_value,
     resolve_relative_media_path,
 };
-use posto_core::{Collection, EntryType, MediaEntry, SiteConfig};
+use posto_core::{Collection, EntryType, FieldOptions, MediaEntry, SiteConfig};
 use project_support::field;
 use serde_json::{json, Map};
 
@@ -43,7 +43,10 @@ fn resolves_the_owning_media_folder_for_a_value() {
     );
     assert_eq!(owner(&src, "/other/photo.jpg").as_deref(), Some("default"));
     let explicit = posto_core::Field {
-        options: json!({ "media": "avatars" }).as_object().cloned(),
+        options: FieldOptions {
+            media: Some("avatars".into()),
+            ..FieldOptions::default()
+        },
         ..src.clone()
     };
     assert_eq!(

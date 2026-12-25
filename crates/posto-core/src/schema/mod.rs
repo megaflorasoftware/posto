@@ -7,7 +7,6 @@ pub mod matching;
 pub mod validate;
 
 use crate::types::{Collection, Field};
-use serde_json::Value;
 
 /// Fields that render in the form: everything except the special `body` key.
 pub fn frontmatter_fields(entry: &Collection) -> Vec<&Field> {
@@ -23,12 +22,5 @@ pub fn frontmatter_fields(entry: &Collection) -> Vec<&Field> {
 /// `options.quoted` are string-backed (Astro's `z.string().date()`) and keep
 /// their quotes, since a bare `2026-08-06` would parse as a timestamp.
 pub fn plain_date_field(field: Option<&Field>) -> bool {
-    field.is_some_and(|field| {
-        field.kind == "date"
-            && field
-                .options
-                .as_ref()
-                .and_then(|options| options.get("quoted"))
-                != Some(&Value::Bool(true))
-    })
+    field.is_some_and(|field| field.kind == "date" && field.options.quoted != Some(true))
 }

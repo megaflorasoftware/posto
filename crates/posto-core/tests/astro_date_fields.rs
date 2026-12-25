@@ -3,8 +3,8 @@
 
 use posto_core::astro::collections::parse_collection_schema;
 use posto_core::schema::plain_date_field;
-use posto_core::Field;
-use serde_json::{json, Map, Value};
+use posto_core::{Field, FieldOptions};
+use serde_json::{json, Value};
 
 const ISO_DATE_PATTERN: &str = r"^(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))$";
 
@@ -17,8 +17,11 @@ fn first(source: &str) -> Field {
     parse_collection_schema("posts", source).unwrap().remove(0)
 }
 
-fn quoted() -> Option<Map<String, Value>> {
-    json!({ "quoted": true }).as_object().cloned()
+fn quoted() -> FieldOptions {
+    FieldOptions {
+        quoted: Some(true),
+        ..FieldOptions::default()
+    }
 }
 
 #[test]

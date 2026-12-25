@@ -7,7 +7,7 @@ use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::plain_date_field;
 use posto_core::yaml::{js_value, YamlDoc};
-use posto_core::{Collection, Field, FileEntry, PathSegment, TemplateEditBehavior};
+use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -156,15 +156,11 @@ pub struct SelectValue {
 /// A select field's choices: `options.values` as strings, or objects with
 /// `value` (or `name`) and `label`.
 pub fn select_values(field: &Field) -> Vec<SelectValue> {
-    let Some(Value::Array(values)) = field
+    field
         .options
-        .as_ref()
-        .and_then(|options| options.get("values"))
-    else {
-        return Vec::new();
-    };
-    values
+        .values
         .iter()
+        .flatten()
         .map(|item| match item {
             Value::Object(object) => {
                 let value = as_string(present(object.get("value")).or(object.get("name")));
@@ -241,19 +237,10 @@ pub fn reference_options(
     root: &str,
     entry_ids: Option<&dyn EntryIdSource>,
 ) -> Vec<SelectValue> {
-    let option = |key: &str| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get(key))
-            .and_then(Value::as_str)
-    };
-    let value_template = option("value");
-    let label_template = option("label");
     // Astro `reference()` frontmatter holds the entry id, not a path; ids
     // follow Astro's default `generateId` rules.
-    let framework = match (option("idScheme"), entry_ids, collection) {
-        (Some("framework"), Some(ids), Some(collection)) => {
+    let framework = match (field.options.id_scheme, entry_ids, collection) {
+        (Some(IdScheme::Framework), Some(ids), Some(collection)) => {
             Some((ids, format!("{root}/{}/", collection.path)))
         }
         _ => None,
@@ -274,12 +261,12 @@ pub fn reference_options(
                 }
             },
             // Without a template, the path from the site root.
-            None => match value_template {
+            None => match &field.options.value {
                 Some(template) => reference_template(template, root, file),
                 None => root_relative(root, &file.path),
             },
         };
-        let label = match label_template {
+        let label = match &field.options.label {
             Some(template) => reference_template(template, root, file),
             None => file.title.clone().unwrap_or_else(|| file.name.clone()),
         };

@@ -203,14 +203,7 @@ pub fn merge_posto_config(config: &SiteConfig, posto: Option<&PostoConfig>) -> S
 /// CDN source names bound by a list of schema fields, including nested ones.
 fn field_media_sources(fields: &[Field], out: &mut Vec<String>) {
     for field in fields {
-        if let Some(source) = field
-            .options
-            .as_ref()
-            .and_then(|options| options.get("mediaSource"))
-            .and_then(Value::as_str)
-        {
-            out.push(source.to_string());
-        }
+        out.extend(field.options.media_source.clone());
         field_media_sources(field.fields.as_deref().unwrap_or_default(), out);
     }
 }

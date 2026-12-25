@@ -177,7 +177,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             (
                 field.name.clone(),
                 field.kind.clone(),
-                field.options.clone().map(serde_json::Value::Object),
+                serde_json::to_value(&field.options).unwrap(),
             )
         })
         .collect();
@@ -187,17 +187,17 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             (
                 "title".into(),
                 "string".into(),
-                Some(json!({ "mdxDeclaredType": "string" }))
+                json!({ "mdxDeclaredType": "string" })
             ),
             (
                 "count".into(),
                 "number".into(),
-                Some(json!({ "mdxDeclaredType": "number" }))
+                json!({ "mdxDeclaredType": "number" })
             ),
             (
                 "payload".into(),
                 "text".into(),
-                Some(json!({ "mdxRawType": "Date", "mdxDeclaredType": "Date" }))
+                json!({ "mdxRawType": "Date", "mdxDeclaredType": "Date" })
             ),
         ]
     );

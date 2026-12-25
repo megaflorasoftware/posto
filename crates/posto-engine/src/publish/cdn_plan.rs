@@ -205,17 +205,9 @@ fn add_pending(pending: &mut OrderedMap<PendingImage>, image: PendingImage) {
     }
 }
 
-fn option_str<'a>(field: &'a Field, name: &str) -> Option<&'a str> {
-    field
-        .options
-        .as_ref()
-        .and_then(|options| options.get(name))
-        .and_then(Value::as_str)
-}
-
 fn uses_cdn_binding(fields: &[Field]) -> bool {
     fields.iter().any(|field| {
-        option_str(field, "mediaSource").is_some()
+        field.options.media_source.is_some()
             || uses_cdn_binding(field.fields.as_deref().unwrap_or_default())
     })
 }
@@ -533,7 +525,7 @@ fn bound_source(
     if field.kind != "image" {
         return None;
     }
-    let name = match option_str(field, "mediaSource") {
+    let name = match &field.options.media_source {
         Some(name) => Some(name.to_string()),
         None => {
             resolve_media(context.config, field, Some(entry), Some(values)).map(|media| media.name)

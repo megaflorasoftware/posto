@@ -15,7 +15,7 @@ use crate::data_entries::create_data_document_entry;
 use crate::form::FormContext;
 use crate::form_model::{js_slice_from, reference_template, root_relative, utf16_len};
 use crate::new_file::build_new_file_from_values;
-use posto_core::{Collection, Field, FileEntry, FileGroup};
+use posto_core::{Collection, Field, FileEntry, FileGroup, IdScheme};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -75,13 +75,6 @@ pub fn reference_value(
     values: &Map<String, Value>,
     context: &FormContext,
 ) -> String {
-    let option = |key: &str| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get(key))
-            .and_then(Value::as_str)
-    };
     let frontmatter: BTreeMap<String, String> = values
         .iter()
         .filter_map(|(key, value)| match value {
@@ -101,8 +94,8 @@ pub fn reference_value(
         frontmatter: Some(frontmatter),
         ..FileEntry::default()
     };
-    match (option("idScheme"), context.entry_ids) {
-        (Some("framework"), Some(ids)) => {
+    match (field.options.id_scheme, context.entry_ids) {
+        (Some(IdScheme::Framework), Some(ids)) => {
             let base = format!("{}/{}/", context.root, collection.path);
             let slug = created
                 .frontmatter
@@ -111,7 +104,7 @@ pub fn reference_value(
                 .map(String::as_str);
             ids.derive(&js_slice_from(path, utf16_len(&base)), slug)
         }
-        _ => match option("value") {
+        _ => match &field.options.value {
             Some(template) => reference_template(template, context.root, &created),
             None => root_relative(context.root, path),
         },

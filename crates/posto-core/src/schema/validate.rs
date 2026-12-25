@@ -4,7 +4,7 @@
 
 use crate::jsext::{js_string, js_trim};
 use crate::types::{Field, Label, ListOption, Pattern};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 /// Errors by dotted path, in the order they were found. A JavaScript `Map`
 /// in the TypeScript; setting a key again keeps its position.
@@ -70,8 +70,8 @@ fn number_text(value: f64) -> String {
     crate::js::number_string(value)
 }
 
-fn option_number(options: &Map<String, Value>, key: &str) -> Option<f64> {
-    options.get(key).and_then(Value::as_f64)
+fn limit(option: &Option<Number>) -> Option<f64> {
+    option.as_ref().and_then(Number::as_f64)
 }
 
 fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut Errors) {
@@ -100,12 +100,11 @@ fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut
             }
         }
     }
-    let empty = Map::new();
-    let options = field.options.as_ref().unwrap_or(&empty);
+    let options = &field.options;
     // A select's value must be one of its options (zod enums enforce this at
     // build time; the dropdown only constrains *new* input, not existing data).
     if field.kind == "select" {
-        if let Some(Value::Array(values)) = options.get("values") {
+        if let Some(values) = &options.values {
             let allowed: Vec<String> = values
                 .iter()
                 .map(|option| match option {
@@ -135,12 +134,12 @@ fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut
     if let Value::String(text) = value {
         // JavaScript lengths count UTF-16 code units.
         let length = text.encode_utf16().count() as f64;
-        if let Some(min) = option_number(options, "minlength").filter(|min| length < *min) {
+        if let Some(min) = limit(&options.min_length).filter(|min| length < *min) {
             errors.set(
                 key,
                 format!("Must be at least {} characters", number_text(min)),
             );
-        } else if let Some(max) = option_number(options, "maxlength").filter(|max| length > *max) {
+        } else if let Some(max) = limit(&options.max_length).filter(|max| length > *max) {
             errors.set(
                 key,
                 format!("Must be at most {} characters", number_text(max)),
@@ -148,9 +147,9 @@ fn validate_scalar(field: &Field, value: Option<&Value>, key: &str, errors: &mut
         }
     }
     if let (true, Some(number)) = (field.kind == "number", value.as_f64()) {
-        if let Some(min) = option_number(options, "min").filter(|min| number < *min) {
+        if let Some(min) = limit(&options.min).filter(|min| number < *min) {
             errors.set(key, format!("Must be at least {}", number_text(min)));
-        } else if let Some(max) = option_number(options, "max").filter(|max| number > *max) {
+        } else if let Some(max) = limit(&options.max).filter(|max| number > *max) {
             errors.set(key, format!("Must be at most {}", number_text(max)));
         }
     }

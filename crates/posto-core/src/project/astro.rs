@@ -18,9 +18,10 @@ use crate::project::adapter::{
 use crate::project::detect::ProjectType;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
-use crate::types::{CollectionSchema, Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
+use crate::types::{
+    CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
+};
 use regex::Regex;
-use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
@@ -92,14 +93,6 @@ fn imported_types(
     Ok(types)
 }
 
-fn with_option(mut field: Field, key: &str, value: &str) -> Field {
-    field
-        .options
-        .get_or_insert_with(Map::new)
-        .insert(key.into(), Value::String(value.into()));
-    field
-}
-
 impl ComponentSchemaSource for AstroComponentBlocks {
     fn component_dirs(&self, root: &str) -> Vec<String> {
         vec![
@@ -166,24 +159,21 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         let definitions = parse_astro_props(&source, &imported);
         let mut fields: Vec<Field> = definitions
             .iter()
-            .map(
-                |definition| match astro_prop_field(definition, Some(&context)) {
-                    Some(field) => with_option(field, "mdxDeclaredType", &definition.kind),
-                    None => {
-                        let field = Field {
-                            name: definition.name.clone(),
-                            kind: "text".into(),
-                            required: Some(!definition.optional),
-                            ..Field::default()
-                        };
-                        with_option(
-                            with_option(field, "mdxRawType", &definition.kind),
-                            "mdxDeclaredType",
-                            &definition.kind,
-                        )
-                    }
-                },
-            )
+            .map(|definition| {
+                let mut field =
+                    astro_prop_field(definition, Some(&context)).unwrap_or_else(|| Field {
+                        name: definition.name.clone(),
+                        kind: "text".into(),
+                        required: Some(!definition.optional),
+                        options: FieldOptions {
+                            mdx_raw_type: Some(definition.kind.clone()),
+                            ..FieldOptions::default()
+                        },
+                        ..Field::default()
+                    });
+                field.options.mdx_declared_type = Some(definition.kind.clone());
+                field
+            })
             .collect();
         let props_type = parse_astro_props_type(&source, &imported);
         if let Some(props_type) = &props_type {

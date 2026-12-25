@@ -51,11 +51,11 @@ use posto_core::schema::validate::{validate_form, Errors};
 use posto_core::schema::{frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, Field, FileEntry, FileGroup, Label, ListOption,
+    CdnSource, Collection, DataEntryRef, Field, FileEntry, FileGroup, IdScheme, Label, ListOption,
     MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
 };
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
@@ -381,14 +381,6 @@ fn label_text(field: &Field) -> Option<String> {
     }
 }
 
-fn option<'a>(field: &'a Field, key: &str) -> Option<&'a Value> {
-    field.options.as_ref().and_then(|options| options.get(key))
-}
-
-fn option_str<'a>(field: &'a Field, key: &str) -> Option<&'a str> {
-    option(field, key).and_then(Value::as_str)
-}
-
 fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
     match &field.list {
         Some(ListOption::Limits { min, max }) => (*min, *max),
@@ -398,13 +390,7 @@ fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
 
 /// How a date field is edited, and what the picker shows.
 pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
-    let time = option(field, "time").is_some_and(|time| match time {
-        Value::Bool(flag) => *flag,
-        Value::Null => false,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        _ => true,
-    });
+    let time = field.options.time == Some(true);
     if !time && !has_time_of_day(raw) {
         let control = date_control_value(raw);
         if raw.is_empty() || !control.is_empty() {
@@ -439,12 +425,12 @@ fn image_pickable(field: &Field) -> bool {
 /// The CDN source an image field's picks belong to, from its schema
 /// annotation or a media source of the same name.
 fn field_cdn_source(config: &SiteConfig, field: &Field, media: &MediaEntry) -> Option<CdnSource> {
-    let name = option_str(field, "mediaSource").unwrap_or(&media.name);
+    let name = field.options.media_source.as_ref().unwrap_or(&media.name);
     config
         .cdn_sources
         .iter()
         .flatten()
-        .find(|source| source.name == name)
+        .find(|source| source.name == *name)
         .cloned()
 }
 
@@ -502,11 +488,11 @@ fn reference_label(context: &FormContext, value: &str) -> String {
 }
 
 fn reference_collection<'a>(config: &'a SiteConfig, field: &Field) -> Option<&'a Collection> {
-    let name = option_str(field, "collection")?;
+    let name = field.options.collection.as_ref()?;
     config
         .content
         .iter()
-        .find(|entry| entry.kind == posto_core::EntryType::Collection && entry.name == name)
+        .find(|entry| entry.kind == posto_core::EntryType::Collection && entry.name == *name)
 }
 
 fn image_library<'a>(
@@ -514,15 +500,15 @@ fn image_library<'a>(
     field: &Field,
     context: &FormContext,
 ) -> Option<&'a MediaLibrary> {
-    if option_str(field, "idScheme") != Some("framework") || context.entry_ids.is_none() {
+    if field.options.id_scheme != Some(IdScheme::Framework) || context.entry_ids.is_none() {
         return None;
     }
-    let collection = option_str(field, "collection")?;
+    let collection = field.options.collection.as_ref()?;
     config
         .media_libraries
         .iter()
         .flatten()
-        .find(|library| library.collection == collection)
+        .find(|library| library.collection == *collection)
 }
 
 /// The collection folders reference fields in `fields` offer files from.
@@ -1416,8 +1402,8 @@ impl Form {
             "number" => Control::Number {
                 value: value.as_ref().and_then(Value::as_f64),
                 text,
-                min: option(field, "min").and_then(Value::as_f64),
-                max: option(field, "max").and_then(Value::as_f64),
+                min: field.options.min.as_ref().and_then(Number::as_f64),
+                max: field.options.max.as_ref().and_then(Number::as_f64),
                 disabled: locked,
             },
             "date" => {
@@ -1692,7 +1678,7 @@ fn library_input(base: &str) -> String {
 
 fn create_reference_action(config: &SiteConfig, field: &Field) -> FieldAction {
     let collection = reference_collection(config, field);
-    let fallback = option_str(field, "collection").unwrap_or("item");
+    let fallback = field.options.collection.as_deref().unwrap_or("item");
     let label = collection
         .map(|collection| {
             collection

@@ -24,13 +24,13 @@ use crate::jsext::{
 use crate::media::paths::default_media;
 use crate::posto::annotations::{annotated_fields, field_default_annotation};
 use crate::types::{
-    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, ListOption,
-    MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig,
+    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, FieldOptions,
+    IdScheme, ListOption, MediaEntry, MediaLibrary, MetadataExtension, Pattern, SiteConfig,
 };
 use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -126,11 +126,7 @@ fn text_field(name: &str) -> Field {
 fn convert_schema(name: &str, schema: &JsonSchema, required: bool) -> Field {
     let mut field = convert_schema_shape(name, schema, required);
     if let Some(fill) = field_default_annotation(schema.get("description")) {
-        let options = field.options.get_or_insert_with(Map::new);
-        options.insert(
-            "defaultFrom".into(),
-            serde_json::to_value(fill).unwrap_or(Value::Null),
-        );
+        field.options.default_from = Some(fill);
     }
     field
 }
@@ -203,11 +199,11 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
 
     if let Some(Value::Array(values)) = schema.get("enum") {
         if values.iter().all(Value::is_string) {
-            return select(base, Value::Array(values.clone()));
+            return select(base, values.clone());
         }
     }
     if let Some(Value::String(constant)) = schema.get("const") {
-        return select(base, Value::Array(vec![Value::String(constant.clone())]));
+        return select(base, vec![Value::String(constant.clone())]);
     }
 
     match schema.get("type").and_then(Value::as_str) {
@@ -228,8 +224,7 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
                     ..base
                 };
                 if !date_backed {
-                    field.options =
-                        Some(Map::from_iter([("quoted".to_string(), Value::Bool(true))]));
+                    field.options.quoted = Some(true);
                 }
                 return field;
             }
@@ -240,15 +235,8 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
             if let Some(Value::String(pattern)) = schema.get("pattern") {
                 field.pattern = Some(Pattern::Regex(pattern.clone()));
             }
-            let mut options = Map::new();
-            for (from, to) in [("minLength", "minlength"), ("maxLength", "maxlength")] {
-                if let Some(value) = schema.get(from).filter(|value| value.is_number()) {
-                    options.insert(to.into(), value.clone());
-                }
-            }
-            if !options.is_empty() {
-                field.options = Some(options);
-            }
+            field.options.min_length = number(schema.get("minLength"));
+            field.options.max_length = number(schema.get("maxLength"));
             field
         }
         Some("number" | "integer") => {
@@ -256,24 +244,12 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
                 kind: "number".into(),
                 ..base
             };
-            let mut options = Map::new();
             let bound = |first: &str, second: &str| match schema.get(first) {
                 None | Some(Value::Null) => schema.get(second),
                 value => value,
             };
-            if let Some(min) =
-                bound("minimum", "exclusiveMinimum").filter(|value| value.is_number())
-            {
-                options.insert("min".into(), min.clone());
-            }
-            if let Some(max) =
-                bound("maximum", "exclusiveMaximum").filter(|value| value.is_number())
-            {
-                options.insert("max".into(), max.clone());
-            }
-            if !options.is_empty() {
-                field.options = Some(options);
-            }
+            field.options.min = number(bound("minimum", "exclusiveMinimum"));
+            field.options.max = number(bound("maximum", "exclusiveMaximum"));
             field
         }
         Some("boolean") => Field {
@@ -330,10 +306,17 @@ fn convert_schema_shape(name: &str, schema: &JsonSchema, required: bool) -> Fiel
     }
 }
 
-fn select(base: Field, values: Value) -> Field {
+fn number(value: Option<&Value>) -> Option<Number> {
+    value.and_then(Value::as_number).cloned()
+}
+
+fn select(base: Field, values: Vec<Value>) -> Field {
     Field {
         kind: "select".into(),
-        options: Some(Map::from_iter([("values".to_string(), values)])),
+        options: FieldOptions {
+            values: Some(values),
+            ..FieldOptions::default()
+        },
         ..base
     }
 }
@@ -820,13 +803,11 @@ fn resolve_references(
                             != Some(true) =>
                     {
                         Field {
-                            options: Some(Map::from_iter([
-                                (
-                                    "collection".to_string(),
-                                    Value::String(collection.to_string()),
-                                ),
-                                ("idScheme".to_string(), Value::String("framework".into())),
-                            ])),
+                            options: FieldOptions {
+                                collection: Some(collection.to_string()),
+                                id_scheme: Some(IdScheme::Framework),
+                                ..FieldOptions::default()
+                            },
                             ..field.clone()
                         }
                     }
@@ -864,10 +845,7 @@ fn resolve_images(fields: &[Field], images: &[SchemaImageField], prefix: &[Strin
                     .as_ref()
                     .filter(|source| !source.is_empty())
                 {
-                    resolved
-                        .options
-                        .get_or_insert_with(Map::new)
-                        .insert("mediaSource".into(), Value::String(source.clone()));
+                    resolved.options.media_source = Some(source.clone());
                 }
             }
             if let Some(children) = &resolved.fields {

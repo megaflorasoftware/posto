@@ -27,13 +27,8 @@ pub fn resolve_media(
     entry: Option<&Collection>,
     values: Option<&Map<String, Value>>,
 ) -> Option<MediaEntry> {
-    let name = field
-        .options
-        .as_ref()
-        .and_then(|options| options.get("media"))
-        .and_then(Value::as_str);
-    let media = match name {
-        Some(name) => config.media.iter().find(|media| media.name == name),
+    let media = match &field.options.media {
+        Some(name) => config.media.iter().find(|media| media.name == *name),
         None => entry
             .and_then(|entry| entry.media.as_ref())
             .or(config.media.first()),
@@ -55,12 +50,7 @@ pub fn resolve_media_for_value(
     entry: Option<&Collection>,
     values: &Map<String, Value>,
 ) -> Option<MediaEntry> {
-    if field
-        .options
-        .as_ref()
-        .and_then(|options| options.get("media"))
-        .is_some_and(Value::is_string)
-    {
+    if field.options.media.is_some() {
         return resolve_media(config, field, entry, Some(values));
     }
     let value = if output_path.starts_with('/') {

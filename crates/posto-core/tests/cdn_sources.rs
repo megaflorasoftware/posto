@@ -20,8 +20,8 @@ use posto_core::project::media_library::{
     ImageLibraryMetadataFile, InitialFill,
 };
 use posto_core::{
-    CdnSource, CollectionSchema, Field, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
-    SiteConfig,
+    CdnSource, CollectionSchema, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary,
+    MetadataExtension, SiteConfig,
 };
 use project_support::{field, strings};
 use serde_json::{json, Map, Value};
@@ -287,9 +287,8 @@ fn carries_the_source_onto_nested_image_fields() {
         .unwrap();
     let hero = &posts.fields[0].fields.as_ref().unwrap()[0];
     assert_eq!(hero.kind, "image");
-    let options = hero.options.as_ref().unwrap();
-    assert_eq!(options.get("mediaSource"), Some(&json!("cdn")));
-    assert_eq!(options.get("media"), None);
+    assert_eq!(hero.options.media_source.as_deref(), Some("cdn"));
+    assert_eq!(hero.options.media, None);
 }
 
 #[test]
@@ -416,10 +415,14 @@ fn rejects_foreign_or_unsafe_urls() {
     }
 }
 
-fn from(value: &str, locked: bool) -> Option<Map<String, Value>> {
-    json!({ "defaultFrom": { "field": ["asset", "src"], "value": value, "locked": locked } })
-        .as_object()
-        .cloned()
+fn from(value: &str, locked: bool) -> FieldOptions {
+    options(
+        json!({ "defaultFrom": { "field": ["asset", "src"], "value": value, "locked": locked } }),
+    )
+}
+
+fn options(value: Value) -> FieldOptions {
+    serde_json::from_value(value).unwrap()
 }
 
 fn dimensions(width: u32, height: u32) -> Option<ImageDimensions> {
@@ -601,7 +604,7 @@ fn parses_the_annotations_from_generated_schemas() {
     .unwrap();
     let sources: Vec<Value> = fields
         .iter()
-        .map(|field| field.options.as_ref().unwrap()["defaultFrom"].clone())
+        .map(|field| serde_json::to_value(&field.options.default_from).unwrap())
         .collect();
     assert_eq!(
         sources,
@@ -768,16 +771,16 @@ fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
     let expected = json!({ "field": ["image"], "value": "capture-date", "locked": false });
     let taken_at = by_name("taken_at");
     assert_eq!(taken_at.kind, "date");
-    assert_eq!(taken_at.options.as_ref().unwrap()["defaultFrom"], expected);
-    let shot = &by_name("meta").fields.as_ref().unwrap()[0];
-    assert_eq!(shot.options.as_ref().unwrap()["defaultFrom"], expected);
     assert_eq!(
-        by_name("alt")
-            .options
-            .as_ref()
-            .and_then(|options| options.get("defaultFrom")),
-        None
+        serde_json::to_value(&taken_at.options.default_from).unwrap(),
+        expected
     );
+    let shot = &by_name("meta").fields.as_ref().unwrap()[0];
+    assert_eq!(
+        serde_json::to_value(&shot.options.default_from).unwrap(),
+        expected
+    );
+    assert_eq!(by_name("alt").options.default_from, None);
 }
 
 #[test]
@@ -988,9 +991,7 @@ fn picks_the_closest_size() {
 #[test]
 fn srcset_and_placeholder_fields_take_their_values_from_the_details() {
     let from = |value: &str| {
-        json!({ "defaultFrom": { "field": ["image"], "value": value, "locked": true } })
-            .as_object()
-            .cloned()
+        options(json!({ "defaultFrom": { "field": ["image"], "value": value, "locked": true } }))
     };
     let library = MediaLibrary {
         collection: "photos".into(),

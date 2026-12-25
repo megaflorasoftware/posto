@@ -309,12 +309,7 @@ fn field_updates(
     let mut updates = Vec::new();
     visit_string_values(fields, values, base_path, &mut |field, path, value| {
         let references_library = field.kind == "reference"
-            && field
-                .options
-                .as_ref()
-                .and_then(|options| options.get("collection"))
-                .and_then(Value::as_str)
-                == Some(library.collection.as_str());
+            && field.options.collection.as_ref() == Some(&library.collection);
         if references_library {
             if let Some(replacement) = entry_ids.get(value).filter(|next| **next != value) {
                 updates.push(FieldUpdate {
