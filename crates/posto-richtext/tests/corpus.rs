@@ -24,7 +24,7 @@ fn added<'a>(before: &str, after: &'a str) -> Option<&'a str> {
 
 /// Opens the body and types an `X` after the first letter of each text in it.
 fn edits(name: &str, body: &str) -> Vec<(String, String)> {
-    let syntax = BodySyntax::for_path(name);
+    let syntax = &BodySyntax::for_path(name);
     let doc = LoadedBody::load(body, syntax).doc;
     let mut places = Vec::new();
     doc.nodes_between(0, doc.content_size(), |node, at, _, _| {
@@ -38,7 +38,7 @@ fn edits(name: &str, body: &str) -> Vec<(String, String)> {
     let edit = |(at, text): (usize, String)| {
         let mut loaded = LoadedBody::load(body, syntax);
         let config = EditorConfig {
-            syntax,
+            syntax: syntax.clone(),
             ..EditorConfig::default()
         };
         let state = EditorState::new(loaded.doc.clone(), config);
@@ -53,7 +53,7 @@ fn edits(name: &str, body: &str) -> Vec<(String, String)> {
 #[test]
 fn nothing_changes_without_an_edit() {
     for (name, body) in FILES {
-        let mut loaded = LoadedBody::load(body, BodySyntax::for_path(name));
+        let mut loaded = LoadedBody::load(body, &BodySyntax::for_path(name));
         let doc = loaded.doc.clone();
         assert_eq!(loaded.compose(&doc), *body, "{name}");
     }
@@ -92,7 +92,7 @@ fn line_endings_stay() {
 #[test]
 fn nothing_is_lost() {
     for (name, body) in FILES {
-        let syntax = BodySyntax::for_path(name);
+        let syntax = &BodySyntax::for_path(name);
         assert_eq!(LoadedBody::load(body, syntax).loss(), None, "{name}");
         let report = round_trip(body, syntax);
         assert!(!report.loses_content, "{name}: {:?}", report.reasons);

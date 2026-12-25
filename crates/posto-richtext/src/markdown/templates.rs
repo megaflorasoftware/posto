@@ -166,6 +166,33 @@ fn closing_tag(src: &str, left: impl Fn(&str) -> Option<usize>) -> Option<usize>
         .map(|left| src.len() - left)
 }
 
+/// A tag on its own that begins or ends verbatim content.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum VerbatimTag<'a> {
+    Opens(&'a str),
+    Closes(&'a str),
+}
+
+pub(crate) fn verbatim_tag(source: &str, syntax: TemplateSyntax) -> Option<VerbatimTag<'_>> {
+    let source = source.trim();
+    let own = match source.get(..3)? {
+        "{{<" if syntax.shortcodes => closed_by(source, 3, ">}}", false)?,
+        "{{%" if syntax.shortcodes => closed_by(source, 3, "%}}", false)?,
+        tag if tag.starts_with("{%") && syntax.tags => closed_by(source, 2, "%}", false)?,
+        _ => return None,
+    };
+    let pattern = js_re!(r"^(?:\{%[-+~]?\s*(end)?|\{\{[<%]\s*(/)?\s*)([\w./-]+)");
+    let found = pattern.captures(source).filter(|_| own == source.len())?;
+    let name = found.get(3)?.as_str();
+    if !syntax.verbatim.contains(&name) || source.ends_with("/>}}") {
+        return None;
+    }
+    match found.get(1).or(found.get(2)) {
+        Some(_) => Some(VerbatimTag::Closes(name)),
+        None => Some(VerbatimTag::Opens(name)),
+    }
+}
+
 fn comment_length(src: &str) -> Option<usize> {
     let inner = &src[2..];
     if !inner.starts_with(|ch: char| ch.is_whitespace() || ch == '-') {
@@ -363,6 +390,29 @@ mod tests {
             Some("{{< code a />}}")
         );
         assert_eq!(found("{% rawer %} b {% endraw %}"), Some("{% rawer %}"));
+    }
+
+    #[test]
+    fn knows_the_tags_around_verbatim_content() {
+        let tag = |source| verbatim_tag(source, TemplateSyntax::ANY);
+        assert_eq!(tag("{%- raw -%}"), Some(VerbatimTag::Opens("raw")));
+        assert_eq!(tag("{% endraw %}"), Some(VerbatimTag::Closes("raw")));
+        assert_eq!(
+            tag("{{< highlight go >}}"),
+            Some(VerbatimTag::Opens("highlight"))
+        );
+        assert_eq!(
+            tag("{{< /highlight >}}"),
+            Some(VerbatimTag::Closes("highlight"))
+        );
+        for source in [
+            "{% raw %}a{% endraw %}",
+            "{% if raw %}",
+            "{% endif %}",
+            "{{ raw }}",
+        ] {
+            assert_eq!(tag(source), None, "{source}");
+        }
     }
 
     #[test]

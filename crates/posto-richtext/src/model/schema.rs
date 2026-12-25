@@ -285,11 +285,23 @@ impl NodeKind {
             let value = given.get(name).cloned().unwrap_or(default);
             attrs.insert(name.to_string(), value);
         }
-        // Only tasks have this, so other items stay as TipTap has them.
-        if let (Self::ListItem, Some(Value::Bool(checked))) = (self, given.get("checked")) {
-            attrs.insert("checked".into(), json!(checked));
+        for name in self.optional_attrs() {
+            if let Some(value) = given.get(*name).filter(|value| !value.is_null()) {
+                attrs.insert(name.to_string(), value.clone());
+            }
         }
         attrs
+    }
+
+    /// Attributes that TipTap doesn't have, which only some nodes have here: a
+    /// task's checkbox, how a component is written if that's not as JSX, and
+    /// what's between its tags if that isn't Markdown.
+    pub(crate) fn optional_attrs(self) -> &'static [&'static str] {
+        match self {
+            Self::ListItem => &["checked"],
+            Self::MdxComponent => &["form", "content"],
+            _ => &[],
+        }
     }
 }
 
@@ -395,8 +407,8 @@ fn check_with(node: &Node, marks: bool) -> Result<(), SchemaError> {
     }
     let defaults = kind.attr_defaults();
     for name in node.attrs.keys() {
-        let task = kind == NodeKind::ListItem && name == "checked";
-        if !task && !defaults.iter().any(|(known, _)| known == name) {
+        let optional = kind.optional_attrs().contains(&name.as_str());
+        if !optional && !defaults.iter().any(|(known, _)| known == name) {
             return Err(SchemaError(format!(
                 "unknown attribute {name} on {}",
                 kind.name()

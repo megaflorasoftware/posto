@@ -14,6 +14,7 @@ pub mod posto;
 pub mod project;
 pub mod schema;
 pub mod seo;
+pub mod shortcodes;
 pub mod types;
 pub mod yaml;
 

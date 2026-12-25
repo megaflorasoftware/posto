@@ -1,5 +1,6 @@
 //! The adapter for a site without a framework that Posto knows.
 
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
     ProjectAdapter, SchemaSources,
@@ -9,7 +10,9 @@ use crate::project::dev_server::{site_command, FrameworkServer};
 use crate::project::layout::{generic_layout, SiteLayout};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::plain_server;
+use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
+use std::sync::Arc;
 
 pub struct GenericAdapter;
 
@@ -57,6 +60,11 @@ impl ProjectAdapter for GenericAdapter {
         _io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         Ok(None)
+    }
+
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        // Whatever it's built with, templates are more than text.
+        BodySyntax::for_markdown(path, TemplateSyntax::ANY, Some(shortcodes))
     }
 
     fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {

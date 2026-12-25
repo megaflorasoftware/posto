@@ -361,6 +361,41 @@ fn a_documents_components_are_found_through_its_imports() {
     }
 }
 
+/// They're nothing to import, and mobile's editor keeps them as they are.
+#[test]
+fn shortcodes_are_not_components_there() {
+    let hugo = Site::new(&[
+        ("hugo.toml", "title = 'x'"),
+        (
+            "layouts/_shortcodes/note.html",
+            "{{ .Get \"kind\" }}{{ .Inner }}",
+        ),
+    ]);
+    let config = "export default (c) => { c.addShortcode('user', (name) => name); };";
+    let eleventy = Site::new(&[("eleventy.config.js", config)]);
+    for (site, kind) in [(hugo, ProjectType::Hugo), (eleventy, ProjectType::Eleventy)] {
+        let project = mobile::load_project(site.root.clone()).expect("project");
+        assert_eq!(project.project.kind, kind);
+        assert!(!project.capabilities.component_blocks);
+        let document = site.at("content/a.md");
+        let listed = mobile::list_components(site.root.clone(), kind, document.clone());
+        assert_eq!(listed.expect("components"), []);
+        let statements = vec!["import note from './note';".to_string()];
+        let config = SiteConfig::default();
+        let imported = mobile::imported_components(kind, config.clone(), document, statements);
+        assert!(imported.is_empty());
+        let shortcode = ComponentRef {
+            name: "figure".into(),
+            path: String::new(),
+            export: None,
+        };
+        assert_eq!(
+            mobile::component_fields(kind, config, vec![shortcode]),
+            [None]
+        );
+    }
+}
+
 #[test]
 fn references_name_the_entries_a_collection_has() {
     let collection = serde_json::from_value(json!({

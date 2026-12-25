@@ -20,7 +20,7 @@ use crate::static_files::StaticServer;
 use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
 use posto_core::project::dev_server::{
-    dev_server, DevServer as Serving, ServerFailure, SingleServer,
+    dev_server, DevServer as Serving, ServerFailure, SingleServer, Tool,
 };
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::without_base;
@@ -54,6 +54,7 @@ struct ServerProcess {
     child: Child,
     port: u16,
     pid_file: Option<PathBuf>,
+    tool: Option<&'static Tool>,
     single: Option<&'static SingleServer>,
     /// Read its output, and end with it.
     readers: Vec<JoinHandle<()>>,
@@ -138,7 +139,7 @@ impl DevServerSession {
         let server = match serving.command(port, free_port()?) {
             Some(command) => {
                 let command = site_command(&command, root_path, &setup_path(&self.backend));
-                DevServer::Process(self.launch(command, port, serving.single)?)
+                DevServer::Process(self.launch(command, port, &serving)?)
             }
             None => {
                 lock(&self.logs).clear();
@@ -168,7 +169,7 @@ impl DevServerSession {
         &self,
         mut cmd: Command,
         port: u16,
-        single: Option<&'static SingleServer>,
+        serving: &Serving,
     ) -> Result<ServerProcess, String> {
         // For a script that takes its port from there rather than from --port.
         cmd.env("PORT", port.to_string())
@@ -193,7 +194,8 @@ impl DevServerSession {
             child,
             port,
             pid_file,
-            single,
+            tool: serving.tool,
+            single: serving.single,
             readers,
         })
     }
@@ -243,14 +245,18 @@ impl DevServerSession {
         };
         if !up {
             if let Ok(Some(status)) = process.child.try_wait() {
-                let (single, readers) = (process.single, std::mem::take(&mut process.readers));
+                let (tool, single) = (process.tool, process.single);
+                let readers = std::mem::take(&mut process.readers);
                 if let Some(server) = guard.take() {
                     kill_server(server);
                 }
                 wait_for_output(&readers);
                 let logs = lock(&self.logs);
-                if let Some(refused) = single.and_then(|single| single.refused(&logs)) {
-                    return Err(refused);
+                let known = single
+                    .and_then(|single| single.refused(&logs))
+                    .or_else(|| tool?.lacks_packages(&logs));
+                if let Some(known) = known {
+                    return Err(known);
                 }
                 let failure = ServerFailure::find(&lock(&self.root), &logs);
                 let message = failure.as_ref().map(|failure| failure.message.clone());

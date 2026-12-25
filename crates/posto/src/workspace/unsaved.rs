@@ -175,7 +175,10 @@ pub(super) fn confirm_loss(
 mod tests {
     use super::confirm_loss;
     use gpui_kit::component::{Root, WindowExt as _};
-    use gpui_kit::{div, prelude::*, App, Context, IntoElement, Render, TestAppContext, Window};
+    use gpui_kit::{
+        div, prelude::*, App, Context, IntoElement, KeyUpEvent, Keystroke, Render, TestAppContext,
+        Window,
+    };
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -187,10 +190,13 @@ mod tests {
         }
     }
 
-    /// Asks, presses a key, and says what ran: the discarding, and the end of
-    /// the question.
-    fn answer(key: &str, cx: &mut TestAppContext) -> (bool, bool) {
-        cx.update(gpui_kit::init);
+    /// Asks, presses keys, and says what ran: the discarding, and the end of the
+    /// question.
+    fn answer(keys: &'static str, cx: &mut TestAppContext) -> (bool, bool) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::dialog::init(cx);
+        });
         let (_, cx) = cx.add_window_view(|window, cx| {
             let blank = cx.new(|_| Blank);
             Root::new(blank, window, cx)
@@ -204,14 +210,21 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-        cx.simulate_keystrokes(key);
-        cx.run_until_parked();
+        for key in keys.split(' ') {
+            // A button is pressed when the key comes up again.
+            cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).unwrap();
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        }
         (discarded.get(), asked.get())
     }
 
     #[gpui_kit::test]
     fn values_are_only_lost_when_the_user_says_so(cx: &mut TestAppContext) {
         assert_eq!(answer("escape", cx), (false, true));
-        assert_eq!(answer("enter", cx), (true, true));
+        // "Keep editing" has the keyboard.
+        assert_eq!(answer("enter", cx), (false, true));
+        assert_eq!(answer("tab enter", cx), (true, true));
     }
 }

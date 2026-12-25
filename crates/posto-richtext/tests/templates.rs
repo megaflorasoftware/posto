@@ -5,7 +5,7 @@ use posto_richtext::document::LoadedBody;
 use posto_richtext::markdown::{parse, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, NodeKind};
 
-const MARKDOWN: BodySyntax = BodySyntax::MARKDOWN;
+const MARKDOWN: &BodySyntax = &BodySyntax::MARKDOWN;
 
 /// Comes out as it went in, even when all of it is written anew.
 #[track_caller]
@@ -115,9 +115,9 @@ fn prose() {
 
 #[test]
 fn mdx_has_its_own_braces() {
-    let doc = parse("a {{ b: 1 }} c", BodySyntax::MDX);
+    let doc = parse("a {{ b: 1 }} c", &BodySyntax::MDX);
     assert_eq!(doc.content[0].content.len(), 1);
-    assert_eq!(serialize(&doc, BodySyntax::MDX), "a {{ b: 1 }} c");
+    assert_eq!(serialize(&doc, &BodySyntax::MDX), "a {{ b: 1 }} c");
 }
 
 #[test]
@@ -185,6 +185,45 @@ mod editing {
         assert_eq!(state.doc.content[0].content[0].kind, NodeKind::Text);
     }
 
+    /// Its content is text while it's typed, and then part of it.
+    #[test]
+    fn typing_verbatim_content() {
+        let text = "a {% raw %}{{ b_c }} [x](y) *z*{% endraw %} d";
+        let state = type_text(&open(""), text);
+        assert_eq!(saved(&state), text);
+        assert_eq!(state.doc.content[0].child_count(), 3);
+
+        let mut state = open("");
+        for (index, line) in [
+            "{% highlight js %}",
+            "a_b(\"[c](d)\"); // *e*",
+            "<b>",
+            "{% endhighlight %}",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                let end = state.doc.content_size() - 1;
+                let mut tr = state.tr();
+                tr.split(end, 1, &[]).unwrap();
+                state = state.apply(tr);
+                state.selection = Selection::at_end(&state.doc);
+            }
+            state = type_text(&state, line);
+        }
+        assert_eq!(
+            saved(&state),
+            "{% highlight js %}\na_b(\"[c](d)\"); // *e*\n<b>\n{% endhighlight %}"
+        );
+        assert_eq!(state.doc.content[0].kind, NodeKind::RawBlock);
+        // Without the first tag, the last one is only a tag.
+        assert_eq!(
+            saved(&type_text(&open(""), "a {% endraw %}")),
+            "a {% endraw %}"
+        );
+    }
+
     #[test]
     fn pasting_text() {
         let shortcode = "{{< figure\n  src=\"a_b_c.jpg\"\n>}}";
@@ -238,4 +277,24 @@ mod editing {
             assert_eq!(saved(&state), source);
         }
     }
+}
+
+/// Templates are filled in first, so the address can have spaces.
+#[test]
+fn definitions_with_a_template_in_their_address() {
+    let markdown = "See [our\nforum][3], [bugs][2] and [docs][1].\n\n\
+                    [1]: /docs\n[2]: {{ site.repository }}/issues 'All'\n[3]: https://x.com/\n\nend\n";
+    let mut body = LoadedBody::load(markdown, &BodySyntax::MARKDOWN);
+    assert_eq!(body.loss(), None);
+    let doc = body.doc.clone();
+    assert_eq!(doc.child_count(), 2);
+    assert_eq!(body.compose(&doc), markdown);
+    let link = |text: &str| {
+        let node = doc.content[0].content.iter();
+        let mut node = node.filter(|node| node.text.as_deref() == Some(text));
+        node.next().expect("text").marks[0].attrs.clone()
+    };
+    assert_eq!(link("bugs")["href"], "{{ site.repository }}/issues");
+    assert_eq!(link("bugs")["title"], "All");
+    assert_eq!(link("our\nforum")["href"], "https://x.com/");
 }

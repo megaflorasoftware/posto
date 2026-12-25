@@ -5,21 +5,30 @@
 
 use super::braces;
 use super::escape::{destination, escape};
-use super::extensions::list_marker;
-use super::js::{js_re, js_trim};
+use super::extensions;
+use super::js::{is_js_space, js_re, js_trim};
 use super::parse::attrs_equal;
-use super::sources::{has_wrapped_source, Sources};
+use super::sources::{has_wrapped_source, Sources, Write};
 use super::templates::{self, is_template};
 use super::{BodySyntax, Style};
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
 use posto_core::mdx::{scan_any_element, serialize_jsx, slot_attr, MdxProp};
+use posto_core::shortcodes::{write_shortcode, TagForm};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
-    let result = render(doc, syntax, style);
+pub(crate) fn serialize_doc(doc: &Node, syntax: &BodySyntax, style: &Style) -> String {
+    let result = render(
+        doc,
+        Rendering {
+            syntax,
+            style,
+            marker: None,
+        },
+    );
     if is_empty_output(&result) {
         String::new()
     } else {
@@ -27,21 +36,84 @@ pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, style: &Style) -> St
     }
 }
 
-pub(super) fn render(node: &Node, syntax: BodySyntax, style: &Style) -> String {
+/// How [`render`] is to write blocks.
+#[derive(Clone, Copy)]
+pub(super) struct Rendering<'a> {
+    pub syntax: &'a BodySyntax,
+    pub style: &'a Style,
+    /// The marker of a list that the blocks start with.
+    pub marker: Option<char>,
+}
+
+pub(super) fn render(node: &Node, rendering: Rendering) -> String {
+    let Rendering {
+        syntax,
+        style,
+        marker,
+    } = rendering;
+    let renderer = Renderer {
+        syntax,
+        first: marker,
+        marker: '-',
+    };
     let mut sources = Sources::default();
     let length = |text: &str| match syntax.is_mdx() {
         true => braces::source_length(text),
         false => templates::template_length(text, syntax.templates),
     };
-    let atom = |node: &Node| Renderer { syntax }.node(node, None, 0, 0);
-    let masked = sources.mask(node, &length, &atom);
+    let atom = |node: &Node| renderer.node(node, None, 0, 0);
+    let address = |node: &Node, next: Option<&Node>| address(node, next, syntax, style);
+    let write = Write {
+        length: &length,
+        atom: &atom,
+        address: &address,
+    };
+    let masked = sources.mask(node, &write);
     let node = masked.as_ref().unwrap_or(node);
     let masked = style.entities.mask(node);
     let node = masked.as_ref().unwrap_or(node);
     let escaped = escape(node, None, syntax.is_mdx(), style);
     let node = escaped.as_ref().unwrap_or(node);
-    let result = Renderer { syntax }.node(node, None, 0, 0);
+    let result = renderer.node(node, None, 0, 0);
     sources.unmask(style.entities.unmask(result))
+}
+
+/// The source that `node` is in a template that's kept as it is: its text without
+/// any escapes.
+pub(crate) fn verbatim(node: &Node, syntax: &BodySyntax) -> String {
+    let renderer = Renderer {
+        syntax,
+        first: None,
+        marker: '-',
+    };
+    renderer.node(node, None, 0, 0)
+}
+
+/// The Markdown for a link whose text is its address, when that can do without
+/// saying it twice. `next` is what's after it.
+fn address(node: &Node, next: Option<&Node>, syntax: &BodySyntax, style: &Style) -> Option<String> {
+    let link = node.marks.iter().find(|mark| mark.kind == MarkKind::Link)?;
+    let text = node.text.as_deref()?;
+    let href = attr_string(&link.attrs, "href");
+    if !attr_string(&link.attrs, "title").is_empty() {
+        return None;
+    }
+    let is_mail = href.strip_prefix("mailto:") == Some(text);
+    let is_page = href == text && js_re!(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:").is_match(text);
+    let is_short = text.starts_with("www.") && href.strip_prefix("http://") == Some(text);
+    if !(is_mail || is_page || is_short) || text.contains(['<', '>']) || text.contains(is_js_space)
+    {
+        return None;
+    }
+    // MDX takes the brackets for a component.
+    if !syntax.is_mdx() && !is_short && !style.bare_addresses {
+        return Some(format!("<{text}>"));
+    }
+    let after = next.and_then(|next| next.text.as_deref()).unwrap_or("");
+    let line = format!("{text}{after}");
+    let tokens = extensions::lexer(syntax).inline_tokens(&line);
+    let first = tokens.first()?;
+    (first.kind == "link" && first.raw == text).then(|| text.to_string())
 }
 
 /// Only white space, `&nbsp;` and NBSPs: an empty document.
@@ -195,7 +267,7 @@ fn needs_blank_line(previous: &Node, node: &Node) -> bool {
 /// inside of a quote or another list.
 fn starts_with_late_number(node: &Node) -> bool {
     match node.kind {
-        NodeKind::OrderedList if !list_item_prefix(Some(node), 0).starts_with("1.") => true,
+        NodeKind::OrderedList if list_start(node) != 1 => true,
         NodeKind::Blockquote | NodeKind::BulletList | NodeKind::OrderedList => {
             let item = node
                 .content
@@ -212,22 +284,19 @@ fn starts_with_late_number(node: &Node) -> bool {
     }
 }
 
-fn list_item_prefix(parent: Option<&Node>, index: usize) -> String {
-    let Some(list) = parent.filter(|p| p.kind == NodeKind::OrderedList) else {
-        return "- ".into();
+fn list_start(list: &Node) -> i64 {
+    let start = list.attrs.get("start").and_then(Value::as_f64);
+    start.map_or(1, |start| start as i64)
+}
+
+/// Another marker for a list, so that it doesn't go on in the one next to it.
+pub(super) fn other_marker(kind: NodeKind, avoid: &[char]) -> char {
+    let markers = match kind {
+        NodeKind::OrderedList => &['.', ')'][..],
+        _ => &['-', '*', '+'],
     };
-    let start = list
-        .attrs
-        .get("start")
-        .and_then(Value::as_f64)
-        .filter(|s| !s.is_nan())
-        .unwrap_or(1.0);
-    let kind = list
-        .attrs
-        .get("type")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    list_marker(kind, start - 1.0 + index as f64)
+    let free = markers.iter().find(|marker| !avoid.contains(marker));
+    *free.unwrap_or(&markers[0])
 }
 
 /// Marks keyed by type in insertion order, like a JavaScript `Map`.
@@ -439,11 +508,37 @@ fn alternative(alt: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct Renderer {
-    syntax: BodySyntax,
+struct Renderer<'a> {
+    syntax: &'a BodySyntax,
+    /// See [`Rendering::marker`].
+    first: Option<char>,
+    /// The marker of the list whose items are written.
+    marker: char,
 }
 
-impl Renderer {
+impl Renderer<'_> {
+    /// The marker for a list, which another right above it can't have.
+    fn list_marker(&self, list: &Node, parent: Option<&Node>, index: usize) -> char {
+        let blocks = parent.map_or(&[][..], |parent| &parent.content[..index]);
+        let shown = blocks
+            .iter()
+            .rev()
+            .filter(|block| !is_empty_paragraph(block));
+        let above = shown
+            .clone()
+            .take_while(|block| block.kind == list.kind)
+            .count();
+        let starts = above == shown.count() && parent.is_some_and(|p| p.kind == NodeKind::Doc);
+        let numbered = list.kind == NodeKind::OrderedList;
+        let fits = |marker: &char| matches!(marker, '.' | ')') == numbered;
+        let first = self.first.filter(fits).filter(|_| starts);
+        let first = first.unwrap_or_else(|| other_marker(list.kind, &[]));
+        match above % 2 {
+            0 => first,
+            _ => other_marker(list.kind, &[first]),
+        }
+    }
+
     /// `renderNodeToMarkdown(node, parentNode, index, level)`.
     fn node(&self, node: &Node, parent: Option<&Node>, index: usize, level: usize) -> String {
         if node.kind == NodeKind::Text {
@@ -520,7 +615,9 @@ impl Renderer {
                 if node.content.is_empty() {
                     return String::new();
                 }
-                children(&node.content, "\n")
+                let marker = self.list_marker(node, parent, index);
+                let items = Renderer { marker, ..*self };
+                items.nodes(&node.content, Some(node), "\n", child_level)
             }
             NodeKind::ListItem => {
                 let block_first = matches!(&node.content[..], [text, block, ..]
@@ -530,7 +627,10 @@ impl Renderer {
                 let Some((first, rest)) = content.split_first() else {
                     return String::new();
                 };
-                let prefix = list_item_prefix(parent, index);
+                let prefix = match parent.filter(|list| list.kind == NodeKind::OrderedList) {
+                    Some(list) => format!("{}{} ", list_start(list) + index as i64, self.marker),
+                    None => format!("{} ", self.marker),
+                };
                 let mut main = children(std::slice::from_ref(first), "");
                 // Only what lines up with the item's text belongs to it. Differs
                 // from the TypeScript, which always used two spaces: too few
@@ -642,7 +742,33 @@ impl Renderer {
                 ));
             }
         }
-        let children = (!parts.is_empty()).then(|| format!("\n{}\n", parts.join("\n\n")));
+        let form = attrs
+            .get("form")
+            .and_then(|form| TagForm::deserialize(form).ok());
+        // The template around these is filled in before the page's Markdown is
+        // read, which takes text right below an HTML tag as part of it.
+        let space = match form {
+            Some(TagForm::Percent | TagForm::Tag) => "\n\n",
+            _ => "\n",
+        };
+        let children = (!parts.is_empty()).then(|| format!("{space}{}{space}", parts.join("\n\n")));
+        if let Some(form) = form.filter(|form| *form != TagForm::Jsx) {
+            let verbatim = attrs.get("content").and_then(Value::as_str);
+            let content = verbatim
+                .map(str::to_string)
+                .filter(|content| !content.is_empty());
+            let props = attrs.get("props").filter(|props| !props.is_null());
+            let props: Option<Vec<MdxProp>> =
+                props.map(|props| Vec::deserialize(props).unwrap_or_default());
+            return write_shortcode(
+                &attr_string(attrs, "name"),
+                form,
+                props.as_deref(),
+                &attr_string(attrs, "propsSource"),
+                verbatim.is_some() || !node.content.is_empty(),
+                content.or(children).as_deref(),
+            );
+        }
         let name = attrs
             .get("name")
             .map_or_else(|| "undefined".into(), js_string);

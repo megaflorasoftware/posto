@@ -95,6 +95,7 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         groups: &[],
         entry_ids: None,
         developer_mode: false,
+        choices: None,
     })
 }
 

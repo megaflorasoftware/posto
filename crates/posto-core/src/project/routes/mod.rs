@@ -9,9 +9,12 @@
 //! [`ProjectAdapter::page_list`]: crate::project::adapter::ProjectAdapter::page_list
 
 pub(crate) mod astro;
+mod changes;
 pub(crate) mod eleventy;
 pub(crate) mod hugo;
 pub(crate) mod jekyll;
+
+pub use changes::pages_may_change;
 
 use crate::js::decode_uri_component;
 use crate::types::{FileEntry, FileGroup, ProjectIo, SiteConfig};

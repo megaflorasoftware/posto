@@ -3,7 +3,7 @@
 //! left out, as if it weren't there.
 
 use crate::js::ast::ast::{Argument, CallExpression, Expression};
-use crate::js::ast::{walk, Arena, ExportName, GetSpan, Module, Visit};
+use crate::js::ast::{walk, Arena, ExportName, GetSpan, Module, Parameter, Visit};
 use crate::js::eval::{Evaluator, Function, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
@@ -34,37 +34,92 @@ pub(crate) enum Query {
 /// How far plugins that the site has itself are followed into each other.
 const MAX_PLUGINS: usize = 4;
 
-/// What `addCollection` is given in a config function, and in the site's own
-/// plugins that it adds.
-fn added_collections<'a>(
-    evaluator: &Evaluator<'_, 'a>,
-    function: &Function<'a>,
-    depth: usize,
-    found: &mut Vec<(String, Query)>,
-) {
-    if depth > MAX_PLUGINS {
-        return;
+/// A shortcode that an Eleventy config adds.
+pub(crate) struct AddedShortcode {
+    pub name: String,
+    /// It has content, which its function is given first.
+    pub paired: bool,
+    /// None when its function isn't found.
+    pub parameters: Vec<Parameter>,
+}
+
+/// What a config function adds, itself and in the site's own plugins.
+#[derive(Default)]
+struct Added {
+    collections: Vec<(String, Query)>,
+    shortcodes: Vec<AddedShortcode>,
+}
+
+/// Whether the shortcodes that a method adds have content between two tags.
+/// `None` if it adds something else.
+fn adds_paired(method: &str) -> Option<bool> {
+    let name = method.strip_prefix("add")?.strip_suffix("Shortcode")?;
+    let kinds = ["", "Async", "Liquid", "Nunjucks", "NunjucksAsync"];
+    match name.strip_prefix("Paired") {
+        Some(kind) => kinds.contains(&kind).then_some(true),
+        None => kinds.contains(&name).then_some(false),
     }
-    for effect in evaluator.effects(function, vec![Value::Given]) {
-        let mut next = Some(effect);
-        // From the last call of a chain to the first.
-        while let Some((receiver, method, args)) =
-            next.take().and_then(|node| evaluator.method(&node))
-        {
-            next = Some(receiver);
-            let value = |index: usize| args.get(index).map(|arg| evaluator.value(arg));
-            match (method, value(0), value(1)) {
-                ("addPlugin", Some(Value::Function(plugin)), _) => {
-                    added_collections(evaluator, &plugin, depth + 1, found);
+}
+
+impl Added {
+    /// What the config at `path` adds.
+    fn read(evaluator: &Evaluator, path: &str) -> Self {
+        let mut added = Self::default();
+        if let Some(Value::Function(function)) = evaluator.export(path, &ExportName::Default) {
+            added.follow(evaluator, &function, 0);
+        }
+        added
+    }
+
+    fn follow<'a>(&mut self, evaluator: &Evaluator<'_, 'a>, function: &Function<'a>, depth: usize) {
+        if depth > MAX_PLUGINS {
+            return;
+        }
+        for effect in evaluator.effects(function, vec![Value::Given]) {
+            if let Some(plugin) = evaluator.called_with_given(&effect) {
+                self.follow(evaluator, &plugin, depth + 1);
+                continue;
+            }
+            let mut next = Some(effect);
+            // From the last call of a chain to the first.
+            while let Some((receiver, method, args)) =
+                next.take().and_then(|node| evaluator.method(&node))
+            {
+                next = Some(receiver);
+                let value = |index: usize| args.get(index).map(|arg| evaluator.value(arg));
+                if let Some(paired) = adds_paired(method) {
+                    let name = value(0).and_then(|name| evaluator.text(&name));
+                    let parameters = match value(1) {
+                        Some(Value::Function(function)) => function.parameters(),
+                        _ => Vec::new(),
+                    };
+                    self.shortcodes.extend(name.map(|name| AddedShortcode {
+                        name,
+                        paired,
+                        parameters,
+                    }));
+                    continue;
                 }
-                ("addCollection", Some(name), Some(Value::Function(filter))) => {
-                    let query = evaluator.text(&name).zip(query_of(&filter));
-                    found.extend(query);
+                match (method, value(0), value(1)) {
+                    ("addPlugin", Some(Value::Function(plugin)), _) => {
+                        self.follow(evaluator, &plugin, depth + 1);
+                    }
+                    ("addCollection", Some(name), Some(Value::Function(filter))) => {
+                        let query = evaluator.text(&name).zip(query_of(&filter));
+                        self.collections.extend(query);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
+}
+
+/// The shortcodes that the Eleventy config at `path` adds.
+pub(crate) fn added_shortcodes(path: &str, io: &dyn ProjectIo) -> Vec<AddedShortcode> {
+    let arena = Arena::default();
+    let modules = Modules::new(&arena, io);
+    Added::read(&Evaluator::new(&modules), path).shortcodes
 }
 
 /// The files a collection's function starts from, if it's one kind.
@@ -193,9 +248,7 @@ impl JsConfig {
         let mut paths = files.into_iter().map(|name| format!("{root}/{name}"));
         let found = paths.find_map(|path| Some((modules.module(&path)?, path)));
         if let Some((module, path)) = found {
-            if let Some(Value::Function(function)) = evaluator.export(&path, &ExportName::Default) {
-                added_collections(&evaluator, &function, 0, &mut config.collections);
-            }
+            config.collections = Added::read(&evaluator, &path).collections;
             let imports = module.imports().into_iter();
             config.packages = imports.map(|import| import.spec).collect();
             let mut calls = Calls::new(module);
@@ -410,5 +463,16 @@ mod tests {
         );
         let config = eleventy("export default (c) => { c.setInputDirectory('src'); }");
         assert_eq!(config.given("setInputDirectory").as_deref(), Some("src"));
+    }
+
+    #[test]
+    fn methods_that_add_shortcodes() {
+        assert_eq!(adds_paired("addShortcode"), Some(false));
+        assert_eq!(adds_paired("addPairedShortcode"), Some(true));
+        assert_eq!(adds_paired("addPairedNunjucksAsyncShortcode"), Some(true));
+        assert_eq!(adds_paired("addLiquidShortcode"), Some(false));
+        for other in ["addFilter", "addPairedOtherShortcode", "shortcode"] {
+            assert_eq!(adds_paired(other), None, "{other}");
+        }
     }
 }

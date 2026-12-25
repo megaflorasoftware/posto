@@ -6,6 +6,7 @@
 use super::dom::{DomNode, Element};
 use crate::commands::links::is_allowed_uri;
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
+use posto_core::{BodySyntax, ComponentSyntax};
 use serde_json::{json, Value};
 
 /// `String(value)` as `setAttribute` would coerce it; `None` for null,
@@ -181,7 +182,12 @@ pub(crate) fn node_dom(node: &Node) -> DomNode {
         NodeKind::HtmlBlock => source_element("div", "data-html-block", attrs),
         NodeKind::MarkdownBlock => element("div", &[("data-markdown-block", get(attrs, "source"))]),
         NodeKind::MdxImport => element("div", &[("data-mdx-import", get(attrs, "statement"))]),
-        NodeKind::MdxComponent => element("div", &[("data-mdx-component", get(attrs, "name"))]),
+        NodeKind::MdxComponent => {
+            // TypeScript has only the name, so a copy had lost its props.
+            let mut el = element("div", &[("data-mdx-component", get(attrs, "name"))]);
+            el.set_attr("data-component", &Value::Object(attrs.clone()).to_string());
+            el
+        }
         NodeKind::MdxSlot => {
             let slot = match get(attrs, "slot") {
                 Value::Null => json!(""),
@@ -386,10 +392,29 @@ fn css_list_style_type(style: &str) -> Option<&'static str> {
     }
 }
 
+/// The components a document can have, which decides what a paste makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PastedComponents {
+    None,
+    Jsx,
+    Shortcodes,
+}
+
+impl PastedComponents {
+    pub fn of(syntax: &BodySyntax) -> Self {
+        match syntax.components {
+            ComponentSyntax::None => Self::None,
+            ComponentSyntax::Jsx => Self::Jsx,
+            ComponentSyntax::Shortcodes(_) => Self::Shortcodes,
+        }
+    }
+}
+
 /// The first tag rule that matches `el`, in the order ProseMirror sorts
 /// them (marks before nodes, each in schema order). MDX rules exist only
 /// when the schema has the MDX nodes.
-pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
+pub(crate) fn match_tag(el: &Element, components: PastedComponents) -> Option<TagMatch> {
+    let mdx = components == PastedComponents::Jsx;
     let name = el.name.as_str();
     match name {
         "a" => {
@@ -510,11 +535,19 @@ pub(crate) fn match_tag(el: &Element, mdx: bool) -> Option<TagMatch> {
             NodeKind::MdxImport,
             read_attrs(el, &["statement"], Attrs::new()),
         ),
-        "div" if mdx && el.has_attr("data-mdx-component") => node_match(
-            NodeKind::MdxComponent,
-            read_attrs(el, &["name", "props", "propsSource", "raw"], Attrs::new()),
-        ),
-        "div" if mdx && el.has_attr("data-mdx-slot") => {
+        "div" if el.has_attr("data-mdx-component") => {
+            let attrs = match serde_json::from_str(el.attr("data-component").unwrap_or("")) {
+                Ok(Value::Object(attrs)) => attrs,
+                _ => read_attrs(el, &["name", "props", "propsSource", "raw"], Attrs::new()),
+            };
+            // One from a document with the other kind is only its content.
+            let kind = match attrs.contains_key("form") {
+                true => PastedComponents::Shortcodes,
+                false => PastedComponents::Jsx,
+            };
+            node_match(NodeKind::MdxComponent, attrs).filter(|_| kind == components)
+        }
+        "div" if components != PastedComponents::None && el.has_attr("data-mdx-slot") => {
             let mut attrs = Attrs::new();
             let slot = el.attr("data-mdx-slot").filter(|s| !s.is_empty());
             attrs.insert("slot".into(), slot.map_or(Value::Null, |s| json!(s)));

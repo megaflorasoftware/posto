@@ -42,3 +42,7 @@ Translations are listed right after the page they belong to, whether they're nam
 ## Themes
 
 A theme that is a Git submodule, or that Git ignores, isn't part of the sidebar, **Styles**, or search. A theme whose files are committed with the site is, because you may be working on it.
+
+## Shortcodes
+
+The site's shortcodes can be inserted and edited as cards in the visual editor. See [Shortcodes](/features/editing-a-site/#shortcodes) for the ones that Posto finds.

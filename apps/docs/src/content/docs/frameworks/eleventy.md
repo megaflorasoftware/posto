@@ -42,3 +42,7 @@ A new entry starts with the layout and tags that most of its siblings set themse
 JSON and YAML files in the data folder open as forms. A list, or a map of similar items, has an entry for each. Any other file is one form. Files in a folder with more than twelve of them, and files more than one folder deep, aren't listed.
 
 Images need a folder that Eleventy copies to the site. If the config has no `addPassthroughCopy`, Posto says so when you import one. See [Managing site media](/features/managing-site-media/).
+
+## Shortcodes
+
+The site's shortcodes can be inserted and edited as cards in the visual editor. See [Shortcodes](/features/editing-a-site/#shortcodes) for the ones that Posto finds.

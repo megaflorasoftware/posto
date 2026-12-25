@@ -9,27 +9,30 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter,
+    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter, SiteComponents,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
-use posto_core::project::routes::{FileRoute, RouteIndex, SiteFiles};
+use posto_core::project::routes::{pages_may_change, FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
 };
-use posto_core::{Diagnostic, FileGroup, ProjectIo as _};
+use posto_core::{BodySyntax, Diagnostic, FileGroup, ProjectIo as _};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
+use posto_engine::form::ReferenceChoices;
 use posto_engine::schemas::Schemas;
+use posto_engine::sidebar_tree::{sidebar_display_tree, DisplayGroupNode};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long after a change to ask the framework for its pages. Typing in a
-/// field saves it again and again.
-const PAGES_DELAY: Duration = Duration::from_millis(1000);
+/// How long it has to be quiet before asking the framework for its pages.
+/// Typing in a field saves it again and again, and the answer can take as long
+/// as a build.
+const PAGES_DELAY: Duration = Duration::from_millis(2000);
 
 /// The site a window is editing. `root` is inside `repo_root` when the
 /// repository holds several projects.
@@ -87,6 +90,12 @@ pub struct SiteData {
     pub project: ProjectInfo,
     pub schemas: Arc<Schemas>,
     pub groups: Arc<Vec<FileGroup>>,
+    /// Those that documents don't import.
+    pub components: Arc<SiteComponents>,
+    /// The same as the sidebar has them.
+    pub tree: Arc<Vec<DisplayGroupNode>>,
+    /// What reference fields offer of them.
+    pub choices: Arc<ReferenceChoices>,
     /// Which page each file makes.
     pub routes: Arc<RouteIndex>,
     /// What it's made of: what the framework's conventions say, and what the
@@ -111,6 +120,9 @@ impl SiteData {
             project,
             schemas: Arc::new(schemas),
             groups: Arc::default(),
+            components: Arc::default(),
+            tree: Arc::default(),
+            choices: Arc::default(),
             routes: Arc::default(),
             conventional_pages: Arc::default(),
             listed_pages: Arc::default(),
@@ -119,8 +131,34 @@ impl SiteData {
             pages_revision: 0,
         };
         data.list_files(&root)?;
+        data.read_components(&root);
         data.index_routes(&root);
+        data.present_files(&root);
         Ok(data)
+    }
+
+    fn read_components(&mut self, root: &str) {
+        let source = self.adapter().capabilities().component_blocks;
+        let components = SiteComponents::load(source, root, &self.schemas.config, &NativeIo);
+        self.components = Arc::new(components);
+    }
+
+    /// What in the body of the file at `path` isn't Markdown.
+    pub fn body_syntax(&self, path: &str) -> BodySyntax {
+        self.adapter()
+            .body_syntax(path, &self.components.shortcodes)
+    }
+
+    /// Gets the files ready to be shown, which takes a while for thousands.
+    /// Blocks.
+    fn present_files(&mut self, root: &str) {
+        let config = &self.schemas.config;
+        self.tree = Arc::new(sidebar_display_tree(&self.groups, Some(config), root));
+        let entry_ids = self.adapter().capabilities().entry_ids;
+        let choices = self
+            .choices
+            .refreshed(config, root, &self.groups, entry_ids);
+        self.choices = Arc::new(choices);
     }
 
     /// Lists the site's folders, then the entries of its data files.
@@ -188,6 +226,7 @@ impl SiteData {
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
             next.components_revision += 1;
+            next.read_components(&root);
         }
         if scopes.contains(&InvalidationScope::SiteUrl) {
             next.site_url_revision += 1;
@@ -205,13 +244,23 @@ impl SiteData {
             next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
             next.list_files(&root)?;
         }
+        let schemas_changed = !Arc::ptr_eq(&next.schemas, &self.schemas);
+        let templates_changed = scopes.contains(&InvalidationScope::Routes);
         // Files' fields are listed with them.
-        if scopes.contains(&InvalidationScope::Routes)
-            || !Arc::ptr_eq(&next.schemas, &self.schemas)
-            || next.groups != self.groups
-        {
-            next.pages_revision += 1;
+        let files_changed = next.groups != self.groups;
+        if schemas_changed || files_changed {
+            next.present_files(&root);
+        }
+        if schemas_changed || templates_changed || files_changed {
             next.index_routes(&root);
+            let pages_changed = pages_may_change(
+                (&self.groups, &self.conventional_pages),
+                (&next.groups, &next.conventional_pages),
+                &self.listed_pages,
+            );
+            if schemas_changed || templates_changed || pages_changed {
+                next.pages_revision += 1;
+            }
         }
         Ok(Refreshed::Data(next))
     }
@@ -372,7 +421,14 @@ impl SiteSession {
             return;
         }
         self.listing = Some(cx.spawn(async move |this, cx| loop {
+            let Ok(before) = this.update(cx, |this, _| this.data.pages_revision) else {
+                return;
+            };
             cx.background_executor().timer(PAGES_DELAY).await;
+            let revision = this.update(cx, |this, _| this.data.pages_revision);
+            if revision.is_ok_and(|revision| revision != before) {
+                continue;
+            }
             let next = this.update(cx, |this, cx| {
                 let revision = this.data.pages_revision;
                 if this.listed_revision == Some(revision) {

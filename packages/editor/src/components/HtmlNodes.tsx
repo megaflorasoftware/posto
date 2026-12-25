@@ -45,12 +45,17 @@ function htmlInputMatch(text: string, block: boolean, mdx: boolean): InputRuleMa
   return null;
 }
 
-function createHtmlChipView(inline: boolean) {
+/** A chip whose popover edits the node's source. */
+export function createSourceChipView(
+  inline: boolean,
+  name: string,
+  labelOf: (source: string) => string,
+) {
   return function View(props: NodeViewProps) {
     const source = String(props.node.attrs.source ?? "");
     const dragEnvironment = useContext(MdxFieldEnvContext);
     const dragId = useId();
-    const label = chipLabel(source);
+    const label = labelOf(source);
     const getPosition = () => {
       const position = props.getPos();
       return typeof position === "number" ? position : undefined;
@@ -77,7 +82,7 @@ function createHtmlChipView(inline: boolean) {
         className={`${inline ? "mdx-raw-inline" : "html-block"} body-draggable-node${draggable.isDragging ? " is-dragging" : ""}`}
       >
         <ComponentPopover
-          name="HTML"
+          name={name}
           target={(toggle) => (
             <button
               type="button"
@@ -122,7 +127,7 @@ export const HtmlInline = Node.create({
     return ["span", { "data-html-inline": "" }];
   },
   addNodeView() {
-    return ReactNodeViewRenderer(createHtmlChipView(true));
+    return ReactNodeViewRenderer(createSourceChipView(true, "HTML", chipLabel));
   },
   addInputRules() {
     const mdx = this.editor.extensionManager.extensions.some(
@@ -163,7 +168,7 @@ export const HtmlBlock = Node.create({
     return ["div", { "data-html-block": "" }];
   },
   addNodeView() {
-    return ReactNodeViewRenderer(createHtmlChipView(false));
+    return ReactNodeViewRenderer(createSourceChipView(false, "HTML", chipLabel));
   },
   addInputRules() {
     const mdx = this.editor.extensionManager.extensions.some(

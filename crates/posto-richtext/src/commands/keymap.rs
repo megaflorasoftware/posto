@@ -134,7 +134,7 @@ enum Handler {
 
 /// Which handler groups apply to which keys, in plugin order. `None` as the
 /// key means "any Enter", for the input-rule plugins.
-fn bindings(mdx: bool) -> Vec<(Option<&'static str>, Handler)> {
+fn bindings(components: bool) -> Vec<(Option<&'static str>, Handler)> {
     use Handler::*;
     let mut list: Vec<(Option<&'static str>, Handler)> = vec![
         // Link (priority 1000): Mantine's Mod-k and the exitable mark.
@@ -146,7 +146,7 @@ fn bindings(mdx: bool) -> Vec<(Option<&'static str>, Handler)> {
         (Some("Delete"), BranchingDelete),
         (Some("Mod-Delete"), BranchingDelete),
     ];
-    if mdx {
+    if components {
         list.push((Some("ArrowDown"), MdxSlotArrowDown));
     }
     list.extend([
@@ -856,7 +856,7 @@ pub fn handle_key_in(state: &EditorState, key: &str, view: &dyn KeyView) -> KeyR
         view,
     };
     let mut handled = false;
-    for (binding, handler) in bindings(state.config.syntax.is_mdx()) {
+    for (binding, handler) in bindings(state.config.syntax.has_components()) {
         let applies = match binding {
             Some(binding) => parse_key(binding) == pressed,
             None => pressed.base == "Enter",

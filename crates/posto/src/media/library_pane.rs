@@ -882,6 +882,15 @@ impl LibraryPane {
                     return;
                 };
                 details.renaming = false;
+                if error.is_none() {
+                    // Called off, so it's no longer the name to give it.
+                    let before = details.entry.name.clone();
+                    details.filename.update(cx, |input, cx| {
+                        if *input.value() == name {
+                            input.set_value(before, window, cx);
+                        }
+                    });
+                }
                 details.error = error;
                 this.renamed = None;
                 // What was typed in the meantime.
