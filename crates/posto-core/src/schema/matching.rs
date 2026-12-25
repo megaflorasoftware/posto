@@ -91,18 +91,13 @@ fn claim(collection: &Collection, path: &str) -> Option<Claim> {
     }
     let inner = below(&collection.path, path)?;
     let extension = extension(inner).filter(|extension| is_content_extension(extension))?;
-    let matches = |glob: &&String| glob_match(glob, inner);
+    let matches = |glob: &&String| matches_glob(glob, inner);
     let fits = collection
         .extension
         .as_ref()
         .is_none_or(|expected| expected.eq_ignore_ascii_case(extension))
         && (collection.subfolders != Some(false) || !inner.contains('/'))
-        && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(inner))
-        && !collection
-            .exclude
-            .iter()
-            .flatten()
-            .any(|glob| matches(&glob));
+        && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(inner));
     if !fits {
         return None;
     }
@@ -114,6 +109,14 @@ fn claim(collection: &Collection, path: &str) -> Option<Claim> {
             .max()?,
         None => false,
     };
+    if collection
+        .exclude
+        .iter()
+        .flatten()
+        .any(|glob| matches(&glob))
+    {
+        return None;
+    }
     Some(Claim {
         file: false,
         explicit,
@@ -230,6 +233,16 @@ pub fn match_collection_for_dir<'a>(
         let claim = extension.and_then(|ext| claim(collection, &new_entry(folder, &ext)));
         (collection, claim)
     }))
+}
+
+/// Tells most files apart by the folders a glob starts with, as running it on
+/// every file of a large site takes long.
+fn matches_glob(glob: &str, inner: &str) -> bool {
+    let mut segments = inner.split('/');
+    literal_folders(glob)
+        .iter()
+        .all(|folder| segments.next() == Some(folder))
+        && glob_match(glob, inner)
 }
 
 /// The folders a glob's files are all in: `blog/2024` for `blog/2024/**/*.md`.
