@@ -1195,7 +1195,7 @@ mod spelling_tests {
             unreachable!()
         }
 
-        fn knows_fields(&self, _: &str, _: &App) -> bool {
+        fn unknown_fields(&self, _: &str, _: &App) -> Option<gpui_kit::SharedString> {
             unreachable!()
         }
 

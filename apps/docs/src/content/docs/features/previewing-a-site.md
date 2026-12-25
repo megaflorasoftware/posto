@@ -24,7 +24,7 @@ The live preview is desktop only; it depends on the local development server, wh
 - **Eleventy**: Posto runs `eleventy --to=json` in the background once the preview is up, and again after changes. Its output goes to a temporary folder. Until it has answered, and for drafts it leaves out, Posto goes by the file's path and any `permalink` that isn't a template.
 - **Hugo**: the same, with `hugo list all`.
 - **Jekyll**: Posto applies the `permalink`, `collections`, `defaults` and `exclude` settings in `_config.yml` and in front matter.
-- **HTML**: a page is at its file's path.
+- **HTML**: a page is at its file's path, and an `index.html` at its folder's.
 
 Unless a page is sure to exist, Posto asks the running site for it before the preview goes there.
 

@@ -125,13 +125,8 @@ impl SiteData {
 
     /// Lists the site's folders, then the entries of its data files.
     fn list_files(&mut self, root: &str) -> Result<(), String> {
-        let data_documents = self.adapter().capabilities().data_documents;
         let mut groups = load_physical_groups(root)?;
-        groups.extend(load_data_groups(
-            root,
-            Some(&self.schemas.config),
-            data_documents,
-        ));
+        groups.extend(load_data_groups(root, Some(&self.schemas.config)));
         self.groups = Arc::new(groups);
         Ok(())
     }

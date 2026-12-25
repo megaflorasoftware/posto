@@ -111,6 +111,65 @@ fn sessions_kill_their_process_tree_when_dropped() {
 }
 
 #[test]
+fn a_site_that_is_served_already_says_so() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("node_modules/.bin")).unwrap();
+    std::fs::write(site.join("astro.config.mjs"), "").unwrap();
+    let refusal = "printf 'Another astro dev server is already running.\\n\\n  \
+                   URL:  http://localhost:4321\\n' >&2; false";
+    let package = serde_json::json!({ "scripts": { "dev": refusal } });
+    std::fs::write(site.join("package.json"), package.to_string()).unwrap();
+
+    let session = DevServerSession::new(&backend);
+    session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    let mut ended = None;
+    assert!(wait_for(|| {
+        ended = session.ping_dev_server().err();
+        ended.is_some()
+    }));
+    let ended = ended.unwrap();
+    assert!(ended.contains("at http://localhost:4321."), "{ended}");
+}
+
+#[test]
+fn a_plain_html_site_is_served_without_a_process() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("blog")).unwrap();
+    std::fs::write(site.join("index.html"), "<title>Home</title>").unwrap();
+    std::fs::write(site.join("blog/index.html"), "<title>Blog</title>").unwrap();
+
+    let session = DevServerSession::new(&backend);
+    let proxy = session
+        .start_dev_server(site.to_string_lossy().to_string())
+        .unwrap();
+    assert_eq!(session.ping_dev_server(), Ok(true));
+    assert!(session.serves_files() && pid_files(&backend).is_empty());
+    let page = session.fetch_page("/blog".to_string()).unwrap();
+    assert_eq!(
+        (&*page.route, &*page.html),
+        ("/blog/", "<title>Blog</title>")
+    );
+
+    // Through the proxy, a page says where it is.
+    let url = session.page_url(proxy, "/");
+    let read = Command::new("curl").args(["-s", &url]).output().unwrap();
+    let read = String::from_utf8(read.stdout).unwrap();
+    assert!(read.contains("/__posto_route") && read.contains("Home"));
+
+    session.stop_dev_server();
+    assert!(!session.serves_files());
+    assert!(session.fetch_page("/".to_string()).is_err());
+}
+
+#[test]
 fn quitting_kills_every_session_server() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();

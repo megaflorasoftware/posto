@@ -4,17 +4,17 @@
 use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
-    ProjectAdapter,
+    ProjectAdapter, SchemaSources,
 };
 use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
-use crate::project::dev_server::FrameworkServer;
+use crate::project::dev_server::{site_command, FrameworkServer};
 use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
 use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::jekyll::jekyll_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
     eleventy_output, eleventy_server, eleventy_static_folders, hugo_address, hugo_output,
-    hugo_server, hugo_static_folder, jekyll_output, jekyll_server, jekyll_setting,
+    hugo_server, hugo_static_folder, jekyll_output, jekyll_server, jekyll_setting, plain_server,
 };
 use crate::types::{MediaEntry, ProjectIo, SiteConfig};
 
@@ -45,11 +45,22 @@ pub(crate) fn project_type_rules(root: &str) -> impl Iterator<Item = Invalidatio
     })
 }
 
-/// A site without a framework is its HTML files.
+/// A site without a framework is its HTML files. When it has no server of its
+/// own either, Posto serves them, so they're sure to be there.
 fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
-    let pages = site.entries().filter(|(_, path)| path.ends_with(".html"));
+    let command = site_command(site.root, site.io).ok().flatten();
+    let plain = plain_server(site.root, site.io).is_ok_and(|server| server.plain_files);
+    let certain = plain && command.is_none();
+    let pages = site
+        .entries()
+        .filter(|(_, path)| path.ends_with(".html") || path.ends_with(".htm"));
     pages
-        .map(|(file, path)| FileRoute::new(file.key(), &format!("/{path}"), false))
+        .map(|(file, path)| {
+            let folder = path.strip_suffix("index.html");
+            let folder = folder.filter(|folder| folder.is_empty() || folder.ends_with('/'));
+            let page = folder.unwrap_or(path);
+            FileRoute::new(file.key(), &format!("/{page}"), certain)
+        })
         .collect()
 }
 
@@ -68,6 +79,10 @@ impl ProjectAdapter for GenericAdapter {
         _io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         Ok(None)
+    }
+
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
+        None
     }
 
     fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -152,7 +167,7 @@ impl ProjectAdapter for GenericAdapter {
             ProjectType::Eleventy => Ok(eleventy_server(root, io)),
             ProjectType::Hugo => Ok(hugo_server(root, io)),
             ProjectType::Jekyll => jekyll_server(root, io),
-            _ => Ok(FrameworkServer::default()),
+            _ => plain_server(root, io),
         }
     }
 
@@ -171,7 +186,7 @@ impl ProjectAdapter for GenericAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_documents: false,
+            derives_collections: false,
             component_blocks: None,
             entry_ids: None,
         }

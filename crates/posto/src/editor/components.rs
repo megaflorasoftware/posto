@@ -37,6 +37,20 @@ pub fn load_components(
     components
 }
 
+/// What to say when a component's props aren't all known.
+pub fn unknown_fields(schema: Option<&ComponentFields>) -> Option<SharedString> {
+    let Some(schema) = schema else {
+        return Some(
+            "We're not sure what the fields for this component should be. \
+             If you're a developer, add a type definition to this component."
+                .into(),
+        );
+    };
+    let reasons = schema.diagnostics.iter().map(|reason| &*reason.message);
+    let reasons = reasons.collect::<Vec<_>>().join("\n\n");
+    (!reasons.is_empty()).then(|| reasons.into())
+}
+
 impl BodyEditor {
     /// Whether the caret is inside written text, where an insertion has to be
     /// inline. An empty paragraph is replaced by a block instead.
@@ -124,10 +138,7 @@ impl BodyEditor {
             let root = root.clone();
             async move { source.list_components(&root, &NativeIo).unwrap_or_default() }
         });
-        let nothing = format!(
-            "No components found in {}",
-            source.component_dirs(&root).join(", ")
-        );
+        let nothing = "No components found in the site's components folder".to_string();
         let html = || SpotlightItem {
             id: "html".to_string(),
             label: "HTML".to_string(),
@@ -172,5 +183,42 @@ impl BodyEditor {
                 .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_components, unknown_fields, SiteConfig};
+    use posto_core::project::astro::ASTRO_COMPONENT_BLOCKS;
+
+    #[test]
+    fn a_components_unread_props_are_explained() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, script: &str| {
+            let source = format!("---\n{script}\n---\n<slot />");
+            std::fs::write(dir.path().join(name), source).unwrap();
+        };
+        write("Known.astro", "type Props = { title: string };");
+        write("Plain.astro", "");
+        write(
+            "Card.astro",
+            "import type { Size } from 'ui';\ntype Props = { size: Size };",
+        );
+        let imports = ["Known", "Plain", "Card", "Gone"]
+            .map(|name| format!("import {name} from './{name}.astro';"));
+        let components = load_components(
+            &ASTRO_COMPONENT_BLOCKS,
+            &dir.path().join("post.mdx").to_string_lossy(),
+            &imports,
+            &SiteConfig::default(),
+        );
+        let said = |name| unknown_fields(components.get(name));
+        assert_eq!([said("Known"), said("Plain")], [None, None]);
+        let card = said("Card").unwrap();
+        assert!(
+            card.contains("props of Card weren't found: Size."),
+            "{card}"
+        );
+        assert!(said("Gone").unwrap().starts_with("We're not sure"));
     }
 }

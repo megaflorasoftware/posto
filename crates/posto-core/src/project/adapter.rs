@@ -72,8 +72,8 @@ pub struct InvalidationRule {
     pub refresh: InvalidationScope,
 }
 
-/// A file or folder not to watch, relative to the site, except for some
-/// paths in it.
+/// A file or folder to leave alone, relative to the site, except for some
+/// paths directly in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoreRule {
     pub path: String,
@@ -103,7 +103,6 @@ pub struct ComponentFields {
 }
 
 pub trait ComponentSchemaSource: Send + Sync {
-    fn component_dirs(&self, root: &str) -> Vec<String>;
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
     /// `None` when the framework doesn't own a schema for this component.
     fn component_fields(
@@ -113,7 +112,13 @@ pub trait ComponentSchemaSource: Send + Sync {
         config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
     /// The statement that imports a component into a document as `local`.
-    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String;
+    fn import_for(
+        &self,
+        component: &ComponentRef,
+        document_path: &str,
+        local: &str,
+        io: &dyn ProjectIo,
+    ) -> String;
     /// The component an import in a document binds, or `None` when it binds
     /// something else or its file can't be found.
     fn imported_component(
@@ -126,7 +131,9 @@ pub trait ComponentSchemaSource: Send + Sync {
 
 #[derive(Clone, Copy)]
 pub struct Capabilities {
-    pub data_documents: bool,
+    /// Whether the framework's own collections become the site's schemas, once
+    /// it has generated or declared them.
+    pub derives_collections: bool,
     pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
     pub entry_ids: Option<&'static dyn EntryIdSource>,
 }
@@ -135,11 +142,20 @@ impl std::fmt::Debug for Capabilities {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Capabilities")
-            .field("data_documents", &self.data_documents)
+            .field("derives_collections", &self.derives_collections)
             .field("component_blocks", &self.component_blocks.is_some())
             .field("entry_ids", &self.entry_ids.is_some())
             .finish()
     }
+}
+
+/// Where a framework keeps a site's collection schemas, relative to the site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaSources {
+    /// The files that can define them.
+    pub definitions: Vec<String>,
+    /// The folder it generates them in, for a device that can't run it.
+    pub generated: &'static str,
 }
 
 pub trait ProjectAdapter: Send + Sync {
@@ -151,6 +167,8 @@ pub trait ProjectAdapter: Send + Sync {
         root: &str,
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String>;
+    /// `None` when the framework has no schemas.
+    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     /// The pages that the site's files make, as far as the framework's
     /// conventions and the site's settings tell. For a file with several, the
@@ -166,9 +184,10 @@ pub trait ProjectAdapter: Send + Sync {
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when
-    /// listing and watching.
+    /// listing, watching and, unless the site commits them, publishing.
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
-    /// What else not to watch.
+    /// What else the framework writes by itself, such as its state. It's
+    /// neither watched nor published.
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
     fn capabilities(&self) -> Capabilities;
 }

@@ -100,6 +100,8 @@ pub mod pages;
 #[cfg(feature = "desktop")]
 mod proxy;
 #[cfg(feature = "desktop")]
+mod static_files;
+#[cfg(feature = "desktop")]
 pub mod watch;
 
 #[cfg(feature = "mobile")]

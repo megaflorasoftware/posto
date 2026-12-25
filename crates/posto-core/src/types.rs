@@ -2,6 +2,7 @@
 //! They serialize to the same JSON, so golden fixtures generated from the
 //! TypeScript compare directly and the iOS app can adopt this crate later.
 
+use crate::frontmatter::FrontmatterFormat;
 use crate::posto::annotations::FieldDefaultSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -102,6 +103,17 @@ pub enum IdScheme {
     Framework,
 }
 
+/// The [`Field::kind`] of a value whose shape the form can't edit. It's shown
+/// as it is and never written.
+pub const UNSUPPORTED: &str = "unsupported";
+
+/// Limits a field to entries whose `field`, beside it, has one of `values`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FieldCondition {
+    pub field: String,
+    pub values: Vec<Value>,
+}
+
 /// Type-specific settings of a field.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Map<String, Value>")]
@@ -132,10 +144,27 @@ pub struct FieldOptions {
     pub min: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<Number>,
+    /// The number has to be above `min`, not equal to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_min: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_max: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integer: Option<bool>,
     #[serde(rename = "minlength", skip_serializing_if = "Option::is_none")]
     pub min_length: Option<Number>,
     #[serde(rename = "maxlength", skip_serializing_if = "Option::is_none")]
     pub max_length: Option<Number>,
+    /// The key has to be there, so an empty value is written as `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_as_null: Option<bool>,
+    /// What the site's build uses when the key is missing. It's shown, but not
+    /// written: unlike `default`, the file is complete without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_default: Option<Value>,
+    /// The field belongs to one branch of a union.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<FieldCondition>,
     /// The media folder an image field uses, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -190,8 +219,14 @@ impl From<Map<String, Value>> for FieldOptions {
             time: take(&mut other, "time"),
             min: take(&mut other, "min"),
             max: take(&mut other, "max"),
+            exclusive_min: take(&mut other, "exclusiveMin"),
+            exclusive_max: take(&mut other, "exclusiveMax"),
+            integer: take(&mut other, "integer"),
             min_length: take(&mut other, "minlength"),
             max_length: take(&mut other, "maxlength"),
+            empty_as_null: take(&mut other, "emptyAsNull"),
+            build_default: take(&mut other, "buildDefault"),
+            when: take(&mut other, "when"),
             media: take(&mut other, "media"),
             default_from: take(&mut other, "defaultFrom"),
             media_source: take(&mut other, "mediaSource"),
@@ -320,6 +355,10 @@ pub struct DataFile {
     pub path: String,
 }
 
+/// Code of the diagnostic for a collection that is `unresolved`. Saying in
+/// `.posto` where it is settles it.
+pub const UNRESOLVED_COLLECTION: &str = "unresolved-collection";
+
 /// How a collection's entries are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -338,6 +377,8 @@ pub struct Collection {
     pub label: Option<String>,
     #[serde(rename = "type")]
     pub kind: EntryType,
+    /// The folder its files are in, relative to the site. Empty is the site's
+    /// own folder, unless the collection is `unresolved`.
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subfolders: Option<bool>,
@@ -377,9 +418,6 @@ pub struct Collection {
     /// Order matters (controlled templates run in it), so this is a list.
     #[serde(skip_serializing_if = "Option::is_none", with = "ordered_map")]
     pub field_schemas: Option<Vec<(String, FieldTemplateSchema)>>,
-    /// Collection-scoped media source, preferred over the global list.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media: Option<MediaEntry>,
     /// The glob loader has a custom `generateId`, so ids can't be derived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_entry_ids: Option<bool>,
@@ -489,6 +527,9 @@ pub struct SiteConfig {
     pub cdn_sources: Option<Vec<CdnSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Vec<Diagnostic>>,
+    /// The frontmatter format of new files, when the site is set to one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<FrontmatterFormat>,
 }
 
 /// A logical entry inside an Astro file-loader data document.

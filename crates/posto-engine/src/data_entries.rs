@@ -8,6 +8,7 @@ use posto_core::project::data_document::{
     append_data_entry, parse_data_document, remove_data_entry, serialize_data_document,
     DataEntryLocator, DocumentFormat,
 };
+use posto_core::schema::missing_value;
 use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 
@@ -85,8 +86,8 @@ pub fn add_data_entry(
             if field.name == "body" || field.name == "id" {
                 continue;
             }
-            if let Some(default) = &field.default {
-                value.insert(field.name.clone(), default.clone());
+            if let Some(missing) = missing_value(field, &value) {
+                value.insert(field.name.clone(), missing);
             }
         }
         let primary = ["title", "name"]
@@ -130,6 +131,12 @@ pub fn remove_data_entry_from(source: &str, file: &FileEntry) -> Result<String, 
         .data_entry
         .as_ref()
         .ok_or("File is not a data-document entry")?;
+    if entry.path.is_empty() {
+        return Err(format!(
+            "{} is a single file, so it has no entry to delete.",
+            entry.id
+        ));
+    }
     let mut parsed = parse_data_document(source, document_format(entry.format));
     if let Some(error) = parsed.error.clone() {
         return Err(error);

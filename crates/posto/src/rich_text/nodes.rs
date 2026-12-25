@@ -20,15 +20,13 @@ use serde_json::Value;
 
 const KNOWN_FIELDS: &str =
     "We've verified these fields represent all the possible configuration options.";
-const UNKNOWN_FIELDS: &str = "We're not sure what the fields for this component should be. \
-    If you're a developer, add a type definition to this component.";
 
 /// What the page around the editor knows about the document's other nodes.
 pub trait NodeHost {
     /// Where to load an image from.
     fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview;
-    /// Whether the component's source says which props it takes.
-    fn knows_fields(&self, component: &str, cx: &App) -> bool;
+    /// What to say when a component's source doesn't tell all about its props.
+    fn unknown_fields(&self, component: &str, cx: &App) -> Option<SharedString>;
     /// A card's form for its component's props, when it has any.
     fn card_form(
         &self,
@@ -449,10 +447,17 @@ impl Frame<'_> {
                 Popover::new(("chip-popover", target.id.0))
                     .trigger(trigger)
                     .content(move |_, window, cx| {
+                        let status = component
+                            .then(|| fields_status(target.id, host.unknown_fields(&title, cx), cx));
                         v_flex()
                             .w(px(300.))
                             .gap_2()
-                            .child(component_name(title.clone(), cx))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(component_name(title.clone(), cx))
+                                    .children(status),
+                            )
                             .child(host.chip_form(target.clone(), &node, window, cx))
                     }),
             )
@@ -471,17 +476,13 @@ impl Frame<'_> {
         let target = self.reference(position);
         let id = target.id;
         let name = attr(node, "name").to_string();
-        let known = self.host.knows_fields(&name, cx);
+        let status = fields_status(id, self.host.unknown_fields(&name, cx), cx);
         let form = self.host.card_form(target.clone(), node, window, cx);
         let folded = self.folded.contains(&id);
         let toggle = target.editor.clone();
         let remove = target.clone();
         let theme = cx.theme();
         let (border, radius, muted) = (theme.border, theme.radius, theme.muted_foreground);
-        let (status, color, hint) = match known {
-            true => (IconName::Check, theme.success, KNOWN_FIELDS),
-            false => (IconName::CircleSlash, muted, UNKNOWN_FIELDS),
-        };
         let dragged = DraggedNode {
             source: target,
             label: name.clone().into(),
@@ -518,16 +519,7 @@ impl Frame<'_> {
             .py_1()
             .child(title)
             .child(div().flex_1())
-            .child(
-                div()
-                    .id(("card-status", id.0))
-                    .px_1()
-                    .tooltip(move |window, cx| {
-                        Tooltip::element(move |_, _| div().max_w(px(220.)).child(hint))
-                            .build(window, cx)
-                    })
-                    .child(Icon::new(status).small().text_color(color)),
-            )
+            .child(status)
             .child(
                 Button::new(("delete-card", id.0))
                     .ghost()
@@ -649,6 +641,27 @@ impl Frame<'_> {
 /// How a node looks where it was while it is dragged.
 fn faded<E: Styled>(element: E) -> E {
     element.opacity(0.45)
+}
+
+/// Tells whether a component's form shows all of its props, and if not, why.
+fn fields_status(id: NodeId, unknown: Option<SharedString>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (icon, color) = match unknown {
+        None => (IconName::Check, theme.success),
+        Some(_) => (IconName::CircleSlash, theme.muted_foreground),
+    };
+    let hint = unknown.unwrap_or(KNOWN_FIELDS.into());
+    div()
+        .id(("fields-status", id.0))
+        .px_1()
+        .role(Role::Image)
+        .aria_label(hint.clone())
+        .tooltip(move |window, cx| {
+            let hint = hint.clone();
+            Tooltip::element(move |_, _| div().max_w(px(260.)).child(hint.clone()))
+                .build(window, cx)
+        })
+        .child(Icon::new(icon).small().text_color(color))
 }
 
 fn component_name(name: String, cx: &App) -> Div {

@@ -385,6 +385,8 @@ impl SiteGit {
             this.update_in(cx, |this, window, cx| {
                 this.show_publish_dialog(window, cx);
                 this.load_changes(root, cx);
+                // Builds aren't watched, so what's left out may have changed.
+                this.refresh_local_changes(cx);
             })
             .ok();
         })
@@ -395,7 +397,7 @@ impl SiteGit {
         if self.sync.begin_load_changes(&root) {
             let changed = run(cx, {
                 let root = root.clone();
-                move |_| posto_backend::git::changed_files(root)
+                move |_| posto_backend::git::working_changes(root)
             });
             cx.spawn({
                 let root = root.clone();
@@ -495,6 +497,24 @@ impl SiteGit {
                     });
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds what the publish leaves out to `.gitignore`, which is then a
+    /// change of its own to publish.
+    pub fn ignore_left_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        let ignored = run(cx, move |_| posto_backend::git::ignore_left_out(root));
+        cx.spawn_in(window, async move |this, cx| {
+            let ignored = ignored.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(error) = ignored {
+                    notify_error(error, window, cx);
+                }
+                this.refresh_local_changes(cx);
             })
             .ok();
         })

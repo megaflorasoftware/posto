@@ -15,13 +15,13 @@ use posto_core::media::paths::{
 };
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::data_document::{
-    data_document_entries, data_entry_values, parse_data_document, serialize_data_document,
+    collection_entries, data_entry_values, parse_data_document, serialize_data_document,
     set_data_value, DocumentFormat,
 };
 use posto_core::project::entry_ids::path_entry_id;
+use posto_core::schema::matching::match_entry;
 use posto_core::{
-    Collection, DataFormat, EntryType, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment,
-    SiteConfig,
+    Collection, DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
 };
 use posto_richtext::markdown::media::media_output_path as markdown_media_output_path;
 use regex::{Captures, Regex};
@@ -73,31 +73,6 @@ static IMAGE_NAME: LazyLock<Regex> =
 /// Whether a schema field can hold a media path that references should follow.
 pub fn is_image_value_field(field: &Field) -> bool {
     field.kind == "image" || IMAGE_NAME.is_match(&field.name)
-}
-
-/// The content entry a file belongs to, by its path below `root`.
-pub fn entry_for_path<'a>(
-    config: &'a SiteConfig,
-    root: &str,
-    file_path: &str,
-) -> Option<&'a Collection> {
-    let prefix = if root.ends_with('/') {
-        root.to_string()
-    } else {
-        format!("{root}/")
-    };
-    let relative = file_path.strip_prefix(&prefix)?;
-    config.content.iter().find(|entry| {
-        if let Some(data_file) = &entry.data_file {
-            relative == data_file.path
-        } else if entry.kind == EntryType::File {
-            relative == entry.path
-        } else if let Some(remainder) = relative.strip_prefix(&format!("{}/", entry.path)) {
-            entry.subfolders != Some(false) || !remainder.contains('/')
-        } else {
-            false
-        }
-    })
 }
 
 pub(crate) fn data_format(format: DataFormat) -> DocumentFormat {
@@ -234,7 +209,6 @@ pub(crate) fn visit_string_values(
 fn output_replacement(
     current: &str,
     field: &Field,
-    entry: &Collection,
     values: &Map<String, Value>,
     root: &str,
     config: &SiteConfig,
@@ -242,7 +216,7 @@ fn output_replacement(
     relocations: &[ImageLibraryRelocation],
     document_path: &str,
 ) -> Option<String> {
-    let media = resolve_media_for_value(config, field, current, Some(entry), values)
+    let media = resolve_media_for_value(config, field, current, values)
         .unwrap_or_else(|| default_library_media(library));
     let by_source = || {
         let old_absolute = media_input_path(root, &media, current, None)?;
@@ -296,7 +270,6 @@ fn field_updates(
     fields: &[Field],
     values: &Map<String, Value>,
     base_path: &[PathSegment],
-    entry: &Collection,
     root: &str,
     config: &SiteConfig,
     library: &MediaLibrary,
@@ -325,7 +298,6 @@ fn field_updates(
             let replacement = output_replacement(
                 value,
                 field,
-                entry,
                 values,
                 root,
                 config,
@@ -353,7 +325,6 @@ struct ImageReplacement {
 #[allow(clippy::too_many_arguments)]
 fn markdown_output_map(
     document_path: &str,
-    entry: &Collection,
     values: &Map<String, Value>,
     root: &str,
     config: &SiteConfig,
@@ -362,10 +333,9 @@ fn markdown_output_map(
     include_alt: bool,
 ) -> OrderedMap<ImageReplacement> {
     let library_media = default_library_media(library);
-    let candidates: Vec<MediaEntry> = entry
+    let candidates: Vec<MediaEntry> = config
         .media
         .iter()
-        .chain(&config.media)
         .chain(std::iter::once(&library_media))
         .filter_map(|media| expand_media_entry(media, values))
         .collect();
@@ -738,11 +708,10 @@ impl FileMoves<'_> {
         &self,
         field: &Field,
         value: &str,
-        entry: &Collection,
         values: &Map<String, Value>,
         document_path: &str,
     ) -> Option<String> {
-        let media = resolve_media_for_value(self.config, field, value, Some(entry), values)?;
+        let media = resolve_media_for_value(self.config, field, value, values)?;
         let document = Some(document_path);
         let from = media_input_path(self.root, &media, value, document)?;
         let next = media_output_path(self.root, &media, self.moved_to(&from)?, document)?;
@@ -768,7 +737,7 @@ impl FileMoves<'_> {
             base_path,
             &mut |field, path, value| {
                 let next = is_image_value_field(field)
-                    .then(|| self.image_value(field, value, entry, values, document_path))
+                    .then(|| self.image_value(field, value, values, document_path))
                     .flatten();
                 if let Some(value) = next.filter(|next| next != value) {
                     updates.push(FieldUpdate {
@@ -878,7 +847,7 @@ fn plan_media_updates(
     for path in group_paths(groups) {
         let entry = values
             .as_ref()
-            .and_then(|moves| entry_for_path(moves.config, moves.root, &path));
+            .and_then(|moves| match_entry(moves.config, moves.root, &path));
         let data_file = entry.and_then(|entry| entry.data_file.as_ref());
         let markdown = has_extension(&path, &["md", "mdx"]);
         // Other text files are rewritten only where a schema names their fields.
@@ -887,15 +856,14 @@ fn plan_media_updates(
         }
         let previous = posto_backend::fs::read_text_file(path.clone())?;
         let failed = |error: &str| format!("Could not update media references in {path}: {error}");
-        if let Some((data_file, moves)) = data_file.zip(values.as_ref()) {
+        if let (Some((entry, data_file)), Some(moves)) = (entry.zip(data_file), &values) {
             let mut parsed = parse_data_document(&previous, data_format(data_file.format));
             if let Some(error) = &parsed.error {
                 return Err(failed(error));
             }
             let mut updates = Vec::new();
-            for locator in data_document_entries(&parsed) {
-                let values = data_entry_values(&parsed, &locator);
-                if let Some((entry, values)) = entry.zip(values) {
+            for locator in collection_entries(entry, &parsed) {
+                if let Some(values) = data_entry_values(&parsed, &locator) {
                     updates.extend(moves.field_updates(entry, &values, &locator.path, &path));
                 }
             }
@@ -993,8 +961,7 @@ pub fn plan_image_library_reference_updates(
         })
     };
     for path in group_paths(groups) {
-        let Some(entry) = entry_for_path(config, root, &path).filter(|_| !moves_itself(&path))
-        else {
+        let Some(entry) = match_entry(config, root, &path).filter(|_| !moves_itself(&path)) else {
             continue;
         };
         // Read before the extension check, as the TypeScript does, so an
@@ -1033,7 +1000,7 @@ fn rewrite_entry_references(
             return Err(format!("Could not update references in {path}: {error}"));
         }
         let mut updates = Vec::new();
-        for locator in data_document_entries(&parsed) {
+        for locator in collection_entries(entry, &parsed) {
             let Some(values) = data_entry_values(&parsed, &locator) else {
                 continue;
             };
@@ -1041,7 +1008,6 @@ fn rewrite_entry_references(
                 &entry.fields,
                 &values,
                 &locator.path,
-                entry,
                 root,
                 config,
                 library,
@@ -1072,7 +1038,6 @@ fn rewrite_entry_references(
         &entry.fields,
         &values,
         &[],
-        entry,
         root,
         config,
         library,
@@ -1098,7 +1063,6 @@ fn rewrite_entry_references(
     }
     let output_map = markdown_output_map(
         path,
-        entry,
         &values,
         root,
         config,
@@ -1187,28 +1151,5 @@ mod tests {
     #[test]
     fn escapes_alt_text() {
         assert_eq!(escape_markdown_image_alt("a [b]\r\nc\\"), "a \\[b\\] c\\\\");
-    }
-
-    #[test]
-    fn finds_the_entry_that_owns_a_path() {
-        let config: SiteConfig = serde_json::from_value(serde_json::json!({
-            "media": [],
-            "content": [
-                { "name": "data", "type": "collection", "path": "src/data/team.json",
-                  "dataFile": { "path": "src/data/team.json", "format": "json" }, "fields": [] },
-                { "name": "about", "type": "file", "path": "src/about.md", "fields": [] },
-                { "name": "flat", "type": "collection", "path": "flat", "subfolders": false, "fields": [] },
-                { "name": "posts", "type": "collection", "path": "posts", "fields": [] }
-            ]
-        }))
-        .expect("config");
-        let name =
-            |path: &str| entry_for_path(&config, "/site", path).map(|entry| entry.name.clone());
-        assert_eq!(name("/site/src/data/team.json").as_deref(), Some("data"));
-        assert_eq!(name("/site/src/about.md").as_deref(), Some("about"));
-        assert_eq!(name("/site/flat/a.md").as_deref(), Some("flat"));
-        assert_eq!(name("/site/flat/nested/a.md"), None);
-        assert_eq!(name("/site/posts/nested/a.md").as_deref(), Some("posts"));
-        assert_eq!(name("/other/posts/a.md"), None);
     }
 }

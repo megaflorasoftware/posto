@@ -48,6 +48,7 @@ fn data_groups(root: &str, config: &SiteConfig) -> Vec<FileGroup> {
                 ..FileEntry::default()
             });
             Some(FileGroup {
+                data_collection: Some(collection.name.clone()),
                 files: files.collect(),
                 ..FileGroup::default()
             })

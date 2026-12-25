@@ -17,6 +17,14 @@ In a repository with several projects, the review and commit include only change
 
 :::caution[Publishing goes directly to the default branch] Publishing commits and pushes straight to the repository's default branch (usually `main`). There is no draft branch or review step — once the host finishes deploying, the change is live. :::
 
+### What Posto leaves out
+
+Some files in a site's folder aren't part of the site: the pages its framework builds, such as Hugo's `public`, Astro's `dist` or Eleventy's `_site`, along with caches and installed packages in `node_modules`. Posto doesn't show or publish them, even when the repository has no `.gitignore`. The review has a line saying what was left out. Open it to see the list, or choose **Add to .gitignore** so that Git and other tools leave those files out too. That edits the site's `.gitignore`, which you then publish like any other change. Finder's `.DS_Store` files are always left out.
+
+Some sites commit their build on purpose, for example to serve GitHub Pages from `docs`. Posto keeps publishing changes and new pages in a folder like that once it has been committed. To start doing this, commit the folder once with Git. To stop, run `git rm -r --cached <folder>`.
+
+For Astro sites, the generated schemas in `.astro/collections` are still published, because [the mobile app needs them](/frameworks/astro/getting-started/#recommended-gitignore).
+
 ## Publishing CDN images
 
 When a site stores images on a [CDN](/frameworks/cdn-media/), the review also lists how many images will upload or be deleted, and a progress bar tracks the upload. The list of changed files shows what the commit will contain, after uploaded images leave the repository and content points at their CDN URLs. The first time this device publishes to a CDN, Posto asks for the storage password and saves it in the device's keychain.
@@ -28,5 +36,7 @@ The review stays open while publishing and shows each step. If anything fails, y
 When the upstream branch has new commits—because another person published or you edited from another device—Posto replaces **Publish** with **Fetch Changes** on desktop and shows a **Pull** action on mobile.
 
 Pulling updates the local repository, then refreshes project detection, the file list, schemas, and the open file. Posto preserves local edits around the update when it can. A pull is blocked if unpublished changes outside the selected project conflict with incoming changes; resolve those repository changes with Git before trying again.
+
+Files that Posto [leaves out](#what-posto-leaves-out) never block a pull or a branch switch. If the incoming version has the same file, it replaces yours.
 
 Pull before starting a new edit so your work begins from the latest published version.

@@ -1013,65 +1013,29 @@ fn the_rich_text_picker_opens_on_the_right_tab() {
         "mediaLibraries": [serde_json::to_value(library(json!([]))).expect("json")],
     }))
     .expect("config");
-    let values = Map::new();
-    let picker = RichTextImagePicker::new(
-        "/repo",
-        "/repo/src/content/post.md",
-        &config,
-        None,
-        &values,
-        false,
-    );
+    let open = |config: &SiteConfig, importing| {
+        RichTextImagePicker::new("/repo", "/repo/src/content/post.md", config, importing)
+    };
+    let picker = open(&config, false);
     assert_eq!(picker.selected, "photos");
     match picker.grid() {
         RichTextPickerGrid::Library {
-            media,
-            subset,
-            directory,
-            ..
+            media, directory, ..
         } => {
             assert_eq!(
                 (media.input.as_str(), media.output.as_str()),
                 ("src/media/photos", "/src/media/photos")
             );
-            assert_eq!(
-                (subset.as_str(), directory.as_str()),
-                ("", "/repo/src/media/photos")
-            );
+            assert_eq!(directory, "/repo/src/media/photos");
         }
         other => panic!("{other:?}"),
     }
-    let in_library: MediaEntry = serde_json::from_value(
-        json!({ "name": "m", "input": "src/media/photos/{slug}", "output": "/x" }),
-    )
-    .expect("media");
-    let values: Map<String, Value> = json!({ "slug": "trips" })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let picker = RichTextImagePicker::new(
-        "/repo",
-        "/repo/src/content/post.md",
-        &config,
-        Some(&in_library),
-        &values,
-        false,
-    );
-    match picker.grid() {
-        RichTextPickerGrid::Library { subset, .. } => assert_eq!(subset, "trips"),
-        other => panic!("{other:?}"),
-    }
-    let elsewhere: MediaEntry =
-        serde_json::from_value(json!({ "name": "m", "input": "public/x", "output": "/x" }))
-            .expect("media");
-    let mut picker = RichTextImagePicker::new(
-        "/repo",
-        "/repo/src/content/post.md",
-        &config,
-        Some(&elsewhere),
-        &Map::new(),
-        false,
-    );
+    let without_library = SiteConfig {
+        media_libraries: None,
+        ..config.clone()
+    };
+    assert_eq!(open(&without_library, false).selected, SOURCE_MEDIA_TAB);
+    let mut picker = open(&without_library, true);
     assert_eq!(picker.selected, PUBLIC_MEDIA_TAB);
     picker.select(SOURCE_MEDIA_TAB);
     assert!(matches!(picker.grid(), RichTextPickerGrid::Source { .. }));

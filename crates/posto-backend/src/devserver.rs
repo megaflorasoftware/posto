@@ -10,14 +10,16 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::env::{needs_install, package_folders, setup_path};
 pub use crate::proxy::PreviewRoutes;
 use crate::proxy::{connect_localhost, dechunk, header, lock, PreviewProxy};
+use crate::static_files::StaticServer;
 use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
-use posto_core::project::dev_server::{dev_server, DevServer as Serving};
+use posto_core::project::dev_server::{dev_server, DevServer as Serving, SingleServer};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::without_base;
 
@@ -28,12 +30,31 @@ const LEGACY_PID_FILE: &str = "dev-server.pid";
 const PID_DIR: &str = "dev-servers";
 const SERVER_LOG_LINES: usize = 400;
 
-/// A running server: its process (the leader of its own process group on
-/// Unix), the port it was told to use, and its pid file.
-struct DevServer {
+/// A running server.
+enum DevServer {
+    Process(ServerProcess),
+    /// Posto's own, for a site without one.
+    Files(StaticServer),
+}
+
+impl DevServer {
+    fn port(&self) -> u16 {
+        match self {
+            Self::Process(process) => process.port,
+            Self::Files(files) => files.port(),
+        }
+    }
+}
+
+/// A server's process (the leader of its own process group on Unix), the port
+/// it was told to use, and its pid file.
+struct ServerProcess {
     child: Child,
     port: u16,
     pid_file: Option<PathBuf>,
+    single: Option<&'static SingleServer>,
+    /// Read its output, and end with it.
+    readers: Vec<JoinHandle<()>>,
 }
 
 type ServerSlot = Arc<Mutex<Option<DevServer>>>;
@@ -90,13 +111,13 @@ impl DevServerSession {
     }
 
     /// Starts the site's dev server in `root` (the command it configures, its
-    /// `dev` or `start` script, or its framework's own) on a free port,
-    /// replacing this session's previous server. Returns the port of the preview proxy, which the preview
-    /// loads; the server itself stays internal. Use [`Self::ping_dev_server`]
-    /// to learn when it's up.
+    /// `dev` or `start` script, or its framework's own) on a free port, or
+    /// Posto's own for a plain HTML site, replacing this session's previous
+    /// server. Returns the port of the preview proxy, which the preview loads;
+    /// the server itself stays internal. Use [`Self::ping_dev_server`] to learn
+    /// when it's up.
     pub fn start_dev_server(&self, root: String) -> Result<u16, String> {
         let root_path = Path::new(&root);
-        let port = free_port()?;
         let serving = serving(&root)?;
         if serving.needs_node && needs_install(&root) {
             return Err(
@@ -104,35 +125,21 @@ impl DevServerSession {
                     .to_string(),
             );
         }
-        let script = serving.command(port, free_port()?);
-        let mut cmd = site_command(&script, root_path, &setup_path(&self.backend));
-        // For a script that takes its port from there rather than from --port.
-        cmd.env("PORT", port.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        own_process_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start dev server: {e}"))?;
-
-        lock(&self.logs).clear();
-        if let Some(stdout) = child.stdout.take() {
-            spool_server_output(stdout, self.logs.clone());
-        }
-        if let Some(stderr) = child.stderr.take() {
-            spool_server_output(stderr, self.logs.clone());
-        }
-        let pid_file = write_pid_file(&self.backend, child.id());
+        let port = free_port()?;
+        let server = match serving.command(port, free_port()?) {
+            Some(command) => {
+                let command = site_command(&command, root_path, &setup_path(&self.backend));
+                DevServer::Process(self.launch(command, port, serving.single)?)
+            }
+            None => {
+                lock(&self.logs).clear();
+                DevServer::Files(StaticServer::start(root_path)?)
+            }
+        };
 
         self.proxy.routes.reset();
-        *lock(&self.proxy.upstream_port) = port;
+        *lock(&self.proxy.upstream_port) = server.port();
         *lock(&self.base_path) = serving.base_path;
-        let server = DevServer {
-            child,
-            port,
-            pid_file,
-        };
         let proxy_port = match self.proxy.ensure() {
             Ok(port) => port,
             Err(error) => {
@@ -146,6 +153,46 @@ impl DevServerSession {
             kill_server(previous);
         }
         Ok(proxy_port)
+    }
+
+    fn launch(
+        &self,
+        mut cmd: Command,
+        port: u16,
+        single: Option<&'static SingleServer>,
+    ) -> Result<ServerProcess, String> {
+        // For a script that takes its port from there rather than from --port.
+        cmd.env("PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start dev server: {e}"))?;
+
+        lock(&self.logs).clear();
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(spool_server_output(stdout, self.logs.clone()));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(spool_server_output(stderr, self.logs.clone()));
+        }
+        let pid_file = write_pid_file(&self.backend, child.id());
+        Ok(ServerProcess {
+            child,
+            port,
+            pid_file,
+            single,
+            readers,
+        })
+    }
+
+    /// Whether the site is served as plain files. Nothing in its pages then
+    /// reloads them when a file changes.
+    pub fn serves_files(&self) -> bool {
+        matches!(&*lock(&self.server), Some(DevServer::Files(_)))
     }
 
     /// Tail of the current dev server's stdout/stderr, for the "info for
@@ -171,18 +218,24 @@ impl DevServerSession {
         };
         // Try every address localhost resolves to — dev servers vary in whether
         // they bind IPv4 (127.0.0.1) or IPv6 (::1); Astro/vite bind ::1 only.
-        let up = ("localhost", server.port)
+        let up = ("localhost", server.port())
             .to_socket_addrs()
             .map(|mut addrs| {
                 addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok())
             })
             .unwrap_or(false);
+        let DevServer::Process(process) = server else {
+            return Ok(up);
+        };
         if !up {
-            if let Ok(Some(status)) = server.child.try_wait() {
+            if let Ok(Some(status)) = process.child.try_wait() {
+                let (single, readers) = (process.single, std::mem::take(&mut process.readers));
                 if let Some(server) = guard.take() {
                     kill_server(server);
                 }
-                return Err(format!("Dev server exited early ({status})"));
+                wait_for_output(&readers);
+                let refused = single.and_then(|single| single.refused(&lock(&self.logs)));
+                return Err(refused.unwrap_or(format!("Dev server exited early ({status})")));
             }
         }
         Ok(up)
@@ -197,7 +250,7 @@ impl DevServerSession {
         }
         let port = lock(&self.server)
             .as_ref()
-            .map(|server| server.port)
+            .map(DevServer::port)
             .ok_or("No dev server running")?;
         let base = lock(&self.base_path).clone();
         let (path, html) = fetch_page_from(port, &format!("{base}{route}"))?;
@@ -307,7 +360,11 @@ fn write_pid_file(backend: &Backend, server: u32) -> Option<PathBuf> {
     Some(path)
 }
 
-fn kill_server(mut server: DevServer) {
+fn kill_server(server: DevServer) {
+    // The other kind stops when it's dropped.
+    let DevServer::Process(mut server) = server else {
+        return;
+    };
     kill_process_tree(server.child.id());
     let _ = server.child.kill();
     let _ = server.child.wait();
@@ -445,7 +502,10 @@ fn strip_ansi(line: &str) -> String {
 }
 
 /// Streams one of the dev server's output pipes into the rolling log buffer.
-fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mutex<Vec<String>>>) {
+fn spool_server_output(
+    reader: impl std::io::Read + Send + 'static,
+    logs: Arc<Mutex<Vec<String>>>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         use std::io::{BufRead, BufReader};
         for line in BufReader::new(reader).lines() {
@@ -456,7 +516,18 @@ fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mu
             }
             logs.push(strip_ansi(&line));
         }
-    });
+    })
+}
+
+/// Waits for the last of an ended server's output, though not for long: a
+/// process that outlived it may still hold the pipes.
+fn wait_for_output(readers: &[JoinHandle<()>]) {
+    let started = Instant::now();
+    while readers.iter().any(|reader| !reader.is_finished())
+        && started.elapsed() < Duration::from_millis(500)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Fetches a page's HTML straight from the dev server, and says at which path

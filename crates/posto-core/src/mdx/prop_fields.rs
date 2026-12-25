@@ -7,6 +7,7 @@ use super::component_types::{ContentType, PropDef, PropType};
 use super::mdx::{MdxProp, MdxPropKind};
 use crate::js::ast::parse_literal;
 use crate::js::{number_string, JsValue};
+use crate::schema::matching::takes_entries;
 use crate::types::{
     Collection, CollectionSchema, EntryType, Field, FieldOptions, IdScheme, ListOption,
     MediaLibrary,
@@ -17,7 +18,7 @@ use serde_json::Value;
 pub struct AstroPropTypeContext {
     /// Every collection with a schema. Collection-aware Astro utility types resolve against these.
     pub collections: Vec<CollectionSchema>,
-    /// File-backed collections that can power reference pickers.
+    /// Collections whose entries can power reference pickers.
     pub editable_collections: Option<Vec<Collection>>,
     /// Collections discovered as managed image libraries.
     pub media_libraries: Option<Vec<MediaLibrary>>,
@@ -42,6 +43,7 @@ fn editable_collection<'a>(
         .as_ref()?
         .iter()
         .find(|entry| entry.kind == EntryType::Collection && entry.name == collection)
+        .filter(|entry| takes_entries(entry))
 }
 
 fn clone_field(field: &Field, name: &str) -> Field {

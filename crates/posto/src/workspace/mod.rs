@@ -508,6 +508,8 @@ impl Workspace {
                 if open.is_some_and(|open| paths.contains(&open)) {
                     self.reload_open_file(cx);
                 }
+                self.preview
+                    .update(cx, |preview, cx| preview.files_changed(cx));
             }
             SiteEvent::ProjectsChanged => self.refresh_siblings(&site, window, cx),
             SiteEvent::Reopen => self.open_site(site, window, cx),

@@ -1,0 +1,32 @@
+{
+  "$ref": "#/definitions/joined",
+  "definitions": {
+    "joined": {
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "order": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "order"
+          ]
+        }
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

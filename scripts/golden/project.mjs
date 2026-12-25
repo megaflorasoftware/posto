@@ -1,22 +1,13 @@
-// Records what @posto/core's project, Astro and `.posto` config code returns,
-// so the Rust port in crates/posto-core can be checked against it.
+// Records what @posto/core's `.posto` config code returns, so the Rust port in
+// crates/posto-core can be checked against it.
 //
 //   node --experimental-transform-types scripts/golden/project.mjs
 //
 // (`mediaLibrary.ts` uses a parameter property, which plain type stripping
-// can't run.) Writes crates/posto-core/tests/golden/project.json: the Astro adapter's
-// derived config for the synthetic site in
-// crates/posto-core/tests/fixtures/astro-site (before and after `.posto`
-// settings), the `.posto` writers' output and image library metadata
-// serialization.
-//
-// To compare a real site instead, which writes nothing to the repo:
-//
-//   POSTO_GOLDEN_SITE=/path/to/site POSTO_GOLDEN_SITE_OUT=/tmp/site.json \
-//     node --experimental-transform-types scripts/golden/project.mjs
-//
-// then run the ignored Rust test `real_site_matches_typescript` with the same
-// two variables.
+// can't run.) Writes crates/posto-core/tests/golden/project.json: the `.posto`
+// writers' output, for the synthetic site in
+// crates/posto-core/tests/fixtures/astro-site and for made-up sources, and
+// image library metadata serialization.
 
 import { registerHooks } from "node:module";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -38,7 +29,6 @@ registerHooks({
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const core = (path) => import(join(repo, "packages/core/src", path));
-const { loadAstroDerivedConfig } = await core("project/astro.ts");
 const posto = await core("posto/config.ts");
 const { serializeImageLibraryMetadata } = await core("project/mediaLibrary.ts");
 
@@ -109,12 +99,9 @@ async function rewrites(io) {
 
 async function site(dir) {
   const io = siteIO(dir);
-  const derived = await loadAstroDerivedConfig("/site", io);
   const settings = await postoConfig(io);
   return {
-    derived: plain(derived),
     posto: plain(settings),
-    merged: derived ? plain(posto.mergePostoConfig(derived.config, settings)) : null,
     rewrites: await rewrites(io),
   };
 }
@@ -122,14 +109,6 @@ async function site(dir) {
 function write(path, value) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
-}
-
-if (process.env.POSTO_GOLDEN_SITE) {
-  const out = process.env.POSTO_GOLDEN_SITE_OUT;
-  if (!out) throw new Error("set POSTO_GOLDEN_SITE_OUT too");
-  write(out, await site(process.env.POSTO_GOLDEN_SITE));
-  console.log(`wrote ${out}`);
-  process.exit(0);
 }
 
 // Sources for the `.posto` writers: absent, malformed, unknown keys to keep,

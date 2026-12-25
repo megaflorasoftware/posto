@@ -1,12 +1,23 @@
 //! How each framework serves and builds its sites, read from its config as
 //! far as that can be done without running it.
 
+use crate::astro::config_source::ASTRO_CONFIGS;
 use crate::project::data_document::{data_document_format, parse_data_document};
 use crate::project::detect::{marker_paths, ProjectEvidence};
-use crate::project::dev_server::{FrameworkServer, Tool};
+use crate::project::dev_server::{FrameworkServer, SingleServer, Tool};
 use crate::project::js_config::JsConfig;
-use crate::types::ProjectIo;
+use crate::types::{PathKind, ProjectIo};
 use serde_json::{Map, Value};
+
+static ASTRO: SingleServer = SingleServer {
+    label: "Astro",
+    command: ("astro", "dev"),
+    // Versions without it take no notice of it.
+    beside: "--ignore-lock",
+    instead: "--force",
+    refusal: "Another astro dev server is already running",
+    since: "7.1",
+};
 
 static HUGO: Tool = Tool {
     program: "hugo",
@@ -97,7 +108,7 @@ fn with_output(folder: String, others: &[&str]) -> Vec<String> {
 }
 
 pub(crate) fn astro_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
-    JsConfig::read(root, ProjectEvidence::AstroConfig, io)
+    JsConfig::read(root, ASTRO_CONFIGS, io)
 }
 
 pub(crate) fn astro_static_folder(root: &str, io: &dyn ProjectIo) -> String {
@@ -106,8 +117,10 @@ pub(crate) fn astro_static_folder(root: &str, io: &dyn ProjectIo) -> String {
 
 pub(crate) fn astro_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
     FrameworkServer {
-        command: Some("npx astro dev --port {port}".into()),
+        command: Some("npx astro dev --ignore-lock --port {port}".into()),
+        plain_files: false,
         tool: None,
+        single: Some(&ASTRO),
         base_path: base_path(astro_config(root, io).text(&["base"])),
     }
 }
@@ -117,13 +130,15 @@ pub(crate) fn astro_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
 }
 
 fn eleventy_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
-    JsConfig::read(root, ProjectEvidence::EleventyConfig, io)
+    JsConfig::read(root, marker_paths(ProjectEvidence::EleventyConfig), io)
 }
 
 pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
     FrameworkServer {
         command: Some("npx @11ty/eleventy --serve --port {port}".into()),
+        plain_files: false,
         tool: None,
+        single: None,
         base_path: base_path(eleventy_config(root, io).text(&["pathPrefix"])),
     }
 }
@@ -145,6 +160,14 @@ pub(crate) fn eleventy_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
 /// It has none of its own: sites say which folders to copy, by any name.
 pub(crate) fn eleventy_static_folders(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     vec!["public".into(), "static".into(), eleventy_input(root, io)]
+}
+
+/// A site without a framework may be plain HTML.
+pub(crate) fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+    Ok(FrameworkServer {
+        plain_files: io.path_exists(&format!("{root}/index.html"), Some(PathKind::File))?,
+        ..FrameworkServer::default()
+    })
 }
 
 /// What Hugo reads in an environment, the most specific first.
@@ -189,7 +212,9 @@ pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
         command: Some(
             "hugo server --port {port} --renderToMemory --buildDrafts --buildFuture".into(),
         ),
+        plain_files: false,
         tool: Some(&HUGO),
+        single: None,
         base_path: base_path(hugo_setting(root, "baseURL", io)),
     }
 }
@@ -226,7 +251,9 @@ pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkS
             "{runner} serve --port {{port}} --livereload --livereload-port {{reload_port}} \
              --drafts --future"
         )),
+        plain_files: false,
         tool: Some(tool),
+        single: None,
         base_path: base_path(jekyll_setting(root, "baseurl", io)),
     })
 }

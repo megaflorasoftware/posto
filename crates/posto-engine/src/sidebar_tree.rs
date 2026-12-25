@@ -4,7 +4,7 @@
 use crate::collection_prefs::apply_collection_prefs;
 use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
 use posto_core::posto::config::expand_entry_name;
-use posto_core::schema::matching::match_collection_for_dir;
+use posto_core::schema::matching::{collection_folder, match_collection_for_dir, match_entry};
 use posto_core::{Collection, EntryType, FileEntry, FileGroup, SiteConfig};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,8 @@ pub struct DisplayGroup {
     pub group: FileGroup,
     /// Collection the group's directory belongs to, when one is defined.
     pub collection: Option<Arc<Collection>>,
-    /// The group is the collection's own folder, not a subfolder. Only these
+    /// The group is the collection's own folder (or document), not a
+    /// subfolder. Only these
     /// carry the collection's label and settings button.
     pub exact: bool,
 }
@@ -33,8 +34,11 @@ fn normalized_path(path: &str) -> String {
 }
 
 fn joined_path(parent: &str, child: &str) -> String {
-    let child = child.replace('\\', "/");
-    format!("{}/{}", normalized_path(parent), child.trim_matches('/'))
+    let (parent, child) = (normalized_path(parent), child.replace('\\', "/"));
+    match child.trim_matches('/') {
+        "" => parent,
+        child => format!("{parent}/{child}"),
+    }
 }
 
 /// `child` below `parent`: empty when they are the same, `None` when it isn't inside.
@@ -102,57 +106,100 @@ impl DisplayGroupNode {
     }
 }
 
+/// A folder's files by the collection they belong to, in the order found.
+fn files_by_collection<'a>(
+    group: &FileGroup,
+    config: &'a SiteConfig,
+    root: &str,
+) -> Vec<(Option<&'a Collection>, Vec<FileEntry>)> {
+    let mut parts: Vec<(Option<&Collection>, Vec<FileEntry>)> = Vec::new();
+    for file in &group.files {
+        let owner = match_entry(config, root, &file.path);
+        let part = parts.iter_mut().find(|(collection, _)| {
+            collection.map(std::ptr::from_ref) == owner.map(std::ptr::from_ref)
+        });
+        match part {
+            Some((_, files)) => files.push(file.clone()),
+            None => parts.push((owner, vec![file.clone()])),
+        }
+    }
+    if parts.is_empty() {
+        parts.push((
+            match_collection_for_dir(config, root, &group.path),
+            Vec::new(),
+        ));
+    }
+    parts
+}
+
 /// Groups in display order with collection settings applied. Loose root files
-/// come first, then folders belonging to a collection (by `.posto` order, then
-/// by label), then plain folders in the backend's order, then styles.
+/// come first, then collections (by `.posto` order, then by label), then
+/// folders of files in no collection in the backend's order, then styles. A
+/// folder that several collections share has a group for each, and a collection
+/// that is one file has a group without a label, as loose files do.
 pub fn sidebar_display_groups(
     groups: &[FileGroup],
     config: Option<&SiteConfig>,
     root: &str,
 ) -> Vec<DisplayGroup> {
-    let plain = |group: &FileGroup| DisplayGroup {
-        group: group.clone(),
+    let plain = |group: FileGroup| DisplayGroup {
+        group,
         collection: None,
         exact: false,
     };
     let Some(config) = config else {
-        return groups.iter().map(plain).collect();
+        return groups.iter().cloned().map(plain).collect();
     };
 
     // Groups of one collection share its entry instead of each copying it.
     let mut shared: HashMap<*const Collection, Arc<Collection>> = HashMap::new();
-    let mut displays: Vec<(u8, DisplayGroup)> = groups
-        .iter()
-        .map(|group| {
-            if group.kind.as_deref() == Some("styles") {
-                return (3, plain(group));
+    let mut displays: Vec<(u8, DisplayGroup)> = Vec::new();
+    for group in groups {
+        if group.kind.as_deref() == Some("styles") {
+            displays.push((3, plain(group.clone())));
+            continue;
+        }
+        let parts = match &group.data_collection {
+            Some(name) => {
+                let entry = config.content.iter().find(|entry| entry.name == *name);
+                vec![(entry, group.files.clone())]
             }
-            if group.label.is_empty() {
-                return (0, plain(group));
-            }
-            let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-                return (2, plain(group));
+            None => files_by_collection(group, config, root),
+        };
+        for (entry, files) in parts {
+            let mut group = FileGroup {
+                files,
+                ..group.clone()
             };
+            let Some(entry) = entry else {
+                displays.push((if group.label.is_empty() { 0 } else { 2 }, plain(group)));
+                continue;
+            };
+            let folder = collection_folder(entry).map(|folder| joined_path(root, &folder));
+            let exact = folder.is_none_or(|folder| normalized_path(&group.path) == folder);
+            group.files = apply_collection_prefs(&group.files, entry);
+            if entry.kind == EntryType::File {
+                group.label = String::new();
+                for file in &mut group.files {
+                    file.title = Some(collection_label(entry).to_string());
+                }
+            } else if exact {
+                group.label = collection_label(entry).to_string();
+            }
             let collection = shared
                 .entry(entry)
                 .or_insert_with(|| Arc::new(entry.clone()))
                 .clone();
-            let exact = normalized_path(&group.path) == joined_path(root, &entry.path);
-            let mut group = group.clone();
-            group.files = apply_collection_prefs(&group.files, entry);
-            if exact {
-                group.label = collection_label(entry).to_string();
-            }
-            (
+            displays.push((
                 1,
                 DisplayGroup {
                     group,
                     collection: Some(collection),
                     exact,
                 },
-            )
-        })
-        .collect();
+            ));
+        }
+    }
     displays.sort_by(|(a_tier, a), (b_tier, b)| {
         let order = |display: &DisplayGroup| display.collection.as_ref().and_then(|c| c.order);
         let label = |display: &DisplayGroup| {
@@ -190,7 +237,8 @@ pub fn sidebar_display_tree(
         let group_path = normalized_path(&display.group.path);
         let collection_root = collection
             .as_ref()
-            .map(|collection| joined_path(root, &collection.path));
+            .and_then(|collection| collection_folder(collection))
+            .map(|folder| joined_path(root, &folder));
         let relative = match (&collection_root, relative_path(root, &group_path)) {
             (_, None) => None,
             (Some(collection_root), _) => relative_path(collection_root, &group_path),
@@ -218,11 +266,7 @@ pub fn sidebar_display_tree(
         let is_root = group_path == tree_root;
         let key = match &collection {
             Some(collection) => {
-                format!(
-                    "collection:{}:{}",
-                    collection.name,
-                    normalized_path(&collection.path)
-                )
+                format!("collection:{}:{tree_root}", collection.name)
             }
             None => format!("folder:{tree_root}"),
         };
@@ -280,7 +324,7 @@ pub fn orderable_collections(config: Option<&SiteConfig>) -> Vec<&Collection> {
     let mut entries: Vec<&Collection> = config
         .into_iter()
         .flat_map(|config| &config.content)
-        .filter(|entry| entry.kind == EntryType::Collection && seen.insert(&entry.name))
+        .filter(|entry| seen.insert(&entry.name))
         .collect();
     entries.sort_by(|a, b| {
         compare_order(a.order, b.order)
@@ -296,7 +340,11 @@ pub fn can_create_file_in_group(root: &str, group: &FileGroup) -> bool {
 }
 
 /// The collection's entry label template when it gives one, else the filename.
+/// A collection that is one file goes by its own label.
 pub fn sidebar_file_label(file: &FileEntry, collection: Option<&Collection>) -> String {
+    if let Some(collection) = collection.filter(|entry| entry.kind == EntryType::File) {
+        return collection_label(collection).to_string();
+    }
     collection
         .and_then(|collection| collection.entry_name.as_deref())
         .filter(|template| !template.is_empty())
@@ -357,9 +405,13 @@ pub fn visible_rows(nodes: &[DisplayGroupNode], open: &OpenFolders) -> Vec<TreeR
 
 fn push_directory(node: &DisplayGroupNode, folders: &OpenFolders, rows: &mut Vec<TreeRow>) {
     let group = &node.display.group;
+    // Files outside of the collection keep a folder of their own.
+    let kind = group.kind.as_deref();
+    let owner = node.display.collection.as_ref();
     let key = format!(
         "directory:{}:{}",
-        group.kind.as_deref().unwrap_or(""),
+        kind.or(owner.map(|collection| collection.name.as_str()))
+            .unwrap_or(""),
         group.path
     );
     let open = folders.is_open(&key, node.depth);
@@ -647,9 +699,9 @@ mod tests {
             "frameworks",
         ];
         assert_eq!(shown(&open), closed);
-        open.set(&format!("directory::{docs}/deployment"), true);
+        open.set(&format!("directory:docs:{docs}/deployment"), true);
         assert_eq!(shown(&open)[5], "github");
-        open.set(&format!("directory::{docs}"), false);
+        open.set(&format!("directory:docs:{docs}"), false);
         assert_eq!(shown(&open), ["Docs"]);
     }
 

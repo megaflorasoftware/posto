@@ -2,6 +2,7 @@
 //! are, and which props its components take.
 
 use super::body::{BodyEditor, BodyEvent};
+use super::components::unknown_fields;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
@@ -9,9 +10,11 @@ use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::js::decode_uri_component;
 use posto_core::mdx::MdxProp;
-use posto_core::media::paths::{expand_media_entry, media_input_path, resolve_relative_media_path};
+use posto_core::media::paths::{
+    media_input_path, resolve_media_for_value, resolve_relative_media_path,
+};
 use posto_core::project::adapter::ComponentFields;
-use posto_core::MediaEntry;
+use posto_core::{Field, MediaEntry};
 use posto_richtext::model::{Node, NodeKind};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -72,11 +75,6 @@ impl BodyHost {
         let root = site.root();
         // Malformed percent escapes stay as written.
         let path = decode_uri_component(src).unwrap_or_else(|| src.to_string());
-        let configured = document
-            .entry
-            .as_ref()
-            .and_then(|entry| entry.media.as_ref())
-            .and_then(|media| expand_media_entry(media, &document.frontmatter));
         let libraries = site
             .data
             .schemas
@@ -93,9 +91,11 @@ impl BodyHost {
                     ..MediaEntry::default()
                 }
             });
-        configured
-            .into_iter()
-            .chain(libraries)
+        let config = &site.data.schemas.config;
+        let folder =
+            resolve_media_for_value(config, &Field::default(), &path, &document.frontmatter);
+        libraries
+            .chain(folder)
             .find_map(|media| media_input_path(&root, &media, &path, None))
             // Other paths from the site's root are usually in `public`.
             .or_else(|| Some(format!("{root}/public{path}")))
@@ -114,8 +114,8 @@ impl NodeHost for BodyHost {
         }
     }
 
-    fn knows_fields(&self, component: &str, _: &App) -> bool {
-        self.components.borrow().contains_key(component)
+    fn unknown_fields(&self, component: &str, _: &App) -> Option<SharedString> {
+        unknown_fields(self.components.borrow().get(component))
     }
 
     fn card_form(

@@ -7,7 +7,9 @@ use posto_core::frontmatter::scalar_frontmatter;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{routes_equal, FileRoute, RouteIndex, SiteFiles};
-use posto_core::{Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, SiteConfig};
+use posto_core::{
+    Collection, DataEntryRef, DataFile, DataFormat, Field, FileEntry, FileGroup, SiteConfig,
+};
 use project_support::MemoryIo;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
@@ -33,6 +35,7 @@ fn routes_with(files: Files, collections: &[(&str, &str)]) -> Vec<FileRoute> {
     let content = collections.iter().map(|(name, path)| Collection {
         name: name.to_string(),
         path: path.to_string(),
+        unresolved: path.is_empty().then_some(true),
         fields: vec![Field {
             name: "title".into(),
             kind: "string".into(),
@@ -126,6 +129,13 @@ fn astro_settings_move_pages() {
     );
 }
 
+#[test]
+fn an_astro_source_folder_that_cant_be_read_has_no_pages() {
+    let config = "export default { srcDir: process.env.SOURCE };";
+    let files = [("astro.config.mjs", config), ("src/pages/a.astro", "")];
+    assert_eq!(routes(&files), [""; 0]);
+}
+
 const POSTS: Files = &[
     ("src/content/blog/First Post.md", "---\ntitle: One\n---\n"),
     ("src/content/blog/2024/index.mdx", "---\ntitle: Two\n---\n"),
@@ -152,6 +162,15 @@ fn astro_entries_are_where_a_dynamic_page_puts_them() {
         "export async function getStaticPaths() {\n  const paths = [];\n  \
          for (const post of await getCollection('blog')) {\n    const { id } = post;\n    \
          paths.push({ params: { id: getPath(id, post.filePath) } });\n  }\n  return paths;\n}",
+        "export async function getStaticPaths() {\n  const posts = await getCollection('blog');\n  \
+         if (import.meta.env.DEV) {\n    console.log(posts);\n  }\n  \
+         return Promise.all(posts.map(async (post) => {\n    \
+         return { params: { id: String(post.id) } };\n  }));\n}",
+        "export async function getStaticPaths() {\n  \
+         return (await getCollection('blog')).reduce((paths, { id, data }) => {\n    \
+         if (data.show) {\n      const path = { params: { id } };\n      paths.push(path);\n    }\n    \
+         return paths;\n  }, []);\n}",
+        "import { byWhim } from 'a-package';\nexport const getStaticPaths = byWhim('blog');",
         // Rendered on request.
         "const { id } = Astro.params;\nconst post = await getEntry('blog', id);",
     ] {
@@ -232,6 +251,29 @@ fn astro_collections_can_be_read_in_another_file() {
 }
 
 #[test]
+fn astro_entries_can_be_in_several_collections() {
+    let page = |collection: &str| {
+        format!(
+            "---\nexport async function getStaticPaths() {{\n  \
+             return (await getCollection('{collection}')).map((a) => ({{ params: {{ id: a.id }} }}));\n\
+             }}\n---\n"
+        )
+    };
+    let found = routes_with(
+        &[
+            ("astro.config.mjs", ""),
+            ("src/pages/all/[id].astro", &page("all")),
+            ("src/pages/news/[id].astro", &page("news")),
+            ("src/pages/gone/[id].astro", &page("gone")),
+            ("content/news/a.md", ""),
+        ],
+        &[("all", "content"), ("news", "content/news"), ("gone", "")],
+    );
+    // In `all` it's `news/a`, which doesn't fit in `[id]`.
+    assert_eq!(shown(&found), ["content/news/a.md -> /news/a?"]);
+}
+
+#[test]
 fn astro_entries_in_a_data_file_have_pages_of_their_own() {
     let page = "---\nexport const getStaticPaths = async () => (await getCollection('people'))\n  \
                 .map((person) => ({ params: { name: person.id } }));\n---\n";
@@ -252,11 +294,23 @@ fn astro_entries_in_a_data_file_have_pages_of_their_own() {
     };
     let groups = [FileGroup {
         files: vec![entry("ada"), entry("Bob B")],
+        data_collection: Some("people".into()),
         ..FileGroup::default()
     }];
+    let config = SiteConfig {
+        content: vec![Collection {
+            name: "people".into(),
+            data_file: Some(DataFile {
+                format: DataFormat::Json,
+                path: "src/data/people.json".into(),
+            }),
+            ..Collection::default()
+        }],
+        ..SiteConfig::default()
+    };
     let routes = project_adapter(ProjectType::Astro).file_routes(&SiteFiles {
         root: "/site",
-        config: &SiteConfig::default(),
+        config: &config,
         groups: &groups,
         io: &io,
     });
@@ -423,10 +477,26 @@ fn jekyll_settings_move_pages() {
 
 #[test]
 fn a_site_without_a_framework_is_its_html_files() {
+    let pages: Files = &[
+        ("index.html", ""),
+        ("blog/index.html", ""),
+        ("docs/a.html", ""),
+        ("docs/old-index.html", ""),
+        ("notes.md", ""),
+    ];
     assert_eq!(
-        routes(&[("index.html", ""), ("docs/a.html", ""), ("notes.md", "")]),
-        ["docs/a.html -> /docs/a.html?", "index.html -> /index.html?"]
+        routes(pages),
+        [
+            "blog/index.html -> /blog/",
+            "docs/a.html -> /docs/a.html",
+            "docs/old-index.html -> /docs/old-index.html",
+            "index.html -> /",
+        ]
     );
+    // Its own server may have them elsewhere.
+    let package = ("package.json", r#"{"scripts":{"dev":"vite"}}"#);
+    let found = routes(&[pages, &[package]].concat());
+    assert!(found.iter().all(|page| page.ends_with('?')), "{found:?}");
 }
 
 fn page(file: &str, route: &str, certain: bool) -> FileRoute {

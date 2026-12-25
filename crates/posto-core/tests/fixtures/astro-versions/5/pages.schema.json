@@ -1,0 +1,49 @@
+{
+  "$ref": "#/definitions/pages",
+  "definitions": {
+    "pages": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "layout": {
+              "type": "string",
+              "const": "article"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "layout",
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "layout": {
+              "type": "string",
+              "const": "link"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "layout",
+            "title",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}
