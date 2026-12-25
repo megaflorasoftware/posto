@@ -104,17 +104,16 @@ pub(crate) fn classify(item: Option<&ProjectInventory>) -> ProjectInfo {
 /// Classifies a bounded backend marker inventory using the canonical detector.
 pub fn scan_workspace(root: &str, inventory: &[ProjectInventory]) -> WorkspaceScan {
     let root_info = classify(inventory.iter().find(|item| item.dir == root));
-    // A theme has a config of its own, and often an example site.
-    let themes: Vec<String> = inventory
+    // Hugo's config can be split over folders, and a theme has a config of its
+    // own, and often an example site.
+    let parts: Vec<String> = inventory
         .iter()
         .filter(|item| classify(Some(item)).kind == ProjectType::Hugo)
-        .map(|item| format!("{}/themes/", item.dir))
+        .flat_map(|item| ["themes", "config"].map(|part| format!("{}/{part}/", item.dir)))
         .collect();
     let mut candidates: Vec<ProjectCandidate> = inventory
         .iter()
-        .filter(|item| {
-            item.dir != root && !themes.iter().any(|themes| item.dir.starts_with(themes))
-        })
+        .filter(|item| item.dir != root && !parts.iter().any(|part| item.dir.starts_with(part)))
         .map(|item| ProjectCandidate {
             dir: item.dir.clone(),
             info: classify(Some(item)),

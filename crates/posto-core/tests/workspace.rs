@@ -101,11 +101,13 @@ fn workspace_classification_uses_the_canonical_posto_parser() {
 }
 
 #[test]
-fn a_hugo_sites_themes_are_not_projects() {
+fn a_hugo_sites_themes_and_config_folders_are_not_projects() {
     let scan = scan_workspace(
         "/repo",
         &[
-            inventory("/repo", &["hugo.toml"]),
+            inventory("/repo", &["config/_default"]),
+            inventory("/repo/config/_default", &["hugo.toml"]),
+            inventory("/repo/config/production", &["hugo.toml"]),
             inventory("/repo/themes/plain", &["hugo.toml"]),
             inventory("/repo/themes/plain/exampleSite", &["hugo.toml"]),
             inventory("/repo/docs", &["astro.config.mjs"]),
