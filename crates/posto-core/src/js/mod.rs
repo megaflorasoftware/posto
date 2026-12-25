@@ -5,18 +5,24 @@
 //! formatting, `localeCompare`, URI escaping, heading slugs and glob
 //! matching. Each one here is checked against Node by the goldens that
 //! `scripts/golden/js.mjs` records.
+//!
+//! [`ast`] and [`modules`] read JavaScript and TypeScript source.
 
+pub mod ast;
 mod collate;
 mod glob;
+pub mod modules;
 mod number;
 mod slugger;
 mod slugger_table;
 mod uri;
+mod value;
 
 use serde_json::Value;
 use std::cmp::Ordering;
 
 pub use collate::{locale_compare_with, CompareOptions, Sensitivity};
+pub use value::JsValue;
 
 /// `String(value)` for scalars, as the TypeScript `scalarString`/`asString`
 /// helpers use it: objects, arrays and null are empty.

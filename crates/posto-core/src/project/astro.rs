@@ -5,12 +5,15 @@ use crate::astro::collections::{
     astro_media, build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
 use crate::frontmatter::scalar_frontmatter;
-use crate::jsext::js_pattern;
-use crate::mdx::mdx::{
-    component_name_from_file, parse_astro_exported_type, parse_astro_props, parse_astro_props_type,
-    parse_astro_slots, relative_import_path, resolve_import_path, AstroPropDef,
+use crate::js::ast::ast::Declaration;
+use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
+use crate::js::modules::Modules;
+use crate::js::JsValue;
+use crate::mdx::{
+    astro_prop_field, component_name_from_file, component_props, content_data_fields, is_prop_name,
+    parse_astro_slots, relative_import_path, AstroPropTypeContext, PropDef, PropDefault,
+    PropDefaults,
 };
-use crate::mdx::prop_fields::{astro_prop_field, AstroPropTypeContext};
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
     IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
@@ -24,6 +27,7 @@ use crate::types::{
     CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
 };
 use regex::Regex;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 pub struct AstroComponentBlocks;
@@ -39,60 +43,72 @@ fn component_diagnostic(code: &str, message: String) -> Diagnostic {
     }
 }
 
-static TYPE_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&js_pattern(
-        r#"import{s}+(type{s}+)?\{((?s:.)*?)\}{s}+from{s}+["']([^"']+)["']"#,
-    ))
-    .unwrap()
-});
-static IMPORTABLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\.(?:astro|tsx?|jsx?)$").unwrap());
-static IMPORT_MEMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&js_pattern(r"^(?:type{s}+)?({w}+)(?:{s}+as{s}+({w}+))?$")).unwrap()
-});
+/// The field a declared prop is edited as.
+fn declared_field(prop: &PropDef, default: PropDefault, context: &AstroPropTypeContext) -> Field {
+    let Some(mut field) = astro_prop_field(prop, Some(context)) else {
+        return Field {
+            name: prop.name.clone(),
+            kind: "text".into(),
+            required: Some(!prop.optional),
+            options: FieldOptions {
+                mdx_raw_type: Some(prop.text.clone()),
+                mdx_declared_type: Some(prop.text.clone()),
+                mdx_text: prop.kind.accepts_text().then_some(true),
+                ..FieldOptions::default()
+            },
+            ..Field::default()
+        };
+    };
+    field.options.mdx_declared_type = Some(prop.text.clone());
+    let explicit = match &default {
+        PropDefault::Value(JsValue::Array(items)) if field.is_list() => !items.is_empty(),
+        _ if field.is_list() || field.kind != "boolean" => false,
+        PropDefault::Value(JsValue::Bool(value)) => {
+            field.default = Some(Value::Bool(*value));
+            *value
+        }
+        PropDefault::Value(_) | PropDefault::None => false,
+        PropDefault::Unknown => true,
+    };
+    field.options.mdx_explicit = explicit.then_some(true);
+    field
+}
 
-/// Types imported from sibling components, by local name, for resolving
-/// `import type { X } from './Other.astro'` in props.
-fn imported_types(
-    component: &ComponentRef,
-    source: &str,
-    io: &dyn ProjectIo,
-) -> Result<Vec<(String, String)>, String> {
-    let mut types: Vec<(String, String)> = Vec::new();
-    for statement in TYPE_IMPORT.captures_iter(source) {
-        let type_only = statement.get(1).is_some();
-        let spec = &statement[3];
-        if !spec.starts_with('.') || !IMPORTABLE.is_match(spec) {
-            continue;
-        }
-        let Some(imported_path) = resolve_import_path(&component.path, spec) else {
-            continue;
-        };
-        let Some(imported_source) = io.read_text_file_optional(&imported_path)? else {
-            continue;
-        };
-        for raw in statement[2].split(',') {
-            let member = crate::jsext::js_trim(raw);
-            if !type_only && !member.starts_with("type ") {
-                continue;
-            }
-            let Some(names) = IMPORT_MEMBER.captures(member) else {
-                continue;
-            };
-            let Some(resolved) = parse_astro_exported_type(&imported_source, &names[1]) else {
-                continue;
-            };
-            let local = names
-                .get(2)
-                .unwrap_or_else(|| names.get(1).expect("group 1 always matches"))
-                .as_str();
-            match types.iter_mut().find(|(name, _)| name == local) {
-                Some(existing) => existing.1 = resolved,
-                None => types.push((local.to_string(), resolved)),
-            }
-        }
+/// The components a script file exports, by the names it exports them with
+/// (`None` for the default export). Several named ones are all components; a
+/// default export is the one the file is for.
+fn exported_components(module: &Module) -> Vec<Option<String>> {
+    let exports = module.exports();
+    if !module.valid || exports.iter().any(|e| e.name == ExportName::Default) {
+        return vec![None];
     }
-    Ok(types)
+    let types: Vec<String> = module
+        .declarations()
+        .filter_map(|declaration| match declaration {
+            Declaration::TSTypeAliasDeclaration(alias) => Some(alias.id.name.to_string()),
+            Declaration::TSInterfaceDeclaration(interface) => Some(interface.id.name.to_string()),
+            Declaration::TSEnumDeclaration(declaration) => Some(declaration.id.name.to_string()),
+            _ => None,
+        })
+        .collect();
+    let is_type = |source: &ExportSource| match source {
+        ExportSource::Local(name) => types.contains(name),
+        _ => false,
+    };
+    exports
+        .into_iter()
+        .filter(|export| !is_type(&export.source))
+        .filter_map(|export| match export.name {
+            ExportName::Named(name) => Some(name),
+            _ => None,
+        })
+        // Capitalized, and not a CONSTANT.
+        .filter(|name| {
+            name.starts_with(|first: char| first.is_ascii_uppercase())
+                && (name.len() == 1 || name.contains(|c: char| c.is_ascii_lowercase()))
+        })
+        .map(Some)
+        .collect()
 }
 
 impl ComponentSchemaSource for AstroComponentBlocks {
@@ -104,15 +120,24 @@ impl ComponentSchemaSource for AstroComponentBlocks {
     }
 
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
+        let arena = Arena::default();
+        let modules = Modules::new(&arena, io);
         let mut components = Vec::new();
         for dir in self.component_dirs(root) {
             let listed =
                 io.list_dir_files_optional(&dir, &["astro", "tsx", "jsx", "vue", "svelte"])?;
             for file in listed.unwrap_or_default() {
-                components.push(ComponentRef {
-                    name: component_name_from_file(&file.name),
-                    path: file.path,
-                });
+                let is_script = file.name.ends_with("sx");
+                let module = is_script.then(|| modules.module(&file.path)).flatten();
+                let exports = module.map_or(vec![None], |module| exported_components(&module));
+                components.extend(exports.into_iter().map(|export| {
+                    let name = export.clone();
+                    ComponentRef {
+                        name: name.unwrap_or_else(|| component_name_from_file(&file.name)),
+                        path: file.path.clone(),
+                        export,
+                    }
+                }));
             }
         }
         Ok(components)
@@ -141,7 +166,6 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                 has_default_slot: None,
             }));
         };
-        let imported = imported_types(component, &source, io)?;
         let empty = SiteConfig::default();
         let config = config.unwrap_or(&empty);
         let context = AstroPropTypeContext {
@@ -158,54 +182,55 @@ impl ComponentSchemaSource for AstroComponentBlocks {
             editable_collections: Some(config.content.clone()),
             media_libraries: config.media_libraries.clone(),
         };
-        let definitions = parse_astro_props(&source, &imported);
-        let mut fields: Vec<Field> = definitions
+        let arena = Arena::default();
+        let modules = Modules::new(&arena, io);
+        let declared = component_props(&component.path, &modules);
+        let defaults = modules.module(&component.path).map(PropDefaults::read);
+        let mut fields: Vec<Field> = declared
+            .props
             .iter()
-            .map(|definition| {
-                let mut field =
-                    astro_prop_field(definition, Some(&context)).unwrap_or_else(|| Field {
-                        name: definition.name.clone(),
-                        kind: "text".into(),
-                        required: Some(!definition.optional),
-                        options: FieldOptions {
-                            mdx_raw_type: Some(definition.kind.clone()),
-                            ..FieldOptions::default()
-                        },
-                        ..Field::default()
-                    });
-                field.options.mdx_declared_type = Some(definition.kind.clone());
-                field
+            .filter(|prop| is_prop_name(&prop.name))
+            .map(|prop| {
+                let default = defaults.as_ref().map(|defaults| defaults.get(&prop.name));
+                declared_field(prop, default.unwrap_or(PropDefault::Unknown), &context)
             })
             .collect();
-        let props_type = parse_astro_props_type(&source, &imported);
-        if let Some(props_type) = &props_type {
-            let whole = AstroPropDef {
-                name: "Props".into(),
-                kind: props_type.clone(),
-                optional: false,
-            };
-            let nested = astro_prop_field(&whole, Some(&context))
-                .filter(|field| field.kind == "object")
-                .and_then(|field| field.fields)
-                .unwrap_or_default();
-            for field in nested {
-                if !fields.iter().any(|candidate| candidate.name == field.name) {
+        for data in &declared.data {
+            for field in content_data_fields(data, Some(&context)) {
+                if !fields.iter().any(|known| known.name == field.name) {
                     fields.push(field);
                 }
             }
         }
-        let slots = parse_astro_slots(&source);
-        let diagnostics = if definitions.is_empty() && props_type.is_none() {
-            vec![component_diagnostic(
+        let path = &component.path;
+        let mut diagnostics = Vec::new();
+        if declared.invalid {
+            diagnostics.push(component_diagnostic(
+                "component-not-parsed",
+                format!("{path} has a syntax error, so its props couldn't all be read."),
+            ));
+        } else if !declared.declared {
+            diagnostics.push(component_diagnostic(
                 "component-props-not-found",
                 format!(
-                    "Props interface not found in {}; existing props remain editable as text.",
-                    component.path
+                    "Props interface not found in {path}; existing props remain editable as text."
                 ),
-            )]
-        } else {
-            Vec::new()
-        };
+            ));
+        }
+        if !declared.unresolved.is_empty() {
+            let names = declared.unresolved.join(", ");
+            diagnostics.push(component_diagnostic(
+                "component-type-not-found",
+                format!("Types used by the props of {path} weren't found: {names}. Props with these types are edited as text."),
+            ));
+        }
+        if declared.partial {
+            diagnostics.push(component_diagnostic(
+                "component-props-partial",
+                format!("Part of the Props type of {path} couldn't be read. Props from it are only shown once they're used."),
+            ));
+        }
+        let slots = parse_astro_slots(&source);
         Ok(Some(ComponentFields {
             fields,
             diagnostics,
@@ -214,12 +239,40 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         }))
     }
 
-    fn import_for(&self, component: &ComponentRef, document_path: &str) -> String {
-        format!(
-            "import {} from '{}';",
-            component.name,
-            relative_import_path(document_path, &component.path)
-        )
+    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String {
+        let binding = match component.export.as_deref() {
+            None => local.to_string(),
+            Some(name) if name == local => format!("{{ {name} }}"),
+            Some(name) => format!("{{ {name} as {local} }}"),
+        };
+        let path = relative_import_path(document_path, &component.path);
+        // A quote in a folder's name would end the string.
+        match path.contains('\'') {
+            true => format!("import {binding} from {};", Value::String(path)),
+            false => format!("import {binding} from '{path}';"),
+        }
+    }
+
+    fn imported_component(
+        &self,
+        document_path: &str,
+        import: &Import,
+        io: &dyn ProjectIo,
+    ) -> Option<ComponentRef> {
+        if import.type_only {
+            return None;
+        }
+        let arena = Arena::default();
+        let modules = Modules::new(&arena, io);
+        let located = modules.import(document_path, &import.spec, &import.export)?;
+        Some(ComponentRef {
+            name: import.local.clone(),
+            path: located.path,
+            export: match located.export {
+                ExportName::Named(name) => Some(name),
+                _ => None,
+            },
+        })
     }
 }
 
@@ -318,6 +371,17 @@ impl ProjectAdapter for AstroAdapter {
                     .component_dirs(root)
                     .into_iter()
                     .map(|dir| PathMatcher::prefix(format!("{dir}/")))
+                    // Where the types of their props may come from. `**/`
+                    // needs at least one folder.
+                    .chain(["src/", "src/**/"].iter().flat_map(|dir| {
+                        ["ts", "tsx", "mts", "js", "jsx", "mjs"].map(|extension| {
+                            PathMatcher::glob(format!("{root}/{dir}*.{extension}"))
+                        })
+                    }))
+                    .chain(
+                        ["tsconfig.json", "jsconfig.json"]
+                            .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
+                    )
                     .collect(),
                 refresh: InvalidationScope::ComponentSchemas,
             },

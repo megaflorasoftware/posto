@@ -5,8 +5,12 @@
 
 use crate::markdown::js::js_re;
 use crate::markdown::{parse, serialize_with, Entities, MarkdownOptions};
-use crate::model::Node;
-use posto_core::mdx::{import_info, split_leading_imports};
+use crate::model::{Node, NodeKind};
+use posto_core::js::ast::{Arena, Module};
+use posto_core::mdx::{import_bindings, import_info, scan_braces, split_leading_imports};
+use posto_core::project::adapter::{ComponentRef, ComponentSchemaSource};
+use posto_core::ProjectIo;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -32,7 +36,7 @@ pub struct ManagedImports {
 impl ManagedImports {
     /// `toManagedImports(statements, body)`.
     pub fn new(statements: &[String], body: &str, options: MarkdownOptions) -> Self {
-        let used = body_component_names(body);
+        let used = used_names(body);
         let list = statements
             .iter()
             .map(|statement| {
@@ -55,24 +59,56 @@ impl ManagedImports {
         &self.list
     }
 
-    /// Whether some import already binds `name`.
-    pub fn imports(&self, name: &str) -> bool {
-        self.list
-            .iter()
-            .any(|imp| imp.names.iter().any(|n| n == name))
-    }
-
-    /// Adds the import for a component just inserted, unless one exists.
-    pub fn add(&mut self, statement: impl Into<String>, name: impl Into<String>) {
-        let name = name.into();
-        if self.imports(&name) {
-            return;
+    /// Imports a component about to be inserted in `doc`, unless it's imported
+    /// already, and returns the name to use for it there.
+    pub fn add_component(
+        &mut self,
+        component: &ComponentRef,
+        source: &dyn ComponentSchemaSource,
+        document_path: &str,
+        doc: &Node,
+        io: &dyn ProjectIo,
+    ) -> String {
+        let mut statements: Vec<String> =
+            self.list.iter().map(|imp| imp.statement.clone()).collect();
+        let mut taken: Vec<String> = RESERVED.iter().map(|name| name.to_string()).collect();
+        doc.descendants(|node, _, _, _| {
+            let text = |name: &str| node.attrs.get(name).and_then(Value::as_str);
+            match node.kind {
+                NodeKind::MdxImport => statements.extend(text("statement").map(str::to_string)),
+                NodeKind::MdxRawBlock => {
+                    let arena = Arena::default();
+                    let exported = text("source").filter(|source| source.starts_with("export"));
+                    let module = exported.map(|s| Module::parse_javascript(&arena, s));
+                    taken.extend(module.iter().flat_map(Module::bindings));
+                }
+                _ => {}
+            }
+            true
+        });
+        let imports = statements.iter().flat_map(|s| import_bindings(s));
+        for import in imports {
+            let is_component = import.local.starts_with(|c: char| c.is_ascii_uppercase());
+            let imported = source.imported_component(document_path, &import, io);
+            let same = imported.is_some_and(|imported| {
+                imported.path == component.path && imported.export == component.export
+            });
+            if is_component && same {
+                return import.local;
+            }
+            taken.push(import.local);
         }
+        let mut names = std::iter::once(component.name.clone())
+            .chain((2..).map(|count| format!("{}{count}", component.name)));
+        let name = names
+            .find(|name| !taken.contains(name))
+            .unwrap_or_else(|| component.name.clone());
         self.list.push(ManagedImport {
-            statement: statement.into(),
-            names: vec![name],
+            statement: source.import_for(component, document_path, &name),
+            names: vec![name.clone()],
             pinned: false,
         });
+        name
     }
 
     /// `composeMarkdown`: the imports the body still uses above it. Imports
@@ -82,7 +118,7 @@ impl ManagedImports {
         if !self.mdx {
             return body.to_string();
         }
-        let used = body_component_names(body);
+        let used = used_names(body);
         self.list.retain_mut(|imp| {
             if imp.names.is_empty() {
                 return true;
@@ -101,14 +137,77 @@ impl ManagedImports {
     }
 }
 
-/// Capitalized JSX tag names anywhere in the markdown (first segment of a
-/// dotted name): the components the body still needs imports for.
-pub fn body_component_names(markdown: &str) -> BTreeSet<String> {
-    js_re!(r"<([A-Z][\w.]*)[\s/>]")
+/// Where the text before each blank line ends, and the end of the text.
+fn blank_lines(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let blank = js_re!(r"\n[ \t\r]*\n");
+    let ends = blank.find_iter(text).map(|found| found.start());
+    ends.chain([text.len()])
+}
+
+/// Names MDX and Astro define in the module a document compiles to.
+const RESERVED: &[&str] = &["Content", "Fragment", "MDXContent", "MDXLayout"];
+
+/// The names a markdown body may use from its imports: those of components
+/// (the first segment of a dotted one), and every word in an expression or an
+/// `export`. Rather too many than too few, as an import dropped by mistake
+/// breaks the page.
+pub fn used_names(markdown: &str) -> BTreeSet<String> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut names: BTreeSet<String> = js_re!(r"<(?:([A-Z][\w.]*)[\s/>]|([A-Za-z_$][\w$]*)\.)")
         .captures_iter(markdown)
-        .filter_map(|caps| caps.get(1))
+        .filter_map(|caps| caps.get(1).or_else(|| caps.get(2)))
         .map(|name| name.as_str().split('.').next().unwrap_or("").to_string())
-        .collect()
+        .collect();
+    let mut add = |code: &str| {
+        let words = code.split(|c| !is_word(c)).filter(|word| !word.is_empty());
+        names.extend(words.map(str::to_string));
+    };
+    let mut at = 0;
+    while at < markdown.len() {
+        let rest = &markdown[at..];
+        let line_start = at == 0 || markdown.as_bytes()[at - 1] == b'\n';
+        let statement = |keyword: &str| {
+            line_start
+                && rest
+                    .strip_prefix(keyword)
+                    .is_some_and(|after| after.starts_with([' ', '\t', '{', '*']))
+        };
+        if statement("import") {
+            // An import doesn't use what it binds.
+            let split = split_leading_imports(rest);
+            if let Some(import) = split
+                .imports
+                .first()
+                .filter(|s| !import_bindings(s).is_empty())
+            {
+                at += import.len();
+                continue;
+            }
+        }
+        if statement("export") {
+            // It ends at the first blank line that leaves it complete.
+            let arena = Arena::default();
+            let code = blank_lines(rest)
+                .map(|end| &rest[..end])
+                .find(|code| Module::parse_javascript(&arena, code).valid)
+                .unwrap_or(rest);
+            add(code);
+            at += code.len();
+            continue;
+        }
+        if rest.starts_with('{') {
+            let escaped = markdown[..at].ends_with('\\');
+            if !escaped {
+                // One that isn't closed may go on to the end.
+                let end = scan_braces(markdown, at).unwrap_or(markdown.len());
+                add(&markdown[at..end]);
+                at = end;
+                continue;
+            }
+        }
+        at += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    names
 }
 
 /// A file body loaded into the editor.

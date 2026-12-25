@@ -2,6 +2,7 @@
 //! preview routes, site URLs and optional capabilities. Adapters are
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
+use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
@@ -105,8 +106,12 @@ pub struct IgnoreRule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentRef {
+    /// A name to use for it: a JavaScript identifier with a leading capital.
     pub name: String,
     pub path: String,
+    /// The name the file exports it by. `None` is the default export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
 }
 
 /// A component's editable props, from its source.
@@ -131,7 +136,16 @@ pub trait ComponentSchemaSource: Send + Sync {
         io: &dyn ProjectIo,
         config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
-    fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
+    /// The statement that imports a component into a document as `local`.
+    fn import_for(&self, component: &ComponentRef, document_path: &str, local: &str) -> String;
+    /// The component an import in a document binds, or `None` when it binds
+    /// something else or its file can't be found.
+    fn imported_component(
+        &self,
+        document_path: &str,
+        import: &Import,
+        io: &dyn ProjectIo,
+    ) -> Option<ComponentRef>;
 }
 
 #[derive(Clone, Copy)]
