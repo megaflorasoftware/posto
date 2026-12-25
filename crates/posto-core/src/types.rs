@@ -2,12 +2,13 @@
 //! They serialize to the same JSON, so golden fixtures generated from the
 //! TypeScript compare directly and the iOS app can adopt this crate later.
 
-use crate::frontmatter::FrontmatterFormat;
+use crate::frontmatter::{FrontMatter, FrontmatterFormat};
 use crate::posto::annotations::FieldDefaultSource;
 use crate::project::layout::SiteLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One step into a frontmatter or data document.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -115,6 +116,34 @@ pub struct FieldCondition {
     pub values: Vec<Value>,
 }
 
+/// A value a file has without it being in the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Inherited {
+    /// `None` when it can't be told without running the site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// The file it's from, relative to the site.
+    pub source: String,
+    /// The file's own value is added to it instead of replacing it.
+    #[serde(default)]
+    pub joined: bool,
+}
+
+/// What one file in the site gives to others.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InheritedValues {
+    /// The file or folder that gets them, relative to the site: empty for all
+    /// of it. Can have `*`.
+    pub path: String,
+    /// The file they're from, relative to the site.
+    pub source: String,
+    /// `null` for one that can't be told without running the site.
+    pub values: Map<String, Value>,
+    /// The names of those that a file's own are added to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<String>,
+}
+
 /// Type-specific settings of a field.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Map<String, Value>")]
@@ -163,9 +192,22 @@ pub struct FieldOptions {
     /// written: unlike `default`, the file is complete without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_default: Option<Value>,
+    /// What the open file gets here from somewhere else in the site. Filled in
+    /// by [`crate::schema::inherited::for_file`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<Inherited>,
     /// The field belongs to one branch of a union.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<FieldCondition>,
+    /// Values other entries have here, offered while typing. Any other is as
+    /// good, unlike in a select.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<String>>,
+    /// The field is a guess from what the site's entries have, for want of a
+    /// schema. `.posto` can change all of it, and an entry whose value is
+    /// another kind isn't wrong: see `schema::usage::fields_in`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inferred: Option<bool>,
     /// The media folder an image field uses, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -227,7 +269,10 @@ impl From<Map<String, Value>> for FieldOptions {
             max_length: take(&mut other, "maxlength"),
             empty_as_null: take(&mut other, "emptyAsNull"),
             build_default: take(&mut other, "buildDefault"),
+            inherited: take(&mut other, "inherited"),
             when: take(&mut other, "when"),
+            suggestions: take(&mut other, "suggestions"),
+            inferred: take(&mut other, "inferred"),
             media: take(&mut other, "media"),
             default_from: take(&mut other, "defaultFrom"),
             media_source: take(&mut other, "mediaSource"),
@@ -354,6 +399,10 @@ pub struct DataFile {
     pub format: DataFormat,
     /// Repo-root-relative backing file.
     pub path: String,
+    /// The document is a list whose items have no ID. An entry is known by its
+    /// place, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positional: Option<bool>,
 }
 
 /// Code of the diagnostic for a collection that is `unresolved`. Saying in
@@ -368,6 +417,9 @@ pub enum EntryLayout {
     File,
     /// A folder per entry, holding an index file and its images.
     Bundle,
+    /// Either: a folder with an index file is one entry with all that's in it,
+    /// and other files are an entry each.
+    Mixed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -406,6 +458,14 @@ pub struct Collection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
     pub fields: Vec<Field>,
+    /// The collection is what the site's folders look like, for want of a
+    /// config that says so. One in `.posto` for the same place replaces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
+    /// What entries get from elsewhere in the site. Later ones replace those
+    /// before them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<Vec<InheritedValues>>,
     // `.posto` overlay settings, filled by `posto::config::merge_posto_config`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<f64>,
@@ -515,6 +575,16 @@ pub struct CdnSource {
     pub path_style: Option<bool>,
 }
 
+/// A language that a site has its content in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Language {
+    /// As in file names: `fr` in `first.fr.md`.
+    pub code: String,
+    /// The folder of its content, relative to the site, if it has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteConfig {
@@ -531,6 +601,9 @@ pub struct SiteConfig {
     /// The frontmatter format of new files, when the site is set to one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<FrontmatterFormat>,
+    /// Empty for a site in one language, or whose framework has no way to say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<Language>,
     /// Where the site keeps its static files and images.
     #[serde(skip_serializing_if = "is_default")]
     pub layout: SiteLayout,
@@ -565,6 +638,9 @@ pub struct FileEntry {
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_entry: Option<DataEntryRef>,
+    /// The folder that is all of the entry, with its images, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl FileEntry {
@@ -603,6 +679,13 @@ pub trait ProjectIo: Send + Sync {
     fn path_exists(&self, path: &str, kind: Option<PathKind>) -> Result<bool, String>;
     /// `None` when the file doesn't exist.
     fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String>;
+    /// What the frontmatter of a file says. `None` when it can't be read or
+    /// has none. Adapters ask for that of every entry, so an implementation
+    /// had better remember it.
+    fn front_matter(&self, path: &str) -> Option<Arc<FrontMatter>> {
+        let source = self.read_text_file_optional(path).ok()??;
+        FrontMatter::read(&source).map(Arc::new)
+    }
     /// `None` when the directory doesn't exist. `extensions` have no dot.
     fn list_dir_files_optional(
         &self,

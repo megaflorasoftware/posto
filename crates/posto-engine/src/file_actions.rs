@@ -20,10 +20,12 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::new_file::{
-    build_new_file, new_file_folder, new_file_format, rename_target_for_content,
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content, template_name,
+    EntryName, NewFileSite,
 };
+use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
-use posto_core::schema::filename::renamed_filename;
+use posto_core::project::adapter::ProjectAdapter;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
@@ -33,7 +35,12 @@ use serde_json::Value;
 pub enum CreatedFile {
     /// Open it; start on the visual editor when `content_tab` is set (a
     /// Markdown file with a schema).
-    File { path: String, content_tab: bool },
+    File {
+        path: String,
+        content_tab: bool,
+        /// What to tell the user about it.
+        notices: Vec<String>,
+    },
     /// An entry in a data document: refresh the data groups, then open it
     /// with [`find_data_entry`].
     DataEntry { collection: String, id: String },
@@ -50,6 +57,7 @@ pub fn create_new_file(
     root: &str,
     group: &FileGroup,
     config: &SiteConfig,
+    adapter: &dyn ProjectAdapter,
 ) -> Result<Option<CreatedFile>, String> {
     if let Some(name) = &group.data_collection {
         let Some(collection) = config.content.iter().find(|entry| entry.name == *name) else {
@@ -62,28 +70,40 @@ pub fn create_new_file(
         }));
     }
     let path = new_file_folder(root, &group.path, config);
-    // The sidebar shows a folder's files by collection, so ask the disk which
-    // names are taken.
-    let files = posto_backend::fs::list_dir_files_optional(path.clone(), Vec::new())?
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|file| file.path.rsplit_once('/').map(|(dir, _)| dir) == Some(&path))
-        .collect();
-    let folder = FileGroup {
-        path,
-        files,
-        ..FileGroup::default()
-    };
+    let folder = folder_on_disk(path);
     let format = new_file_format(root, &folder.path, config);
-    let created = build_new_file(root, &folder, config, format);
-    posto_backend::fs::create_text_file(created.path.clone(), created.content)?;
+    let site = NewFileSite {
+        root,
+        config,
+        adapter,
+        io: &NativeIo,
+    };
+    let created = build_new_file(site, &folder, format)?;
+    created.create()?;
     let lower = created.path.to_ascii_lowercase();
     let content_tab = (lower.ends_with(".md") || lower.ends_with(".mdx"))
         && match_entry(config, root, &created.path).is_some();
     Ok(Some(CreatedFile::File {
         path: created.path,
         content_tab,
+        notices: created.notices,
     }))
+}
+
+/// A folder with the names taken in it, by files and folders. The sidebar
+/// shows a folder's files by collection, so this asks the disk. Blocks.
+pub(crate) fn folder_on_disk(path: String) -> FileGroup {
+    let names = posto_backend::fs::names_in(&path).into_iter();
+    let files = names.map(|name| FileEntry {
+        path: format!("{path}/{name}"),
+        name,
+        ..FileEntry::default()
+    });
+    FileGroup {
+        files: files.collect(),
+        path,
+        ..FileGroup::default()
+    }
 }
 
 /// A data entry in the refreshed sidebar groups.
@@ -97,14 +117,23 @@ pub fn find_data_entry(groups: &[FileGroup], collection: &str, id: &str) -> Opti
         .cloned()
 }
 
-fn exists(groups: &[FileGroup], path: &str) -> bool {
-    groups
-        .iter()
-        .any(|group| group.files.iter().any(|file| file.path == path))
+/// Whether an entry's new path is another's. A folder is taken by anything in
+/// it.
+fn exists(groups: &[FileGroup], from: &str, to: &str) -> bool {
+    let folder = |path: &str| {
+        path.rsplit_once('/')
+            .map(|(folder, _)| format!("{folder}/"))
+    };
+    let folder = folder(to).filter(|new| folder(from).as_ref() != Some(new));
+    groups.iter().flat_map(|group| &group.files).any(|file| {
+        let mut folder = folder.iter();
+        file.path == to || folder.any(|folder| file.path.starts_with(folder.as_str()))
+    })
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+fn taken_message(name: &str, is_folder: bool) -> String {
+    let kind = if is_folder { "folder" } else { "file" };
+    format!("A {kind} named {name} already exists.")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,11 +163,10 @@ pub fn rename_for_template(
     let Some(target) = rename_target_for_content(root, saved_path, content, config) else {
         return TemplateRename::None;
     };
-    if exists(groups, &target) {
-        return TemplateRename::Conflict(format!(
-            "A file named {} already exists.",
-            file_name(&target)
-        ));
+    if exists(groups, saved_path, &target) {
+        let entry = match_entry(config, root, &target);
+        let name = EntryName::of(root, &target, entry);
+        return TemplateRename::Conflict(taken_message(name.name, name.is_folder()));
     }
     TemplateRename::Rename {
         from: saved_path.to_string(),
@@ -160,25 +188,34 @@ pub enum FilenameRename {
     },
 }
 
-/// The user typed a new filename for the open file.
+/// The user typed a new name for the open file, or for the folder that is all
+/// of it.
 pub fn rename_open_filename(
+    root: &str,
     open_path: Option<&str>,
     filename: &str,
+    config: &SiteConfig,
     groups: &[FileGroup],
+    adapter: &dyn ProjectAdapter,
 ) -> FilenameRename {
     let Some(from) = open_path else {
         return FilenameRename::Rejected;
     };
+    let entry = match_entry(config, root, from);
+    let current = EntryName::of(root, from, entry);
+    let filename = match entry {
+        Some(entry) => &adapter.entry_name(entry, current.name, filename),
+        None => filename,
+    };
     if filename.contains('/') {
         return FilenameRename::Rejected;
     }
-    let slash = from.rfind('/').map_or(0, |slash| slash + 1);
-    let target = format!("{}{filename}", &from[..slash]);
+    let target = current.renamed(filename);
     if target == from {
         return FilenameRename::Unchanged;
     }
-    if exists(groups, &target) {
-        return FilenameRename::Conflict(format!("A file named {filename} already exists."));
+    if exists(groups, from, &target) {
+        return FilenameRename::Conflict(taken_message(filename, current.is_folder()));
     }
     FilenameRename::Rename {
         from: from.to_string(),
@@ -195,6 +232,7 @@ pub fn rename_failed_message(filename: &str) -> String {
 /// Filename"), to pass to [`rename_open_filename`]. `Ok(None)` when the name
 /// is already right or a field it needs is empty; `Err` is for the user.
 pub fn refresh_filename_template(
+    root: &str,
     open_path: &str,
     content: &str,
     entry: &Collection,
@@ -205,19 +243,23 @@ pub fn refresh_filename_template(
         Value::Object(values) if parsed.error.is_none() => values,
         _ => return Err("Fix the file's frontmatter before refreshing its filename.".to_string()),
     };
-    Ok(renamed_filename(
-        template,
-        entry,
-        &values,
-        file_name(open_path),
-    ))
+    Ok(template_name(root, open_path, entry, template, &values))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use posto_backend::paths::PathExt as _;
+    use posto_core::project::generic::GENERIC_ADAPTER;
     use serde_json::json;
+
+    fn file_name(path: &str) -> &str {
+        path.rsplit('/').next().unwrap_or(path)
+    }
+
+    fn rename(open: Option<&str>, name: &str, groups: &[FileGroup]) -> FilenameRename {
+        rename_open_filename("/site", open, name, &config(), groups, &GENERIC_ADAPTER)
+    }
 
     fn groups(paths: &[&str]) -> Vec<FileGroup> {
         vec![FileGroup {
@@ -287,29 +329,33 @@ mod tests {
     #[test]
     fn filename_renames_check_the_name() {
         let open = Some("/site/posts/a.md");
+        assert_eq!(rename(open, "b/c.md", &[]), FilenameRename::Rejected);
+        assert_eq!(rename(None, "b.md", &[]), FilenameRename::Rejected);
+        assert_eq!(rename(open, "a.md", &[]), FilenameRename::Unchanged);
         assert_eq!(
-            rename_open_filename(open, "b/c.md", &[]),
-            FilenameRename::Rejected
-        );
-        assert_eq!(
-            rename_open_filename(None, "b.md", &[]),
-            FilenameRename::Rejected
-        );
-        assert_eq!(
-            rename_open_filename(open, "a.md", &[]),
-            FilenameRename::Unchanged
-        );
-        assert_eq!(
-            rename_open_filename(open, "b.md", &groups(&["/site/posts/b.md"])),
+            rename(open, "b.md", &groups(&["/site/posts/b.md"])),
             FilenameRename::Conflict("A file named b.md already exists.".into())
         );
         assert_eq!(
-            rename_open_filename(open, "b.md", &[]),
+            rename(open, "b.md", &[]),
             FilenameRename::Rename {
                 from: "/site/posts/a.md".into(),
                 to: "/site/posts/b.md".into()
             }
         );
+    }
+
+    /// Jekyll leaves out a post without a date in its name.
+    #[test]
+    fn a_jekyll_post_keeps_its_date_when_renamed() {
+        let adapter = &posto_core::project::jekyll::JEKYLL_ADAPTER;
+        let from = "/site/posts/2024-01-05-a.md";
+        let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], adapter);
+        let expected = FilenameRename::Rename {
+            from: from.into(),
+            to: "/site/posts/2024-01-05-b.md".into(),
+        };
+        assert_eq!(renamed, expected);
     }
 
     /// Finding F2: a template renamed bundles, sections and translations.
@@ -328,7 +374,7 @@ mod tests {
             let automatic = rename_target_for_content("/site", &path, content, &config);
             let expected_path = expected.map(|name| format!("/site/posts/{name}"));
             assert_eq!(automatic, expected_path);
-            let regenerated = refresh_filename_template(&path, content, entry, template);
+            let regenerated = refresh_filename_template("/site", &path, content, entry, template);
             assert_eq!(regenerated, Ok(expected.map(str::to_string)));
         }
     }
@@ -338,6 +384,7 @@ mod tests {
         let entry = &config().content[0];
         assert_eq!(
             refresh_filename_template(
+                "/site",
                 "/site/posts/a.md",
                 "---\ntitle: Hello\n---\n",
                 entry,
@@ -346,6 +393,7 @@ mod tests {
             Ok(Some("hello.md".into()))
         );
         assert!(refresh_filename_template(
+            "/site",
             "/site/posts/a.md",
             "---\ntitle: [\n---\n",
             entry,
@@ -354,6 +402,7 @@ mod tests {
         .is_err());
         assert_eq!(
             refresh_filename_template(
+                "/site",
                 "/site/posts/hello.md",
                 "---\ntitle: Hello\n---\n",
                 entry,
@@ -386,12 +435,13 @@ mod tests {
             path: format!("{root}/posts"),
             ..FileGroup::default()
         };
-        let created = create_new_file(&root, &posts, &config).expect("created");
+        let created = create_new_file(&root, &posts, &config, &GENERIC_ADAPTER).expect("created");
         assert_eq!(
             created,
             Some(CreatedFile::File {
                 path: format!("{root}/posts/untitled.md"),
-                content_tab: true
+                content_tab: true,
+                notices: Vec::new()
             })
         );
         assert_eq!(
@@ -408,7 +458,7 @@ mod tests {
             }],
             ..FileGroup::default()
         };
-        let created = create_new_file(&root, &authors, &config).expect("created");
+        let created = create_new_file(&root, &authors, &config, &GENERIC_ADAPTER).expect("created");
         assert_eq!(
             created,
             Some(CreatedFile::DataEntry {

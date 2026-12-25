@@ -339,6 +339,35 @@ pub fn is_index_file(name: &str) -> bool {
     matches!(name.split_once('.'), Some(("index" | "_index", _)))
 }
 
+/// A filename template as that for a name alone, and the index file it names
+/// in a folder of that name: `{primary}` and `index.md` for
+/// `{primary}/index.md`. Other templates name a file.
+pub fn bundle_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let (folder, file) = pattern.rsplit_once('/')?;
+    let is_bundle = is_index_file(file) && !file.starts_with('_') && !folder.contains('/');
+    is_bundle.then_some((folder, file))
+}
+
+/// What a filename template calls an entry, without the file's type.
+fn stem_pattern(pattern: &str) -> &str {
+    static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[A-Za-z0-9]+$").unwrap());
+    let stem = bundle_pattern(pattern).map(|(folder, _)| folder);
+    stem.unwrap_or_else(|| {
+        let end = EXTENSION.find(pattern).map(|found| found.start());
+        &pattern[..end.unwrap_or(pattern.len())]
+    })
+}
+
+/// [`renamed_filename`] for an entry that is a folder, called `current_name`.
+pub fn renamed_folder(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    current_name: &str,
+) -> Option<String> {
+    renamed(stem_pattern(pattern), entry, values, current_name, None)
+}
+
 /// Filename a file should have after its frontmatter changed, per the
 /// pattern. An index file keeps its name, and a translation its language. Date/time tokens keep the values baked into the current filename
 /// when it still matches the pattern (a title edit must not move an old
@@ -352,10 +381,29 @@ pub fn renamed_filename(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    if is_index_file(current_name) || pattern_fields(pattern, entry).is_empty() {
+    if is_index_file(current_name) {
         return None;
     }
+    // Where new entries are folders, a file is still named like them.
+    let in_folder = bundle_pattern(pattern).map(|(folder, _)| {
+        let extension = current_name.rsplit_once('.').map_or("", |(_, last)| last);
+        format!("{folder}.{extension}")
+    });
+    let pattern = in_folder.as_deref().unwrap_or(pattern);
     let language = language_suffix(current_name);
+    renamed(pattern, entry, values, current_name, language)
+}
+
+fn renamed(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    current_name: &str,
+    language: Option<&str>,
+) -> Option<String> {
+    if pattern_fields(pattern, entry).is_empty() {
+        return None;
+    }
     let untranslated = match (language, current_name.rsplit_once('.')) {
         (Some(language), Some((stem, extension))) => {
             let stem = stem.strip_suffix(language).unwrap_or(stem);

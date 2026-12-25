@@ -29,6 +29,7 @@ use gpui_kit::component::{
     WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
+use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
 use posto_engine::current_file::FileEvent;
@@ -309,10 +310,13 @@ impl EditorPane {
             Some(data) => config
                 .content
                 .iter()
-                .find(|entry| entry.name == data.collection),
-            None => match_entry(config, &site.root(), path),
+                .find(|entry| entry.name == data.collection)
+                .cloned(),
+            None => {
+                let root = site.root();
+                match_entry(config, &root, path).map(|entry| for_file(entry, &root, path))
+            }
         }
-        .cloned()
     }
 
     fn follow_close(
@@ -750,7 +754,9 @@ impl EditorPane {
 
     fn header(&self, cx: &App) -> EditorHeader {
         let file = self.file.as_ref();
+        let root = self.site.as_ref().map(|site| site.read(cx).root());
         editor_header(
+            &root.unwrap_or_default(),
             self.path(),
             self.session.read(cx).file().content(),
             file.and_then(|file| file.entry.as_ref()),
@@ -1091,7 +1097,8 @@ fn language(path: &str) -> &'static str {
         "json" => "json",
         "yml" | "yaml" => "yaml",
         "toml" => "toml",
-        "html" => "html",
+        // Tags of a template language are plain text in it.
+        "html" | "htm" | "njk" | "liquid" => "html",
         "css" => "css",
         "js" | "mjs" => "javascript",
         "ts" => "typescript",

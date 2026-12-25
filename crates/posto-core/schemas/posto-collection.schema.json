@@ -59,8 +59,8 @@
       "items": { "type": "string" }
     },
     "layout": {
-      "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file.",
-      "enum": ["file", "bundle"]
+      "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file, `mixed` for both.",
+      "enum": ["file", "bundle", "mixed"]
     },
     "fields": { "$ref": "#/$defs/fields" }
   },

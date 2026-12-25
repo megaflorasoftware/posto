@@ -13,7 +13,6 @@ pub(crate) mod eleventy;
 pub(crate) mod hugo;
 pub(crate) mod jekyll;
 
-use crate::frontmatter::parse_file;
 use crate::js::decode_uri_component;
 use crate::types::{FileEntry, FileGroup, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
@@ -186,25 +185,10 @@ impl<'a> SiteFiles<'a> {
             })
     }
 
-    /// The text of a file, if it can be read.
-    fn read(&self, path: &str) -> Option<String> {
-        let path = format!("{}/{path}", self.root);
-        self.io.read_text_file_optional(&path).ok().flatten()
-    }
-
     /// A file's front matter, if it has any.
     fn front_matter(&self, path: &str) -> Option<Map<String, Value>> {
-        front_matter(&self.read(path)?)
-    }
-}
-
-fn front_matter(source: &str) -> Option<Map<String, Value>> {
-    let parsed = parse_file(source);
-    match parsed.doc.to_value() {
-        _ if !parsed.had_frontmatter => None,
-        Value::Object(values) => Some(values),
-        // `---` twice, with nothing between.
-        _ => Some(Map::new()),
+        let found = self.io.front_matter(&format!("{}/{path}", self.root))?;
+        Some(found.values.clone())
     }
 }
 

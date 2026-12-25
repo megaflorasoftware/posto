@@ -79,6 +79,7 @@ mod app_dirs;
 pub mod auth;
 mod backend;
 pub mod events;
+pub mod front_matter;
 pub mod fs;
 pub mod git;
 pub mod heif;

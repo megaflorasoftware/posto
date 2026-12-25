@@ -29,8 +29,10 @@ use crate::form_model::{
     select_value, select_values, write_nulls, SelectValue,
 };
 use crate::media::files::Reference;
+use crate::select_options::suggestions;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
+use posto_core::js::scalar_string;
 use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::posto::annotations::is_locked_field;
@@ -45,13 +47,14 @@ use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
     collection_files, new_entry_extension, new_entry_folder, takes_entries,
 };
+use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme, Label,
-    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
-    UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme,
+    Inherited, Label, ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
+    TemplateEditBehavior, UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
@@ -132,6 +135,8 @@ pub enum Control {
         disabled: bool,
         /// A manual template the user can regenerate the value from.
         regenerate: Option<String>,
+        /// Values other entries have that go with what's typed.
+        suggestions: Vec<String>,
     },
     /// `text` fields, and types the form doesn't know.
     LongText {
@@ -259,6 +264,8 @@ pub struct FieldRow {
     pub label: Option<String>,
     pub required: bool,
     pub description: Option<String>,
+    /// What the file gets here from elsewhere in the site, if it's in use.
+    pub inherited: Option<String>,
     pub error: Option<String>,
     /// The error keeps this value from being saved. Otherwise it's about what
     /// the file has.
@@ -399,6 +406,18 @@ fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// The fields for a file's own values, where the collection has none or only
+/// guesses.
+fn own_fields(entry: Option<&Collection>, values: &Map<String, Value>) -> Vec<Field> {
+    match entry.filter(|entry| has_guesses(&entry.fields)) {
+        Some(entry) => {
+            let fields = frontmatter_fields(entry).into_iter().cloned();
+            fields_in(&fields.collect::<Vec<_>>(), values)
+        }
+        None => infer_fields(values),
+    }
+}
+
 /// How a date field is edited, and what the picker shows.
 pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
     let time = field.options.time == Some(true);
@@ -450,6 +469,27 @@ fn yaml_text(value: Option<&Value>) -> String {
             doc.to_yaml().trim_end().to_string()
         }
         scalar => as_string(scalar),
+    }
+}
+
+/// Says what a file inherits. A control shows a single value itself.
+fn inherited_text(inherited: &Inherited) -> String {
+    let source = &inherited.source;
+    let text = match &inherited.value {
+        None => return format!("Set in {source}"),
+        Some(Value::Array(items))
+            if !items.iter().any(|item| item.is_array() || item.is_object()) =>
+        {
+            let items: Vec<String> = items.iter().map(scalar_string).collect();
+            items.join(", ")
+        }
+        Some(Value::Array(_) | Value::Object(_)) => return format!("Set in {source}"),
+        Some(value) if inherited.joined => scalar_string(value),
+        Some(_) => return format!("From {source}"),
+    };
+    match inherited.joined {
+        true => format!("Added by {source}: {text}"),
+        false => format!("From {source}: {text}"),
     }
 }
 
@@ -579,7 +619,6 @@ impl Form {
         let values = parsed.doc.plain_values();
         let mut form = Self {
             path: path.to_string(),
-            entry,
             document: Document::Frontmatter {
                 parsed,
                 body_prefix,
@@ -588,7 +627,8 @@ impl Form {
             last_emitted: None,
             processed: content.to_string(),
             nulls_written: false,
-            inferred: infer_fields(&values),
+            inferred: own_fields(entry.as_ref(), &values),
+            entry,
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
@@ -612,7 +652,6 @@ impl Form {
         let values = data_entry_values(&parsed, &locator).unwrap_or_default();
         let mut form = Self {
             path: path.to_string(),
-            entry: Some(entry),
             document: Document::Data {
                 parsed,
                 locator,
@@ -621,7 +660,8 @@ impl Form {
             last_emitted: None,
             processed: content.to_string(),
             nulls_written: false,
-            inferred: infer_fields(&values),
+            inferred: own_fields(Some(&entry), &values),
+            entry: Some(entry),
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
@@ -683,7 +723,7 @@ impl Form {
             held: Vec::new(),
             outside_values: None,
         };
-        form.inferred = infer_fields(&form.file_values());
+        form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
         form.refresh();
         form
     }
@@ -768,10 +808,27 @@ impl Form {
     pub fn set_entry(&mut self, entry: Option<Collection>) {
         let inferred = self.infers_fields();
         self.entry = entry;
-        if !inferred && self.infers_fields() {
+        if self.guesses_fields() {
+            let shown = std::mem::take(&mut self.inferred);
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
+            // One whose value was just cleared stays, though no entry has it
+            // any more.
+            for field in shown {
+                if !self.inferred.iter().any(|known| known.name == field.name) {
+                    self.inferred.push(field);
+                }
+            }
+        } else if !inferred && self.infers_fields() {
             self.inferred = infer_fields(&self.values);
         }
         self.refresh();
+    }
+
+    /// Whether the collection's fields are a guess, to which the file adds
+    /// what's different in it.
+    fn guesses_fields(&self) -> bool {
+        let entry = self.entry.as_ref();
+        entry.is_some_and(|entry| has_guesses(&entry.fields))
     }
 
     /// Whether the fields come from the values, for want of a schema.
@@ -819,7 +876,7 @@ impl Form {
                 },
                 _,
             ) => fields.clone(),
-            (_, Some(entry)) if !self.infers_fields() => {
+            (_, Some(entry)) if !self.infers_fields() && !self.guesses_fields() => {
                 frontmatter_fields(entry).into_iter().cloned().collect()
             }
             _ => self.inferred.clone(),
@@ -965,8 +1022,8 @@ impl Form {
             }
             Document::Draft { .. } | Document::Props { .. } => return,
         }
-        if self.infers_fields() {
-            self.inferred = infer_fields(&self.values);
+        if self.infers_fields() || self.guesses_fields() {
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
         }
         self.keep_held(&before);
         self.refresh();
@@ -1485,6 +1542,10 @@ impl Form {
         let text = matches!(field.kind.as_str(), "string" | "text" | "number");
         let default = field.options.build_default.as_ref().filter(|_| text);
         let error = self.errors.get(&key).map(str::to_string);
+        let inherited = field.options.inherited.as_ref();
+        let inherited = inherited
+            .filter(|inherited| inherited.joined || value.is_none())
+            .map(inherited_text);
         FieldRow {
             unsaved: self.is_unsaved(&path),
             hint: hint(field, value.as_ref()).filter(|_| error.is_none()),
@@ -1499,6 +1560,7 @@ impl Form {
             label,
             required: field.required == Some(true),
             description: field.description.clone().filter(|text| !text.is_empty()),
+            inherited,
             locked: is_locked_field(field),
             actions,
             control,
@@ -1560,11 +1622,13 @@ impl Form {
                     .filter(|schema| schema.edit_behavior == TemplateEditBehavior::Manual)
                     .and_then(|schema| schema.template.clone())
                     .filter(|template| !template.is_empty());
+                let suggestions = self.suggestions(field, &path, &text);
                 Control::Text {
                     value: text,
                     rows: template_schema.and_then(|schema| schema.rows).unwrap_or(1),
                     disabled: locked || controlled,
                     regenerate,
+                    suggestions,
                 }
             }
             "number" => Control::Number {
@@ -1617,6 +1681,23 @@ impl Form {
             _ => Control::LongText { value: text },
         };
         self.shell(field, path, control, actions, context)
+    }
+
+    fn suggestions(&self, field: &Field, path: &[PathSegment], text: &str) -> Vec<String> {
+        let Some(known) = &field.options.suggestions else {
+            return Vec::new();
+        };
+        let list = match path.split_last() {
+            Some((PathSegment::Index(_), list)) => self.effective_value(list),
+            _ => None,
+        };
+        let items = list.as_ref().and_then(Value::as_array);
+        let taken: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        suggestions(known, text, &taken)
     }
 
     fn image_control(&self, field: &Field, value: &str, context: &FormContext) -> ImageControl {
@@ -2298,5 +2379,64 @@ mod tests {
         form.set_date(&[key("date")], "2025-03-04")
             .expect("editable");
         assert!(form.content().contains("\ndate: 2025-03-04\n"));
+    }
+
+    /// Values from a folder's data file are shown, and stay out of the file.
+    #[test]
+    fn inherited_values_are_shown_but_not_written() {
+        let entry: Collection = serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fields": [
+                {"name": "title", "type": "string"},
+                {"name": "layout", "type": "string"},
+                {"name": "comments", "type": "boolean"},
+                {"name": "permalink", "type": "string"},
+                {"name": "tags", "type": "string", "list": true}
+            ],
+            "inherited": [
+                {"path": "", "source": "_config.yml", "values": {"layout": "base", "tags": ["all"]}, "joined": ["tags"]},
+                {"path": "posts", "source": "posts/posts.json", "joined": ["tags"],
+                 "values": {"layout": "post", "comments": true, "permalink": null, "tags": "post"}},
+                {"path": "posts/old", "source": "posts/old/old.json", "values": {"layout": "old"}}
+            ]
+        }))
+        .expect("entry");
+        let open = |path: &str, content: &str| {
+            let entry = posto_core::schema::inherited::for_file(&entry, "/site", path);
+            Form::frontmatter(path, content, Some(entry))
+        };
+        let config = SiteConfig::default();
+        let shown = |form: &Form| -> Vec<String> {
+            let rows = form.rows(&context(&config)).into_iter();
+            rows.filter_map(|row| Some(format!("{}: {}", row.name, row.inherited?)))
+                .collect()
+        };
+        let content = "---\ntitle: A\ntags: [mine]\n---\n";
+        let mut form = open("/site/posts/a.md", content);
+        assert_eq!(
+            shown(&form),
+            [
+                "layout: From posts/posts.json",
+                "comments: From posts/posts.json",
+                "permalink: Set in posts/posts.json",
+                "tags: Added by posts/posts.json: all, post",
+            ]
+        );
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[1].placeholder.as_deref(), Some("post"));
+        assert_eq!(rows[2].control, Control::Boolean { checked: true });
+        form.set_text(&[key("title")], "B").expect("editable");
+        let change = form.list_append_value(&[key("tags")], "new".into());
+        assert_eq!(
+            change.expect("editable").content,
+            "---\ntitle: \"B\"\ntags: [mine, \"new\"]\n---\n"
+        );
+        // The nearest folder's comes last, and the file's own before that.
+        let form = open("/site/posts/old/a.md", "---\ncomments: false\n---\n");
+        let inherited = shown(&form);
+        assert_eq!(inherited[0], "layout: From posts/old/old.json");
+        assert_eq!(inherited.len(), 3);
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[2].control, Control::Boolean { checked: false });
     }
 }

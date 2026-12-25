@@ -4,7 +4,7 @@
 
 use crate::js::ast::ast::{Argument, CallExpression, Expression};
 use crate::js::ast::{walk, Arena, ExportName, GetSpan, Module, Visit};
-use crate::js::eval::{Evaluator, Properties, Value};
+use crate::js::eval::{Evaluator, Function, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
 use crate::types::ProjectIo;
@@ -12,11 +12,99 @@ use crate::types::ProjectIo;
 /// What a config file says.
 pub(crate) struct JsConfig {
     settings: JsValue,
-    /// What methods were given: `config.setInputDirectory('src')`.
-    calls: Vec<(String, JsValue)>,
+    /// What methods were given: `config.setInputDirectory('src')`. What isn't
+    /// known is `undefined`.
+    calls: Vec<(String, Vec<JsValue>)>,
+    /// The files that `addCollection` takes, by the collection's name.
+    collections: Vec<(String, Query)>,
     /// What `addPlugin` was given, as it's written.
     plugins: Vec<String>,
     packages: Vec<String>,
+}
+
+/// The files of a collection in an Eleventy config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Query {
+    /// `getFilteredByGlob`
+    Globs(Vec<String>),
+    /// `getFilteredByTag`
+    Tag(String),
+}
+
+/// How far plugins that the site has itself are followed into each other.
+const MAX_PLUGINS: usize = 4;
+
+/// What `addCollection` is given in a config function, and in the site's own
+/// plugins that it adds.
+fn added_collections<'a>(
+    evaluator: &Evaluator<'_, 'a>,
+    function: &Function<'a>,
+    depth: usize,
+    found: &mut Vec<(String, Query)>,
+) {
+    if depth > MAX_PLUGINS {
+        return;
+    }
+    for effect in evaluator.effects(function, vec![Value::Given]) {
+        let mut next = Some(effect);
+        // From the last call of a chain to the first.
+        while let Some((receiver, method, args)) =
+            next.take().and_then(|node| evaluator.method(&node))
+        {
+            next = Some(receiver);
+            let value = |index: usize| args.get(index).map(|arg| evaluator.value(arg));
+            match (method, value(0), value(1)) {
+                ("addPlugin", Some(Value::Function(plugin)), _) => {
+                    added_collections(evaluator, &plugin, depth + 1, found);
+                }
+                ("addCollection", Some(name), Some(Value::Function(filter))) => {
+                    let query = evaluator.text(&name).zip(query_of(&filter));
+                    found.extend(query);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The files a collection's function starts from, if it's one kind.
+fn query_of(filter: &Function) -> Option<Query> {
+    let mut calls = Calls::new(filter.module());
+    filter.walk(&mut calls);
+    let queries = calls.found.into_iter().filter_map(|(method, given)| {
+        let given = given.into_iter().next()?;
+        Some(match (method.as_str(), given) {
+            ("getFilteredByGlob", JsValue::String(glob)) => Query::Globs(vec![glob]),
+            ("getFilteredByGlob", JsValue::Array(globs)) => {
+                let globs = globs.iter().map(|glob| text(glob).map(str::to_string));
+                Query::Globs(globs.collect::<Option<_>>()?)
+            }
+            ("getFilteredByTag", JsValue::String(tag)) => Query::Tag(tag),
+            _ => return None,
+        })
+    });
+    let queries: Vec<_> = queries.collect();
+    match queries.as_slice() {
+        [query] => Some(query.clone()),
+        _ => None,
+    }
+}
+
+/// The object that a JavaScript data file exports, or that its function
+/// returns. What isn't known in it is `undefined`.
+pub(crate) fn exported_data(path: &str, io: &dyn ProjectIo) -> Option<JsValue> {
+    let arena = Arena::default();
+    let modules = Modules::new(&arena, io);
+    let evaluator = Evaluator::new(&modules);
+    let exported = evaluator.export(path, &ExportName::Default)?;
+    let options = options_of(&evaluator, exported)?;
+    let mut entries = Vec::new();
+    for entry in &options.entries {
+        let value = options.get(&entry.name);
+        let value = value.map_or(JsValue::Undefined, |value| known(&evaluator, value));
+        JsValue::set(&mut entries, entry.name.clone(), value);
+    }
+    Some(JsValue::Object(entries))
 }
 
 /// The settings of the first of these config files there is.
@@ -98,20 +186,21 @@ impl JsConfig {
         let mut config = Self {
             settings: known_object(&evaluator, &options),
             calls: Vec::new(),
+            collections: Vec::new(),
             plugins: Vec::new(),
             packages: Vec::new(),
         };
-        let mut files = files.into_iter();
-        if let Some(module) = files.find_map(|name| modules.module(&format!("{root}/{name}"))) {
+        let mut paths = files.into_iter().map(|name| format!("{root}/{name}"));
+        let found = paths.find_map(|path| Some((modules.module(&path)?, path)));
+        if let Some((module, path)) = found {
+            if let Some(Value::Function(function)) = evaluator.export(&path, &ExportName::Default) {
+                added_collections(&evaluator, &function, 0, &mut config.collections);
+            }
             let imports = module.imports().into_iter();
             config.packages = imports.map(|import| import.spec).collect();
-            let (found, plugins) = (&mut config.calls, &mut config.plugins);
-            let mut calls = Calls {
-                module,
-                found,
-                plugins,
-            };
+            let mut calls = Calls::new(module);
             calls.visit_program(module.program);
+            (config.calls, config.plugins) = (calls.found, calls.plugins);
         }
         config
     }
@@ -134,8 +223,23 @@ impl JsConfig {
 
     /// What each call of this method was given first, in order.
     pub(crate) fn all_given<'a>(&'a self, method: &'a str) -> impl Iterator<Item = &'a JsValue> {
+        self.calls_of(method).filter_map(|given| given.first())
+    }
+
+    /// All that each call of this method was given, in order.
+    pub(crate) fn calls_of<'a>(&'a self, method: &'a str) -> impl Iterator<Item = &'a [JsValue]> {
         let calls = self.calls.iter().filter(move |(name, _)| name == method);
-        calls.map(|(_, given)| given)
+        calls.map(|(_, given)| given.as_slice())
+    }
+
+    pub(crate) fn collections(&self) -> &[(String, Query)] {
+        &self.collections
+    }
+
+    /// Whether a method was given `false`.
+    pub(crate) fn given_false(&self, method: &str) -> bool {
+        self.all_given(method)
+            .any(|given| *given == JsValue::Bool(false))
     }
 
     pub(crate) fn has_plugin(&self, name: &str) -> bool {
@@ -154,13 +258,23 @@ pub(crate) fn text(value: &JsValue) -> Option<&str> {
     }
 }
 
-struct Calls<'a, 'c> {
+struct Calls<'a> {
     module: Module<'a>,
-    found: &'c mut Vec<(String, JsValue)>,
-    plugins: &'c mut Vec<String>,
+    found: Vec<(String, Vec<JsValue>)>,
+    plugins: Vec<String>,
 }
 
-impl<'a> Visit<'a> for Calls<'a, '_> {
+impl<'a> Calls<'a> {
+    fn new(module: Module<'a>) -> Self {
+        Self {
+            module,
+            found: Vec::new(),
+            plugins: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Calls<'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         // The calls before it in a chain are inside of it.
         walk::walk_call_expression(self, call);
@@ -173,9 +287,14 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
             let plugin = self.module.text(given.span());
             self.plugins.push(plugin.to_string());
         }
-        if let Some(value) = self.module.literal(given) {
-            self.found.push((method.property.name.to_string(), value));
-        }
+        let args = call.arguments.iter().map(|argument| {
+            let value = argument
+                .as_expression()
+                .and_then(|arg| self.module.literal(arg));
+            value.unwrap_or(JsValue::Undefined)
+        });
+        let args = args.collect();
+        self.found.push((method.property.name.to_string(), args));
     }
 }
 
@@ -271,6 +390,24 @@ mod tests {
         ] {
             assert_eq!(eleventy(source).text(&["dir", "input"]).as_deref(), Some("a"), "{source}");
         }
+        let config = eleventy(
+            "function notes(c) { c.addCollection('notes', api => api.getFilteredByTag('note')); }\n\
+             const all = (api) => { const found = api.getFilteredByGlob(['./src/posts/*.md']); return found.reverse(); };\n\
+             export default (c) => { c.addFilter('x', f).addCollection('posts', all); c.addPlugin(notes);\n\
+             c.addCollection('odd', api => api.getAll()); c.addLayoutAlias('post', 'layouts/post.njk'); }",
+        );
+        let globs = Query::Globs(vec!["./src/posts/*.md".into()]);
+        assert_eq!(
+            config.collections(),
+            [
+                ("posts".into(), globs),
+                ("notes".into(), Query::Tag("note".into()))
+            ]
+        );
+        assert_eq!(
+            config.calls_of("addLayoutAlias").next().map(<[_]>::len),
+            Some(2)
+        );
         let config = eleventy("export default (c) => { c.setInputDirectory('src'); }");
         assert_eq!(config.given("setInputDirectory").as_deref(), Some("src"));
     }

@@ -455,7 +455,13 @@ fn new_files_start_with_values_of_the_right_kind() {
             content: vec![collection(fields)],
             ..SiteConfig::default()
         };
-        let file = build_new_file("/site", &group, &config, format);
+        let site = posto_engine::new_file::NewFileSite {
+            root: "/site",
+            config: &config,
+            adapter: &posto_core::project::astro::ASTRO_ADAPTER,
+            io: &posto_backend::NativeIo,
+        };
+        let file = build_new_file(site, &group, format).expect("built");
         (file.path, parse_file(&file.content).doc.to_value())
     };
     // The day in the filename, wherever this runs.

@@ -96,6 +96,8 @@ export default defineConfig({
                 },
               ],
             },
+            { label: "Eleventy sites", slug: "frameworks/eleventy" },
+            { label: "Jekyll sites", slug: "frameworks/jekyll" },
             {
               label: "Describing collections",
               slug: "frameworks/describing-collections",

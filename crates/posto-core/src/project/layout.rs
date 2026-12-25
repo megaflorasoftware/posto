@@ -29,6 +29,10 @@ pub struct StaticFolder {
     /// Whether what starts with an underscore isn't served either.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skips_underscored: bool,
+    /// Why its files aren't on the site yet, and what to do about it, for a
+    /// folder that the site's config doesn't mention.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unserved: Option<String>,
 }
 
 /// A file that the site serves as it is, by itself.
@@ -558,7 +562,8 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
         }
     };
     folders.sort_by_key(rank);
-    SiteLayout {
+    let copies_none = folders.is_empty();
+    let mut layout = SiteLayout {
         base: match config.has_plugin("HtmlBasePlugin") {
             // It adds the base path to addresses in pages.
             true => String::new(),
@@ -567,7 +572,16 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
         files,
         ..SiteLayout::of(folders)
     }
-    .outside(output)
+    .outside(output);
+    if let (true, Some(folder)) = (copies_none, layout.static_folders.first_mut()) {
+        let path = &folder.path;
+        folder.unserved = Some(format!(
+            "Eleventy doesn't copy {path}/ to the site, as far as Posto can tell, so files in it \
+             won't show. To copy it, add eleventyConfig.addPassthroughCopy({{ \"{path}\": \"/\" }}) \
+             to the site's Eleventy config."
+        ));
+    }
+    layout
 }
 
 /// Jekyll serves the site's folder, but for what it keeps to itself.

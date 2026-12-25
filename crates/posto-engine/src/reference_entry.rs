@@ -5,16 +5,19 @@
 //! ```ignore
 //! let draft = Form::reference_draft(collection.clone(), root);
 //! // ...the user fills it in through draft.rows() and its setters...
-//! let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)?;
+//! let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context, adapter)?;
 //! // Refresh the sidebar, then store the value in the form being edited:
 //! let change = if field.is_list() { form.list_append_value(&path, value.into()) }
 //!              else { form.edit(&path, Some(value.into())) };
 //! ```
 
 use crate::data_entries::create_data_document_entry;
+use crate::file_actions::folder_on_disk;
 use crate::form::FormContext;
 use crate::form_model::{reference_template, root_relative};
-use crate::new_file::{collection_format, new_entry_file};
+use crate::new_file::{build_filled_file, collection_format, NewFileSite};
+use posto_backend::NativeIo;
+use posto_core::project::adapter::ProjectAdapter;
 use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, FileGroup, IdScheme};
 use serde_json::{Map, Value};
@@ -27,6 +30,7 @@ pub fn create_reference_entry(
     field: &Field,
     values: &Map<String, Value>,
     context: &FormContext,
+    adapter: &dyn ProjectAdapter,
 ) -> Result<String, String> {
     if let Some(data_file) = &collection.data_file {
         let group = context
@@ -49,19 +53,16 @@ pub fn create_reference_entry(
         .ok_or("Posto doesn't know where this collection's files are.")?;
     let dir = format!("{}/{folder}", context.root);
     let dir = dir.trim_end_matches('/').to_string();
-    let existing = posto_backend::fs::list_dir_files_optional(dir.clone(), Vec::new())?;
-    let group = FileGroup {
-        label: collection
-            .label
-            .clone()
-            .unwrap_or_else(|| collection.name.clone()),
-        path: dir,
-        files: existing.unwrap_or_default(),
-        ..FileGroup::default()
-    };
+    let group = folder_on_disk(dir);
     let format = collection_format(context.root, collection, context.config);
-    let created = new_entry_file(collection, &group, values, format);
-    posto_backend::fs::create_text_file(created.path.clone(), created.content.clone())?;
+    let site = NewFileSite {
+        root: context.root,
+        config: context.config,
+        adapter,
+        io: &NativeIo,
+    };
+    let created = build_filled_file(site, collection, &group, values, format)?;
+    created.create()?;
     Ok(reference_value(
         collection,
         field,
@@ -121,6 +122,7 @@ mod tests {
     use super::*;
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
+    use posto_core::project::generic::GENERIC_ADAPTER;
     use posto_core::{PathSegment, SiteConfig};
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
@@ -156,14 +158,26 @@ mod tests {
             entry_ids: None,
             developer_mode: false,
         };
-        let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
-            .expect("created");
+        let value = create_reference_entry(
+            &collection,
+            &field,
+            &draft.draft_values(),
+            &context,
+            &GENERIC_ADAPTER,
+        )
+        .expect("created");
         assert_eq!(value, "src/content/authors/ada-lovelace.md");
         let written = std::fs::read_to_string(dir.path().join(&value)).expect("new entry");
         assert!(written.contains("title: \"Ada Lovelace\""), "{written}");
         // A second entry with the same name doesn't overwrite the first.
-        let again = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
-            .expect("created");
+        let again = create_reference_entry(
+            &collection,
+            &field,
+            &draft.draft_values(),
+            &context,
+            &GENERIC_ADAPTER,
+        )
+        .expect("created");
         assert_eq!(again, "src/content/authors/ada-lovelace-2.md");
     }
 }

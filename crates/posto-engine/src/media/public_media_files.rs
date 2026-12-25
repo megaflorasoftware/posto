@@ -141,6 +141,14 @@ impl MediaFolder {
         }
     }
 
+    /// Why files in it aren't on the site, if they aren't.
+    pub fn unserved(&self) -> Option<&str> {
+        match self {
+            Self::Static(folder) => folder.unserved.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether its files can be added to, moved and deleted.
     pub fn is_editable(&self) -> bool {
         !matches!(self, Self::Source(_))
