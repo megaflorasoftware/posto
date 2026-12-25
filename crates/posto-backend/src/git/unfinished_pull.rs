@@ -3,18 +3,25 @@
 //!
 //! Putting them back goes by what each file holds, not by how far the pull
 //! came: a file that already has what it should is left alone. So it can be
-//! done again at any point, and nothing is ever applied twice.
+//! done again at any point, and nothing is ever applied twice. Where a folder
+//! is in a file's way, or the other way around, only that file is affected.
 
+use super::submodules::is_submodule;
 use super::{err_str, Client};
 use crate::fs::paths_for_yours;
 use crate::paths::PathExt as _;
 use git2::build::{CheckoutBuilder, TreeUpdateBuilder};
 use git2::{DiffOptions, FileMode, MergeOptions, ObjectType, Oid, Tree, TreeWalkMode};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-/// What Posto calls its stashes.
-pub(super) const STASH: &str = "posto-fetch";
+/// What Posto calls its stashes. One is dropped as soon as what's in it is
+/// back, so there's only one when that didn't happen.
+pub(super) const STASH: &str = "posto-update";
+/// What it called them when it could also leave one behind after an update that
+/// did finish. Nobody knows what became of the changes in those since.
+const OLD_STASH: &str = "posto-fetch";
 
 /// A file in a tree.
 type Entry = Option<(Oid, FileMode)>;
@@ -31,6 +38,26 @@ pub(crate) enum Unfinished {
     PutBack(String),
     /// They're for another branch, and still in the stash.
     Elsewhere(String),
+    /// An earlier version of Posto left some, and they're still in the stash.
+    Old(String),
+}
+
+/// What's at a path now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Here {
+    Nothing,
+    File(Oid),
+    Folder,
+}
+
+impl Here {
+    /// Whether there's this version of a file, or no file if it's `None`.
+    fn is(self, entry: Entry) -> bool {
+        match entry {
+            Some((id, _)) => self == Here::File(id),
+            None => !matches!(self, Here::File(_)),
+        }
+    }
 }
 
 fn entry(tree: &Tree, path: &str) -> Entry {
@@ -42,6 +69,65 @@ fn entry(tree: &Tree, path: &str) -> Entry {
         _ => return None,
     };
     Some((found.id(), mode))
+}
+
+/// What's in the way of a file at `path`, by its own path: a folder there, or a
+/// file where one of its folders should be.
+pub(super) fn in_the_way(workdir: &Path, path: &str) -> Option<String> {
+    let is_folder = |path: &str| {
+        let found = std::fs::symlink_metadata(workdir.join(path)).ok()?;
+        Some(found.is_dir())
+    };
+    let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    let file = folders.find(|folder| is_folder(folder) == Some(false));
+    file.or_else(|| (is_folder(path) == Some(true)).then_some(path))
+        .map(str::to_string)
+}
+
+/// Whether one of these files is to be where `path` has a folder, or in a folder
+/// where `path` is a file.
+fn is_blocked_by(files: &BTreeMap<String, (Oid, FileMode)>, path: &str) -> bool {
+    let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    let inside = format!("{path}/");
+    let mut after = files.range(inside.clone()..);
+    folders.any(|folder| files.contains_key(folder))
+        || after
+            .next()
+            .is_some_and(|(file, _)| file.starts_with(&inside))
+}
+
+/// Where the user's version of a file can go beside what's there, relative to
+/// `workdir`: `about (yours)/index.md` when a file is called `about` now.
+fn places_for_yours<'a>(workdir: &Path, path: &'a str) -> impl Iterator<Item = String> + 'a {
+    let taken = in_the_way(workdir, path).unwrap_or_else(|| path.to_string());
+    let inside = &path[taken.len()..];
+    let taken = PathBuf::from(taken);
+    (0..).filter_map(move |number| {
+        let place = paths_for_yours(&taken).nth(number)?;
+        Some(format!("{}{inside}", place.to_text()))
+    })
+}
+
+/// Deletes a file, and the folders that are empty without it, as git does.
+fn delete(workdir: &Path, path: &str) -> Result<(), String> {
+    match std::fs::remove_file(workdir.join(path)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("could not delete {path}: {error}"));
+        }
+        _ => {}
+    }
+    let folders = path.rmatch_indices('/').map(|(end, _)| &path[..end]);
+    for folder in folders {
+        if std::fs::remove_dir(workdir.join(folder)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn is_folder(tree: &Tree, path: &str) -> bool {
+    let found = tree.get_path(Path::new(path));
+    found.is_ok_and(|found| found.kind() == Some(ObjectType::Tree))
 }
 
 /// What to say about the user's versions of files that changed on the server
@@ -74,14 +160,15 @@ struct Restored {
 }
 
 impl Client {
-    /// Posto's stashes, the newest first, with the branch each is from.
-    fn own_stashes(&mut self) -> Result<Vec<(Oid, String)>, String> {
+    /// Posto's stashes by this name, the newest first, with the branch each is
+    /// from.
+    fn own_stashes(&mut self, name: &str) -> Result<Vec<(Oid, String)>, String> {
         let mut found = Vec::new();
         self.repo
             .stash_foreach(|_, message, oid| {
                 let branch = message
                     .strip_prefix("On ")
-                    .and_then(|message| message.strip_suffix(STASH)?.strip_suffix(": "));
+                    .and_then(|message| message.strip_suffix(name)?.strip_suffix(": "));
                 found.extend(branch.map(|branch| (*oid, branch.to_string())));
                 true
             })
@@ -117,10 +204,7 @@ impl Client {
     /// Finishes what a pull that was cut short left. The repository has to be
     /// locked.
     pub(crate) fn recover_pull(&mut self) -> Result<Unfinished, String> {
-        let stashes = self.own_stashes()?;
-        if stashes.is_empty() {
-            return Ok(Unfinished::Nothing);
-        }
+        let stashes = self.own_stashes(STASH)?;
         let branch = self.current_branch()?;
         let (here, elsewhere): (Vec<_>, Vec<_>) = stashes
             .into_iter()
@@ -147,12 +231,53 @@ impl Client {
                  to it are in git's stash. Switch to {branch}, then reopen this project to get \
                  them back."
             )),
-            None => Unfinished::Nothing,
+            None => self
+                .old_stashes()?
+                .map_or(Unfinished::Nothing, Unfinished::Old),
         })
     }
 
+    /// Mentions what an earlier version left in the stash, once.
+    fn old_stashes(&mut self) -> Result<Option<String>, String> {
+        let told_of = self.repo.commondir().join("posto/told-stashes");
+        let told = std::fs::read_to_string(&told_of).unwrap_or_default();
+        let mut stashes = self.own_stashes(OLD_STASH)?;
+        stashes.retain(|(stash, _)| !told.contains(&stash.to_string()));
+        let Some((newest, branch)) = stashes.first() else {
+            return Ok(None);
+        };
+        let mut place = 0;
+        self.repo
+            .stash_foreach(|index, _, oid| {
+                place = index;
+                oid != newest
+            })
+            .map_err(err_str)?;
+        let made = self.repo.find_commit(*newest).map_err(err_str)?.time();
+        let made = Duration::from_secs(made.seconds().try_into().unwrap_or_default());
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH + made);
+        let when = match since.map_or(0, |since| since.as_secs() / (24 * 60 * 60)) {
+            0 => "today".to_string(),
+            1 => "yesterday".to_string(),
+            days => format!("{days} days ago"),
+        };
+        let more = match stashes.len() {
+            1 => String::new(),
+            count => format!(" There are {} older ones too.", count - 1),
+        };
+        let message = format!(
+            "An earlier version of Posto left changes to the branch {branch} in git's stash, \
+             {when}. They may be out of date, so they stay there. In a terminal, git stash show \
+             -p stash@{{{place}}} shows them, and git stash apply stash@{{{place}}} puts them \
+             back.{more}"
+        );
+        let stashes = stashes.iter().map(|(stash, _)| format!("{stash}\n"));
+        let _ = std::fs::write(told_of, told + &stashes.collect::<String>());
+        Ok(Some(message))
+    }
+
     /// The paths that differ between two trees.
-    fn differing(&self, old: &Tree, new: &Tree) -> Result<Vec<String>, String> {
+    pub(super) fn differing(&self, old: &Tree, new: &Tree) -> Result<Vec<String>, String> {
         let mut options = DiffOptions::new();
         let diff = self
             .repo
@@ -166,22 +291,23 @@ impl Client {
         Ok(paths.collect())
     }
 
-    /// What a file holds now, as git would keep it.
-    fn blob_here(&self, path: &Path) -> Result<Option<Oid>, String> {
+    /// What's at a path now, with a file's content as git would keep it.
+    fn here(&self, path: &Path) -> Result<Here, String> {
         match std::fs::symlink_metadata(path) {
-            Ok(found) if found.is_dir() => Err(format!(
-                "there's a folder where a file should be: {}",
-                path.to_text()
-            )),
-            Ok(_) => self.repo.blob_path(path).map(Some).map_err(err_str),
-            Err(_) => Ok(None),
+            Ok(found) if found.is_dir() => Ok(Here::Folder),
+            Ok(_) => self.repo.blob_path(path).map(Here::File).map_err(err_str),
+            Err(_) => Ok(Here::Nothing),
         }
     }
 
     /// Whether a file has nothing but what one of these versions has: all of it,
     /// or the start, when writing it was cut short.
-    fn is_from(&self, here: Option<Oid>, versions: &[Entry]) -> bool {
-        let Some(here) = here else { return true };
+    fn is_from(&self, here: Here, versions: &[Entry]) -> bool {
+        let here = match here {
+            Here::Nothing => return true,
+            Here::Folder => return false,
+            Here::File(id) => id,
+        };
         let content = |id: Oid| Some(self.repo.find_blob(id).ok()?.content().to_vec());
         let written = content(here).unwrap_or_default();
         versions.iter().flatten().any(|(id, _)| {
@@ -189,43 +315,70 @@ impl Client {
         })
     }
 
-    /// Writes files as given, and deletes those without content.
-    fn write_files(&self, head: &Tree, files: &[(String, Entry)]) -> Result<(), String> {
+    /// Writes files whose way is clear.
+    fn write_files(
+        &self,
+        head: &Tree,
+        files: &BTreeMap<String, (Oid, FileMode)>,
+    ) -> Result<(), String> {
         let workdir = self.workdir_path()?;
         let mut update = TreeUpdateBuilder::new();
         let mut checkout = CheckoutBuilder::new();
-        checkout
-            .force()
-            .disable_pathspec_match(true)
-            .update_index(false);
         let mut writes = false;
-        for (path, entry) in files {
-            match entry {
-                Some((oid, mode)) => {
-                    update.upsert(path.as_str(), *oid, *mode);
-                    checkout.path(path.as_str());
-                    writes = true;
-                }
-                None => match std::fs::remove_file(workdir.join(path)) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!("could not delete {path}: {error}"));
-                    }
-                    _ => {}
-                },
+        for (path, file) in files {
+            // Where HEAD has a folder, git takes it that there's nothing to do.
+            if is_folder(head, path) {
+                self.write_file(*file, &workdir.join(path))
+                    .map_err(|error| format!("could not write {path}: {error}"))?;
+                continue;
             }
+            update.upsert(path.as_str(), file.0, file.1);
+            checkout.path(path.as_str());
+            writes = true;
         }
         // Without a path, a checkout is for every file.
         if !writes {
             return Ok(());
         }
-        let tree = update.create_updated(&self.repo, head).map_err(err_str)?;
-        let tree = self
-            .repo
-            .find_object(tree, Some(ObjectType::Tree))
+        let nothing = self.repo.treebuilder(None).and_then(|tree| tree.write());
+        let nothing = nothing.and_then(|tree| self.repo.find_tree(tree));
+        let tree = nothing
+            .and_then(|nothing| update.create_updated(&self.repo, &nothing))
+            .and_then(|tree| self.repo.find_object(tree, Some(ObjectType::Tree)))
             .map_err(err_str)?;
+        checkout
+            .force()
+            .disable_pathspec_match(true)
+            .update_index(false);
         self.repo
             .checkout_tree(&tree, Some(&mut checkout))
             .map_err(err_str)
+    }
+
+    /// Writes one file as git keeps it, all at once, so that half of one is
+    /// never taken for a whole.
+    fn write_file(&self, (id, mode): (Oid, FileMode), place: &Path) -> std::io::Result<()> {
+        let blob = self.repo.find_blob(id).map_err(std::io::Error::other)?;
+        let draft = self.repo.commondir().join("posto/yours");
+        let _ = std::fs::remove_file(&draft);
+        #[cfg(unix)]
+        if mode == FileMode::Link {
+            use std::os::unix::ffi::OsStrExt as _;
+            let target = std::ffi::OsStr::from_bytes(blob.content());
+            std::os::unix::fs::symlink(target, &draft)?;
+        }
+        if !cfg!(unix) || mode != FileMode::Link {
+            std::fs::write(&draft, blob.content())?;
+        }
+        #[cfg(unix)]
+        if mode == FileMode::BlobExecutable {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755))?;
+        }
+        if let Some(folder) = place.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::rename(&draft, place)
     }
 
     /// Has git's index say that these files are as they are at HEAD, so that
@@ -235,7 +388,8 @@ impl Client {
         for path in paths {
             let _ = index.conflict_remove(Path::new(path));
             index.remove_path(Path::new(path)).map_err(err_str)?;
-            if let Some((id, mode)) = entry(head, path) {
+            let found = head.get_path(Path::new(path)).ok();
+            if let Some(found) = found.filter(|_| !is_folder(head, path)) {
                 let zero = git2::IndexTime::new(0, 0);
                 index
                     .add(&git2::IndexEntry {
@@ -243,11 +397,11 @@ impl Client {
                         mtime: zero,
                         dev: 0,
                         ino: 0,
-                        mode: u32::from(mode),
+                        mode: found.filemode().cast_unsigned(),
                         uid: 0,
                         gid: 0,
                         file_size: 0,
-                        id,
+                        id: found.id(),
                         flags: 0,
                         flags_extended: 0,
                         path: path.clone().into_bytes(),
@@ -280,19 +434,36 @@ impl Client {
         let head = head.tree().map_err(err_str)?;
         let workdir = self.workdir_path()?;
         let paths: BTreeSet<_> = self.differing(&head, &incoming)?.into_iter().collect();
-        let mut undone = Vec::new();
-        for path in &paths {
-            let old = entry(&head, path);
-            let new = entry(&incoming, path);
-            let here = self.blob_here(&workdir.join(path))?;
-            let is = |entry: Entry| here == entry.map(|(oid, _)| oid);
-            if !is(old) && (is(new) || (here.is_some() && self.is_from(here, &[old, new]))) {
-                undone.push((path.clone(), old));
+        let mut deleted = false;
+        let mut undone = BTreeMap::new();
+        let mut changes: Vec<_> = paths
+            .iter()
+            .filter(|path| !is_submodule(&head, path) && !is_submodule(&incoming, path))
+            .map(|path| (path, entry(&head, path), entry(&incoming, path)))
+            .collect();
+        // What the update added can be in the way of what it removed.
+        changes.sort_by_key(|(_, old, _)| old.is_some());
+        for (path, old, new) in changes {
+            let here = self.here(&workdir.join(path))?;
+            let is_update =
+                here.is(new) || (here != Here::Nothing && self.is_from(here, &[old, new]));
+            if here.is(old) || !is_update {
+                continue;
+            }
+            match old {
+                None => {
+                    delete(&workdir, path)?;
+                    deleted = true;
+                }
+                Some(old) if in_the_way(&workdir, path).is_none() => {
+                    undone.insert(path.clone(), old);
+                }
+                Some(_) => {}
             }
         }
         self.write_files(&head, &undone)?;
         self.unstage(&head, &paths)?;
-        Ok(!undone.is_empty())
+        Ok(deleted || !undone.is_empty())
     }
 
     fn restore(&self, stash: Oid) -> Result<Restored, String> {
@@ -327,6 +498,9 @@ impl Client {
         // together with the server's; `None` where the two don't go together.
         let mut files: Vec<(String, Entry, Option<Entry>)> = Vec::new();
         for path in self.differing(&base, &edited)? {
+            if is_submodule(&base, &path) || is_submodule(&edited, &path) {
+                continue;
+            }
             let together = (!conflicted.contains(path.as_bytes())).then(|| {
                 let found = merged.get_path(Path::new(&path), 0)?;
                 let yours = entry(&edited, &path).or(entry(&head, &path));
@@ -351,55 +525,60 @@ impl Client {
 
         let workdir = self.workdir_path()?;
         let mut restored = Restored::default();
-        let mut in_place = Vec::new();
+        let mut in_place: BTreeMap<String, (Oid, FileMode)> = BTreeMap::new();
         let mut beside = Vec::new();
-        for (path, yours, together) in &files {
-            let theirs = entry(&head, path);
-            let wanted = match together {
-                Some(together) => *together,
+        let mut changes: Vec<_> = files
+            .iter()
+            .map(|(path, yours, together)| {
+                let theirs = entry(&head, path);
                 // One the server deleted stays where it was.
-                None => theirs.or(*yours),
-            };
-            if together.is_none() && yours.is_some() {
-                match theirs {
-                    Some(_) => beside.push((path, *yours)),
-                    None => restored.kept.push((path.clone(), path.clone())),
+                let wanted = together.unwrap_or(theirs.or(*yours));
+                (path, *yours, theirs, wanted, together.is_none())
+            })
+            .collect();
+        // What goes can be in the way of what comes, and the server's version
+        // comes before the user's.
+        changes.sort_by_key(|(_, _, theirs, wanted, _)| match wanted {
+            None => 0,
+            wanted if wanted == theirs => 1,
+            _ => 2,
+        });
+        for (path, yours, theirs, wanted, conflicts) in changes {
+            let here = self.here(&workdir.join(path))?;
+            let is_there = here.is(wanted);
+            // Something that's neither was written since, so it stays.
+            let fits = is_there
+                || self.is_from(here, &[theirs, yours, entry(&base, path), wanted])
+                    && in_the_way(&workdir, path).is_none()
+                    && !is_blocked_by(&in_place, path);
+            if fits && !is_there {
+                restored.changed = true;
+                match wanted {
+                    Some(wanted) => drop(in_place.insert(path.clone(), wanted)),
+                    None => delete(&workdir, path)?,
                 }
             }
-            let here = self.blob_here(&workdir.join(path))?;
-            let is = |entry: Entry| here == entry.map(|(oid, _)| oid);
-            if is(wanted) {
-                continue;
-            }
-            // Something that's neither was written since, so it stays.
-            if self.is_from(here, &[theirs, *yours, entry(&base, path), wanted]) {
-                in_place.push((path.clone(), wanted));
-            } else if yours.is_some() && !beside.iter().any(|(known, _)| *known == path) {
-                beside.push((path, *yours));
+            let Some(yours) = yours else { continue };
+            if !fits || (conflicts && theirs.is_some()) {
+                beside.push((path, yours));
+            } else if conflicts {
+                restored.kept.push((path.clone(), path.clone()));
             }
         }
         self.write_files(&head, &in_place)?;
-        restored.changed = !in_place.is_empty();
         for (path, yours) in beside {
-            let Some((yours, _)) = yours else { continue };
-            let place = workdir.join(path);
-            let mut places = paths_for_yours(&place);
             // One with the same content is from when this was cut short.
-            let place = places.find(|place| match self.blob_here(place) {
-                Ok(here) => here.is_none() || here == Some(yours),
-                Err(_) => false,
+            let place = places_for_yours(&workdir, path).find(|place| {
+                let is_free = in_the_way(&workdir, place).is_none();
+                let here = self.here(&workdir.join(place));
+                is_free
+                    && here.is_ok_and(|here| [Here::Nothing, Here::File(yours.0)].contains(&here))
             });
-            let place = place.unwrap_or_else(|| workdir.join(path));
-            let blob = self.repo.find_blob(yours).map_err(err_str)?;
-            // All at once, so that half of one is never taken for a whole.
-            let draft = self.repo.commondir().join("posto/yours");
-            let written = std::fs::write(&draft, blob.content());
-            written
-                .and_then(|()| std::fs::rename(&draft, &place))
+            let place = place.ok_or_else(|| format!("there's no place for your {path}"))?;
+            self.write_file(yours, &workdir.join(&place))
                 .map_err(|error| {
                     format!("your version of {path} couldn't be put beside it: {error}")
                 })?;
-            let place = place.strip_prefix(&workdir).unwrap_or(&place).to_text();
             restored.kept.push((path.clone(), place));
         }
         restored.kept.sort();

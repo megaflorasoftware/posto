@@ -25,6 +25,8 @@ Some sites commit their build on purpose, for example to serve GitHub Pages from
 
 For Astro sites, the generated schemas in `.astro/collections` are still published, because [the mobile app needs them](/frameworks/astro/getting-started/#recommended-gitignore).
 
+A theme or other folder that is a Git submodule isn't published either, and the version of it that the site records stays what it was. To change that, use Git. If a folder is a Git repository of its own without being a submodule, Posto says so instead of publishing.
+
 ## Publishing CDN images
 
 When a site stores images on a [CDN](/frameworks/cdn-media/), the review also lists how many images will upload or be deleted, and a progress bar tracks the upload. The list of changed files shows what the commit will contain, after uploaded images leave the repository and content points at their CDN URLs. The first time this device publishes to a CDN, Posto asks for the storage password and saves it in the device's keychain.
@@ -35,9 +37,11 @@ The review stays open while publishing and shows each step. If anything fails, y
 
 When the upstream branch has new commits—because another person published or you edited from another device—Posto replaces **Publish** with **Fetch Changes** on desktop and shows a **Pull** action on mobile.
 
-Pulling updates the local repository, then refreshes project detection, the file list, schemas, and the open file. Your unpublished edits stay. If you and someone else changed the same part of a file, the file has the published version, and yours is kept beside it as `post (yours).md`, also when you both added a file of that name. Posto says which files those are. Copy over what you need, then delete the extra file, because it would be published like any other. A file that you edited and someone else deleted stays where it is. A pull is blocked if unpublished changes outside the selected project conflict with incoming changes; resolve those repository changes with Git before trying again.
+Pulling updates the local repository, then refreshes project detection, the file list, schemas, and the open file. Your unpublished edits stay. If you and someone else changed the same part of a file, the file has the published version, and yours is kept beside it as `post (yours).md`, also when you both added a file of that name. Posto says which files those are. Copy over what you need, then delete the extra file, because it would be published like any other. A file that you edited and someone else deleted stays where it is. If someone else made a folder of a page that you edited, or a page of your folder, yours goes beside it in the same way, such as in `about (yours)/index.md`. A pull is blocked if unpublished changes outside the selected project conflict with incoming changes; resolve those repository changes with Git before trying again.
 
-While Posto pulls, your unpublished edits can be in Git's stash for a moment. If Posto is closed or stops right then, it puts them back the next time you open the project, and tells you so. Stashes that you made yourself stay as they are.
+While Posto pulls, your unpublished edits can be in Git's stash for a moment. If Posto is closed or stops right then, it puts them back the next time you open the project, and tells you so. Stashes that you made yourself stay as they are. So do those that earlier versions of Posto left behind, which may be out of date: Posto mentions them once, with the command that brings them back.
+
+When an update has a new version of a submodule, such as a theme, Posto says so. It doesn't download it, so run `git submodule update` in a terminal to see it on your computer. The published site isn't affected.
 
 Files that Posto [leaves out](#what-posto-leaves-out), or that `.gitignore` lists, aren't in Git, so yours may be the only copy. If a pull or another branch has a different version of one, nothing changes and Posto names the file. Before a pull, move or delete yours. When you switch branches, Posto asks whether to replace it.
 

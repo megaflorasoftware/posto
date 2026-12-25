@@ -3,7 +3,8 @@
 
 use crate::current_file::FileChanges;
 use crate::file_paths::names_for_question;
-use crate::new_file::EntryName;
+use crate::new_file::{same_entry, EntryName};
+use posto_core::project::adapter::ProjectAdapter;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileEntry, FileGroup, Language, SiteConfig};
 use std::collections::HashSet;
@@ -80,6 +81,7 @@ pub fn translations<'a>(
 pub fn translation_renames(
     root: &str,
     config: &SiteConfig,
+    adapter: &dyn ProjectAdapter,
     from: &str,
     to: &str,
     groups: &[FileGroup],
@@ -106,8 +108,16 @@ pub fn translation_renames(
                 format!("{stem}{language}{extension}")
             };
             let target = translation.renamed(&name);
+            let others = groups.iter().filter(|group| group.kind.is_none());
+            let others = others.flat_map(|group| &group.files);
+            let slug = file.frontmatter.as_ref();
+            let slug = slug
+                .and_then(|values| values.get("slug"))
+                .map(String::as_str);
+            let (site, from) = ((root, config), Some(file.path.as_str()));
+            let same = || same_entry(site, adapter, from, &target, slug, others);
             let free = target != file.path && !taken.contains(target.as_str());
-            free.then(|| (file.path.clone(), target))
+            (free && same().is_none()).then(|| (file.path.clone(), target))
         })
         .collect()
 }
@@ -221,6 +231,7 @@ pub fn deletion(root: &str, config: &SiteConfig, file: &FileEntry) -> Deletion {
 mod tests {
     use super::*;
     use posto_backend::paths::PathExt as _;
+    use posto_core::project::generic::GENERIC_ADAPTER;
     use serde_json::json;
 
     fn config(languages: serde_json::Value) -> SiteConfig {
@@ -245,7 +256,14 @@ mod tests {
 
     fn renames(config: &SiteConfig, from: &str, to: &str, files: &[&str]) -> Vec<String> {
         let (from, to) = (format!("/site/{from}"), format!("/site/{to}"));
-        let renames = translation_renames("/site", config, &from, &to, &groups(files));
+        let renames = translation_renames(
+            "/site",
+            config,
+            &GENERIC_ADAPTER,
+            &from,
+            &to,
+            &groups(files),
+        );
         let short = |path: &str| path.trim_start_matches("/site/").to_string();
         renames
             .iter()

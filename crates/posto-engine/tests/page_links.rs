@@ -491,6 +491,213 @@ fn says_who_refers_to_an_entry() {
     assert_eq!(found, "content/a.md content/b.md content/c.md");
 }
 
+/// A redirect leads from the address that a page had, so only where it leads to
+/// follows.
+#[test]
+fn redirects_still_lead_from_the_old_address() {
+    let vercel = r#"{
+  "redirects": [
+    { "source": "/old", "destination": "/elsewhere" },
+    { "destination": "/old/", "source": "/ancient", "permanent": true },
+    { "source": "/old/", "has": [{ "type": "host", "value": "a.org" }], "destination": "/x" }
+  ],
+  "menu": [{ "label": "Old", "href": "/old" }]
+}
+"#;
+    let netlify = "[[redirects]]\nfrom = \"/old\"\nto = \"/elsewhere\"\n\n\
+                   [[redirects]]\n  from = '/ancient'\n  to = '/old' # /old\n";
+    let config = "export default {\n  redirects: {\n    '/old': '/elsewhere',\n    \
+                  '/ancient': '/old',\n    \"/old/\": { status: 301, destination: '/old' },\n  },\n};\n";
+    let page = "---\ntitle: Two\naliases: [/old, '/old/']\nmore:\n  aliases:\n    # Moved.\n    \
+                - /older\n    - \"/old\"\nlink: /old\n---\n[a](/old)\n";
+    let files = [
+        ("astro.config.mjs", config),
+        ("vercel.json", vercel),
+        ("netlify.toml", netlify),
+        ("src/pages/old.md", PAGE),
+        ("src/pages/two.md", page),
+        (
+            "src/data/labels.json",
+            "{ \"/old\": \"Old\", \"/older\": \"Older\" }",
+        ),
+    ];
+    let (after, left) = renamed(&files, "src/pages/old.md", "src/pages/new.md");
+    let expected = [
+        (
+            "vercel.json",
+            vercel
+                .replace("\"destination\": \"/old/\"", "\"destination\": \"/new/\"")
+                .replace("\"href\": \"/old\"", "\"href\": \"/new\""),
+        ),
+        (
+            "netlify.toml",
+            netlify.replace("to = '/old'", "to = '/new'"),
+        ),
+        (
+            "astro.config.mjs",
+            config
+                .replace("'/ancient': '/old'", "'/ancient': '/new'")
+                .replace("destination: '/old'", "destination: '/new'"),
+        ),
+        (
+            "src/pages/two.md",
+            page.replace("link: /old", "link: /new")
+                .replace("(/old)", "(/new)"),
+        ),
+        // Not a redirect, though it's a key.
+        (
+            "src/data/labels.json",
+            "{ \"/new\": \"Old\", \"/older\": \"Older\" }".to_string(),
+        ),
+    ];
+    for (path, expected) in expected {
+        assert_eq!(text(&after, path), expected, "{path}");
+    }
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[test]
+fn the_former_addresses_of_a_page_stay_with_it() {
+    // What Jekyll's jekyll-redirect-from reads.
+    let own = "---\nredirect_from:\n  - /old.html\n  - /ancient/\n---\n";
+    let other = "---\nredirect_from: /old.html\nredirect_to: /old.html\n---\n";
+    let files = [
+        ("_config.yml", "title: Mine\n"),
+        ("Gemfile", ""),
+        ("old.md", own),
+        ("other.md", other),
+    ];
+    let (after, left) = renamed(&files, "old.md", "new.md");
+    assert_eq!(text(&after, "new.md"), own);
+    let expected = "---\nredirect_from: /old.html\nredirect_to: /new.html\n---\n";
+    assert_eq!(text(&after, "other.md"), expected);
+    assert_eq!(left, Vec::<String>::new());
+
+    let page = "+++\naliases = [\n  \"/old/\", # /old/\n  \"/ancient/\",\n]\n[extra]\nnext = \"/old/\"\n+++\n";
+    let files = [
+        ("zola.toml", "base_url = \"https://example.org\"\n"),
+        ("content/old.md", "+++\n+++\n"),
+        ("content/other.md", page),
+    ];
+    let (after, left) = renamed(&files, "content/old.md", "content/new.md");
+    let expected = page.replace("next = \"/old/\"", "next = \"/new/\"");
+    assert_eq!(text(&after, "content/other.md"), expected);
+    assert_eq!(left, Vec::<String>::new());
+
+    // Whose new address is only known once the site is built.
+    let files = [
+        ("hugo.toml", ""),
+        ("content/old.md", "---\naliases: [/old/]\n---\n"),
+        ("content/other.md", "---\naliases:\n- /old/\n---\n"),
+    ];
+    let (_, left) = renamed(&files, "content/old.md", "content/new.md");
+    assert_eq!(left, Vec::<String>::new());
+}
+
+/// What could be a redirect's source or a link is left alone, and told.
+#[test]
+fn addresses_that_may_be_a_redirects_are_told() {
+    for unclear in [
+        "export const start = { from: '/old' };\n",
+        "export const pages = { '/old': '/images/a.png' };\n",
+        "export const redirects = [['/old', '/elsewhere']];\n",
+    ] {
+        let files = [
+            ("astro.config.mjs", "export default {};"),
+            ("src/pages/old.md", PAGE),
+            ("src/start.ts", unclear),
+        ];
+        let (after, left) = renamed(&files, "src/pages/old.md", "src/pages/new.md");
+        assert_eq!(text(&after, "src/start.ts"), unclear);
+        assert_eq!(left, ["src/start.ts"], "{unclear}");
+    }
+}
+
+/// An entry that stays has the same ID as the one that's renamed, so nobody
+/// knows which of them a reference is to.
+#[test]
+fn references_to_an_entry_that_stays_are_left_and_told() {
+    for twin in [
+        ("src/content/people/ada/index.md", "---\nname: Ada\n---\n"),
+        (
+            "src/content/people/x/bob.md",
+            "---\nname: Bob\nslug: ada\n---\n",
+        ),
+    ] {
+        let mut files = astro();
+        files.push(twin);
+        let to = "src/content/people/eve.md";
+        let (after, left) = renamed(&files, "src/content/people/ada.md", to);
+        for (path, before) in &files {
+            if *path != "src/content/people/ada.md" {
+                assert_eq!(
+                    text(&after, path),
+                    text(&[(path.to_string(), before.to_string())], path)
+                );
+            }
+        }
+        let everyone = [
+            "src/content/people/ada-l.md",
+            "src/content/posts/one.md",
+            "src/content/posts/two.mdx",
+            "src/content/teams/core.json",
+            "src/links.yaml",
+            "src/pages/index.astro",
+        ];
+        assert_eq!(left, everyone, "{}", twin.0);
+    }
+}
+
+#[test]
+fn a_reference_that_yaml_merges_in_follows_too() {
+    let mut files = astro();
+    let links = "- &one\n  id: one\n  label: ada\n  by: ada\n- <<: *one\n  id: two\n\
+                 - <<: [*one]\n  id: three\n  by: ada-l\n";
+    let post = "---\ntitle: T\nshared: &who\n  role: ada\n  who: ada\ncredits:\n  - <<: *who\n    \
+                role: Editor\n---\n";
+    for (path, text) in &mut files {
+        match *path {
+            "src/links.yaml" => *text = links,
+            "src/content/posts/one.md" => *text = post,
+            _ => {}
+        }
+    }
+    let to = "src/content/people/eve.md";
+    let (after, left) = renamed(&files, "src/content/people/ada.md", to);
+    let who = |path: &str, at: fn(&serde_json::Value) -> &serde_json::Value| {
+        let source = text(&after, path);
+        let source = source.trim_start_matches("---\n");
+        let source = source.trim_end_matches("---\n");
+        let parsed = posto_core::yaml::parse_value(source).expect("yaml");
+        at(&parsed).as_str().map(str::to_string)
+    };
+    let links_after = text(&after, "src/links.yaml");
+    assert_eq!(
+        who("src/links.yaml", |v| &v[0]["by"]).as_deref(),
+        Some("eve")
+    );
+    assert_eq!(
+        who("src/links.yaml", |v| &v[1]["<<"]["by"]).as_deref(),
+        Some("eve"),
+        "{links_after}"
+    );
+    assert_eq!(
+        who("src/links.yaml", |v| &v[1]["<<"]["label"]).as_deref(),
+        Some("ada")
+    );
+    assert_eq!(
+        who("src/links.yaml", |v| &v[2]["by"]).as_deref(),
+        Some("ada-l")
+    );
+    assert_eq!(
+        who("src/content/posts/one.md", |v| &v["credits"][0]["<<"]
+            ["who"])
+        .as_deref(),
+        Some("eve")
+    );
+    assert_eq!(left, Vec::<String>::new());
+}
+
 /// Renames the entry `POSTO_FROM` of a copy of a real site to `POSTO_TO`, for
 /// its framework to build:
 ///

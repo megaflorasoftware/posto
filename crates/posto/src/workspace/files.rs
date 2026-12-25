@@ -381,8 +381,9 @@ impl Workspace {
         let Some(site) = &self.site else { return };
         let site = site.read(cx);
         let open = self.session.read(cx).file().file_path();
-        let config = &site.data.schemas.config;
-        match rename_for_template(&site.root(), open, path, content, config, &site.data.groups) {
+        let (root, data) = (site.root(), &site.data);
+        let (config, groups) = (&data.schemas.config, &data.groups);
+        match rename_for_template(&root, open, path, content, config, groups, data.adapter()) {
             TemplateRename::None => {}
             TemplateRename::Conflict(message) => notify_error(message, window, cx),
             // Typing a title renames its page again and again, so it isn't the
@@ -425,6 +426,7 @@ impl Workspace {
         renames.extend(translation_renames(
             &root,
             &config,
+            data.adapter(),
             &from,
             &to,
             &data.groups,
@@ -569,7 +571,8 @@ impl Workspace {
             let site = site.read(cx);
             let (root, data) = (site.root(), &site.data);
             let config = &data.schemas.config;
-            let renames = translation_renames(&root, config, from, to, &data.groups);
+            let renames =
+                translation_renames(&root, config, data.adapter(), from, to, &data.groups);
             (root, renames)
         };
         let links = self.links.take_if(|(renamed, ..)| renamed == from);
