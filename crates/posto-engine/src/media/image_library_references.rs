@@ -4,17 +4,19 @@
 //! Every write is planned before anything on disk changes, so a file that
 //! can't be parsed stops the operation instead of leaving a broken reference.
 
+use super::mentions::decoded;
 use super::ordered_map::OrderedMap;
+use crate::editor_tabs::is_markdown;
+use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
 use posto_core::js::encode_uri_component;
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::pagescms::config::{
     expand_media_entry, media_input_path, media_output_path, relative_media_path,
     resolve_media_for_value, resolve_relative_media_path,
 };
-use posto_core::pagescms::frontmatter::{parse_file, serialize_file, set_value, SetOptions};
 use posto_core::project::data_document::{
     data_document_entries, data_entry_values, parse_data_document, serialize_data_document,
-    set_data_value, DataDocumentFormat,
+    set_data_value, DocumentFormat,
 };
 use posto_core::project::entry_ids::path_entry_id;
 use posto_core::{
@@ -98,11 +100,11 @@ pub fn entry_for_path<'a>(
     })
 }
 
-pub(crate) fn data_format(format: DataFormat) -> DataDocumentFormat {
+pub(crate) fn data_format(format: DataFormat) -> DocumentFormat {
     match format {
-        DataFormat::Json => DataDocumentFormat::Json,
-        DataFormat::Yaml => DataDocumentFormat::Yaml,
-        DataFormat::Toml => DataDocumentFormat::Toml,
+        DataFormat::Json => DocumentFormat::Json,
+        DataFormat::Yaml => DocumentFormat::Yaml,
+        DataFormat::Toml => DocumentFormat::Toml,
     }
 }
 
@@ -853,6 +855,16 @@ pub fn plan_file_media_reference_updates(
     plan_media_updates(groups, replacements, Some(root), relocations, Some(config))
 }
 
+/// Whether text names one of the files, wherever it says they are. A file
+/// that can't be parsed only stands in the way of a move then.
+fn mentions_file<'a>(text: &str, mut paths: impl Iterator<Item = &'a str>) -> bool {
+    let text = decoded(text);
+    paths.any(|path| {
+        let path = decoded(path);
+        text.contains(path.rsplit('/').next().unwrap_or(&path))
+    })
+}
+
 fn plan_media_updates(
     groups: &[FileGroup],
     replacements: &OrderedMap<String>,
@@ -873,7 +885,9 @@ fn plan_media_updates(
             .as_ref()
             .and_then(|moves| entry_for_path(moves.config, moves.root, &path));
         let data_file = entry.and_then(|entry| entry.data_file.as_ref());
-        if data_file.is_none() && !has_extension(&path, &["md", "mdx"]) {
+        let markdown = has_extension(&path, &["md", "mdx"]);
+        // Other text files are rewritten only where a schema names their fields.
+        if data_file.is_none() && !markdown && !(entry.is_some() && can_have_frontmatter(&path)) {
             continue;
         }
         let previous = posto_backend::fs::read_text_file(path.clone())?;
@@ -909,8 +923,15 @@ fn plan_media_updates(
             continue;
         }
         let mut parsed = parse_file(&previous);
-        if let Some(error) = &parsed.error {
-            return Err(failed(error));
+        if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
+            let moved = relocations.iter().map(|moved| moved.from.as_str());
+            if mentions_file(
+                &previous,
+                replacements.iter().map(|(from, _)| from).chain(moved),
+            ) {
+                return Err(failed(&error.to_string()));
+            }
+            continue;
         }
         let mut path_replacements = replacements.clone();
         if let Some(root) = root {
@@ -922,8 +943,11 @@ fn plan_media_updates(
                 }
             }
         }
-        let (body, mut count) =
-            rewrite_markdown_media_destinations(&parsed.body, &path_replacements);
+        let (body, mut count) = if markdown {
+            rewrite_markdown_media_destinations(&parsed.body, &path_replacements)
+        } else {
+            (parsed.body.clone(), 0)
+        };
         if let Some(moves) = &values {
             let values = object_values(parsed.doc.to_value());
             let mut updates = entry.map_or_else(Vec::new, |entry| {
@@ -933,7 +957,7 @@ fn plan_media_updates(
             count += updates.len();
             for update in updates {
                 let value = Value::String(update.value);
-                set_value(&mut parsed.doc, &update.path, &value, SetOptions::default());
+                parsed.doc.set(&update.path, &value, SetOptions::default());
             }
         }
         if count == 0 {
@@ -981,7 +1005,7 @@ pub fn plan_image_library_reference_updates(
         // Read before the extension check, as the TypeScript does, so an
         // unreadable file stops the plan either way.
         let previous = posto_backend::fs::read_text_file(path.clone())?;
-        if entry.data_file.is_none() && !has_extension(&path, &["md", "mdx", "markdown"]) {
+        if entry.data_file.is_none() && !can_have_frontmatter(&path) {
             continue;
         }
         let (content, replacements) =
@@ -1045,7 +1069,7 @@ fn rewrite_entry_references(
         return Ok((serialize_data_document(&parsed), replacements));
     }
     let mut parsed = parse_file(previous);
-    if let Some(error) = &parsed.error {
+    if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
         return Err(format!("Could not update references in {path}: {error}"));
     }
     let values = object_values(parsed.doc.to_value());
@@ -1067,14 +1091,16 @@ fn rewrite_entry_references(
         &mut updates,
     );
     for update in &updates {
-        set_value(
-            &mut parsed.doc,
+        parsed.doc.set(
             &update.path,
             &Value::String(update.value.clone()),
             SetOptions::default(),
         );
     }
     replacements += updates.len();
+    if !is_markdown(path) {
+        return Ok((serialize_file(&parsed), replacements));
+    }
     let output_map = markdown_output_map(
         path,
         entry,

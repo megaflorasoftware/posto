@@ -45,6 +45,14 @@ fn astro_content_routes_use_the_frontmatter_slug() {
         ),
         route("/posts/welcome", false)
     );
+    assert_eq!(
+        ASTRO_ADAPTER.route_for_file(
+            "/site",
+            "/site/src/content/posts/hello.md",
+            "+++\nslug = 'welcome'\n+++\n"
+        ),
+        route("/posts/welcome", false)
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! without changing anything. Files and git are read through `posto-backend`;
 //! images through [`MediaIo`].
 
+use crate::editor_tabs::is_markdown;
 use crate::media::image_library_references::{
     data_format, default_library_media, entry_for_path, group_paths, is_image_value_field,
     object_values, rewrite_markdown_media_destinations, value_at, visit_string_values,
@@ -12,6 +13,9 @@ use crate::media::image_library_references::{
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
+use posto_core::frontmatter::{
+    can_have_frontmatter, parse_file, serialize_file, ParsedFile, SetOptions,
+};
 use posto_core::js::{decode_uri_component, encode_uri_component, locale_compare};
 use posto_core::media::sources::{
     cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
@@ -19,9 +23,6 @@ use posto_core::media::sources::{
 use posto_core::pagescms::config::{
     expand_media_entry, media_input_path, media_output_path, resolve_media,
     resolve_media_for_value, resolve_relative_media_path,
-};
-use posto_core::pagescms::frontmatter::{
-    parse_file, serialize_file, set_value, ParsedFile, SetOptions,
 };
 use posto_core::project::data_document::{
     data_document_entries, data_document_format, data_entry_values, parse_data_document,
@@ -133,7 +134,7 @@ struct DocumentRecord {
     base_path: Vec<PathSegment>,
 }
 
-/// One parsed content file, whether Markdown frontmatter or a data document.
+/// One parsed content file, whether text with frontmatter or a data document.
 enum OpenDocument {
     Markdown {
         parsed: Box<ParsedFile>,
@@ -155,9 +156,7 @@ impl OpenDocument {
     fn set(&mut self, path: &[PathSegment], value: &str) {
         let value = Value::String(value.to_string());
         match self {
-            Self::Markdown { parsed, .. } => {
-                set_value(&mut parsed.doc, path, &value, SetOptions::default())
-            }
+            Self::Markdown { parsed, .. } => parsed.doc.set(path, &value, SetOptions::default()),
             Self::Data { parsed, .. } => {
                 set_data_value(parsed.as_mut(), path, &value, SetOptions::default())
             }
@@ -390,11 +389,6 @@ fn collect_deletes(context: &PlanContext) -> Result<Vec<CdnDelete>, String> {
         .collect())
 }
 
-fn is_markdown_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
-}
-
 fn read_documents(
     context: &PlanContext,
     groups: &[FileGroup],
@@ -404,7 +398,7 @@ fn read_documents(
         let Some(entry) = entry_for_path(context.config, context.root, &path) else {
             continue;
         };
-        if entry.data_file.is_none() && !is_markdown_path(&path) {
+        if entry.data_file.is_none() && !can_have_frontmatter(&path) {
             continue;
         }
         documents.push(ContentDocument {
@@ -442,7 +436,7 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
         });
     }
     let parsed = parse_file(previous);
-    if let Some(error) = &parsed.error {
+    if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
         return Err(format!("{path}: {error}"));
     }
     let records = vec![DocumentRecord {
@@ -672,6 +666,9 @@ fn rewrite_document(
         open.set(path, url);
     }
     changed |= !updates.is_empty();
+    if !is_markdown(&document.path) {
+        return changed.then(|| open.serialize());
+    }
     if let OpenDocument::Markdown { parsed, records } = open {
         let values = records
             .first()

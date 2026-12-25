@@ -14,7 +14,7 @@
 use crate::data_entries::create_data_document_entry;
 use crate::form::FormContext;
 use crate::form_model::{js_slice_from, reference_template, root_relative, utf16_len};
-use crate::new_file::build_new_file_from_values;
+use crate::new_file::{build_new_file_from_values, new_file_format};
 use posto_core::{ContentEntry, Field, FileEntry, FileGroup};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -55,7 +55,8 @@ pub fn create_reference_entry(
         files: existing,
         ..FileGroup::default()
     };
-    let created = build_new_file_from_values(context.root, &group, context.config, values);
+    let format = new_file_format(context.root, &group.path, context.config);
+    let created = build_new_file_from_values(context.root, &group, context.config, values, format);
     posto_backend::fs::create_text_file(created.path.clone(), created.content.clone())?;
     Ok(reference_value(
         collection,

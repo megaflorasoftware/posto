@@ -5,7 +5,7 @@
 mod media_common;
 
 use media_common::{rooted, unrooted, FakeMedia, Site};
-use posto_core::pagescms::frontmatter::parse_file;
+use posto_core::frontmatter::parse_file;
 use posto_core::project::data_document::{data_document_format, parse_data_document};
 use posto_core::project::media_library::{discover_image_library_assets, ImageLibraryMetadataFile};
 use posto_core::{FileEntry, FileGroup, MediaLibrary, PagesConfig};
@@ -32,6 +32,11 @@ const GOLDEN: &str = include_str!("golden/media.json");
 /// the values and Markdown body must still match the TypeScript's exactly.
 /// Each is (case, file, why).
 const KNOWN_DIFFERENCES: &[(&str, &str, &str)] = &[
+    (
+        "*",
+        "src/content/posts/crlf-body.md",
+        "the closing fence keeps its own line break",
+    ),
     (
         "*",
         "src/content/posts/crlf.md",

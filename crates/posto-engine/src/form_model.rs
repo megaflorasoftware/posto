@@ -1,11 +1,11 @@
 //! Form helpers shared by the frontmatter form, the data-entry form and the
 //! new-entry draft. Ported from `formModel.ts`.
 
+use posto_core::document::{EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
-use posto_core::pagescms::config::{expand_field_template, plain_date_field};
-use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
+use posto_core::pagescms::config::expand_field_template;
 use posto_core::project::entry_ids::EntryIdSource;
-use posto_core::yaml::{js_value, YamlDoc};
+use posto_core::yaml::js_value;
 use posto_core::{ContentEntry, Field, FileEntry, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
 use serde::Serialize;
@@ -27,39 +27,6 @@ pub fn field_at<'a>(fields: &'a [Field], path: &[PathSegment]) -> Option<&'a Fie
         found = Some(field);
     }
     found
-}
-
-/// A document's top-level map as plain values; empty for anything else.
-pub fn plain_values(doc: &YamlDoc) -> Map<String, Value> {
-    match doc.to_value() {
-        Value::Object(values) => values,
-        _ => Map::new(),
-    }
-}
-
-/// Writes schema defaults for absent keys, recursing into present objects
-/// that aren't lists. Forms run this on the first real edit, so opening a
-/// file never changes it.
-pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSegment]) {
-    for field in fields {
-        if field.name == "body" {
-            continue;
-        }
-        let mut path = base.to_vec();
-        path.push(PathSegment::Key(field.name.clone()));
-        if get_value(doc, &path).is_none() {
-            if let Some(default) = &field.default {
-                let options = SetOptions {
-                    date_field: plain_date_field(Some(field)),
-                };
-                set_value(doc, &path, default, options);
-            }
-        } else if field.kind == "object" && !field.is_list() {
-            if let Some(children) = &field.fields {
-                materialize_defaults(doc, children, &path);
-            }
-        }
-    }
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
@@ -89,20 +56,20 @@ pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
 
 /// Recomputes every controlled field after an edit. Repeated passes let
 /// controlled fields feed one another.
-pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&ContentEntry>) {
+pub fn apply_controlled_templates(doc: &mut EditableDoc, entry: Option<&ContentEntry>) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
         let mut changed = false;
         for (name, template) in &controlled {
-            let Some(expanded) = expand_field_template(template, &plain_values(doc)) else {
+            let Some(expanded) = expand_field_template(template, &doc.plain_values()) else {
                 continue;
             };
             let path = dotted_path(name);
             let expanded = Value::String(expanded);
-            if get_value(doc, &path).as_ref() == Some(&expanded) {
+            if doc.get(&path).as_ref() == Some(&expanded) {
                 continue;
             }
-            set_value(doc, &path, &expanded, SetOptions::default());
+            doc.set(&path, &expanded, SetOptions::default());
             changed = true;
         }
         if !changed {
@@ -452,7 +419,10 @@ mod tests {
 
     #[test]
     fn controlled_templates_feed_one_another() {
-        let mut doc = YamlDoc::parse("title: Hello World\n");
+        let mut doc = EditableDoc::parse(
+            "title: Hello World\n",
+            posto_core::document::DocumentFormat::Yaml,
+        );
         let schema = |template: &str| FieldTemplateSchema {
             template: Some(template.into()),
             edit_behavior: TemplateEditBehavior::Controlled,
@@ -467,7 +437,7 @@ mod tests {
         };
         apply_controlled_templates(&mut doc, Some(&entry));
         assert_eq!(
-            plain_values(&doc),
+            doc.plain_values(),
             *json!({"title": "Hello World", "slug": "hello-world", "permalink": "/hello-world"})
                 .as_object()
                 .expect("object")

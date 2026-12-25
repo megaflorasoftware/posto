@@ -4,6 +4,7 @@
 use crate::astro::collections::{
     build_astro_config, parse_collection_schema, parse_loader_config, LoaderConfig,
 };
+use crate::frontmatter::scalar_frontmatter;
 use crate::jsext::js_pattern;
 use crate::mdx::mdx::{
     component_name_from_file, parse_astro_exported_type, parse_astro_props, parse_astro_props_type,
@@ -11,7 +12,6 @@ use crate::mdx::mdx::{
 };
 use crate::mdx::prop_fields::{astro_prop_field, AstroPropTypeContext};
 use crate::pagescms::config::astro_media;
-use crate::pagescms::frontmatter_scalars::scalar_frontmatter;
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
     IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
