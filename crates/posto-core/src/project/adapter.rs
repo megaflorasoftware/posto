@@ -2,15 +2,18 @@
 //! preview routes, site URLs and optional capabilities. Adapters are
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
+use crate::frontmatter::FrontmatterFormat;
 use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::types::{Diagnostic, Field, ProjectIo, SiteConfig};
+use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
+use chrono::{DateTime, FixedOffset};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub type ProjectDiagnostic = Diagnostic;
 
@@ -159,6 +162,33 @@ pub struct SchemaSources {
     pub generated: &'static str,
 }
 
+/// An entry about to be made. Its name and place are settled, by the
+/// collection's filename template.
+pub struct NewEntry<'a> {
+    pub root: &'a str,
+    pub config: &'a SiteConfig,
+    pub collection: Option<&'a Collection>,
+    /// The entry's file, relative to the site.
+    pub path: &'a str,
+    /// What it's to say: at least a title, or all that the user filled in.
+    pub values: &'a Map<String, Value>,
+    /// The format for its frontmatter, unless a template of the site's has
+    /// another.
+    pub format: FrontmatterFormat,
+    pub now: DateTime<FixedOffset>,
+}
+
+/// What a new entry's file starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartingContent {
+    /// The whole file. Values the user gave are written over its own.
+    pub content: String,
+    /// Files to put beside it: from where, and to where, relative to the site.
+    pub files: Vec<(String, String)>,
+    /// What to tell the user, such as what couldn't be filled in.
+    pub notices: Vec<String>,
+}
+
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
     /// Where the site keeps its static files and images. It has nothing in it
@@ -188,6 +218,25 @@ pub trait ProjectAdapter: Send + Sync {
     /// What else the framework writes by itself, such as its state. It's
     /// neither watched nor published.
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
+    /// What the framework, or the site for it, starts new entries with. `None`
+    /// leaves it to the defaults of the collection's fields.
+    fn starting_content(
+        &self,
+        _entry: &NewEntry,
+        _io: &dyn ProjectIo,
+    ) -> Result<Option<StartingContent>, String> {
+        Ok(None)
+    }
+    /// The name an entry gets when the user asks for `wanted`, where part of
+    /// it means something, such as the date of a Jekyll post.
+    fn entry_name(&self, _collection: &Collection, _current: &str, wanted: &str) -> String {
+        wanted.to_string()
+    }
+    /// Folders that hold packages, such as themes: a folder each, relative to
+    /// the site. One that's fetched rather than part of the site isn't listed.
+    fn package_folders(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
+        Vec::new()
+    }
     fn capabilities(&self) -> Capabilities;
 }
 

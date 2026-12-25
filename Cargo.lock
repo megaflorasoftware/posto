@@ -7055,6 +7055,7 @@ dependencies = [
 name = "posto-engine"
 version = "0.11.0"
 dependencies = [
+ "chrono",
  "git2",
  "posto-backend",
  "posto-core",

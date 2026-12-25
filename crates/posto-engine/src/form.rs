@@ -29,6 +29,7 @@ use crate::form_model::{
     select_value, select_values, write_nulls, SelectValue,
 };
 use crate::media::files::Reference;
+use crate::select_options::suggestions;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
 use posto_core::media::paths::{resolve_media, resolve_media_for_value};
@@ -45,6 +46,7 @@ use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
     collection_files, new_entry_extension, new_entry_folder, takes_entries,
 };
+use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
@@ -132,6 +134,8 @@ pub enum Control {
         disabled: bool,
         /// A manual template the user can regenerate the value from.
         regenerate: Option<String>,
+        /// Values other entries have that go with what's typed.
+        suggestions: Vec<String>,
     },
     /// `text` fields, and types the form doesn't know.
     LongText {
@@ -399,6 +403,18 @@ fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// The fields for a file's own values, where the collection has none or only
+/// guesses.
+fn own_fields(entry: Option<&Collection>, values: &Map<String, Value>) -> Vec<Field> {
+    match entry.filter(|entry| has_guesses(&entry.fields)) {
+        Some(entry) => {
+            let fields = frontmatter_fields(entry).into_iter().cloned();
+            fields_in(&fields.collect::<Vec<_>>(), values)
+        }
+        None => infer_fields(values),
+    }
+}
+
 /// How a date field is edited, and what the picker shows.
 pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
     let time = field.options.time == Some(true);
@@ -579,7 +595,6 @@ impl Form {
         let values = parsed.doc.plain_values();
         let mut form = Self {
             path: path.to_string(),
-            entry,
             document: Document::Frontmatter {
                 parsed,
                 body_prefix,
@@ -588,7 +603,8 @@ impl Form {
             last_emitted: None,
             processed: content.to_string(),
             nulls_written: false,
-            inferred: infer_fields(&values),
+            inferred: own_fields(entry.as_ref(), &values),
+            entry,
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
@@ -612,7 +628,6 @@ impl Form {
         let values = data_entry_values(&parsed, &locator).unwrap_or_default();
         let mut form = Self {
             path: path.to_string(),
-            entry: Some(entry),
             document: Document::Data {
                 parsed,
                 locator,
@@ -621,7 +636,8 @@ impl Form {
             last_emitted: None,
             processed: content.to_string(),
             nulls_written: false,
-            inferred: infer_fields(&values),
+            inferred: own_fields(Some(&entry), &values),
+            entry: Some(entry),
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
@@ -683,7 +699,7 @@ impl Form {
             held: Vec::new(),
             outside_values: None,
         };
-        form.inferred = infer_fields(&form.file_values());
+        form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
         form.refresh();
         form
     }
@@ -768,10 +784,27 @@ impl Form {
     pub fn set_entry(&mut self, entry: Option<Collection>) {
         let inferred = self.infers_fields();
         self.entry = entry;
-        if !inferred && self.infers_fields() {
+        if self.guesses_fields() {
+            let shown = std::mem::take(&mut self.inferred);
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
+            // One whose value was just cleared stays, though no entry has it
+            // any more.
+            for field in shown {
+                if !self.inferred.iter().any(|known| known.name == field.name) {
+                    self.inferred.push(field);
+                }
+            }
+        } else if !inferred && self.infers_fields() {
             self.inferred = infer_fields(&self.values);
         }
         self.refresh();
+    }
+
+    /// Whether the collection's fields are a guess, to which the file adds
+    /// what's different in it.
+    fn guesses_fields(&self) -> bool {
+        let entry = self.entry.as_ref();
+        entry.is_some_and(|entry| has_guesses(&entry.fields))
     }
 
     /// Whether the fields come from the values, for want of a schema.
@@ -819,7 +852,7 @@ impl Form {
                 },
                 _,
             ) => fields.clone(),
-            (_, Some(entry)) if !self.infers_fields() => {
+            (_, Some(entry)) if !self.infers_fields() && !self.guesses_fields() => {
                 frontmatter_fields(entry).into_iter().cloned().collect()
             }
             _ => self.inferred.clone(),
@@ -965,8 +998,8 @@ impl Form {
             }
             Document::Draft { .. } | Document::Props { .. } => return,
         }
-        if self.infers_fields() {
-            self.inferred = infer_fields(&self.values);
+        if self.infers_fields() || self.guesses_fields() {
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
         }
         self.keep_held(&before);
         self.refresh();
@@ -1560,11 +1593,13 @@ impl Form {
                     .filter(|schema| schema.edit_behavior == TemplateEditBehavior::Manual)
                     .and_then(|schema| schema.template.clone())
                     .filter(|template| !template.is_empty());
+                let suggestions = self.suggestions(field, &path, &text);
                 Control::Text {
                     value: text,
                     rows: template_schema.and_then(|schema| schema.rows).unwrap_or(1),
                     disabled: locked || controlled,
                     regenerate,
+                    suggestions,
                 }
             }
             "number" => Control::Number {
@@ -1617,6 +1652,23 @@ impl Form {
             _ => Control::LongText { value: text },
         };
         self.shell(field, path, control, actions, context)
+    }
+
+    fn suggestions(&self, field: &Field, path: &[PathSegment], text: &str) -> Vec<String> {
+        let Some(known) = &field.options.suggestions else {
+            return Vec::new();
+        };
+        let list = match path.split_last() {
+            Some((PathSegment::Index(_), list)) => self.effective_value(list),
+            _ => None,
+        };
+        let items = list.as_ref().and_then(Value::as_array);
+        let taken: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        suggestions(known, text, &taken)
     }
 
     fn image_control(&self, field: &Field, value: &str, context: &FormContext) -> ImageControl {

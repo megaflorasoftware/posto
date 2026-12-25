@@ -6,7 +6,9 @@ use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::schema::matching::match_collection_for_dir;
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, PathSegment, SiteConfig};
 use posto_engine::form::{Form, FormChange};
-use posto_engine::new_file::{build_new_file, new_entry_file, rename_target_for_content};
+use posto_engine::new_file::{
+    build_new_file, new_entry_file, rename_target_for_content, NewFileSite,
+};
 use serde_json::{json, Map, Value};
 
 const GOLDEN: &str = include_str!("golden/forms.json");
@@ -137,9 +139,15 @@ fn new_files_match_the_typescript() {
         let values: Map<String, Value> =
             serde_json::from_value(case["values"].clone()).expect("values");
         let format = FrontmatterFormat::Yaml;
+        let site = NewFileSite {
+            root: "/site",
+            config: &config,
+            adapter: &posto_core::project::astro::ASTRO_ADAPTER,
+            io: &posto_backend::NativeIo,
+        };
         let built = match match_collection_for_dir(&config, "/site", dir) {
             Some(entry) => new_entry_file(entry, &group, &values, format),
-            None => build_new_file("/site", &group, &config, format),
+            None => build_new_file(site, &group, format).expect("built"),
         };
         assert_eq!(
             built.path,

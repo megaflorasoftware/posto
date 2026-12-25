@@ -268,7 +268,7 @@ impl FilesSidebar {
             .child(row_icon(icon, cx))
             .child(row_label(row, group.label.clone()))
             .when(
-                can_create_file_in_group(&self.root, &self.layout, group),
+                can_create_file_in_group(&self.root, &self.layout, display),
                 |row| {
                     let label = format!("New file in {}", group.label);
                     row.child(

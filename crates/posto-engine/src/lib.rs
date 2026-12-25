@@ -9,6 +9,7 @@ pub mod data_entries;
 pub mod date_values;
 pub mod editor_pane;
 pub mod editor_tabs;
+pub mod entry_files;
 pub mod field_templates;
 pub mod file_actions;
 pub mod file_groups;

@@ -358,7 +358,67 @@ fn adjust_fields(fields: &mut Vec<Field>, changes: &[Field], key: &str, report: 
     }
 }
 
+/// A guess gives way to all that's said of the field.
+fn refine_field(field: &mut Field, change: &Field, key: &str, report: &mut Report) {
+    if !change.kind.is_empty() {
+        let same = change.kind == field.kind;
+        field.kind.clone_from(&change.kind);
+        // Whoever says the type means it.
+        field.options.inferred = None;
+        if !same {
+            field.list = None;
+            field.fields = None;
+            field.options = FieldOptions::default();
+        }
+    }
+    for (known, given) in [
+        (&mut field.required, change.required),
+        (&mut field.hidden, change.hidden),
+    ] {
+        *known = given.or(*known);
+    }
+    if change.list.is_some() {
+        field.list.clone_from(&change.list);
+    }
+    if change.label.is_some() {
+        field.label.clone_from(&change.label);
+    }
+    if change.description.is_some() {
+        field.description.clone_from(&change.description);
+    }
+    if change.default.is_some() {
+        field.default.clone_from(&change.default);
+    }
+    if change.pattern.is_some() {
+        field.pattern.clone_from(&change.pattern);
+    }
+    let mut options = option_map(&field.options);
+    options.extend(option_map(&change.options));
+    field.options = options.into();
+    let Some(changes) = &change.fields else {
+        return;
+    };
+    match &mut field.fields {
+        Some(fields) => adjust_fields(fields, changes, key, report),
+        None if takes_children(&field.kind) => {
+            report_untyped(changes, key, report);
+            field.fields = Some(typed(changes));
+        }
+        None => report.add("bad-fields", key, "has fields, which only an object can"),
+    }
+}
+
+fn option_map(options: &FieldOptions) -> Map<String, Value> {
+    match serde_json::to_value(options) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
 fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Report) {
+    if field.options.inferred == Some(true) {
+        return refine_field(field, change, key, report);
+    }
     if field.kind == UNSUPPORTED && !change.kind.is_empty() {
         let children = change.fields.as_deref();
         report_untyped(children.unwrap_or_default(), key, report);
@@ -432,12 +492,8 @@ fn adjust_options(field: &mut Field, change: &FieldOptions, key: &str, report: &
             }
         }
     }
-    let as_map = |options: &FieldOptions| match serde_json::to_value(options) {
-        Ok(Value::Object(map)) => map,
-        _ => Map::new(),
-    };
-    let known = as_map(&field.options);
-    for (option, value) in as_map(change) {
+    let known = option_map(&field.options);
+    for (option, value) in option_map(change) {
         let adjustable = matches!(
             (field.kind.as_str(), option.as_str()),
             ("image", "media") | ("select", "values")

@@ -248,7 +248,7 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "dataFile": "a.json", "include": ["*"] }), "include isn't used: dataFile is a single file"),
         (json!({ "dataFile": "a.md" }), "dataFile must be a JSON, YAML or TOML file"),
         (json!({ "file": "a.png" }), "file must be a Markdown, JSON, YAML or TOML file"),
-        (json!({ "path": "posts", "layout": "folder" }), "layout must be one of file, bundle"),
+        (json!({ "path": "posts", "layout": "folder" }), "layout must be one of file, bundle, mixed"),
         (json!({ "path": "posts", "include": [] }), "include is empty"),
         (json!({ "path": "posts", "include": "**/*.md" }), "include must be a list"),
         (json!({ "path": "posts", "include": ["*.md", "/a.md"] }), "include[1] must be relative to path, and in it"),
