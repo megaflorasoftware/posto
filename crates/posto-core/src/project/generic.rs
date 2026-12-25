@@ -7,11 +7,10 @@ use crate::project::adapter::{
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::{site_command, FrameworkServer};
-use crate::project::layout::{generic_layout, SiteLayout};
+use crate::project::layout::{is_folder, SiteLayout, StaticFolder};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::project::serving::plain_server;
 use crate::shortcodes::Shortcodes;
-use crate::types::{ProjectIo, SiteConfig};
+use crate::types::{PathKind, ProjectIo, SiteConfig};
 use std::sync::Arc;
 
 pub struct GenericAdapter;
@@ -43,6 +42,31 @@ fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
             FileRoute::new(file.key(), &format!("/{page}"), certain)
         })
         .collect()
+}
+
+/// A site without a framework may be plain HTML.
+fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+    Ok(FrameworkServer {
+        plain_files: io.path_exists(&format!("{root}/index.html"), Some(PathKind::File))?,
+        ..FrameworkServer::default()
+    })
+}
+
+/// A guess for a framework Posto doesn't know. Those with a `static` folder
+/// tend to build into `public`, and a page at the top is served as it is.
+fn generic_layout(root: &str, io: &dyn ProjectIo) -> SiteLayout {
+    let is_file = |path: &str| {
+        let kind = Some(PathKind::File);
+        io.path_exists(&format!("{root}/{path}"), kind)
+            .unwrap_or(false)
+    };
+    let mut usual = ["static", "public"].into_iter();
+    let folder = match usual.find(|path| is_folder(root, path, io)) {
+        Some(path) => path,
+        None if is_file("index.html") && !is_file("package.json") => "",
+        None => "public",
+    };
+    SiteLayout::of(vec![StaticFolder::at_top(folder)])
 }
 
 impl ProjectAdapter for GenericAdapter {

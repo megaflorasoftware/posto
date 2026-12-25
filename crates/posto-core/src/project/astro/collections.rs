@@ -5,6 +5,7 @@
 //! There are no labels, media folders or select labels: neither source has
 //! them.
 
+use crate::paths::capitalized;
 use crate::posto::annotations::annotated_fields;
 use crate::project::astro::content_config::{
     CollectionSource, ContentConfig, ImageField, Location,
@@ -292,15 +293,6 @@ fn discover_image_libraries(
         });
     }
     (libraries, diagnostics)
-}
-
-/// `name.charAt(0).toUpperCase() + name.slice(1)`.
-fn capitalized(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 /// A collection's entry in the config. `None` when its files hold neither

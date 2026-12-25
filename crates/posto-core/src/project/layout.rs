@@ -2,18 +2,12 @@
 //! served at, read from the framework's config as far as that can be done
 //! without running it.
 
-use crate::js::{decode_uri_component, JsValue};
+use crate::js::decode_uri_component;
 use crate::media::paths::{normalize_path, relative_media_path};
-use crate::project::astro::config_source::source_folder;
-use crate::project::folders::{is_skipped, is_within};
-use crate::project::hugo::config::HugoConfig;
-use crate::project::serving::{
-    astro_config, astro_server, eleventy_config, eleventy_input, eleventy_server, folder_or,
-    jekyll_config, jekyll_server,
-};
+use crate::paths::below;
+use crate::project::folders::is_within;
 use crate::types::{MediaEntry, PathKind, ProjectIo};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// A folder whose files the site serves as they are.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,7 +84,7 @@ impl StaticFolder {
         }
     }
 
-    fn at(path: &str, url: &str) -> Self {
+    pub(crate) fn at(path: &str, url: &str) -> Self {
         Self {
             path: path.to_string(),
             url: mounted_at(url),
@@ -117,16 +111,8 @@ impl StaticFolder {
     }
 }
 
-/// `path` below `folder`, both relative to the site.
-fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
-    if folder.is_empty() {
-        return Some(path);
-    }
-    path.strip_prefix(folder)?.strip_prefix('/')
-}
-
 /// `/img` for `img`, `/img/` and `./img`, and nothing for the top.
-fn mounted_at(url: &str) -> String {
+pub(crate) fn mounted_at(url: &str) -> String {
     match normalize_path(url).trim_matches('/') {
         "" => String::new(),
         url => format!("/{url}"),
@@ -166,7 +152,7 @@ fn relative_to_site<'a>(root: &str, path: &'a str) -> Option<&'a str> {
 }
 
 impl SiteLayout {
-    fn of(static_folders: Vec<StaticFolder>) -> Self {
+    pub(crate) fn of(static_folders: Vec<StaticFolder>) -> Self {
         Self {
             static_folders,
             files: Vec::new(),
@@ -348,7 +334,7 @@ impl SiteLayout {
 
     /// Leaves out what the framework's builds write, so that nothing is ever
     /// put there.
-    fn outside(mut self, output: &[String]) -> Self {
+    pub(crate) fn outside(mut self, output: &[String]) -> Self {
         let written = |path: &str| output.iter().any(|folder| is_within(path, folder));
         self.static_folders.retain(|folder| !written(&folder.path));
         for folder in &mut self.static_folders {
@@ -372,225 +358,7 @@ pub fn first_existing(files: Vec<String>, exists: impl Fn(&str) -> bool) -> Opti
     files.into_iter().nth(found.flatten().unwrap_or(0))
 }
 
-fn is_folder(root: &str, path: &str, io: &dyn ProjectIo) -> bool {
+pub(crate) fn is_folder(root: &str, path: &str, io: &dyn ProjectIo) -> bool {
     io.path_exists(&format!("{root}/{path}"), Some(PathKind::Directory))
         .unwrap_or(false)
-}
-
-pub(crate) fn astro_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let public = astro_config(root, io).text(&["publicDir"]);
-    SiteLayout {
-        source_folders: vec![SourceFolder {
-            path: source_folder(root, io).unwrap_or_else(|| "src".into()),
-            url: None,
-        }],
-        base: astro_server(root, io).base_path,
-        page_files: true,
-        ..SiteLayout::of(vec![StaticFolder::at_top(&folder_or(public, "public"))])
-    }
-    .outside(output)
-}
-
-pub(crate) fn hugo_layout(
-    root: &str,
-    config: &HugoConfig,
-    base: String,
-    io: &dyn ProjectIo,
-    output: &[String],
-) -> SiteLayout {
-    let mounted = |component: &str| -> Vec<(String, String)> {
-        let mounts = config.mounts(component).into_iter();
-        mounts.map(|(path, url)| (path, mounted_at(&url))).collect()
-    };
-    let mut folders: Vec<_> = mounted("static")
-        .iter()
-        .map(|(path, url)| StaticFolder::at(path, url))
-        .collect();
-    if folders.is_empty() {
-        let configured = match config.get(&["staticDir"]) {
-            Some(Value::String(path)) => vec![path.clone()],
-            Some(Value::Array(paths)) => {
-                let paths = paths.iter().filter_map(Value::as_str);
-                paths.map(str::to_string).collect()
-            }
-            _ => vec!["static".to_string()],
-        };
-        folders = configured
-            .into_iter()
-            .map(|path| folder_or(Some(path), ""))
-            .filter(|path| !path.is_empty())
-            .map(|path| StaticFolder::at_top(&path))
-            .collect();
-    }
-    let mut sources = mounted("assets");
-    if sources.is_empty() {
-        sources.push((folder_or(config.text("assetDir"), "assets"), String::new()));
-    }
-    SiteLayout {
-        source_folders: sources
-            .into_iter()
-            .filter(|(path, _)| is_folder(root, path, io))
-            .map(|(path, url)| SourceFolder {
-                path,
-                url: Some(url),
-            })
-            .collect(),
-        base,
-        page_files: true,
-        ..SiteLayout::of(folders)
-    }
-    .outside(output)
-}
-
-enum Copied {
-    Folder(StaticFolder),
-    File(StaticFile),
-}
-
-/// What a copied path is, and where it's served: `src/img/**` is `src/img`.
-fn eleventy_copy(
-    root: &str,
-    input: &str,
-    path: &str,
-    to: Option<&str>,
-    io: &dyn ProjectIo,
-) -> Option<Copied> {
-    let path = path.trim_start_matches("./");
-    let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
-    let fixed = parts
-        .iter()
-        .position(|part| part.contains(['*', '{', '[', '?', '!']))
-        .unwrap_or(parts.len());
-    let folder = parts[..fixed].join("/");
-    if folder.split('/').any(|part| part == "..") {
-        return None;
-    }
-    if fixed == parts.len() {
-        let is_file = io.path_exists(&format!("{root}/{folder}"), Some(PathKind::File));
-        let named_as_file = || {
-            let name = parts.last().copied().unwrap_or_default();
-            name.contains('.') && !is_folder(root, &folder, io)
-        };
-        if is_file.unwrap_or(false) || named_as_file() {
-            let name = parts.last()?;
-            let url = match to {
-                Some(to) if to.ends_with('/') => mounted_at(&format!("{to}{name}")),
-                Some(to) => mounted_at(to),
-                None => mounted_at(below(input, &folder).unwrap_or(&folder)),
-            };
-            return Some(Copied::File(StaticFile { path: folder, url }));
-        }
-    } else if to.is_some() && path.contains("**") {
-        // These are all copied into the same folder, whatever theirs is.
-        return None;
-    }
-    if is_skipped(&folder) {
-        return None;
-    }
-    let url = match to {
-        Some(to) => to,
-        // Left out of the address, as it is for pages.
-        None if folder == input => "",
-        None => below(input, &folder).unwrap_or(&folder),
-    };
-    Some(Copied::Folder(StaticFolder::at(&folder, url)))
-}
-
-pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let config = eleventy_config(root, io);
-    let input = eleventy_input(root, io);
-    let mut folders: Vec<StaticFolder> = Vec::new();
-    let mut files: Vec<StaticFile> = Vec::new();
-    let mut copy = |path: &str, to: Option<&str>| match eleventy_copy(root, &input, path, to, io) {
-        Some(Copied::Folder(folder)) if !folders.contains(&folder) => folders.push(folder),
-        Some(Copied::File(file)) => files.push(file),
-        _ => {}
-    };
-    for given in config.all_given("addPassthroughCopy") {
-        match given {
-            JsValue::String(path) => copy(path, None),
-            JsValue::Object(paths) => {
-                for (path, to) in paths {
-                    if let JsValue::String(to) = to {
-                        copy(path, Some(to));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // New files go where the others of their kind are.
-    let rank = |folder: &StaticFolder| {
-        let name = folder.path.rsplit('/').next().unwrap_or_default();
-        let holds = |words: &[&str]| words.iter().any(|word| name.contains(word));
-        match () {
-            () if holds(&["css", "js", "style", "script", "font"]) => 3,
-            () if folder.path.is_empty() => 2,
-            () if folder.url.is_empty() => 0,
-            () => 1,
-        }
-    };
-    folders.sort_by_key(rank);
-    let copies_none = folders.is_empty();
-    let mut layout = SiteLayout {
-        base: match config.has_plugin("HtmlBasePlugin") {
-            // It adds the base path to addresses in pages.
-            true => String::new(),
-            false => eleventy_server(root, io).base_path,
-        },
-        files,
-        ..SiteLayout::of(folders)
-    }
-    .outside(output);
-    if let (true, Some(folder)) = (copies_none, layout.static_folders.first_mut()) {
-        let path = &folder.path;
-        folder.unserved = Some(format!(
-            "Eleventy doesn't copy {path}/ to the site, as far as Posto can tell, so files in it \
-             won't show. To copy it, add eleventyConfig.addPassthroughCopy({{ \"{path}\": \"/\" }}) \
-             to the site's Eleventy config."
-        ));
-    }
-    layout
-}
-
-/// Jekyll serves the site's folder, but for what it keeps to itself.
-pub(crate) fn jekyll_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
-    let config = jekyll_config(root, io).unwrap_or_default();
-    let source = config.get("source").and_then(Value::as_str);
-    let excluded = config.get("exclude").and_then(Value::as_array);
-    let excluded = excluded.into_iter().flatten();
-    let except = excluded
-        .filter_map(Value::as_str)
-        .chain(["vendor", "node_modules"])
-        .map(|path| path.trim_matches('/').to_string())
-        .collect();
-    let folder = StaticFolder {
-        except,
-        skips_underscored: true,
-        ..StaticFolder::at_top(&folder_or(source.map(str::to_string), ""))
-    };
-    SiteLayout {
-        base: jekyll_server(root, io)
-            .map(|server| server.base_path)
-            .unwrap_or_default(),
-        ..SiteLayout::of(vec![folder])
-    }
-    .outside(output)
-}
-
-/// A guess for a framework Posto doesn't know. Those with a `static` folder
-/// tend to build into `public`, and a page at the top is served as it is.
-pub(crate) fn generic_layout(root: &str, io: &dyn ProjectIo) -> SiteLayout {
-    let is_file = |path: &str| {
-        let kind = Some(PathKind::File);
-        io.path_exists(&format!("{root}/{path}"), kind)
-            .unwrap_or(false)
-    };
-    let mut usual = ["static", "public"].into_iter();
-    let folder = match usual.find(|path| is_folder(root, path, io)) {
-        Some(path) => path,
-        None if is_file("index.html") && !is_file("package.json") => "",
-        None => "public",
-    };
-    SiteLayout::of(vec![StaticFolder::at_top(folder)])
 }

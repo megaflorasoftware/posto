@@ -19,5 +19,5 @@ pub mod media_library;
 pub mod package_json;
 pub mod registry;
 pub mod routes;
-mod serving;
+mod settings;
 pub mod workspace;

@@ -2,7 +2,7 @@
 //! files in `config/`, which can each hold a part.
 
 use crate::project::data_document::{data_document_format, parse_data_document};
-use crate::project::serving::folder_or;
+use crate::project::settings::folder_or;
 use crate::types::{Language, ProjectIo};
 use serde_json::{Map, Value};
 

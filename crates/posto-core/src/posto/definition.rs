@@ -4,6 +4,7 @@
 
 use super::check::{child, Report};
 use crate::jsext::js_trim;
+use crate::paths::capitalized;
 use crate::schema::filename::bundle_pattern;
 use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type};
 use crate::types::{
@@ -336,14 +337,6 @@ impl Definition {
             let extension = extension.as_deref().unwrap_or(usual);
             collection.filename_fallback = Some(format!("{name}.{extension}"));
         }
-    }
-}
-
-fn capitalized(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

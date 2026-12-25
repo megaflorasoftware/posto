@@ -2,6 +2,7 @@
 //! collection's fields and file names follow from the entries it has.
 
 use crate::frontmatter::{serialize_file, ParsedFile, SetOptions};
+use crate::paths::name_of;
 use crate::project::adapter::{DerivedConfig, NewEntry, StartingContent};
 use crate::project::data_document::{
     collection_entries, data_document_format, is_positional, parse_data_document,
@@ -122,10 +123,6 @@ fn is_markdown(extension: &str) -> bool {
     matches!(extension, "md" | "markdown")
 }
 
-pub(crate) fn name_of(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
 /// The date that a file's name starts with, and the `-` after it.
 pub(crate) fn date_of(name: &str) -> Option<&str> {
     static DATED: LazyLock<Regex> =
@@ -189,15 +186,6 @@ pub(crate) fn merged(lists: impl IntoIterator<Item = Vec<String>>) -> Vec<String
     let mut seen = HashSet::new();
     let all = lists.into_iter().flatten();
     all.filter(|value| seen.insert(value.clone())).collect()
-}
-
-pub(crate) fn capitalized(name: &str) -> String {
-    let words = name.replace(['-', '_'], " ");
-    let mut chars = words.trim().chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => name.to_string(),
-    }
 }
 
 /// The config of a site whose collections all follow from its folders.
