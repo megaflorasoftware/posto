@@ -11,7 +11,13 @@ import {
   type PagesConfig,
 } from "@posto/core/pagescms/config";
 import { isLockedField } from "@posto/core/posto/annotations";
-import { selectValues, type SelectValue } from "../../../../packages/editor/src/formModel";
+import {
+  controlValue,
+  inheritedNote,
+  placeholderOf,
+  selectValues,
+  type SelectValue,
+} from "../../../../packages/editor/src/formModel";
 
 export interface FieldView {
   name: string;
@@ -20,6 +26,8 @@ export interface FieldView {
   label: string;
   showLabel: boolean;
   description: string | null;
+  /** What the site has while the file has no text here. */
+  placeholder: string | null;
   required: boolean;
   hidden: boolean;
   /** Only shown while the field beside it has one of these values: it belongs
@@ -61,7 +69,7 @@ function numberOption(value: unknown): number | null {
 }
 
 /** Values as the fields show them: one the form can't edit as its YAML text, and
- * a switch without one as the site's build has it. Edits never write these. */
+ * a control without one as the site has it. Edits never write these. */
 export function shownValues(fields: Field[], values: unknown): unknown {
   if (Array.isArray(values)) return values.map((item) => shownValues(fields, item));
   if (!values || typeof values !== "object") return values;
@@ -72,11 +80,29 @@ export function shownValues(fields: Field[], values: unknown): unknown {
       if (value !== undefined && value !== null) shown[field.name] = stringify(value).trimEnd();
     } else if (field.fields) {
       if (value !== undefined) shown[field.name] = shownValues(field.fields, value);
-    } else if (field.type === "boolean" && !field.list && value === undefined) {
-      if (field.options?.buildDefault === true) shown[field.name] = true;
+    } else if (value === undefined) {
+      const given = controlValue(field, value);
+      if (given !== undefined) shown[field.name] = given;
     }
   }
   return shown;
+}
+
+/** What a file inherits for its fields, by dotted path. */
+export function inheritedNotes(
+  fields: Field[],
+  values: unknown,
+  base: string[] = [],
+  out: Record<string, string> = {},
+): Record<string, string> {
+  const record = (values && typeof values === "object" ? values : {}) as Record<string, unknown>;
+  for (const field of fields) {
+    const path = [...base, field.name];
+    const note = inheritedNote(field, record[field.name]);
+    if (note) out[path.join(".")] = note;
+    if (field.fields && !field.list) inheritedNotes(field.fields, record[field.name], path, out);
+  }
+  return out;
 }
 
 /** As many as selectValues returns, without building them. */
@@ -118,6 +144,7 @@ export function fieldViews(
         label: typeof field.label === "string" ? field.label : field.name,
         showLabel: field.label !== false,
         description: field.description ?? null,
+        placeholder: placeholderOf(field, undefined) ?? null,
         required: field.required === true,
         hidden: field.hidden === true,
         when: (field.options?.when as FieldView["when"] | undefined) ?? null,

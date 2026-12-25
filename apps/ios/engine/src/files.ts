@@ -40,6 +40,16 @@ export class FileGroups {
     );
   }
 
+  /** An entry that was just made, once it's listed. */
+  findEntry(dataCollection: string | null, made: { path: string; id: string | null }) {
+    const files = this.groups
+      .filter((group) => !dataCollection || group.dataCollection === dataCollection)
+      .flatMap((group) => group.files);
+    return files.find((file) =>
+      made.id === null ? file.path === made.path : file.dataEntry?.id === made.id,
+    );
+  }
+
   find(key: string) {
     for (const group of this.groups) {
       const file = group.files.find((candidate) => (candidate.key ?? candidate.path) === key);

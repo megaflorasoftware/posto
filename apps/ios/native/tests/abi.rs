@@ -307,7 +307,10 @@ fn projects_load_with_their_schemas() {
     // The config goes back as it came, with a missing argument named.
     let file = root.join("content/posts/a.md");
     let args = json!({ "root": root, "config": loaded["config"], "paths": [file] });
-    assert_eq!(ok("match_files", args), json!(["posts"]));
+    assert_eq!(
+        ok("match_files", args),
+        json!([{ "collection": "posts", "folder": null }])
+    );
     let args = json!({ "root": root, "project": "hugo", "config": loaded["config"] });
     assert!(error("affected_by", args).contains("missing required key paths"));
 }

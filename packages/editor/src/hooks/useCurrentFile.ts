@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
+import type { RenamedEntry } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../autosave";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
@@ -11,6 +12,8 @@ type Callbacks = {
   /** Runs after a file is opened and its content loaded. */
   onOpened?: (path: string, content: string, file?: FileEntry) => void;
   onOpenError?: (message: string) => void;
+  /** Runs as the open file gets another path. */
+  onRenamed?: (entry: RenamedEntry) => void;
 };
 
 /** The open file: load, in-memory edits, debounced autosave, save state. */
@@ -19,6 +22,8 @@ export function useCurrentFile(callbacks: Callbacks) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dataEntry, setDataEntry] = useState<FileEntry["dataEntry"]>(undefined);
   const [fileContent, setFileContent] = useState("");
+  // Another for each file that's opened, and the same after a rename.
+  const [session, setSession] = useState(0);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   // The form shows values that the content doesn't have. Everything else is
   // saved all the same.
@@ -78,27 +83,31 @@ export function useCurrentFile(callbacks: Callbacks) {
     return task;
   }
 
-  /** Moves the open file on disk, queued behind any in-flight save so the
-   * content lands at `from` before the move. Resolves false when the rename
-   * failed (e.g. the target appeared meanwhile); the file then keeps its
-   * name. */
-  function renameOpenFile(from: string, to: string): Promise<boolean> {
+  /** Renames the open file, queued behind any in-flight save so the content
+   * lands at `from` before the move. Null when it's no longer the open one by
+   * then. */
+  function renameOpenFile(
+    from: string,
+    rename: () => Promise<RenamedEntry>,
+  ): Promise<RenamedEntry | null> {
     const previous = activeSave.current ?? Promise.resolve();
-    let renamed = false;
+    let renamed: RenamedEntry | null = null;
     const task = previous
-      .then(() => invoke("rename_file", { from, to }))
-      .then(() => {
-        renamed = true;
-        // Only retarget state still pointing at the old path — the user may
-        // have switched files while the rename was queued.
-        if (filePathRef.current === from) {
-          setFilePath(to);
-          filePathRef.current = to;
-          setActiveKey(to);
-          activeKeyRef.current = to;
-        }
+      .then(async () => {
+        if (filePathRef.current !== from) return;
+        renamed = await rename();
+        const { path } = renamed;
+        // The user may have closed the file meanwhile.
+        if (path === from || filePathRef.current !== from) return;
+        setFilePath(path);
+        filePathRef.current = path;
+        setActiveKey(path);
+        activeKeyRef.current = path;
+        cb.current.onRenamed?.(renamed);
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        renamed = { path: from, collection: null, folder: null, problem: String(error) };
+      })
       .finally(() => {
         if (activeSave.current === task) activeSave.current = null;
       });
@@ -169,6 +178,7 @@ export function useCurrentFile(callbacks: Callbacks) {
     }
     try {
       const content = await invoke<string>("read_text_file", { path });
+      setSession((count) => count + 1);
       setFilePath(path);
       filePathRef.current = path;
       setFileContent(content);
@@ -245,6 +255,7 @@ export function useCurrentFile(callbacks: Callbacks) {
   }
 
   return {
+    session,
     filePath,
     activeKey,
     dataEntry,

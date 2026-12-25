@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from "@testing-library/react";
+import type { RenamedEntry } from "@posto/core/project/project";
 import { invoke } from "@posto/ipc";
 import { useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -19,6 +20,14 @@ function deferred<T>() {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
+}
+
+/** A rename as Rust answers it, once `done` resolves. */
+function renamed(path: string, done: Promise<void> = Promise.resolve()) {
+  return vi.fn(async (): Promise<RenamedEntry> => {
+    await done;
+    return { path, collection: null, folder: null, problem: null };
+  });
 }
 
 function commandCalls(command: string) {
@@ -44,15 +53,17 @@ describe("useCurrentFile concurrency", () => {
     const afterSave = vi.fn();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "rename_file") return rename.promise;
       return undefined;
     });
     const { result } = renderHook(() => useCurrentFile({ onAfterSave: afterSave }));
     await act(() => result.current.openFile("/site/old.md"));
 
-    let renameResult!: Promise<boolean>;
+    let renameResult!: Promise<RenamedEntry | null>;
     act(() => {
-      renameResult = result.current.renameOpenFile("/site/old.md", "/site/new.md");
+      renameResult = result.current.renameOpenFile(
+        "/site/old.md",
+        renamed("/site/new.md", rename.promise),
+      );
       result.current.onEdit("changed");
       vi.advanceTimersByTime(AUTOSAVE_DELAY_MS);
     });
@@ -88,19 +99,18 @@ describe("useCurrentFile concurrency", () => {
       content: "changed",
     });
 
-    let renameResult!: Promise<boolean>;
+    let renameResult!: Promise<RenamedEntry | null>;
+    const rename = renamed("/site/new.md");
     act(() => {
-      renameResult = result.current.renameOpenFile("/site/old.md", "/site/new.md");
+      renameResult = result.current.renameOpenFile("/site/old.md", rename);
     });
-    expect(commandCalls("rename_file")).toHaveLength(0);
+    expect(rename).not.toHaveBeenCalled();
 
     await act(async () => {
       write.resolve();
       await renameResult;
     });
-    expect(commandCalls("rename_file")).toEqual([
-      ["rename_file", { from: "/site/old.md", to: "/site/new.md" }],
-    ]);
+    expect(rename).toHaveBeenCalledOnce();
     expect(result.current.filePath).toBe("/site/new.md");
   });
 
@@ -213,19 +223,15 @@ describe("useCurrentFile concurrency", () => {
   });
 
   test("a failed template rename leaves later autosaves on the original path", async () => {
-    invokeMock.mockImplementation(async (command, args) => {
-      if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "rename_file") throw new Error("target exists");
-      return undefined;
-    });
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/old.md"));
 
-    let renamed = true;
+    let answer: RenamedEntry | null = null;
     await act(async () => {
-      renamed = await result.current.renameOpenFile("/site/old.md", "/site/taken.md");
+      const rename = () => Promise.reject(new Error("no answer"));
+      answer = await result.current.renameOpenFile("/site/old.md", rename);
     });
-    expect(renamed).toBe(false);
+    expect(answer).toMatchObject({ path: "/site/old.md", problem: "Error: no answer" });
     expect(result.current.filePath).toBe("/site/old.md");
 
     act(() => {
@@ -322,7 +328,6 @@ describe("useCurrentFile concurrency", () => {
     const rename = deferred<void>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "rename_file") return rename.promise;
       return undefined;
     });
     const { result } = renderHook(() => useCurrentFile({}));
@@ -330,7 +335,8 @@ describe("useCurrentFile concurrency", () => {
 
     let close!: Promise<string>;
     act(() => {
-      void result.current.renameOpenFile("/site/old.md", "/site/new.md");
+      const answer = renamed("/site/new.md", rename.promise);
+      void result.current.renameOpenFile("/site/old.md", answer);
       close = result.current.closeFileAfterSave();
     });
     let outcome: string | undefined;

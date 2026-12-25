@@ -432,7 +432,7 @@ impl CurrentFile {
     }
 
     /// Queues another try for edits that couldn't be written.
-    fn retry_failed_save(&mut self) {
+    pub fn retry_failed_save(&mut self) {
         let path = self.file_path.clone().filter(|_| self.could_not_save());
         if let Some(path) = path.filter(|path| !self.has_queued_save(path)) {
             let content = self.content.clone();

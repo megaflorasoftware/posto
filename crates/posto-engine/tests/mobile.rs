@@ -7,11 +7,13 @@ use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
-use posto_core::{DirFile, FileGroup, PathKind, ProjectIo, SiteConfig};
+use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
-use posto_engine::mobile::{self, CollectionPreferences, EntryFile};
+use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile};
 use posto_engine::schemas::Schemas;
+use posto_engine::sidebar_tree::with_folder_entries;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -137,6 +139,9 @@ fn real_sites_get_what_desktop_has() {
         let schemas = Schemas::load(root, adapter, &NativeIo, None);
         let mut groups = load_physical_groups(root).expect("files");
         groups.extend(load_data_groups(root, Some(&schemas.config)));
+        let shown = with_folder_entries(&groups, &schemas.config, root);
+        let shown = shown.map(|shown| shown.into_iter().map(Cow::into_owned).collect());
+        let shown: Vec<FileGroup> = shown.unwrap_or_else(|| groups.clone());
 
         let loaded = mobile::load_project(root.to_string()).expect("project");
         assert_eq!(loaded.project, project, "{root}");
@@ -146,16 +151,20 @@ fn real_sites_get_what_desktop_has() {
         assert_eq!(config, *schemas.config, "{root}");
 
         let listed = mobile::list_site(root.to_string(), config.clone()).expect("files");
-        assert_eq!(listed.len(), groups.len(), "{root}");
+        assert_eq!(listed.len(), shown.len(), "{root}");
         let (mut files, mut owned) = (Vec::new(), 0);
-        for (mobile, desktop) in listed.iter().zip(&groups) {
+        for (mobile, desktop) in listed.iter().zip(&shown) {
             assert_eq!(
                 (&mobile.path, &mobile.label),
                 (&desktop.path, &desktop.label)
             );
             assert_eq!(mobile.files.len(), desktop.files.len(), "{}", desktop.path);
             for (entry, file) in mobile.files.iter().zip(&desktop.files) {
-                assert_eq!(entry.file, *file);
+                let without_folder = FileEntry {
+                    folder: None,
+                    ..entry.file.clone()
+                };
+                assert_eq!(without_folder, *file);
                 let owner = match &desktop.data_collection {
                     Some(name) => Some(name.clone()),
                     None => match_entry(&schemas.config, root, &file.path).map(|c| c.name.clone()),
@@ -290,7 +299,11 @@ fn files_come_with_the_collection_they_belong_to() {
         .map(|entry| (entry.file.name.as_str(), entry.collection.as_deref()))
         .collect();
     assert_eq!(owners["one.md"], Some("posts"));
-    assert_eq!(owners["_index.md"], Some("_index"));
+    // The page of the folder itself goes by its name.
+    let section = &group("content").files[0];
+    assert_eq!(section.file.path, site.at("content/posts/_index.md"));
+    assert_eq!(section.file.name, "posts");
+    assert_eq!(section.collection.as_deref(), Some("_index"));
     let data = group("data/authors.yaml");
     assert_eq!(data.data_collection.as_deref(), Some("authors"));
     assert_eq!(data.files[0].file.title.as_deref(), Some("Ada"));
@@ -298,8 +311,8 @@ fn files_come_with_the_collection_they_belong_to() {
 
     let paths = vec![site.at("content/posts/new.md"), site.at("content/new.md")];
     let matches = mobile::match_files(site.root.clone(), project.config, paths);
-    let expected = ["posts", "_pages"].map(|name| Some(name.to_string()));
-    assert_eq!(matches, expected);
+    let matches: Vec<_> = matches.iter().map(|at| at.collection.as_deref()).collect();
+    assert_eq!(matches, [Some("posts"), Some("_pages")]);
 }
 
 #[test]
@@ -446,36 +459,323 @@ fn new_files_have_the_sites_frontmatter() {
         path: site.at("content/posts"),
         ..FileGroup::default()
     };
-    let file = mobile::plan_new_file(site.root.clone(), config.clone(), group).expect("a file");
+    let made = |entry: CreatedEntry| (std::fs::read_to_string(&entry.path).expect("made"), entry);
+    let kind = ProjectType::Hugo;
+    let file = mobile::create_file(site.root.clone(), kind, config.clone(), group);
+    let (content, file) = made(file.expect("a file"));
     assert_eq!(file.path, site.at("content/posts/untitled.md"));
     // What Hugo starts a page with, in the site's format.
     let start = "+++\ntitle = \"Untitled\"\ndate = 20";
-    assert!(file.content.starts_with(start), "{}", file.content);
-    assert!(file.content.ends_with("draft = true\n+++\n"));
+    assert!(content.starts_with(start), "{content}");
+    assert!(content.ends_with("draft = true\n+++\n"));
 
-    let values = json!({ "title": "One" })
-        .as_object()
-        .cloned()
-        .expect("values");
-    let entry = mobile::plan_new_entry(
-        site.root.clone(),
-        config.clone(),
-        "posts".into(),
-        values.clone(),
-    )
-    .expect("entry");
+    let entry = |collection: &str| {
+        let values = json!({ "title": "One" });
+        let values = values.as_object().cloned().expect("values");
+        let (root, config) = (site.root.clone(), config.clone());
+        mobile::create_entry(root, kind, config, collection.into(), values)
+    };
     // `one.md` is taken.
-    assert_eq!(entry.path, site.at("content/posts/one-2.md"));
-    let missing = mobile::plan_new_entry(site.root.clone(), config.clone(), "x".into(), values);
-    assert!(missing.is_err());
+    let (_, made) = made(entry("posts").expect("entry"));
+    assert_eq!(made.path, site.at("content/posts/one-2.md"));
+    assert!(entry("x").is_err());
+}
 
-    let target = mobile::rename_target(
-        site.root.clone(),
-        config,
-        site.at("content/posts/untitled.md"),
-        "+++\ntitle = 'Two'\n+++\n".into(),
+/// `name: type` for each field, with where an inherited value is from.
+fn shown(fields: &[Field]) -> Vec<String> {
+    let shown = fields.iter().map(|field| {
+        let list = if field.is_list() { "[]" } else { "" };
+        let inherited = field.options.inherited.as_ref();
+        let inherited = inherited.map(|given| {
+            let value = given.value.as_ref();
+            let value = value.map_or("?".to_string(), Value::to_string);
+            format!(" = {value} from {}", given.source)
+        });
+        let inherited = inherited.unwrap_or_default();
+        format!("{}: {}{list}{inherited}", field.name, field.kind)
+    });
+    shown.collect()
+}
+
+fn fields_of(site: &Site, config: &SiteConfig, path: &str, content: &str) -> Vec<String> {
+    let path = site.at(path);
+    let entry = match_entry(config, &site.root, &path).cloned();
+    let form = mobile::form_fields(site.root.clone(), entry, path, content.into(), None);
+    assert_eq!(form.error, None);
+    shown(&form.fields)
+}
+
+#[test]
+fn a_form_has_the_fields_that_fit_its_file() {
+    let post = "---\ntitle: A\ntags: [a, b]\nweight: 1\n---\n";
+    let site = Site::new(&[
+        ("hugo.toml", "baseURL = 'https://example.com/'\n"),
+        (
+            "content/posts/_index.md",
+            "---\ntitle: All\ncascade:\n  weight: 5\n---\n",
+        ),
+        ("content/posts/one.md", post),
+        ("content/posts/two.md", post),
+    ]);
+    let config = loaded(&site);
+    let fields = |content: &str| {
+        let mut fields = fields_of(&site, &config, "content/posts/one.md", content);
+        fields.retain(|field| {
+            let name = field.split(':').next().unwrap_or(field);
+            ["title", "tags", "weight", "own"].contains(&name)
+        });
+        fields.sort();
+        fields
+    };
+    let weight = "weight: number = 5 from content/posts/_index.md";
+    let usual = ["tags: string[]", "title: string", weight];
+    assert_eq!(fields(post), usual);
+    // Values of other kinds, and one that no form can edit.
+    let other = "---\r\ntitle: A\r\ntags: a\r\nweight: [[1], [2]]\r\nown: true\r\n---\r\n";
+    let fitted = [
+        "own: boolean",
+        "tags: string",
+        "title: string",
+        "weight: unsupported[]",
+    ];
+    assert_eq!(fields(other), fitted);
+    // In no collection, a file's own values say what there is.
+    let own = fields_of(&site, &SiteConfig::default(), "a.md", post);
+    assert_eq!(own, ["title: string", "tags: string[]", "weight: number"]);
+    let broken = "---\ntitle: [\n---\n".to_string();
+    let form = mobile::form_fields(site.root.clone(), None, site.at("a.md"), broken, None);
+    assert!(form.error.is_some());
+}
+
+#[test]
+fn a_form_for_an_entry_of_a_data_file_has_its_collections_fields() {
+    let collection = serde_json::from_value(json!({
+        "name": "people", "dataFile": { "path": "people.yml", "format": "yaml" },
+        "fields": [{ "name": "name", "type": "string" }, { "name": "born", "type": "date" }]
+    }));
+    let entry = json!({ "collection": "people", "id": "ada", "path": ["ada"], "format": "yaml" });
+    let form = mobile::form_fields(
+        "/site".into(),
+        Some(collection.expect("collection")),
+        "/site/people.yml".into(),
+        "ada:\n  name: Ada\n".into(),
+        Some(serde_json::from_value(entry).expect("entry")),
     );
-    assert_eq!(target, Some(site.at("content/posts/two.md")));
+    assert_eq!(shown(&form.fields), ["name: string", "born: date"]);
+}
+
+/// A site in two languages, whose trips are folders with a picture each.
+fn trips() -> Site {
+    let trip = "---\ntitle: \"{{ .Name }}\"\nid: \"{{ .File.UniqueID }}\"\n---\n";
+    Site::new(&[
+        (
+            "hugo.toml",
+            "baseURL = '/'\n[languages.en]\nweight = 1\n[languages.fr]\nweight = 2\n",
+        ),
+        ("archetypes/trips/index.md", trip),
+        ("archetypes/trips/cover.jpg", "picture"),
+        ("content/_index.md", "---\ntitle: Home\n---\n"),
+        ("content/trips/_index.md", "---\ntitle: Trips\n---\n"),
+        ("content/trips/rome/index.md", "---\ntitle: Rome\n---\n"),
+        ("content/trips/rome/index.fr.md", "---\ntitle: Rome\n---\n"),
+        ("content/trips/rome/more/a.jpg", "picture"),
+        ("content/trips/oslo/index.md", "---\ntitle: Oslo\n---\n"),
+        ("content/notes/a.md", "---\ntitle: A\n---\n"),
+        ("content/notes/a.fr.md", "---\ntitle: A\n---\n"),
+    ])
+}
+
+#[test]
+fn an_entry_that_is_a_folder_is_listed_as_one_and_made_with_its_files() {
+    let site = trips();
+    let config = loaded(&site);
+    let groups = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let group = groups
+        .iter()
+        .find(|group| group.path == site.at("content/trips"));
+    let group = group.expect("trips");
+    let listed: Vec<_> = group.files.iter().map(|entry| &entry.file).collect();
+    let names: Vec<_> = listed.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["oslo", "rome", "rome (fr)"]);
+    let folder = Some(site.at("content/trips/oslo"));
+    assert_eq!(listed[0].folder, folder);
+    let paths = vec![site.at("content/trips/oslo/index.md")];
+    let place = mobile::match_files(site.root.clone(), config.clone(), paths).remove(0);
+    assert_eq!(
+        (place.collection.as_deref(), place.folder),
+        (Some("trips"), folder)
+    );
+
+    let group = FileGroup {
+        path: site.at("content/trips"),
+        ..FileGroup::default()
+    };
+    let made = mobile::create_file(site.root.clone(), ProjectType::Hugo, config, group);
+    let made = made.expect("made");
+    assert_eq!(made.path, site.at("content/trips/untitled/index.md"));
+    let copied = std::fs::read_to_string(site.at("content/trips/untitled/cover.jpg"));
+    assert_eq!(copied.expect("copied"), "picture");
+    assert_eq!(made.notices.len(), 1);
+    assert!(made.notices[0].contains("{{ .File.UniqueID }}"));
+}
+
+/// A list whose entries go by their place gets no `id`.
+#[test]
+fn entries_of_data_files_are_made_and_deleted_in_place() {
+    let people = "# Who\n- name: Ada # first\n- name: Bob\n";
+    let site = Site::new(&[
+        ("_config.yml", "title: Site\n"),
+        ("_data/people.yml", people),
+    ]);
+    let config = loaded(&site);
+    let groups = || mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let listed = groups();
+    let group = listed.iter().find(|group| group.data_collection.is_some());
+    let group = group.expect("people");
+    let asked = FileGroup {
+        path: group.path.clone(),
+        data_collection: group.data_collection.clone(),
+        ..FileGroup::default()
+    };
+    let kind = ProjectType::Jekyll;
+    let made = mobile::create_file(site.root.clone(), kind, config.clone(), asked);
+    let id = made.expect("made").id;
+    let read = || std::fs::read_to_string(site.at("_data/people.yml")).expect("people");
+    let added = read();
+    let added = added.strip_prefix(people).expect("the others stay");
+    assert!(
+        added.contains("Untitled") && !added.contains("id:"),
+        "{added}"
+    );
+    let after = groups();
+    let mut files = after.iter().flat_map(|group| &group.files);
+    let made = files.find(|entry| {
+        let entry = entry.file.data_entry.as_ref();
+        entry.is_some_and(|entry| Some(&entry.id) == id.as_ref())
+    });
+    mobile::delete_entry(made.expect("listed").file.clone(), None).expect("deleted");
+    assert_eq!(read(), people);
+}
+
+#[test]
+fn renaming_an_entry_takes_all_of_it_along() {
+    let site = trips();
+    let config = loaded(&site);
+    let rename = |path: &str, name: &str| {
+        let (root, config) = (site.root.clone(), config.clone());
+        let done =
+            mobile::rename_entry(root, ProjectType::Hugo, config, site.at(path), name.into());
+        done.expect("answer")
+    };
+    let exists = |path: &str| Path::new(&site.at(path)).exists();
+    let renamed = rename("content/trips/rome/index.md", "roma");
+    assert_eq!(renamed.path, site.at("content/trips/roma/index.md"));
+    assert_eq!(renamed.place.folder, Some(site.at("content/trips/roma")));
+    assert_eq!(renamed.problem, None);
+    assert!(exists("content/trips/roma/more/a.jpg") && !exists("content/trips/rome"));
+
+    let taken = rename("content/trips/roma/index.md", "oslo");
+    assert_eq!(taken.path, site.at("content/trips/roma/index.md"));
+    let problem = taken.problem.as_deref();
+    assert_eq!(problem, Some("A folder named oslo already exists."));
+    let outside = rename("content/trips/roma/index.md", "../roma");
+    assert!(outside.problem.expect("problem").contains("can't contain"));
+
+    let note = rename("content/notes/a.md", "b.md");
+    assert_eq!(note.path, site.at("content/notes/b.md"));
+    assert!(exists("content/notes/b.fr.md") && !exists("content/notes/a.fr.md"));
+}
+
+#[test]
+fn a_name_follows_its_template() {
+    let site = hugo_site();
+    let config = loaded(&site);
+    let (one, two) = (
+        site.at("content/posts/one.md"),
+        site.at("content/posts/two.md"),
+    );
+    let follow = |path: &str, title: &str| {
+        let content = format!("+++\ntitle = '{title}'\n+++\n");
+        let (root, config) = (site.root.clone(), config.clone());
+        mobile::follow_filename_template(root, config, path.into(), content).expect("answer")
+    };
+    assert_eq!(follow(&one, "One").path, one);
+    assert_eq!(follow(&one, "Two").path, two);
+    std::fs::write(&one, "+++\n+++\n").expect("file");
+    let taken = follow(&one, "Two");
+    assert_eq!(taken.path, one);
+    assert_eq!(
+        taken.problem.as_deref(),
+        Some("A file named two.md already exists.")
+    );
+    let regenerate = |content: &str| {
+        let (root, config) = (site.root.clone(), config.clone());
+        let (content, template) = (content.to_string(), "{fields.title|slug}-x.md".to_string());
+        let kind = ProjectType::Hugo;
+        mobile::regenerate_filename(root, kind, config, two.clone(), content, template)
+    };
+    let broken = regenerate("+++\ntitle = \n+++\n").expect("answer");
+    assert!(broken.problem.expect("problem").starts_with("Fix the file"));
+    let renamed = regenerate("+++\ntitle = 'New'\n+++\n").expect("answer");
+    assert_eq!(renamed.path, site.at("content/posts/new-x.md"));
+}
+
+#[test]
+fn a_jekyll_post_keeps_its_date_and_one_without_is_reported() {
+    let site = Site::new(&[
+        ("_config.yml", "title: Site\n"),
+        ("_posts/2024-01-05-a.md", "---\ntitle: A\n---\n"),
+        ("_posts/lost.md", "---\ntitle: Lost\n---\n"),
+    ]);
+    let project = mobile::load_project(site.root.clone()).expect("project");
+    let diagnostics = project.config.diagnostics.clone().expect("diagnostics");
+    assert_eq!(diagnostics[0].code, "undated-post");
+    assert!(diagnostics[0].message.contains("_posts/lost.md"));
+    let renamed = mobile::rename_entry(
+        site.root.clone(),
+        ProjectType::Jekyll,
+        project.config,
+        site.at("_posts/2024-01-05-a.md"),
+        "b.md".into(),
+    );
+    let renamed = renamed.expect("answer");
+    assert_eq!(renamed.path, site.at("_posts/2024-01-05-b.md"));
+}
+
+#[test]
+fn deleting_an_entry_says_what_else_goes() {
+    let site = trips();
+    let config = loaded(&site);
+    let ask = |path: &str| {
+        let file = FileEntry {
+            path: site.at(path),
+            ..FileEntry::default()
+        };
+        mobile::entry_deletion(site.root.clone(), config.clone(), file)
+    };
+    let rome = ask("content/trips/rome/index.md");
+    let question = rome.question.expect("question");
+    assert_eq!(question.title, "Delete rome?");
+    assert!(question.message.contains("index.fr.md, more/a.jpg"));
+    // Only one language of it.
+    let french = ask("content/trips/rome/index.fr.md");
+    assert_eq!((french.folder, french.question), (None, None));
+    let oslo = ask("content/trips/oslo/index.md");
+    assert!(oslo.folder.is_some() && oslo.question.is_none());
+
+    let delete = |path: &str, folder| {
+        let path = site.at(path);
+        let file = FileEntry {
+            path,
+            ..FileEntry::default()
+        };
+        mobile::delete_entry(file, folder)
+    };
+    delete("content/trips/rome/index.md", rome.folder).expect("deleted");
+    assert!(!Path::new(&site.at("content/trips/rome")).exists());
+    delete("content/notes/a.md", ask("content/notes/a.md").folder).expect("deleted");
+    assert!(!Path::new(&site.at("content/notes/a.md")).exists());
+    assert!(Path::new(&site.at("content/notes/a.fr.md")).exists());
 }
 
 #[test]

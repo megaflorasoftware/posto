@@ -32,6 +32,8 @@ export interface FileEntry {
   };
   /** The collection it belongs to, by name. */
   collection?: string | null;
+  /** The folder that is all of the entry, which goes by its name. */
+  folder?: string | null;
 }
 
 export interface FileGroup {

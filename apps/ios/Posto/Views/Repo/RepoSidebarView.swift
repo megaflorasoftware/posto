@@ -401,29 +401,26 @@ private struct FileRow: View {
     /// Where it sits, in search results.
     var subtitle: String?
     @State private var confirmingDelete = false
+    @State private var deletion: EntryDeletion?
 
     var body: some View {
         link
         // Not a destructive role: that would take the row out before the
         // deletion is confirmed.
         .swipeActions(edge: .trailing) {
-            Button {
-                confirmingDelete = true
-            } label: {
+            Button(action: askToDelete) {
                 Label("Delete", systemImage: "trash")
             }
             .tint(.red)
         }
         .contextMenu {
-            Button(role: .destructive) {
-                confirmingDelete = true
-            } label: {
+            Button(role: .destructive, action: askToDelete) {
                 Label("Delete…", systemImage: "trash")
             }
         }
-        .confirmationDialog("Delete \(file.label)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+        .deletionDialog(isPresented: $confirmingDelete, deletion, title: "Delete \(file.label)?") { deletion in
             Button(isDataEntry ? "Delete Entry" : "Delete File", role: .destructive) {
-                Task { await repo.deleteFile(file.key) }
+                Task { await repo.deleteFile(file.key, deletion) }
             }
         } message: {
             Text(isDataEntry
@@ -431,6 +428,14 @@ private struct FileRow: View {
                  : "\(file.name) will be permanently deleted.")
         }
         .tag(file.key)
+    }
+
+    /// Finds out first what else goes with it.
+    private func askToDelete() {
+        Task {
+            deletion = await repo.deletion(of: file.key)
+            confirmingDelete = deletion != nil
+        }
     }
 
     /// iPhone pushes the file's editor; the split view selects the row,
@@ -466,6 +471,32 @@ private struct FileRow: View {
 
     /// An entry of a data file (its key adds the entry to the file's path).
     private var isDataEntry: Bool { file.key != file.path }
+}
+
+extension View {
+    /// Asks before a file is deleted: with what else goes, if anything does,
+    /// and otherwise with `title` and `message`.
+    func deletionDialog<Message: View>(
+        isPresented: Binding<Bool>,
+        _ deletion: EntryDeletion?,
+        title: String,
+        @ViewBuilder actions: @escaping (EntryDeletion) -> some View,
+        @ViewBuilder message: @escaping () -> Message
+    ) -> some View {
+        confirmationDialog(
+            deletion?.question?.title ?? title,
+            isPresented: isPresented,
+            titleVisibility: .visible,
+            presenting: deletion,
+            actions: actions
+        ) { deletion in
+            if let question = deletion.question {
+                Text(question.message)
+            } else {
+                message()
+            }
+        }
+    }
 }
 
 struct PublishButton: View {

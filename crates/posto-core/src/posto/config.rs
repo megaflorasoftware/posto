@@ -530,6 +530,12 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
 // (or by hand) survive a round-trip through an older build's UI; keys the
 // form cleared are removed, keeping every file a sparse overlay.
 
+/// Whether a settings file can be rewritten without losing what's in it. One
+/// with a mistake reads as empty.
+pub fn is_posto_source(source: &str) -> bool {
+    source.trim().is_empty() || matches!(parse_json(source), Ok(Value::Object(_)))
+}
+
 fn parse_source_object(source: Option<&str>) -> Map<String, Value> {
     source
         .and_then(|source| parse_json(source).ok())

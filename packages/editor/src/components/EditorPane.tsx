@@ -5,6 +5,8 @@ import type { FileEntry, FileGroup } from "@posto/ipc";
 import type { ContentEntry } from "@posto/core/pagescms/config";
 import { FormEditor } from "./FormEditor";
 import { DataFormEditor } from "./DataFormEditor";
+import type { FieldContext } from "./FieldEditor";
+import { entryFilename, filenameRules } from "../entryNames";
 import type { SaveState } from "../hooks/useCurrentFile";
 import { FieldTemplateActions } from "./FieldTemplateActions";
 import type { LoadedProject } from "../project";
@@ -22,6 +24,11 @@ export {
 export function EditorPane(props: {
   root: string;
   filePath: string | null;
+  /** The folder that is all of the open entry. */
+  folder?: string | null;
+  /** Which opening of a file this is: another after every other file, and the
+   * same after a rename. */
+  session?: number;
   fileContent: string;
   saveState: SaveState;
   entry: ContentEntry | null;
@@ -36,7 +43,7 @@ export function EditorPane(props: {
   onRenameFile: (filename: string) => Promise<boolean>;
   onRefreshFilename: (template: string) => void;
   onPostoSaved: () => void;
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: FieldContext["onReferenceCreated"];
   onBeforeMediaChange?: () => Promise<void>;
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   /** Reveals controls that write repository-level Posto configuration. */
@@ -55,12 +62,10 @@ export function EditorPane(props: {
   const { filePath, fileContent, entry, editorTab, dataEntry } = props;
   const developerMode = props.developerMode === true;
 
-  const fileName = dataEntry?.id ?? filePath?.split("/").pop() ?? "";
-  const filenameSchema =
-    entry?.fieldSchemas?.filename ??
-    (entry?.filename
-      ? { template: entry.filename, editBehavior: "controlled" as const }
-      : undefined);
+  const fileName = filePath
+    ? entryFilename({ path: filePath, folder: props.folder, dataEntry })
+    : "";
+  const filename = filenameRules(entry, dataEntry, fileName);
   const [filenameDraft, setFilenameDraft] = useState(fileName);
   useEffect(() => setFilenameDraft(fileName), [fileName]);
 
@@ -131,26 +136,25 @@ export function EditorPane(props: {
     />
   );
 
-  const filenameReadOnly =
-    !!dataEntry || !!(filenameSchema?.template && filenameSchema.editBehavior === "controlled");
+  // Edits that aren't in the file yet stay when it's renamed. Images beside it
+  // are found through its folder.
+  const documentKey = `${props.session ?? ""}:${filePath.slice(0, filePath.lastIndexOf("/"))}`;
   const filenameInput = (
     <TextInput
       className="pane-filename-input"
       size="xs"
       aria-label="Filename"
       value={filenameDraft}
-      readOnly={filenameReadOnly}
+      readOnly={filename.readOnly}
       rightSection={
-        !filenameReadOnly &&
-        filenameSchema?.template &&
-        filenameSchema.editBehavior === "manual" ? (
+        filename.regenerate !== null ? (
           <ActionIcon
             variant="subtle"
             color="gray"
             size="sm"
             title="Regenerate Filename from its template"
             aria-label="Regenerate Filename from its template"
-            onClick={() => props.onRefreshFilename(filenameSchema.template!)}
+            onClick={() => props.onRefreshFilename(filename.regenerate!)}
           >
             <RefreshCw size={15} />
           </ActionIcon>
@@ -169,13 +173,13 @@ export function EditorPane(props: {
     />
   );
   const filenameActions =
-    developerMode && entry && !dataEntry ? (
+    developerMode && entry?.type === "collection" && !dataEntry ? (
       <FieldTemplateActions
         root={props.root}
         collection={entry}
         fieldName="filename"
         label="Filename"
-        schema={filenameSchema}
+        schema={filename.schema}
         onPostoSaved={props.onPostoSaved}
         onGenerate={props.onRefreshFilename}
       />
@@ -195,7 +199,7 @@ export function EditorPane(props: {
         <div className="pane-header" data-tauri-drag-region>
           {props.headerLeading}
           <div className="pane-filename-header-control">
-            {filenameReadOnly ? (
+            {filename.readOnly ? (
               <div className="pane-filename-text">{fileName}</div>
             ) : (
               filenameInput
@@ -241,7 +245,8 @@ export function EditorPane(props: {
           rawEditor
         ) : dataEntry && entry ? (
           <DataFormEditor
-            key={`${filePath}:${dataEntry.collection}:${dataEntry.id}`}
+            key={`${documentKey}:${dataEntry.collection}:${dataEntry.id}`}
+            path={filePath}
             content={fileContent}
             entry={entry}
             dataEntry={dataEntry}
@@ -260,7 +265,7 @@ export function EditorPane(props: {
           // One FormEditor owns fields and body so edits round-trip through
           // the same parsed document.
           <FormEditor
-            key={filePath}
+            key={documentKey}
             path={filePath}
             content={fileContent}
             entry={entry}

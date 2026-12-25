@@ -115,6 +115,15 @@ impl FileSession {
             .spawn(async move { receiver.recv().await.ok() })
     }
 
+    /// Saves what it can, and is done once that's tried.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.update_file(cx, |file| file.retry_failed_save());
+        let saved = self.change_files(cx, |_| ());
+        cx.spawn(async move |_, _| {
+            saved.await;
+        })
+    }
+
     /// Runs work that may rewrite the open file. Edits are saved before it,
     /// and the editor shows what it left before the result arrives.
     pub fn change_files<T: Send + 'static>(
@@ -271,5 +280,24 @@ mod tests {
             assert_eq!(std::fs::read_to_string(kept).expect("kept"), "Two.\n");
             assert!(!Path::new(other).exists(), "there's only one");
         }
+    }
+
+    /// As before another site is opened, which would drop them.
+    #[gpui_kit::test]
+    fn edits_that_failed_are_tried_again_before_leaving(cx: &mut TestAppContext) {
+        let (dir, session) = session(cx);
+        let file = dir.path().join("trip/index.md");
+        std::fs::write(&file, b"Caf\xe9\n").expect("another editor");
+        session.update(cx, |session, cx| session.edit("Two.\n".into(), cx));
+        let flush = |cx: &mut TestAppContext| {
+            let flushed = session.update(cx, |session, cx| session.flush(cx));
+            cx.run_until_parked();
+            drop(flushed);
+            session.read_with(cx, |session, _| session.file().could_not_save())
+        };
+        assert!(flush(cx), "there's something to ask about");
+        std::fs::write(&file, "One.\n").expect("fixed");
+        assert!(!flush(cx));
+        assert_eq!(std::fs::read_to_string(&file).expect("file"), "Two.\n");
     }
 }

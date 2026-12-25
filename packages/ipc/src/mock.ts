@@ -25,8 +25,7 @@ import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
  * `demo-project.json` (crates/posto-engine/tests/mobile.rs). */
 const mockFiles: Record<string, string> = { ...demoSite };
 
-// Files removed via delete_file; list_files' static groups filter these out
-// so deletion is observable in the mock, mirroring the real backend.
+// Files removed; list_files' static groups filter these out so deletion is observable in the mock, mirroring the real backend.
 const mockDeleted = new Set<string>();
 const mockDirectories = new Set<string>();
 
@@ -196,7 +195,7 @@ function mockGroups(): FileGroup[] {
       ],
     },
   ].map((group) => {
-    // Files created through the mock (create_text_file) appear alongside
+    // Files created through the mock appear alongside
     // the static entries, like a real directory re-listing would show.
     const created = Object.keys(mockFiles)
       .filter(
@@ -232,6 +231,18 @@ const mockSite: MockFiles = {
   list: (dir) =>
     mockDirectories.has(dir) ? listMockDirFiles(dir, []).map(({ path }) => path) : [],
   groups: mockGroups,
+  write(path, content) {
+    if ((path.split("/").pop() ?? "").startsWith(".")) {
+      throw new Error(`Refusing to create a hidden file: ${path}`);
+    }
+    mockFiles[path] = content;
+    rememberMockPath(path);
+    mockDeleted.delete(path);
+  },
+  remove(path) {
+    delete mockFiles[path];
+    mockDeleted.add(path);
+  },
 };
 
 async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
@@ -382,37 +393,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       // Writing recreates a file that was deleted earlier.
       mockDeleted.delete(args?.path as string);
       return null;
-    case "create_text_file": {
-      const path = args?.path as string;
-      if ((path.split("/").pop() ?? "").startsWith(".")) {
-        throw new Error(`Refusing to create a hidden file: ${path}`);
-      }
-      if (path in mockFiles) throw new Error(`File already exists: ${path}`);
-      mockFiles[path] = args?.content as string;
-      rememberMockPath(path);
-      mockDeleted.delete(path);
-      return null;
-    }
-    case "rename_file": {
-      const from = args?.from as string;
-      const to = args?.to as string;
-      if ((to.split("/").pop() ?? "").startsWith(".")) {
-        throw new Error(`Refusing to create a hidden file: ${to}`);
-      }
-      if (to in mockFiles) throw new Error(`File already exists: ${to}`);
-      mockFiles[to] = mockFiles[from] ?? "";
-      rememberMockPath(to);
-      delete mockFiles[from];
-      mockDeleted.add(from);
-      mockDeleted.delete(to);
-      return null;
-    }
-    case "delete_file": {
-      const path = args?.path as string;
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      return null;
-    }
     case "delete_media_file": {
       const mediaRoot = args?.mediaRoot as string;
       const path = args?.filePath as string;
