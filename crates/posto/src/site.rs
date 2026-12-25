@@ -526,3 +526,61 @@ fn start_watching(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DisplayGroupNode, Refreshed, Site, SiteData};
+    use posto_core::project::data_document::{parse_data_document, DocumentFormat};
+    use posto_core::project::entry_identity::find_entry;
+    use posto_core::FileEntry;
+    use std::collections::BTreeSet;
+
+    fn files(nodes: &[DisplayGroupNode]) -> Vec<FileEntry> {
+        let files = |node: &DisplayGroupNode| {
+            let own = node.display.group.files.iter().cloned();
+            own.chain(files(&node.children)).collect::<Vec<_>>()
+        };
+        nodes.iter().flat_map(files).collect()
+    }
+
+    /// What's shown is worked out once for each state of the files, and has to
+    /// notice a change that it doesn't show itself.
+    #[test]
+    fn the_sidebar_knows_entries_as_they_are_in_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+            std::fs::write(path, text).expect("file");
+        };
+        write("_config.yml", "title: Site\n");
+        write("index.md", "---\n---\n");
+        let nav = "- label: Home\n  tags: [a]\n- label: About\n  tags: [b]\n";
+        write("_data/nav.yml", nav);
+        let root = dir.path().to_path_buf();
+        let site = Site {
+            repo_root: root.clone(),
+            root,
+        };
+        let data = SiteData::load(&site).expect("loaded");
+        let known = |data: &SiteData, text: &str| -> Vec<bool> {
+            let parsed = parse_data_document(text, DocumentFormat::Yaml);
+            let entries = files(&data.tree)
+                .into_iter()
+                .filter_map(|file| file.data_entry);
+            let entries = entries.filter(|entry| entry.collection == "nav");
+            entries
+                .map(|entry| find_entry(&parsed, &entry) == Ok(entry))
+                .collect()
+        };
+        assert_eq!(known(&data, nav), [true, true]);
+        // Only what's in a list, which no row or choice shows.
+        let edited = nav.replace("[b]", "[b, c]");
+        write("_data/nav.yml", &edited);
+        assert_eq!(known(&data, &edited), [false, false]);
+        let Ok(Refreshed::Data(data)) = data.refresh(&site, &BTreeSet::new()) else {
+            panic!("not refreshed");
+        };
+        assert_eq!(known(&data, &edited), [true, true]);
+    }
+}
