@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use crate::front_matter::front_matter;
+use crate::front_matter::{front_matter, prepare};
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
@@ -138,10 +138,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .unwrap_or_default();
             // Code (.ts, .css, config files, …) isn't content.
             if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path.to_text());
                 files.push(FileEntry {
-                    title: frontmatter_title(frontmatter.as_ref()),
-                    frontmatter,
                     name,
                     path: path.to_text(),
                     ..FileEntry::default()
@@ -150,8 +147,6 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
         }
     }
     if !files.is_empty() {
-        // Sort by what the sidebar displays: frontmatter title, else filename.
-        files.sort_by_key(|f| f.title.as_ref().unwrap_or(&f.name).to_lowercase());
         groups.push(FileGroup {
             label: dir.strip_prefix(root).unwrap_or(dir).to_text(),
             path: dir.to_text(),
@@ -179,6 +174,18 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
     let mut groups = Vec::new();
     let output = foreign_paths(&root);
     collect_groups(path, path, &output, &mut groups);
+    let files = groups.iter().flat_map(|group| &group.files);
+    prepare(&files.map(|file| file.path.clone()).collect::<Vec<_>>());
+    for group in &mut groups {
+        for file in &mut group.files {
+            file.frontmatter = frontmatter_scalars(&file.path);
+            file.title = frontmatter_title(file.frontmatter.as_ref());
+        }
+        // Sort by what the sidebar displays: frontmatter title, else filename.
+        group
+            .files
+            .sort_by_cached_key(|file| file.title.as_ref().unwrap_or(&file.name).to_lowercase());
+    }
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
     // All stylesheets in the tree form one flat "Styles" section, appended

@@ -410,6 +410,11 @@ pub(crate) fn derived_config(
         let named = sections.chain(content.terms.values());
         named.chain([&content.pages, &content.section_pages])
     };
+    let entries = groups().flat_map(|group| &group.entries);
+    let paths: Vec<_> = entries
+        .map(|entry| format!("{root}/{}", entry.path))
+        .collect();
+    io.prepare_front_matter(&paths);
     let taxonomies = config.taxonomies();
     let mut used: BTreeMap<String, FieldUsage> = BTreeMap::new();
     if !taxonomies.is_empty() {

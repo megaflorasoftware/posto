@@ -58,6 +58,21 @@ impl Schemas {
         }
     }
 
+    /// Reads every source again. It's the same as before unless they say
+    /// something else, which a change to one entry rarely makes them do.
+    pub fn reload(
+        self: &Arc<Self>,
+        root: &str,
+        adapter: &dyn ProjectAdapter,
+        io: &dyn ProjectIo,
+    ) -> Arc<Self> {
+        let next = Self::load(root, adapter, io, Some(self));
+        match next.config == self.config && next.error == self.error {
+            true => self.clone(),
+            false => Arc::new(next),
+        }
+    }
+
     /// Whether the framework's schemas exist to fall back on.
     pub fn has_derived(&self) -> bool {
         self.derived.is_some()

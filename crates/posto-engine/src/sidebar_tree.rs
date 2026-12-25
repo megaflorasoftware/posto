@@ -9,9 +9,11 @@ use posto_core::posto::config::expand_entry_name;
 use posto_core::project::layout::{SiteLayout, StaticFolder};
 use posto_core::schema::filename::is_index_file;
 use posto_core::schema::matching::{
-    collection_folder, match_collection_for_dir, match_entry, named_folders, takes_entries,
+    collection_folder, match_collection_for_dir, match_entry, named_folders, new_entry_folder,
+    takes_entries,
 };
 use posto_core::{Collection, EntryType, FileEntry, FileGroup, Language, SiteConfig};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -115,11 +117,11 @@ impl DisplayGroupNode {
 /// The site's folders with each entry that is a folder shown as one file in the
 /// folder above, by the folder's name, and so the page of a section. `None`
 /// when there are none.
-fn with_folder_entries(
-    groups: &[FileGroup],
+fn with_folder_entries<'a>(
+    groups: &'a [FileGroup],
     config: &SiteConfig,
     root: &str,
-) -> Option<Vec<FileGroup>> {
+) -> Option<Vec<Cow<'a, FileGroup>>> {
     let folder_name = |file: &FileEntry| {
         let (folder, own) = file.path.rsplit_once('/')?;
         if !is_index_file(own) {
@@ -148,7 +150,15 @@ fn with_folder_entries(
     let mut kept = Vec::with_capacity(groups.len());
     for group in groups {
         if group.kind.is_some() || group.data_collection.is_some() {
-            kept.push(group.clone());
+            kept.push(Cow::Borrowed(group));
+            continue;
+        }
+        let is_moved = |file: &FileEntry| {
+            let mut segments = file.path.rsplit('/');
+            segments.next().is_some_and(is_index_file)
+        };
+        if !group.files.iter().any(is_moved) {
+            kept.push(Cow::Borrowed(group));
             continue;
         }
         let mut files = Vec::with_capacity(group.files.len());
@@ -162,10 +172,13 @@ fn with_folder_entries(
             }
         }
         if !files.is_empty() || group.files.is_empty() {
-            kept.push(FileGroup {
+            kept.push(Cow::Owned(FileGroup {
                 files,
-                ..group.clone()
-            });
+                label: group.label.clone(),
+                path: group.path.clone(),
+                kind: None,
+                data_collection: None,
+            }));
         }
     }
     if moved.is_empty() {
@@ -174,6 +187,7 @@ fn with_folder_entries(
     for group in &mut kept {
         if group.kind.is_none() && group.data_collection.is_none() {
             if let Some(files) = moved.remove(&group.path) {
+                let group = group.to_mut();
                 group.files.extend(files);
                 sort_files(&mut group.files);
             }
@@ -181,12 +195,12 @@ fn with_folder_entries(
     }
     kept.extend(moved.into_iter().map(|(path, mut files)| {
         sort_files(&mut files);
-        FileGroup {
+        Cow::Owned(FileGroup {
             label: relative_path(root, &path).unwrap_or_default(),
             path,
             files,
             ..FileGroup::default()
-        }
+        })
     }));
     // As the backend lists them: folders by name, then what isn't one.
     kept.sort_by(|a, b| {
@@ -254,6 +268,27 @@ fn files_by_collection<'a>(
     parts
 }
 
+/// Where each collection comes among the others: by `.posto` order, then by
+/// label.
+fn collection_places(config: &SiteConfig) -> HashMap<&str, usize> {
+    let mut entries: Vec<&Collection> = config.content.iter().collect();
+    let compare = |a: &&Collection, b: &&Collection| {
+        compare_order(a.order, b.order)
+            .then_with(|| compare_labels(collection_label(a), collection_label(b)))
+    };
+    entries.sort_by(compare);
+    let mut place = 0;
+    let mut places = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        // Those that are equal stay in the order of their folders.
+        if index > 0 && compare(&entries[index - 1], entry) != Ordering::Equal {
+            place = index;
+        }
+        places.entry(entry.name.as_str()).or_insert(place);
+    }
+    places
+}
+
 /// Groups in display order with collection settings applied. Loose root files
 /// come first, then collections (by `.posto` order, then by label), then
 /// folders of files in no collection in the backend's order, then styles. A
@@ -274,11 +309,12 @@ pub fn sidebar_display_groups(
     };
 
     let shown = with_folder_entries(groups, config, root);
-    let groups = shown.as_deref().unwrap_or(groups);
+    let shown = shown.unwrap_or_else(|| groups.iter().map(Cow::Borrowed).collect());
     // Groups of one collection share its entry instead of each copying it.
     let mut shared: HashMap<*const Collection, Arc<Collection>> = HashMap::new();
     let mut displays: Vec<(u8, DisplayGroup)> = Vec::new();
-    for group in groups {
+    for group in &shown {
+        let group = group.as_ref();
         if group.kind.as_deref() == Some("styles") {
             displays.push((3, plain(group.clone())));
             continue;
@@ -293,7 +329,10 @@ pub fn sidebar_display_groups(
         for (entry, files) in parts {
             let mut group = FileGroup {
                 files,
-                ..group.clone()
+                label: group.label.clone(),
+                path: group.path.clone(),
+                kind: group.kind.clone(),
+                data_collection: group.data_collection.clone(),
             };
             let Some(entry) = entry else {
                 displays.push((if group.label.is_empty() { 0 } else { 2 }, plain(group)));
@@ -327,19 +366,34 @@ pub fn sidebar_display_groups(
             ));
         }
     }
-    displays.sort_by(|(a_tier, a), (b_tier, b)| {
-        let order = |display: &DisplayGroup| display.collection.as_ref().and_then(|c| c.order);
-        let label = |display: &DisplayGroup| {
-            display
-                .collection
-                .as_ref()
-                .map_or_else(String::new, |c| collection_label(c).to_string())
+    // Those without any entries are where the first one is made.
+    for entry in &config.content {
+        let is_shown = shared.contains_key(&std::ptr::from_ref(entry));
+        let is_folder = entry.kind == EntryType::Collection && entry.data_file.is_none();
+        if is_shown || !is_folder || !takes_entries(entry) {
+            continue;
+        }
+        let Some(folder) = new_entry_folder(entry) else {
+            continue;
         };
-        a_tier
-            .cmp(b_tier)
-            .then_with(|| compare_order(order(a), order(b)))
-            .then_with(|| compare_labels(&label(a), &label(b)))
-            .then_with(|| b.exact.cmp(&a.exact))
+        displays.push((
+            1,
+            DisplayGroup {
+                group: FileGroup {
+                    label: collection_label(entry).to_string(),
+                    path: joined_path(root, &folder),
+                    ..FileGroup::default()
+                },
+                collection: Some(Arc::new(entry.clone())),
+                exact: true,
+            },
+        ));
+    }
+    let places = collection_places(config);
+    displays.sort_by_key(|(tier, display)| {
+        let collection = display.collection.as_ref();
+        let place = collection.and_then(|collection| places.get(collection.name.as_str()));
+        (*tier, place.copied(), !display.exact)
     });
     displays.into_iter().map(|(_, display)| display).collect()
 }
