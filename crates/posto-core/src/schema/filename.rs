@@ -369,7 +369,8 @@ pub fn renamed_folder(
 }
 
 /// Filename a file should have after its frontmatter changed, per the
-/// pattern. An index file keeps its name, and a translation its language. Date/time tokens keep the values baked into the current filename
+/// pattern. An index file keeps its name, a translation its language, and any
+/// file its extension: the template's is for new ones. Date/time tokens keep the values baked into the current filename
 /// when it still matches the pattern (a title edit must not move an old
 /// post's date prefix to today); only when it doesn't do they fall back to
 /// now. Returns `None` when the pattern derives from no fields, a needed
@@ -385,13 +386,11 @@ pub fn renamed_filename(
         return None;
     }
     // Where new entries are folders, a file is still named like them.
-    let in_folder = bundle_pattern(pattern).map(|(folder, _)| {
-        let extension = current_name.rsplit_once('.').map_or("", |(_, last)| last);
-        format!("{folder}.{extension}")
-    });
-    let pattern = in_folder.as_deref().unwrap_or(pattern);
+    let extension = current_name.rfind('.').filter(|dot| *dot > 0);
+    let extension = extension.map_or("", |dot| &current_name[dot..]);
+    let pattern = format!("{}{extension}", stem_pattern(pattern));
     let language = language_suffix(current_name);
-    renamed(pattern, entry, values, current_name, language)
+    renamed(&pattern, entry, values, current_name, language)
 }
 
 fn renamed(

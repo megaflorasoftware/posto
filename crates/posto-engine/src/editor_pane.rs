@@ -228,8 +228,16 @@ pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
 }
 
 /// What would be lost with a window: for each file, by its path, the values
-/// that couldn't be saved.
-pub fn lost_notice(files: &[(String, Vec<Unsaved>)]) -> Option<String> {
+/// that couldn't be saved, and the files that couldn't be written.
+pub fn lost_notice(files: &[(String, Vec<Unsaved>)], unwritten: &[String]) -> Option<String> {
+    let name_of = |path: &String| path.rsplit('/').next().unwrap_or(path).to_string();
+    let unwritten: Vec<_> = unwritten.iter().map(name_of).collect();
+    let unwritten = (!unwritten.is_empty()).then(|| {
+        format!(
+            "Saving failed, so your last edits aren't in {}.",
+            unwritten.join(", ")
+        )
+    });
     let lines: Vec<_> = files
         .iter()
         .filter_map(|(path, unsaved)| {
@@ -237,12 +245,14 @@ pub fn lost_notice(files: &[(String, Vec<Unsaved>)]) -> Option<String> {
             Some(format!("{name}: {}.", unsaved_list(unsaved)?))
         })
         .collect();
-    (!lines.is_empty()).then(|| {
+    let values = (!lines.is_empty()).then(|| {
         format!(
             "These values don't fit their fields, so they aren't in the files:\n{}",
             lines.join("\n")
         )
-    })
+    });
+    let notices: Vec<_> = unwritten.into_iter().chain(values).collect();
+    (!notices.is_empty()).then(|| notices.join("\n\n"))
 }
 
 #[cfg(test)]
@@ -277,10 +287,14 @@ mod tests {
             ("/site/b.md".to_string(), Vec::new()),
         ];
         assert_eq!(
-            lost_notice(&files).as_deref(),
+            lost_notice(&files, &[]).as_deref(),
             Some("These values don't fit their fields, so they aren't in the files:\na.md: Title is required; Price: Must be at least 1.")
         );
-        assert_eq!(lost_notice(&files[1..]), None);
+        assert_eq!(lost_notice(&files[1..], &[]), None);
+        assert_eq!(
+            lost_notice(&files[1..], &["/site/b.md".into()]).as_deref(),
+            Some("Saving failed, so your last edits aren't in b.md.")
+        );
     }
 
     #[test]

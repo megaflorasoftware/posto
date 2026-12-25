@@ -249,11 +249,14 @@ fn a_repository_cloned_into_the_output_folder_is_left_alone() {
 }
 
 #[test]
-fn pulling_replaces_built_files_and_leaves_the_rest_in_place() {
+fn pulling_leaves_built_files_in_place() {
     let f = fixture();
     commit_files(&f, &["hugo.toml"]);
     open(&f.other).pull().unwrap();
-    write(&f.local, "public/index.html", "built here\n");
+    // The same file isn't lost, and Finder's are no loss.
+    write(&f.local, "public/index.html", "from the server\n");
+    write(&f.local, "public/.DS_Store", "finder");
+    write(&f.other, "public/.DS_Store", "another finder");
     write(&f.local, "public/only-here.html", "built here\n");
     write(&f.local, "index.md", "# home, local draft\n");
     write(&f.local, "posts/first.md", "local draft\n");
@@ -340,7 +343,7 @@ fn files_left_out_elsewhere_do_not_block_a_pull() {
 }
 
 #[test]
-fn built_files_do_not_stop_a_branch_switch() {
+fn only_built_files_that_would_be_lost_stop_a_branch_switch() {
     let f = fixture();
     commit_files(&f, &["hugo.toml"]);
     let client = open(&f.local);
@@ -350,25 +353,29 @@ fn built_files_do_not_stop_a_branch_switch() {
     commit_all(&f.local, "commit the build");
     client.checkout_branch("main", false, false).unwrap();
     write(&f.local, "public/index.html", "built here\n");
+    write(&f.local, "public/only-here.html", "built here\n");
 
-    // Only the edit is in the way.
     write(&f.local, "index.md", "# a draft\n");
     let refused = client.checkout_branch("built", false, false).unwrap();
     assert_eq!(
         (refused.switched, refused.conflicts),
-        (false, vec!["index.md".to_string()])
+        (
+            false,
+            vec!["index.md".to_string(), "public/index.html".to_string()]
+        )
     );
     assert_eq!(read(&f.local, "public/index.html"), "built here\n");
 
     client.revert_file("index.md").unwrap();
+    // The same build again.
+    write(&f.local, "public/index.html", "committed build\n");
     assert!(
         client
             .checkout_branch("built", false, false)
             .unwrap()
             .switched
     );
-    assert_eq!(read(&f.local, "public/index.html"), "committed build\n");
-    assert!(paths(&client).is_empty());
+    assert_eq!(read(&f.local, "public/only-here.html"), "built here\n");
 }
 
 fn left_out(client: &Client) -> Vec<String> {
@@ -486,4 +493,79 @@ fn reverting_a_file_with_brackets_in_its_name_reverts_only_that() {
     let client = open(&f.local);
     client.revert_file("src/pages/[slug].md").unwrap();
     assert_eq!(paths(&client), ["src/pages/s.md"]);
+}
+
+/// On `main`, with a file in the build's folder that the branch `other` has
+/// another version of.
+fn with_files_of_another_branch(f: &Fixture) -> Client {
+    write(&f.local, "astro.config.mjs", "");
+    commit_all(&f.local, "a site");
+    let client = open(&f.local);
+    client.checkout_branch("other", true, false).unwrap();
+    write(&f.local, "dist/notes.md", "committed\n");
+    commit_all(&f.local, "notes");
+    client.checkout_branch("main", false, false).unwrap();
+    assert!(!f.local.join("dist").exists());
+    write(&f.local, "dist/notes.md", "only here\n");
+    client
+}
+
+#[test]
+fn switching_branches_keeps_files_that_are_left_out() {
+    let f = fixture();
+    let client = with_files_of_another_branch(&f);
+    assert!(paths(&client).is_empty(), "it's left out");
+    let refused = client.checkout_branch("other", false, false).unwrap();
+    assert!(!refused.switched);
+    assert_eq!(refused.conflicts, ["dist/notes.md"]);
+    assert_eq!(read(&f.local, "dist/notes.md"), "only here\n");
+    // Once the user has seen which they are.
+    let forced = client.checkout_branch("other", false, true).unwrap();
+    assert!(forced.switched);
+    assert_eq!(read(&f.local, "dist/notes.md"), "committed\n");
+}
+
+#[test]
+fn switching_branches_keeps_files_that_git_ignores() {
+    let f = fixture();
+    let client = with_files_of_another_branch(&f);
+    write(&f.local, ".gitignore", "dist\n");
+    let refused = client.checkout_branch("other", false, false).unwrap();
+    assert_eq!(refused.conflicts, ["dist/notes.md"]);
+    assert_eq!(read(&f.local, "dist/notes.md"), "only here\n");
+}
+
+#[test]
+fn pulling_keeps_files_that_are_left_out() {
+    for edited in [false, true] {
+        for diverged in [false, true] {
+            let f = fixture();
+            commit_files(&f, &["astro.config.mjs"]);
+            open(&f.other).pull().unwrap();
+            server_change(&f, "dist/notes.md", "from the server\n", "notes");
+            write(&f.local, "dist/notes.md", "only here\n");
+            if diverged {
+                write(&f.local, "posts/second.md", "mine\n");
+                let repo = git2::Repository::open(&f.local).unwrap();
+                let mut index = repo.index().unwrap();
+                index.add_path(Path::new("posts/second.md")).unwrap();
+                index.write().unwrap();
+                let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+                let (sig, head) = (repo.signature().unwrap(), repo.head().unwrap());
+                let head = head.peel_to_commit().unwrap();
+                repo.commit(Some("HEAD"), &sig, &sig, "mine", &tree, &[&head])
+                    .unwrap();
+            }
+            if edited {
+                write(&f.local, "index.md", "edited\n");
+            }
+            let before = head_oid(&f.local);
+            let error = open(&f.local).pull().unwrap_err();
+            assert!(error.contains("dist/notes.md"), "{error}");
+            assert_eq!(read(&f.local, "dist/notes.md"), "only here\n");
+            assert_eq!(head_oid(&f.local), before);
+            let index = if edited { "edited\n" } else { "# home\n" };
+            assert_eq!(read(&f.local, "index.md"), index);
+        }
+    }
 }

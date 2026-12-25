@@ -9,10 +9,11 @@ use super::addresses::{is_prose, Found, Moves, Syntax};
 use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
+use crate::current_file::FileChanges;
 use crate::editor_tabs::is_markdown;
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
-use posto_core::media::paths::{resolve_media_for_value, resolve_relative_media_path};
+use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relative_media_path};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
@@ -85,10 +86,27 @@ pub enum LeftBehind {
 /// What became of a change to media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaOutcome {
-    Done(ImageLibraryReferenceUpdatePlan),
+    Done {
+        plan: ImageLibraryReferenceUpdatePlan,
+        /// Files and folders, by their old and new paths.
+        moved: Vec<(String, String)>,
+    },
     /// Nothing changed yet: these files, relative to the site, seem to mention
     /// the media and would keep its old address.
     Asks(Vec<String>),
+}
+
+impl MediaOutcome {
+    /// What an open file has to follow.
+    pub fn changes(&self) -> FileChanges {
+        FileChanges {
+            moved: match self {
+                Self::Done { moved, .. } => moved.clone(),
+                Self::Asks(_) => Vec::new(),
+            },
+            removed: Vec::new(),
+        }
+    }
 }
 
 /// The question about files that would keep a file's old address.
@@ -578,12 +596,14 @@ impl Planner<'_> {
 
     /// Whether the text could need a change, so that it's worth parsing.
     fn concerns(&self, text: &str) -> bool {
+        let text = &composed(text);
         self.moves.named_in(text)
             || self.relocations().iter().any(|moved| {
-                let name = moved.old_image_path.rsplit('/').next().unwrap_or_default();
-                (moved.old_entry_id != moved.new_entry_id && text.contains(&moved.old_entry_id))
+                let name = &composed(moved.old_image_path.rsplit('/').next().unwrap_or_default());
+                let id = composed(&moved.old_entry_id);
+                (moved.old_entry_id != moved.new_entry_id && text.contains(id.as_ref()))
                     || (moved.new_alt.is_some()
-                        && (text.contains(name) || text.contains(&encode_path(name))))
+                        && (text.contains(name.as_ref()) || text.contains(&encode_path(name))))
             })
     }
 
@@ -779,11 +799,12 @@ impl Planner<'_> {
             return address == image;
         }
         let decoded = decode_uri_component(address).unwrap_or_else(|| address.to_string());
-        resolve_relative_media_path(document, address).as_deref() == Some(image)
+        let is_image = |file: &str| composed(file) == composed(image);
+        resolve_relative_media_path(document, address).is_some_and(|file| is_image(&file))
             || self
                 .moves
                 .files_at(&decoded, values)
-                .any(|file| file == image)
+                .any(|file| is_image(&file))
     }
 
     /// The changes to an entry's image fields and to its references to the
@@ -810,7 +831,7 @@ impl Planner<'_> {
                     // Later relocations of one entry win.
                     let mut relocations = self.relocations().iter().rev();
                     relocations
-                        .find(|moved| moved.old_entry_id == value)
+                        .find(|moved| composed(&moved.old_entry_id) == composed(value))
                         .map(|moved| moved.new_entry_id.clone())
                 } else if is_image_value_field(field) && self.moves.named_in(value) {
                     let media = resolve_media_for_value(self.change.config, field, value, values);

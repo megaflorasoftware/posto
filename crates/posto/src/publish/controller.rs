@@ -19,7 +19,7 @@ use gpui_kit::{prelude::*, *};
 use posto_backend::git::ChangedFile;
 use posto_backend::paths::PathExt as _;
 use posto_core::{FileGroup, SiteConfig};
-use posto_engine::current_file::{FileEvent, RequestId};
+use posto_engine::current_file::{FileChanges, FileEvent, RequestId};
 use posto_engine::media::media_io::MediaCredential;
 use posto_engine::publish::branches::{self, BranchPick, Branches, SwitchResult};
 use posto_engine::publish::deployment::{
@@ -460,13 +460,17 @@ impl SiteGit {
                 let (root, file, open) = (root.clone(), file.clone(), open.clone());
                 move |_| {
                     let result = git_sync::revert_change(&root, &file);
-                    let content = match (&result, open) {
+                    let content = match (&result, &open) {
                         (Ok(()), Some(open)) if reverting_open && !deleted => {
-                            Some(posto_backend::fs::read_text_file(open))
+                            Some(posto_backend::fs::read_text_file(open.clone()))
                         }
                         _ => None,
                     };
-                    (result, content)
+                    let mut changes = FileChanges::default();
+                    if result.is_ok() && deleted {
+                        changes.removed.extend(open.filter(|_| reverting_open));
+                    }
+                    ((result, content), changes)
                 }
             })
         });
@@ -491,8 +495,9 @@ impl SiteGit {
                             Some(Ok(content)) => {
                                 open.set_content_from_disk(content);
                             }
-                            // Deleted, or gone missing: nothing left to show.
-                            _ => open.close_file(),
+                            // Gone missing: nothing left to show.
+                            Some(Err(_)) => open.close_file(),
+                            None => {}
                         })
                     });
                 }

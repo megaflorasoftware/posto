@@ -1,6 +1,7 @@
 //! The on-disk record that lets an interrupted media publish be undone or
 //! finished. It lives in the git directory, so it is never part of the site.
 
+use crate::fs::link_target;
 use crate::paths::PathExt as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -92,7 +93,9 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 /// Replaces a file in one step, so a crash leaves the old or new content intact.
+/// Of a link, that's the file it leads to.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = &link_target(path)?;
     let staged = staged_path(path);
     let permissions = std::fs::metadata(path).ok().map(|file| file.permissions());
     let result = write_durably(&staged, bytes)
@@ -198,6 +201,7 @@ impl Journal {
             .map(|file| Ok((self.file_location(file, roots)?, &file.backup)))
             .collect::<Result<Vec<_>, String>>()?;
         for (path, backup) in files {
+            let path = link_target(&path).unwrap_or(path);
             // A crash mid-write can strand the staged copy beside the file.
             let _ = std::fs::remove_file(staged_path(&path));
             let backup = backups.join(backup);

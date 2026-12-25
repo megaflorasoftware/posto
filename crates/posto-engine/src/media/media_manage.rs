@@ -13,6 +13,9 @@ use super::image_library_references::{
 };
 use super::media_moves::metadata_alt;
 use super::paths::{file_path_dirname, normalize_file_path};
+use super::public_media_files::is_public_media_file;
+use crate::current_file::FileChanges;
+use crate::file_paths::names_for_question;
 use posto_backend::media::deletes::DeleteIntent;
 use posto_core::media::sources::cdn_object_for_url;
 use posto_core::project::entry_ids::EntryIdSource;
@@ -165,7 +168,10 @@ pub fn rename_file_media_item(
         return Err(error);
     }
     if filename == current {
-        return Ok(MediaOutcome::Done(Default::default()));
+        return Ok(MediaOutcome::Done {
+            plan: ImageLibraryReferenceUpdatePlan::default(),
+            moved: Vec::new(),
+        });
     }
     let target_path = format!("{}/{filename}", file_path_dirname(&source_path));
     let plan = plan_reference_updates(&MediaChange {
@@ -192,33 +198,102 @@ pub fn rename_file_media_item(
             posto_backend::fs::rename_media_file(media_root.to_string(), target_path, source_path);
         return Err(error);
     }
-    Ok(MediaOutcome::Done(plan))
+    Ok(MediaOutcome::Done {
+        plan,
+        moved: vec![(source_path, target_path)],
+    })
 }
 
 /// What a delete got through. The dialog refreshes when anything was
 /// deleted, even if a later item failed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeleteOutcome {
-    pub deleted_any: bool,
+    /// The files and folders that are gone.
+    pub deleted: Vec<String>,
     pub error: Option<String>,
+    /// Nothing was deleted yet: the folders also have these files, which
+    /// aren't media, as [`other_files`] has them.
+    pub asks: Vec<String>,
+}
+
+impl DeleteOutcome {
+    /// What an open file has to follow.
+    pub fn changes(&self) -> FileChanges {
+        FileChanges {
+            removed: self.deleted.clone(),
+            ..FileChanges::default()
+        }
+    }
+}
+
+/// The files in folders of media that aren't, by their path in the media
+/// root: pages, say, on a site that serves its whole folder. Library entries'
+/// own files, in `metadata`, belong to the media. Blocks.
+pub fn other_files(
+    media_root: &str,
+    directories: &[String],
+    metadata: &[ImageLibraryAsset],
+) -> Vec<String> {
+    let root = media_root.trim_end_matches('/');
+    let is_other = |path: &String| {
+        let hidden = path.split('/').any(|part| part.starts_with('.'));
+        let known = || {
+            let path = format!("{root}/{path}");
+            metadata.iter().any(|asset| asset.metadata_path == path)
+        };
+        hidden || !(is_public_media_file(path) || known())
+    };
+    let files = directories.iter().flat_map(|directory| {
+        let inside = directory.strip_prefix(root).unwrap_or(directory);
+        let inside = inside.trim_start_matches('/').to_string();
+        let files = posto_backend::fs::everything_in(directory).into_iter();
+        files.map(move |file| format!("{inside}/{file}"))
+    });
+    files.filter(is_other).collect()
+}
+
+/// What the delete dialogs say about [`other_files`].
+pub fn other_files_text(files: &[String]) -> Option<String> {
+    let kind = match files.len() {
+        0 => return None,
+        1 => "a file that isn't media".to_string(),
+        count => format!("{count} files that aren't media"),
+    };
+    Some(format!(
+        "That includes {kind}: {}.",
+        names_for_question(files)
+    ))
+}
+
+/// The files that the user hasn't been told about.
+fn unmentioned(others: Vec<String>, agreed: &[String]) -> Option<DeleteOutcome> {
+    let all_known = others.iter().all(|file| agreed.contains(file));
+    (!all_known).then(|| DeleteOutcome {
+        asks: others,
+        ..DeleteOutcome::default()
+    })
 }
 
 /// Deletes files, then folders, from a file media root, stopping at the
-/// first failure.
+/// first failure. Folders with files that aren't media need those `agreed` to.
 pub fn delete_file_media_items(
     media_root: &str,
     files: &[String],
     directories: &[String],
+    agreed: &[String],
 ) -> DeleteOutcome {
+    if let Some(asks) = unmentioned(other_files(media_root, directories, &[]), agreed) {
+        return asks;
+    }
     let mut outcome = DeleteOutcome::default();
     let result = (|| {
         for file in files {
             posto_backend::fs::delete_media_file(media_root.to_string(), file.clone())?;
-            outcome.deleted_any = true;
+            outcome.deleted.push(file.clone());
         }
         for directory in directories {
             posto_backend::fs::delete_media_directory(media_root.to_string(), directory.clone())?;
-            outcome.deleted_any = true;
+            outcome.deleted.push(directory.clone());
         }
         Ok::<_, String>(())
     })();
@@ -294,12 +369,18 @@ pub fn delete_library_items(
     directories: &[String],
     library_assets: &[ImageLibraryAsset],
     cdn: Option<&CdnDeleteContext>,
+    agreed: &[String],
 ) -> DeleteOutcome {
+    let others = other_files(library_root, directories, library_assets);
+    if let Some(asks) = unmentioned(others, agreed) {
+        return asks;
+    }
     let mut outcome = DeleteOutcome::default();
     let result = (|| {
         for asset in assets {
             delete_library_asset(library_root, asset, cdn)?;
-            outcome.deleted_any = true;
+            outcome.deleted.push(asset.metadata_path.clone());
+            outcome.deleted.extend(asset.image_path.clone());
         }
         for directory in directories {
             let prefix = format!("{directory}/");
@@ -312,7 +393,7 @@ pub fn delete_library_items(
                 library_root.to_string(),
                 directory.clone(),
             )?;
-            outcome.deleted_any = true;
+            outcome.deleted.push(directory.clone());
         }
         Ok::<_, String>(())
     })();
@@ -399,9 +480,10 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         let next_alt = metadata_alt(metadata);
         let (Some(image_reference), Some(next_alt)) = (image_reference, next_alt) else {
             posto_backend::fs::write_text_file(asset.metadata_path.clone(), serialized)?;
-            return Ok(MediaOutcome::Done(
-                ImageLibraryReferenceUpdatePlan::default(),
-            ));
+            return Ok(MediaOutcome::Done {
+                plan: ImageLibraryReferenceUpdatePlan::default(),
+                moved: Vec::new(),
+            });
         };
         let plan = plan_with(ImageLibraryRelocation {
             old_entry_id: asset.entry_id.clone(),
@@ -418,7 +500,10 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
             );
             return Err(error);
         }
-        return Ok(MediaOutcome::Done(plan));
+        return Ok(MediaOutcome::Done {
+            plan,
+            moved: Vec::new(),
+        });
     };
 
     let image_directory = &image_path[..image_path.rfind('/').unwrap_or(0)];
@@ -477,7 +562,13 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         );
         return Err(error);
     }
-    Ok(MediaOutcome::Done(plan))
+    Ok(MediaOutcome::Done {
+        plan,
+        moved: vec![
+            (image_path.clone(), target_image_path),
+            (asset.metadata_path.clone(), target_metadata_path),
+        ],
+    })
 }
 
 #[cfg(test)]
