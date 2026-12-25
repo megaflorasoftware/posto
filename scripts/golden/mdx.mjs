@@ -7,7 +7,7 @@
 // TypeScript types; the resolve hook adds the `.ts` the sources leave off.
 
 import { registerHooks } from "node:module";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -172,56 +172,6 @@ const pathPairs = [
   ["src/a.mdx", "pkg"],
 ];
 
-const relativePairs = [
-  ["src/content/blog/post.mdx", "src/components/Card.astro"],
-  ["src/content/blog/post.mdx", "src/content/blog/Card.astro"],
-  ["post.mdx", "Card.astro"],
-  ["post.mdx", "src/Card.astro"],
-  ["a/b/c.mdx", "a/b"],
-  ["a/b/c.mdx", "x/y/z.astro"],
-];
-
-const fileNames = [
-  "captioned-image.astro",
-  "Card.astro",
-  "my_component.name.astro",
-  "noext",
-  ".hidden",
-  "a--b__c  d.astro",
-  "über-card.astro",
-  "ßeta.astro",
-  "😀-face.astro",
-  "",
-];
-
-const astroSources = [
-  `---\ninterface Props { title: string; count?: number }\n---\n<div><slot /><slot name="footer"/><slot name='footer'/><slot name="aside"></slot></div>`,
-  `<slot name="a"><slot>`,
-  `---\r\nconst x = 1;\r\n---\r\n<slot\nname="crlf" />`,
-  `<slotted /><slot-x /><slot>`,
-  `no slots`,
-  `---\nexport interface Props extends Base<T> {\n  readonly id: string,\n  tags: string[]\n  kind: 'a' | "b"\n  onClick(): void;\n  nested: { a: number; b?: { c: string } };\n  map: Record<string, number>;\n  fn: (a: number, b: string) => void;\n}\n---`,
-  `---\ntype Props = {\n  a: string;\n  b?: 'x' | 'y';\n};\n---`,
-  `---\nimport type { CollectionEntry } from 'astro:content';\ntype Props = CollectionEntry<'blog'>['data'];\n---`,
-  `---\nimport type { CollectionEntry as E } from "astro:content";\ntype A = E<'a'>;\ntype B = A['data'];\ninterface Props { b: B; c: A }\n---`,
-  `---\nimport type * as C from 'astro:content';\ninterface Props { k: C.CollectionKey; e: C . CollectionEntry<'x'>; i: import("astro:content").SchemaContext }\n---`,
-  `---\nconst s = "type Fake = string;";\ntype Props = { a: string };\n---`,
-  `---\ntype Props = { unterminated: string;\n---`,
-  `interface Props { é: string; ü?: number; emoji: '🎉' | "✓" }`,
-];
-
-const typeBodies = [
-  "a: string; b?: number",
-  "readonly a: string\nreadonly: boolean",
-  "a: { b: string; c: number }, d: 'x;y'",
-  "fn: (x: number) => void; g: Array<string>",
-  "method(): void; other?(): string",
-  "a: string;;;",
-  "",
-  "é: string",
-  "a: `tpl;${x}`; b: string",
-];
-
 /** JSON can't hold undefined, so it's tagged; objects keep JS key order. */
 function encode(value) {
   if (value === undefined) return { undefined: true };
@@ -232,6 +182,12 @@ function encode(value) {
   if (typeof value === "number") return { number: String(value) };
   return { scalar: value };
 }
+
+const out = join(root, "crates/posto-core/tests/golden/mdx.json");
+
+// Rust alone finds components and reads their props now. Those records stay.
+const recorded = JSON.parse(readFileSync(out, "utf8"));
+const { relativeImportPath, componentName, astro, typeMembers } = recorded;
 
 const result = {
   elements: elements.map((src) => ({
@@ -280,20 +236,10 @@ const result = {
     spec,
     result: mdx.resolveImportPath(file, spec),
   })),
-  relativeImportPath: relativePairs.map(([from, to]) => ({
-    from,
-    to,
-    result: mdx.relativeImportPath(from, to),
-  })),
-  componentName: fileNames.map((file) => ({ file, name: mdx.componentNameFromFile(file) })),
-  astro: astroSources.map((source) => ({
-    source,
-    slots: mdx.parseAstroSlots(source),
-    props: mdx.parseAstroProps(source),
-    propsType: mdx.parseAstroPropsType(source),
-    exportedProps: mdx.parseAstroExportedType(source, "Props"),
-  })),
-  typeMembers: typeBodies.map((body) => ({ body, defs: mdx.parseTypeMembers(body) })),
+  relativeImportPath,
+  componentName,
+  astro,
+  typeMembers,
   literals: [
     "1",
     "-2.5e3",
@@ -353,7 +299,5 @@ const result = {
   })),
 };
 
-const out = join(root, "crates/posto-core/tests/golden/mdx.json");
-mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(result, null, 1) + "\n");
 console.log(`wrote ${out}`);

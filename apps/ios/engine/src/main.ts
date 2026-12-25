@@ -28,7 +28,7 @@ import {
 } from "./extras";
 import type { FieldTemplateSchema } from "@posto/core/pagescms/config";
 import type { CdnSource } from "@posto/core/media/sources";
-import type { FormStore } from "./forms";
+import type { FormStore } from "../../../../packages/editor/src/forms";
 import {
   dispatchBackendEvent,
   errorMessage,
@@ -48,12 +48,13 @@ import {
   referenceDraftScope,
   startReferenceDraft,
 } from "./references";
-import { fieldAt, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
+import { fieldFor, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
 import type { Field } from "@posto/core/pagescms/config";
 import type { DocumentSession, FieldScope } from "./document";
+import { shownValues } from "./fieldViews";
 import { MediaSession } from "./media";
 import { RepoSession, type RepoIdentity } from "./repo";
-import { pageOnSite, seoPreview, siteUrl } from "./site";
+import { pageOnSite, previewRoute, seoPreview, siteUrl } from "./site";
 
 installRuntime();
 
@@ -116,7 +117,7 @@ function fieldTarget(args: Args): {
   const { store } = formFor(target);
   return {
     document: requireRepo().requireDocument(),
-    field: store ? fieldAt(store.fields, path(args)) : undefined,
+    field: store ? fieldFor(store.fields, store.values(), path(args)) : undefined,
     scope: target === "reference" ? referenceDraftScope(requireRepo()) : undefined,
   };
 }
@@ -125,7 +126,7 @@ function formResult(target: string, store: FormStore | null) {
   if (!store) return requireRepo().requireDocument().view();
   void target;
   return {
-    values: store.values(),
+    values: shownValues(store.fields, store.values()),
     errors: Object.fromEntries(store.errors()),
     dates: dateControls(store.fields, store.values()),
   };
@@ -149,9 +150,9 @@ function formEdit(
 /** The item a list append adds: the one given, else the list field's new
  * item built here, so an object's keys keep the schema's order (Swift's
  * dictionaries don't keep any). */
-function newListItem(args: Args, fields: Field[]): unknown {
+function newListItem(args: Args, fields: Field[], values: Record<string, unknown>): unknown {
   if (args.value !== undefined) return args.value;
-  const field = fieldAt(fields, path(args));
+  const field = fieldFor(fields, values, path(args));
   return field ? newItemValue(field) : "";
 }
 
@@ -312,8 +313,10 @@ const methods: Record<string, Method> = {
   // (see INLINE_SELECT_OPTIONS). Any form; no document needed.
   "form.selectOptions": (args) => {
     const { store } = formFor((args.form as string | undefined) ?? "document");
-    const fields = store ? store.fields : requireRepo().requireDocument().formFields;
-    const field = fieldAt(fields, path(args));
+    const document = store ? null : requireRepo().requireDocument();
+    const field = store
+      ? fieldFor(store.fields, store.values(), path(args))
+      : fieldFor(document!.formFields, document!.formValues, path(args));
     return field?.type === "select" ? selectValues(field) : [];
   },
   "doc.referenceOptions": (args) => requireRepo().requireDocument().referenceOptions(path(args)),
@@ -349,8 +352,12 @@ const methods: Record<string, Method> = {
   "form.listAppend": (args) =>
     formEdit(
       args,
-      (store) => store.listAppend(path(args), newListItem(args, store.fields)),
-      (document) => document.listAppend(path(args), newListItem(args, document.formFields)),
+      (store) => store.listAppend(path(args), newListItem(args, store.fields, store.values())),
+      (document) =>
+        document.listAppend(
+          path(args),
+          newListItem(args, document.formFields, document.formValues),
+        ),
     ),
   "form.listRemove": (args) =>
     formEdit(
@@ -368,7 +375,7 @@ const methods: Record<string, Method> = {
   "form.editDate": (args) => {
     const target = (args.form as string | undefined) ?? "document";
     const { store } = formFor(target);
-    const values = store ? store.values() : requireRepo().requireDocument().view().form?.values;
+    const values = store ? store.values() : requireRepo().requireDocument().formValues;
     let current: unknown = values;
     for (const key of path(args)) {
       current =
@@ -387,8 +394,7 @@ const methods: Record<string, Method> = {
     const document = requireOpen(args.session);
     const schemaPath = (args.path as ValuePath).filter((key) => typeof key === "string").join(".");
     const template = document.entry?.fieldSchemas?.[schemaPath]?.template;
-    const values = document.view().form?.values ?? {};
-    const value = template ? expandFieldTemplate(template, values) : null;
+    const value = template ? expandFieldTemplate(template, document.formValues) : null;
     if (value === null) return document.view();
     return methods["form.edit"]({ ...args, value });
   },
@@ -601,7 +607,7 @@ const methods: Record<string, Method> = {
 
   // The macOS preview pane: which page shows the open file, and which file
   // a page the user browsed to belongs to.
-  "preview.route": () => requireRepo().previewRoute(),
+  "preview.route": () => previewRoute(requireRepo()),
   "preview.fileForRoute": (args) => requireRepo().fileForRoute(args.route as string),
 
   // Cards and pills in the body editor.

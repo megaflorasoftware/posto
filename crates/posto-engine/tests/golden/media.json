@@ -20,7 +20,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -303,7 +303,7 @@
         },
         {
           "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+          "previous": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
           "content": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
         }
       ],
@@ -351,7 +351,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -603,11 +603,6 @@
           "path": "/site/src/data/links.json",
           "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
           "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
         }
       ],
       "replacements": 2
@@ -957,7 +952,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
         "src/content/posts/broken.md": "---\ntitle: [unclosed\n---\nBody\n"
       }
     },
@@ -1206,7 +1201,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -1803,7 +1798,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -2347,7 +2342,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -2663,7 +2658,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -2688,7 +2683,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
         "public/images/old/live.yml": "image: https://media.example.com/images/harbor-1a2b3c4d.jpg\n"
       }
     },
@@ -3007,7 +3002,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -3092,7 +3087,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -3354,11 +3349,6 @@
           "path": "/site/src/data/links.json",
           "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
           "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
         }
       ],
       "replacements": 2
@@ -3405,7 +3395,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -3667,11 +3657,6 @@
           "path": "/site/src/data/links.json",
           "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
           "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
         }
       ],
       "replacements": 3
@@ -3896,7 +3881,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -4149,7 +4134,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },

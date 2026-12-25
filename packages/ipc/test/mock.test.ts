@@ -3,7 +3,7 @@
 import { beforeAll, expect, test } from "vitest";
 import { importPublicMediaFile, invoke } from "../src/index";
 import { installMockBackend } from "../src/mock";
-import { detectProject } from "@posto/core/project/detect";
+import type { LoadedProject } from "@posto/core/project/project";
 
 beforeAll(() => installMockBackend());
 
@@ -94,10 +94,10 @@ test("public media imports copy a file without a metadata sidecar", async () => 
 
 test("path existence matches native file and directory semantics", async () => {
   await expect(
-    invoke("path_exists", { path: "/mock/site/.pages.yml", kind: "file" }),
+    invoke("path_exists", { path: "/mock/site/.posto/index.json", kind: "file" }),
   ).resolves.toBe(true);
   await expect(
-    invoke("path_exists", { path: "/mock/site/.pages.yml", kind: "directory" }),
+    invoke("path_exists", { path: "/mock/site/.posto/index.json", kind: "directory" }),
   ).resolves.toBe(false);
   await expect(
     invoke("path_exists", { path: "/mock/site/.astro/collections", kind: "directory" }),
@@ -118,16 +118,12 @@ test("path existence matches native file and directory semantics", async () => {
   ).resolves.toBe(true);
 });
 
-test("project detection runs through the installed browser backend", async () => {
-  const project = await detectProject("/mock/site", {
-    pathExists(path, kind) {
-      return invoke<boolean>("path_exists", { path, kind });
-    },
-    readTextFileOptional(path) {
-      return invoke<string | null>("read_text_file_optional", { path });
-    },
-  });
-  expect(project).toMatchObject({ type: "astro", hasPagesYml: true, hasPostoDir: true });
+test("the demo site has the schemas Rust recorded for it", async () => {
+  const loaded = await invoke<LoadedProject>("load_project", { root: "/mock/site" });
+  expect(loaded.project).toMatchObject({ type: "astro", hasPostoDir: true });
+  expect(loaded.error).toBeNull();
+  const blog = loaded.config.content.find((entry) => entry.name === "blog");
+  expect(blog).toMatchObject({ label: "Writing", order: 1, path: "src/blog" });
 });
 
 test("a stale remembered work directory never falls back to the repository root", async () => {

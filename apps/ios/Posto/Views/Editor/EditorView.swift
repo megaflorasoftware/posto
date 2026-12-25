@@ -242,13 +242,20 @@ struct EditorView: View {
                         NoticeRow(message: "This entry no longer exists in its data file.", systemImage: "questionmark.folder", tint: .orange)
                     }
                 } else {
+                    if let readOnly = form.readOnly {
+                        Section {
+                            NoticeRow(message: readOnly, systemImage: "lock", tint: .secondary)
+                        }
+                        Section { FilenameRow(document: document) }
+                    }
                     FieldSections(
                         sink: document,
                         state: form,
                         fields: form.fields,
                         document: document,
-                        header: AnyView(FilenameRow(document: document))
+                        header: form.readOnly == nil ? AnyView(FilenameRow(document: document)) : nil
                     )
+                    .disabled(form.readOnly != nil)
                 }
             } else {
                 Section { FilenameRow(document: document) }

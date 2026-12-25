@@ -13,6 +13,7 @@ use crate::project::serving::astro_config;
 use crate::schema::matching::{collection_files, path_in_collection};
 use crate::types::FileEntry;
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// Extensions of files in the pages folder that are pages. Scripts there make
@@ -37,6 +38,9 @@ struct DynamicPage {
     /// Those it reads, by name.
     collections: Vec<String>,
     parameters: Vec<Part>,
+    /// Only the values together may name an entry, as a year and a week do. It
+    /// has a page if no other entry has the same.
+    together: bool,
 }
 
 pub(crate) fn astro_routes(site: &SiteFiles) -> Vec<FileRoute> {
@@ -61,14 +65,23 @@ pub(crate) fn astro_routes(site: &SiteFiles) -> Vec<FileRoute> {
         }
     }
     name_collections(&mut dynamic, &entries);
+    // The likeliest first.
+    dynamic.sort_by_key(|page| page.together);
     for page in &dynamic {
         let rendered = entries
             .iter()
             .filter(|entry| page.collections.iter().any(|name| name == entry.collection));
-        for entry in rendered {
-            let path = page.path_of(entry);
-            routes.extend(path.map(|path| FileRoute::new(entry.file.key(), &path, false)));
+        let paths: Vec<_> = rendered
+            .filter_map(|entry| Some((entry, page.path_of(entry)?)))
+            .collect();
+        if page.together {
+            let different: HashSet<_> = paths.iter().map(|(_, path)| path).collect();
+            if paths.len() < 2 || different.len() < paths.len() {
+                continue;
+            }
         }
+        let pages = paths.iter();
+        routes.extend(pages.map(|(entry, path)| FileRoute::new(entry.file.key(), path, false)));
     }
     if config.imports("@astrojs/starlight") {
         let docs = entries.iter().filter(|entry| entry.collection == "docs");
@@ -191,16 +204,18 @@ fn dynamic_page(modules: &Modules, file: &str, pattern: String) -> Option<Dynami
     let paths = ExportName::Named("getStaticPaths".into());
     let mut collection = None;
     let mut parameters = None;
+    let mut together = false;
     match page.0.export(file, &paths) {
         Some(Value::Function(paths)) => {
             let given = page.paths_of(&paths, vec![Value::Given]);
-            for params in &given {
+            let mut kinds = given.iter().filter_map(|params| {
                 let parts = names.iter().map(|name| page.part(params.get(name)?));
-                let parts: Option<Vec<_>> = parts.collect();
-                parameters = parts.filter(|parts| of_one_entry(parts));
-                if parameters.is_some() {
-                    break;
-                }
+                parts.collect::<Option<Vec<_>>>()
+            });
+            parameters = kinds.clone().find(|parts| of_one_entry(parts));
+            if parameters.is_none() {
+                parameters = kinds.find(|parts| may_be_of_one_entry(parts));
+                together = parameters.is_some();
             }
             // What it's given is `paginate`, which spreads a list over pages.
             let understood = !given.is_empty() || paths.takes_arguments();
@@ -229,6 +244,7 @@ fn dynamic_page(modules: &Modules, file: &str, pattern: String) -> Option<Dynami
         pattern,
         collections: known.or(collection).into_iter().collect(),
         parameters,
+        together,
     })
 }
 
@@ -237,6 +253,12 @@ fn dynamic_page(modules: &Modules, file: &str, pattern: String) -> Option<Dynami
 fn of_one_entry(parts: &[Part]) -> bool {
     let ids = parts.iter().filter(|part| matches!(part, Part::Id(_)));
     ids.count() < 2 && parts.iter().any(Part::names_entry)
+}
+
+/// Whether these may name one entry together, though none does alone.
+fn may_be_of_one_entry(parts: &[Part]) -> bool {
+    let fields = parts.iter().filter(|part| matches!(part, Part::Field(..)));
+    fields.count() > 1
 }
 
 /// What a parameter of a page is of the entry the page is for. Those of an

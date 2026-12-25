@@ -1,4 +1,4 @@
-import type { Field } from "./config";
+import { fieldApplies, UNSUPPORTED, type Field } from "./config";
 
 // Validates plain frontmatter values (doc.toJS() output) against the schema.
 // Keys are dotted paths ("author.email", "images.1.alt") so the form can show
@@ -15,7 +15,7 @@ function isEmpty(value: unknown): boolean {
   );
 }
 
-function fieldLabel(field: Field): string {
+export function fieldLabel(field: Field): string {
   return typeof field.label === "string" ? field.label : field.name;
 }
 
@@ -69,14 +69,24 @@ function validateScalar(field: Field, value: unknown, key: string, errors: Error
     }
   }
   if (field.type === "number" && typeof value === "number") {
-    const min = options.min;
-    const max = options.max;
-    if (typeof min === "number" && value < min) {
-      errors.set(key, `Must be at least ${min}`);
-    } else if (typeof max === "number" && value > max) {
-      errors.set(key, `Must be at most ${max}`);
+    const { min, max } = options;
+    const above = options.exclusiveMin === true;
+    const below = options.exclusiveMax === true;
+    if (typeof min === "number" && (value < min || (above && value === min))) {
+      errors.set(key, `Must be ${above ? "more than" : "at least"} ${min}`);
+    } else if (typeof max === "number" && (value > max || (below && value === max))) {
+      errors.set(key, `Must be ${below ? "less than" : "at most"} ${max}`);
+    } else if (options.integer === true && !Number.isInteger(value)) {
+      errors.set(key, "Must be a whole number");
     }
   }
+}
+
+/** Why one value, not a list or an object, can't be a field's. */
+export function valueError(field: Field, value: unknown): string | null {
+  const errors: Errors = new Map();
+  if (field.type !== UNSUPPORTED) validateScalar(field, value, "", errors);
+  return errors.get("") ?? null;
 }
 
 function validateOne(field: Field, value: unknown, key: string, errors: Errors): void {
@@ -90,6 +100,7 @@ function validateOne(field: Field, value: unknown, key: string, errors: Errors):
         ? (value as Record<string, unknown>)
         : {};
     for (const child of field.fields ?? []) {
+      if (!fieldApplies(child, record)) continue;
       validateField(child, record[child.name], `${key}.${child.name}`, errors);
     }
     return;
@@ -98,6 +109,8 @@ function validateOne(field: Field, value: unknown, key: string, errors: Errors):
 }
 
 function validateField(field: Field, value: unknown, key: string, errors: Errors): void {
+  // Nobody could fix it in the form, so it's never an error there.
+  if (field.type === UNSUPPORTED) return;
   if (!field.list) {
     validateOne(field, value, key, errors);
     return;
@@ -122,7 +135,7 @@ function validateField(field: Field, value: unknown, key: string, errors: Errors
 export function validateForm(fields: Field[], values: Record<string, unknown>): Errors {
   const errors: Errors = new Map();
   for (const field of fields) {
-    if (field.name === "body") continue;
+    if (field.name === "body" || !fieldApplies(field, values)) continue;
     validateField(field, values[field.name], field.name, errors);
   }
   return errors;

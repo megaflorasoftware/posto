@@ -3,6 +3,7 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { describe, expect, test, vi } from "vitest";
 import { FileTree } from "../src/components/FileTree";
 import type { DisplayGroupNode } from "../src/components/Sidebar";
@@ -37,6 +38,7 @@ const posts: DisplayGroupNode = {
 
 const props = {
   root: "/site",
+  layout: DEFAULT_LAYOUT,
   activeKey: null,
   variant: "desktop" as const,
   developerMode: false,

@@ -4,8 +4,8 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { ProjectIO } from "@posto/core/project/adapter";
 import { EditorPane } from "../src/components/EditorPane";
+import { EMPTY_PROJECT } from "../src/project";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 Object.defineProperty(window, "matchMedia", {
@@ -26,17 +26,11 @@ afterEach(cleanup);
 
 const props = {
   root: "/site",
-  projectIO: {} as ProjectIO,
   filePath: "/site/styles.css",
   fileContent: "body {}",
   saveState: "saved" as const,
   entry: null,
-  entrySource: null,
-  config: null,
-  configError: null,
-  hasDerivedFallback: false,
-  componentBlocks: null,
-  entryIds: null,
+  project: EMPTY_PROJECT,
   groups: [],
   editorTab: "raw" as const,
   onTabChange: vi.fn(),

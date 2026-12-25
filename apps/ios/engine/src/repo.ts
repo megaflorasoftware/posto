@@ -4,29 +4,14 @@
  * mobile RepoHome's orchestration; Swift renders `view()` and calls methods.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { layoutOf, sourceFolder } from "@posto/core/media/layout";
+import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
 import {
-  EMPTY_CONFIG,
-  matchCollectionForDir,
-  type ContentEntry,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
-import {
-  invalidationScopesForPaths,
-  routesEqual,
-  type FileRoute,
-  type ProjectAdapter,
-  type ProjectIO,
-} from "@posto/core/project/adapter";
-import { detectProject, type ProjectInfo } from "@posto/core/project/detect";
-import { projectAdapter } from "@posto/core/project/registry";
-import {
-  decideWorkspace,
-  scanWorkspace,
-  workspaceProjects,
+  EMPTY_PROJECT,
+  type LoadedProject,
   type ProjectCandidate,
-  type ProjectInventory,
-} from "@posto/core/project/workspace";
-import { genericAdapter } from "@posto/core/project/generic";
+  type RepositoryProjects,
+} from "@posto/core/project/project";
 import {
   createDataDocumentEntry,
   deleteDataDocumentEntry,
@@ -35,7 +20,16 @@ import {
   canCreateFileInGroup,
   sidebarFileLabel,
 } from "../../../../packages/editor/src/fileTreeModel";
-import { buildNewFile, renameTargetForContent } from "../../../../packages/editor/src/newFile";
+import {
+  affectedBy,
+  collectionNamed,
+  collectionOf,
+  fileOfPage,
+  loadProject,
+  planNewFile,
+  renameTarget,
+  repositoryProjects,
+} from "../../../../packages/editor/src/project";
 import {
   orderableCollections,
   sidebarDisplayTree,
@@ -45,16 +39,8 @@ import { DocumentSession, type DocumentHost, type DocumentView } from "./documen
 import { FileGroups } from "./files";
 import { Branches, GitSync } from "./git";
 import { errorMessage, invoke, notify, onBackendEvent } from "./host";
-import { Schemas } from "./schemas";
 
 const TRANSIENT_NOTICE_MS = 5_000;
-
-export const ipcProjectIO: ProjectIO = {
-  pathExists: (path, kind) => invoke<boolean>("path_exists", { path, kind }),
-  readTextFileOptional: (path) => invoke<string | null>("read_text_file_optional", { path }),
-  listDirFilesOptional: (dir, extensions) =>
-    invoke<{ name: string; path: string }[] | null>("list_dir_files_optional", { dir, extensions }),
-};
 
 export interface RepoIdentity {
   owner: string;
@@ -143,10 +129,9 @@ function fileView(file: FileEntry, collection: ContentEntry | null): TreeFileVie
 
 export class RepoSession {
   root: string;
-  projectInfo: ProjectInfo | null = null;
-  adapter: ProjectAdapter = genericAdapter;
+  /** Null until one is chosen and read. */
+  private loaded: LoadedProject | null = null;
   private projectCount = 0;
-  readonly schemas: Schemas;
   readonly files = new FileGroups();
   readonly git: GitSync;
   readonly branches: Branches;
@@ -174,10 +159,9 @@ export class RepoSession {
     readonly local = false,
   ) {
     this.root = repoRoot;
-    this.schemas = new Schemas(ipcProjectIO, this.adapter);
     this.git = new GitSync({
       root: () => this.root,
-      config: () => this.schemas.config,
+      config: () => this.config,
       groups: () => this.files.groups,
       beforeSync: () => this.document?.flushPendingSave() ?? Promise.resolve(),
       afterPull: (dir) => this.refreshAfterPull(dir),
@@ -226,17 +210,20 @@ export class RepoSession {
     this.changed();
   }
 
+  get project(): LoadedProject {
+    return this.loaded ?? EMPTY_PROJECT;
+  }
+
   get config(): PagesConfig {
-    return this.schemas.config;
+    return this.project.config;
   }
 
   // --- Opening -----------------------------------------------------------
 
-  private async scanRepository() {
-    const inventory = await invoke<ProjectInventory[]>("scan_projects", { root: this.repoRoot });
-    const scan = await scanWorkspace(this.repoRoot, inventory);
-    this.projectCount = workspaceProjects(this.repoRoot, scan).length;
-    return scan;
+  private async scanRepository(): Promise<RepositoryProjects> {
+    const found = await repositoryProjects(this.repoRoot);
+    this.projectCount = found.projects.length;
+    return found;
   }
 
   /** Whether the open (or workspace switch) numbered `generation` is still
@@ -265,9 +252,8 @@ export class RepoSession {
         }
         if (!this.isCurrent(generation)) return;
       }
-      const scan = await this.scanRepository();
+      const { decision } = await this.scanRepository();
       if (!this.isCurrent(generation)) return;
-      const decision = decideWorkspace(this.repoRoot, scan);
       if (decision.kind === "choose") {
         this.workspaceCandidates = decision.candidates;
         return;
@@ -288,12 +274,11 @@ export class RepoSession {
   /** Resolves true when `dir` became the open project, false when a later
    * open, switch or close overtook it first. */
   private async activate(dir: string, generation: number): Promise<boolean> {
-    const info = await detectProject(dir, ipcProjectIO);
+    const loaded = await loadProject(dir);
     if (!this.isCurrent(generation)) return false;
-    this.projectInfo = info;
-    this.adapter = projectAdapter(info.type);
+    this.loaded = loaded;
     this.root = dir;
-    await this.refreshContent(dir);
+    await this.listFiles();
     if (!this.isCurrent(generation)) return false;
     void this.git.refreshLocalChanges(dir);
     void this.branches.loadCurrent();
@@ -303,7 +288,7 @@ export class RepoSession {
   }
 
   /** Local folders: watches the project as the desktop app does (its
-   * adapter's ignore rules, and the workspace files above a subproject), so
+   * framework's ignore rules, and the workspace files above a subproject), so
    * edits from other apps, git and the dev server reach the sidebar and the
    * open document. */
   private watch(dir: string): void {
@@ -320,12 +305,10 @@ export class RepoSession {
     const extraPaths =
       dir === this.repoRoot
         ? []
-        : ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"].map(
-            (path) => `${this.repoRoot}/${path}`,
-          );
+        : this.project.watch.workspace.map((path) => `${this.repoRoot}/${path}`);
     void invoke("watch_root", {
       root: dir,
-      ignoreRules: this.adapter.watchIgnores(),
+      ignoreRules: this.project.watch.ignore,
       extraPaths,
       workspaceRoot: this.repoRoot,
     }).catch(() => {});
@@ -336,7 +319,7 @@ export class RepoSession {
    * which then saves over it, as on desktop). Our own saves echo here too
    * and resolve to no-ops. */
   async externalChanges(paths: string[]): Promise<void> {
-    if (this.closed || !this.projectInfo) return;
+    if (this.closed || !this.loaded) return;
     await this.refreshContent(this.root);
     void this.git.refreshLocalChanges(this.root);
     const document = this.document;
@@ -366,16 +349,15 @@ export class RepoSession {
   }
 
   async showWorkspaceChooser(): Promise<void> {
-    const scan = await this.scanRepository();
-    this.workspaceCandidates = workspaceProjects(this.repoRoot, scan);
+    this.workspaceCandidates = (await this.scanRepository()).projects;
     this.changed();
   }
 
   /** The repository's projects, for a chooser that leaves the open project
    * in place until one is picked (iOS opens it from Settings). */
   async listWorkspaceCandidates(): Promise<WorkspaceCandidateView[]> {
-    const scan = await this.scanRepository();
-    return workspaceProjects(this.repoRoot, scan).map((candidate) => this.candidateView(candidate));
+    const { projects } = await this.scanRepository();
+    return projects.map((candidate) => this.candidateView(candidate));
   }
 
   private candidateView(candidate: ProjectCandidate): WorkspaceCandidateView {
@@ -387,26 +369,54 @@ export class RepoSession {
   }
 
   cancelWorkspaceChooser(): void {
-    if (!this.projectInfo) return;
+    if (!this.loaded) return;
     this.workspaceCandidates = null;
     this.changed();
   }
 
   // --- Content -----------------------------------------------------------
 
-  async refreshContent(dir: string = this.root): Promise<void> {
+  /** Lists the files again with the schemas as they are. */
+  private async listFiles(): Promise<void> {
     this.error = null;
-    const [groups, config] = await Promise.allSettled([
-      this.files.refresh(dir),
-      this.schemas.load(dir, this.adapter),
-    ]);
-    if (groups.status === "rejected") this.error = errorMessage(groups.reason);
-    await this.files.refreshData(
-      dir,
-      config.status === "fulfilled" ? config.value : this.config,
-      this.adapter.capabilities.dataDocuments,
-    );
+    try {
+      await this.files.refresh(this.root, this.config);
+    } catch (error) {
+      this.error = errorMessage(error);
+    }
+    await this.matchDocument();
     this.changed();
+  }
+
+  /** Reads the schemas and the files again. */
+  async refreshContent(dir: string = this.root): Promise<void> {
+    const generation = this.generation;
+    let failure: string | null = null;
+    try {
+      const loaded = await loadProject(dir, this.loaded ?? undefined);
+      if (generation !== this.generation || dir !== this.root) return;
+      this.loaded = loaded;
+    } catch (error) {
+      failure = errorMessage(error);
+    }
+    await this.listFiles();
+    if (failure) {
+      this.error = failure;
+      this.changed();
+    }
+  }
+
+  /** The open file may belong to another collection now. */
+  private async matchDocument(): Promise<void> {
+    const { document } = this;
+    if (!document || document.dataEntry) return;
+    const listed = this.files.find(document.key)?.file.collection;
+    const { path } = document;
+    const collection =
+      listed !== undefined
+        ? listed
+        : await collectionOf(this.root, this.config, path).catch(() => document.collection);
+    if (document.path === path) document.collection = collection;
   }
 
   /** Pull-to-refresh: upstream, local changes and content together. */
@@ -421,22 +431,17 @@ export class RepoSession {
   private async refreshAfterPull(dir: string): Promise<void> {
     const generation = this.generation;
     try {
-      const scan = await this.scanRepository();
+      const { projects: candidates } = await this.scanRepository();
       if (generation !== this.generation) return;
-      const candidates = workspaceProjects(this.repoRoot, scan);
-      if (!(await ipcProjectIO.pathExists(dir, "directory"))) {
+      if (!(await invoke<boolean>("path_exists", { path: dir, kind: "directory" }))) {
         this.document?.clearPendingSave();
         this.document = null;
-        this.projectInfo = null;
+        this.loaded = null;
         this.workspaceCandidates = candidates;
         this.changed();
         return;
       }
       if (this.workspaceCandidates) this.workspaceCandidates = candidates;
-      const info = await detectProject(dir, ipcProjectIO);
-      if (generation !== this.generation) return;
-      this.projectInfo = info;
-      this.adapter = projectAdapter(info.type);
       await this.refreshContent(dir);
       if (await this.document?.reloadFromDisk()) this.documentChanged();
       notify("site-url-changed", {});
@@ -449,32 +454,7 @@ export class RepoSession {
   /** After each save: sidebar titles, invalidated schemas, template renames. */
   private afterSave(path: string, content: string): void {
     this.files.updateTitle(path, content);
-    const config = this.config;
-    if (
-      config.content.some(
-        (entry) => entry.dataFile && `${this.root}/${entry.dataFile.path}` === path,
-      )
-    ) {
-      void this.files
-        .refreshData(this.root, config, this.adapter.capabilities.dataDocuments)
-        .then(() => this.changed());
-    }
-    if (path === `${this.root}/.pages.yml`)
-      void this.schemas.reloadPages(this.root).then(() => this.changed());
-    const scopes = invalidationScopesForPaths(this.adapter, this.root, [path], config);
-    if (scopes.has("siteUrl")) notify("site-url-changed", {});
-    if (scopes.has("projectType")) {
-      void this.refreshAfterPull(this.root);
-    } else {
-      if (scopes.has("derivedConfig"))
-        void this.schemas.reloadDerived(this.root).then(() => this.changed());
-      if (scopes.has("componentSchemas")) notify("component-schemas-changed", {});
-      if (scopes.has("dataDocuments")) {
-        void this.files
-          .refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments)
-          .then(() => this.changed());
-      }
-    }
+    void this.refreshAffected(path);
     void this.renameForTemplate(path, content);
     // No filesystem watcher here (the desktop app has one): keep Publish's
     // state current as saves land, since iPad shows it beside the editor.
@@ -482,15 +462,21 @@ export class RepoSession {
     this.changed();
   }
 
+  /** Reads again what a saved file has a part in. */
+  private async refreshAffected(path: string): Promise<void> {
+    const scopes = await affectedBy(this.root, this.project, [path]).catch(() => new Set<string>());
+    if (scopes.has("siteUrl")) notify("site-url-changed", {});
+    if (scopes.has("componentSchemas")) notify("component-schemas-changed", {});
+    if (scopes.has("projectType") || scopes.has("derivedConfig")) await this.refreshContent();
+    else if (scopes.has("dataDocuments")) await this.listFiles();
+  }
+
   // --- Documents ---------------------------------------------------------
 
   private documentHost(): DocumentHost {
     return {
       root: this.root,
-      config: () => this.config,
-      configError: () => this.schemas.configError,
-      hasDerivedFallback: () => this.schemas.derivedConfig !== null,
-      adapter: () => this.adapter,
+      project: () => this.project,
       groups: () => this.files.groups,
       developerMode: () => this.developerMode,
       afterSave: (path, content) => this.afterSave(path, content),
@@ -498,23 +484,9 @@ export class RepoSession {
     };
   }
 
-  /** The site route the open document renders at: the desktop preview's
-   * forward guess, `certain` for file-based pages. */
-  previewRoute(): FileRoute | null {
-    const document = this.document;
-    return document ? this.adapter.routeForFile(this.root, document.path, document.content) : null;
-  }
-
-  /** The sidebar key of the file a route in the preview belongs to (the
-   * desktop preview's reverse sync). */
-  fileForRoute(route: string): string | null {
-    for (const group of this.files.groups) {
-      for (const file of group.files) {
-        const fileRoute = this.adapter.routeForFile(this.root, file.path, "")?.route;
-        if (fileRoute && routesEqual(fileRoute, route)) return file.key ?? file.path;
-      }
-    }
-    return null;
+  /** The sidebar key of the file a route in the preview belongs to. */
+  fileForRoute(route: string): Promise<string | null> {
+    return fileOfPage(this.root, this.project, route);
   }
 
   /** Opens and closes run one at a time (calls aren't serialized), so the
@@ -561,10 +533,6 @@ export class RepoSession {
     return this.document;
   }
 
-  private schemaSources() {
-    return { config: this.config ?? EMPTY_CONFIG };
-  }
-
   /** "New file" creates an Untitled entry with the collection's defaults and
    * opens it; the filename follows its template as the user edits. */
   async createFile(groupPath: string, dataCollection: string | null): Promise<DocumentView> {
@@ -572,21 +540,21 @@ export class RepoSession {
       dataCollection ? candidate.dataCollection === dataCollection : candidate.path === groupPath,
     ) ?? { label: groupPath.slice(this.root.length + 1), path: groupPath, files: [] };
     if (dataCollection) {
-      const collection = this.config.content.find((entry) => entry.name === dataCollection);
+      const collection = collectionNamed(this.config, dataCollection);
       if (!collection) throw new Error(`Unknown collection ${dataCollection}`);
       const id = await createDataDocumentEntry(group, collection);
-      await this.files.refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments);
+      await this.listFiles();
       const created = this.files.groups
         .find((candidate) => candidate.dataCollection === dataCollection)
         ?.files.find((file) => file.dataEntry?.id === id);
       if (!created) throw new Error("The new entry could not be found");
       return this.openFile(created.key ?? created.path);
     }
-    const { path, content } = buildNewFile(this.root, group as FileGroup, this.schemaSources());
-    await invoke("create_text_file", { path, content });
-    await this.files.refresh(this.root);
+    const created = await planNewFile(this.root, this.config, group as FileGroup);
+    await invoke("create_text_file", { ...created });
+    await this.listFiles();
     void this.git.refreshLocalChanges(this.root);
-    return this.openFile(path);
+    return this.openFile(created.path);
   }
 
   deleteOpenFile(): Promise<void> {
@@ -627,9 +595,7 @@ export class RepoSession {
     } else if (document && sharesOpenDocument && (await document.reloadFromDisk())) {
       this.documentChanged();
     }
-    if (file.path === `${this.root}/.pages.yml`) await this.schemas.reloadPages(this.root);
-    await this.files.refresh(this.root).catch(() => {});
-    await this.files.refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments);
+    await this.listFiles();
     void this.git.refreshLocalChanges(this.root);
     this.changed();
   }
@@ -638,8 +604,8 @@ export class RepoSession {
   private async renameForTemplate(path: string, content: string): Promise<void> {
     const document = this.document;
     if (!document || document.path !== path) return;
-    const target = renameTargetForContent(this.root, path, content, this.schemaSources());
-    if (!target) return;
+    const target = await renameTarget(this.root, this.config, path, content).catch(() => null);
+    if (!target || document.path !== path) return;
     if (this.files.hasPath(target)) {
       this.setStatus(
         `A file named ${target.slice(target.lastIndexOf("/") + 1)} already exists.`,
@@ -648,7 +614,7 @@ export class RepoSession {
       return;
     }
     if (!(await document.renameOpenFile(path, target))) return;
-    await this.files.refresh(this.root).catch(() => {});
+    await this.listFiles();
     void this.git.refreshLocalChanges(this.root);
     this.changed();
     this.documentChanged();
@@ -664,7 +630,7 @@ export class RepoSession {
     if (this.files.hasPath(target)) return `A file named ${filename} already exists.`;
     if (!(await document.renameOpenFile(from, target)))
       return `Could not rename the file to ${filename}.`;
-    await this.files.refresh(this.root).catch(() => {});
+    await this.listFiles();
     void this.git.refreshLocalChanges(this.root);
     this.changed();
     this.documentChanged();
@@ -689,7 +655,7 @@ export class RepoSession {
         label: node.group.label,
         path: node.group.path,
         kind: node.group.kind ?? null,
-        canCreate: canCreateFileInGroup(this.root, node.group),
+        canCreate: canCreateFileInGroup(this.root, layoutOf(this.project.config), node.group),
         collection:
           this.developerMode && node.collection && node.exact
             ? { name: node.collection.name, label: node.collection.label ?? node.collection.name }
@@ -702,7 +668,7 @@ export class RepoSession {
 
   view(): RepoView {
     const config = this.config;
-    const nodes = sidebarDisplayTree(this.files.groups, config, this.root);
+    const nodes = sidebarDisplayTree(this.files.groups, config, this.root, this.project.folders);
     const loose = nodes
       .filter((node) => !node.group.label)
       .flatMap((node) => node.group.files.map((file) => fileView(file, node.collection)));
@@ -715,9 +681,9 @@ export class RepoSession {
       canSwitchProject: this.projectCount > 1,
       workspaceCandidates:
         this.workspaceCandidates?.map((candidate) => this.candidateView(candidate)) ?? null,
-      canCancelWorkspaceChooser: this.workspaceCandidates !== null && this.projectInfo !== null,
-      projectDiagnostic: this.projectInfo?.diagnostic ?? null,
-      projectType: this.projectInfo?.type ?? "generic",
+      canCancelWorkspaceChooser: this.workspaceCandidates !== null && this.loaded !== null,
+      projectDiagnostic: this.project.project.diagnostic ?? null,
+      projectType: this.project.project.type,
       error: this.error,
       repairError: this.repairError,
       status: this.status,
@@ -725,8 +691,8 @@ export class RepoSession {
       tree: this.treeView(nodes),
       fileCount: this.files.fileCount,
       mediaLibraryCount: config.mediaLibraries?.length ?? 0,
-      hasMediaLibraries: this.adapter.capabilities.mediaLibraries,
-      showSourceMedia: config.media.some((media) => media.relative && media.input === "src"),
+      hasMediaLibraries: (config.mediaLibraries?.length ?? 0) > 0,
+      showSourceMedia: sourceFolder(layoutOf(this.project.config)) !== null,
       orderableCollections: orderableCollections(config).map((entry) => ({
         name: entry.name,
         label: entry.label ?? entry.name,
@@ -749,10 +715,6 @@ export class RepoSession {
       branchConflict: this.branches.conflict,
       documentKey: this.document?.key ?? null,
     };
-  }
-
-  collectionForGroup(path: string): ContentEntry | null {
-    return matchCollectionForDir(this.config, this.root, path);
   }
 
   /** Stops everything at once, including an open still in flight (it

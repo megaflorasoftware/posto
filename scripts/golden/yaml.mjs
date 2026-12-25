@@ -333,8 +333,7 @@ const dataCases = [
   { format: "toml", source: '[one]\ntitle = "One"\n\n[two]\ntitle = "Two"\n' },
   {
     format: "toml",
-    source:
-      '# people\n[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n',
+    source: '[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n',
   },
   { format: "json", source: "{broken" },
   { format: "yaml", source: "a: [\n" },

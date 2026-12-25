@@ -9,7 +9,6 @@ import { FieldEditor, type FieldContext } from "../src/components/FieldEditor";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   refreshed: vi.fn(),
-  created: false,
 }));
 
 vi.mock("@posto/ipc", () => ({
@@ -40,7 +39,6 @@ afterEach(() => {
   cleanup();
   mocks.invoke.mockReset();
   mocks.refreshed.mockReset();
-  mocks.created = false;
 });
 
 function Harness() {
@@ -81,6 +79,7 @@ function Harness() {
             {
               name: "ada-lovelace.md",
               path: "/repo/src/content/authors/ada-lovelace.md",
+              collection: "authors",
               title: "Ada Lovelace",
               frontmatter: { title: "Ada Lovelace" },
             },
@@ -104,25 +103,20 @@ function Harness() {
 }
 
 test("creates and selects a referenced collection entry from its field label", async () => {
-  mocks.invoke.mockImplementation((command: string) => {
-    if (command === "list_dir_files") {
-      return Promise.resolve(
-        mocks.created
-          ? [
-              {
-                name: "ada-lovelace.md",
-                path: "/repo/src/content/authors/ada-lovelace.md",
-                title: "Ada Lovelace",
-              },
-            ]
-          : [],
-      );
+  const path = "/repo/src/content/authors/ada-lovelace.md";
+  mocks.invoke.mockImplementation((command: string, args: Record<string, unknown>) => {
+    switch (command) {
+      case "reference_entries":
+        return Promise.resolve([{ path, id: null }]);
+      case "plan_new_entry": {
+        const { title } = args.values as { title: string };
+        return Promise.resolve({ path, content: `---\ntitle: "${title}"\n---\n` });
+      }
+      case "create_text_file":
+        return Promise.resolve(undefined);
+      default:
+        throw new Error(`Unexpected command: ${command}`);
     }
-    if (command === "create_text_file") {
-      mocks.created = true;
-      return Promise.resolve(undefined);
-    }
-    throw new Error(`Unexpected command: ${command}`);
   });
 
   render(

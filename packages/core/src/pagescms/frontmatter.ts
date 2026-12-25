@@ -1,23 +1,105 @@
 import { Document, Scalar, YAMLSeq, isSeq, parseDocument, visit } from "yaml";
+import { parse as parseToml } from "smol-toml";
 
 // Frontmatter round-tripping. Edits go through the retained YAML Document so
 // comments, key order, quoting style, and keys the schema doesn't know about
-// all survive a form edit.
+// all survive a form edit. Only a plain YAML block between `---` lines is
+// edited here. Rust edits the others; here they can be read, and are written
+// back byte for byte.
 
 export interface ParsedFile {
+  /** The fields. Edits to a `kept` block's aren't written. */
   doc: Document;
   body: string;
   hadFrontmatter: boolean;
-  /** Set when a frontmatter block exists but is not valid YAML. */
+  /** Set when a frontmatter block exists but its fields can't be read. */
   error?: string;
+  /** A block this can't edit, with its fences. */
+  kept?: { format: string; text: string };
 }
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n?---(\r?\n|$)/;
 
+/** The end of the line that is only `fence`, and where it starts. */
+function closingLine(text: string, from: number, fence: string): [number, number] | null {
+  for (let at = from; at < text.length;) {
+    const newline = text.indexOf("\n", at);
+    const end = newline < 0 ? text.length : newline + 1;
+    if (text.slice(at, end).trimEnd() === fence) return [at, end];
+    at = end;
+  }
+  return null;
+}
+
+/** Where the JSON object that `text` starts with ends. */
+function objectEnd(text: string): number | null {
+  let depth = 0;
+  let quoted = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quoted) {
+      if (char === "\\") at += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{" || char === "[") depth += 1;
+    else if ((char === "}" || char === "]") && --depth === 0) return at + 1;
+  }
+  return null;
+}
+
+/** A block other than plain YAML between `---` lines, as Rust recognizes them
+ * (posto_core::frontmatter::fences). Null when the file has none. */
+function parseKept(content: string): ParsedFile | null {
+  const start = /^\uFEFF*(?:[^\S\n]*\n)*/.exec(content)![0].length;
+  const text = content.slice(start);
+  const line = text.split("\n", 1)[0].trimEnd();
+  const label = /^---(?!-)(.*)$/.exec(line)?.[1].trim().toLowerCase();
+  let format: string;
+  let fields: string;
+  let end: number;
+  if (/^\{\s*(?:\}|"(?:[^"\\]|\\.)*"\s*:)/.test(text)) {
+    const close = objectEnd(text) ?? text.length;
+    const newline = text.indexOf("\n", close);
+    [format, fields, end] = ["JSON", text.slice(0, close), newline < 0 ? text.length : newline + 1];
+    if (text.slice(close, end).trim() !== "") end = close;
+  } else if (line === "+++" || label !== undefined) {
+    const known: Record<string, string> = { "": "YAML", yaml: "YAML", yml: "YAML" };
+    known.json = "JSON";
+    known.toml = "TOML";
+    format = line === "+++" ? "TOML" : (known[label!] ?? line);
+    const open = text.indexOf("\n") + 1 || text.length;
+    const close =
+      closingLine(text, open, line === "+++" ? "+++" : "---") ??
+      (format === "YAML" ? closingLine(text, open, "...") : null);
+    // `--- text`, or a rule below a blank line, can be the body's.
+    if (!close && (start > 0 || (format === line && /\s/.test(line.slice(3))))) return null;
+    fields = text.slice(open, close?.[0]);
+    end = close?.[1] ?? text.length;
+    if (!close) format = `unclosed ${line}`;
+  } else return null;
+  const parsed: ParsedFile = {
+    doc: new Document({}),
+    body: content.slice(start + end),
+    hadFrontmatter: true,
+    kept: { format, text: content.slice(0, start + end) },
+  };
+  try {
+    let values: unknown;
+    if (format === "YAML") values = parseDocument(fields).toJS();
+    else if (format === "JSON") values = JSON.parse(fields);
+    else if (format === "TOML") values = JSON.parse(JSON.stringify(parseToml(fields)));
+    else throw new Error(`Posto can't read ${format} frontmatter`);
+    parsed.doc = new Document(values ?? {});
+  } catch (error) {
+    parsed.error = error instanceof Error ? error.message : String(error);
+  }
+  return parsed;
+}
+
 export function parseFile(content: string): ParsedFile {
   const match = content.match(FRONTMATTER_RE);
   if (!match) {
-    return { doc: new Document({}), body: content, hadFrontmatter: false };
+    return parseKept(content) ?? { doc: new Document({}), body: content, hadFrontmatter: false };
   }
   const doc = parseDocument(match[1]);
   const body = content.slice(match[0].length);
@@ -26,6 +108,7 @@ export function parseFile(content: string): ParsedFile {
 }
 
 export function serializeFile(parsed: ParsedFile): string {
+  if (parsed.kept) return parsed.kept.text + parsed.body;
   const empty =
     parsed.doc.contents == null ||
     (typeof (parsed.doc.contents as { items?: unknown[] }).items !== "undefined" &&
@@ -34,6 +117,12 @@ export function serializeFile(parsed: ParsedFile): string {
   // lineWidth: 0 disables wrapping so long scalar values stay on one line.
   const yamlText = empty ? "" : parsed.doc.toString({ lineWidth: 0 });
   return `---\n${yamlText}---\n${parsed.body}`;
+}
+
+/** Throws rather than letting an edit of a block that is only kept get lost. */
+export function requireEditable(parsed: ParsedFile, path: string): void {
+  if (!parsed.kept) return;
+  throw new Error(`Posto can't edit ${parsed.kept.format} frontmatter on this device: ${path}`);
 }
 
 export type ValuePath = (string | number)[];

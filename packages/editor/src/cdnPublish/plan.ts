@@ -1,3 +1,4 @@
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import {
   cdnObjectKey,
   cdnObjectUrl,
@@ -22,6 +23,7 @@ import {
 } from "@posto/core/pagescms/config";
 import {
   parseFile,
+  requireEditable,
   serializeFile,
   setValue,
   type ValuePath,
@@ -52,7 +54,7 @@ import {
 } from "@posto/ipc";
 import { normalizeFilePath } from "../filePaths";
 import {
-  entryForPath,
+  filesWithEntries,
   isImageValueField,
   mapWithConcurrency,
   rewriteMarkdownMediaDestinations,
@@ -288,7 +290,7 @@ async function collectLibraryImages(
   return images;
 }
 
-/** A Pages CMS media entry named after a CDN source hands that whole folder to
+/** A media folder named after a CDN source hands that whole folder to
  * the CDN, matching how its picker offers every file inside. */
 async function collectMediaSourceImages(
   context: PlanContext,
@@ -329,11 +331,9 @@ async function readDocuments(
   context: PlanContext,
   groups: FileGroup[],
 ): Promise<ContentDocument[]> {
-  const paths = [...new Set(groups.flatMap((group) => group.files.map((file) => file.path)))];
-  const candidates = paths.flatMap((path) => {
-    const entry = entryForPath(context.config, context.root, path);
-    return entry && (entry.dataFile || /\.(md|mdx|markdown)$/i.test(path)) ? [{ path, entry }] : [];
-  });
+  const candidates = filesWithEntries(context.config, groups).filter(
+    ({ path, entry }) => entry.dataFile || /\.(md|mdx|markdown)$/i.test(path),
+  );
   return mapWithConcurrency(candidates, READ_CONCURRENCY, async ({ path, entry }) => ({
     path,
     entry,
@@ -351,7 +351,10 @@ function openDocument(document: ContentDocument): OpenDocument | { error: string
         const values = dataEntryValues(parsed, locator);
         return values ? [{ values, basePath: locator.path }] : [];
       }),
-      set: (valuePath, value) => setDataValue(parsed, valuePath, value),
+      set: (valuePath, value) => {
+        if (parsed.readOnly) throw new Error(`${path}: ${parsed.readOnly}`);
+        setDataValue(parsed, valuePath, value);
+      },
       body: null,
       setBody: () => undefined,
       serialize: () => serializeDataDocument(parsed),
@@ -361,7 +364,10 @@ function openDocument(document: ContentDocument): OpenDocument | { error: string
   if (parsed.error) return { error: `${path}: ${parsed.error}` };
   return {
     records: [{ values: (parsed.doc.toJS() ?? {}) as Record<string, unknown>, basePath: [] }],
-    set: (valuePath, value) => setValue(parsed.doc, valuePath, value),
+    set: (valuePath, value) => {
+      requireEditable(parsed, path);
+      setValue(parsed.doc, valuePath, value);
+    },
     body: parsed.body,
     setBody: (body) => {
       parsed.body = body;
@@ -423,8 +429,8 @@ function localCandidates(
     // Malformed escapes remain literal filenames.
   }
   const media = [
-    resolveMediaForValue(config, field, value, document.entry, values),
-    resolveMedia(config, field, document.entry, values),
+    resolveMediaForValue(config, field, value, values),
+    resolveMedia(config, field, values),
     ...config.media,
     ...(config.mediaLibraries ?? []).map(libraryMedia),
   ].filter((candidate): candidate is MediaEntry => candidate !== null);
@@ -432,23 +438,34 @@ function localCandidates(
     const path = mediaInputPath(root, candidate, decoded, document.path);
     return path ? [path] : [];
   });
+  const served = fileAtAddress(layoutOf(config), decoded);
   const fallback = decoded.startsWith("/")
-    ? `${root}/public${decoded}`
+    ? served && `${root}/${served}`
     : resolveRelativeMediaPath(document.path, value);
   return [...new Set([...candidates, ...(fallback ? [fallback] : [])].map(normalizeFilePath))];
+}
+
+/** A file's path within the static or source folder it's in. */
+function withoutMediaFolder(config: PagesConfig, path: string): string {
+  const layout = layoutOf(config);
+  const folders = [...layout.staticFolders, ...(layout.sourceFolders ?? [])];
+  const [inner] = folders
+    .filter((folder) => folder.path !== "" && path.startsWith(`${folder.path}/`))
+    .map((folder) => path.slice(folder.path.length + 1))
+    .sort((a, b) => a.length - b.length);
+  return inner ?? path;
 }
 
 function boundSource(
   context: PlanContext,
   field: Field,
-  entry: ContentEntry,
   values: Record<string, unknown>,
 ): CdnSource | null {
   if (field.type !== "image") return null;
   const name =
     typeof field.options?.mediaSource === "string"
       ? field.options.mediaSource
-      : resolveMedia(context.config, field, entry, values)?.name;
+      : resolveMedia(context.config, field, values)?.name;
   return (name ? context.sources.get(name) : undefined) ?? null;
 }
 
@@ -464,7 +481,7 @@ async function collectFieldImages(
     if ("error" in open) continue;
     for (const record of open.records) {
       visitImageValues(document.entry.fields, record, (field, _path, value) => {
-        const source = boundSource(context, field, document.entry, record.values);
+        const source = boundSource(context, field, record.values);
         if (!source) return;
         const candidates = localCandidates(context, document, field, record.values, value);
         if (candidates.length > 0) {
@@ -480,7 +497,7 @@ async function collectFieldImages(
       addPending(pending, {
         path,
         source,
-        folder: directoryOf(relative.replace(/^(src|public)\//, "")),
+        folder: directoryOf(withoutMediaFolder(context.config, relative)),
         managed: inside(context.root, path) !== null,
       });
       break;
@@ -496,14 +513,12 @@ function bodyReplacements(
   uploads: Map<string, CdnUpload>,
 ): Map<string, string> {
   const { config, root } = context;
-  const media = [
-    document.entry.media,
-    ...config.media,
-    ...(config.mediaLibraries ?? []).map(libraryMedia),
-  ].flatMap((candidate) => {
-    const expanded = candidate ? expandMediaEntry(candidate, values) : null;
-    return expanded ? [expanded] : [];
-  });
+  const media = [...config.media, ...(config.mediaLibraries ?? []).map(libraryMedia)].flatMap(
+    (candidate) => {
+      const expanded = candidate ? expandMediaEntry(candidate, values) : null;
+      return expanded ? [expanded] : [];
+    },
+  );
   const replacements = new Map<string, string>();
   const add = (destination: string | null, url: string) => {
     if (!destination) return;
@@ -514,7 +529,7 @@ function bodyReplacements(
     }
   };
   for (const [path, upload] of uploads) {
-    add(markdownMediaOutputPath(root, document.path, path), upload.url);
+    add(markdownMediaOutputPath(root, document.path, path, layoutOf(config)), upload.url);
     for (const candidate of media) {
       add(mediaOutputPath(root, candidate, path, document.path), upload.url);
     }
@@ -746,7 +761,13 @@ export async function planCdnPublish(input: {
       blockers.push(`Could not read ${open.error}`);
       continue;
     }
-    const content = rewriteDocument(context, document, open, uploads);
+    let content: string | null;
+    try {
+      content = rewriteDocument(context, document, open, uploads);
+    } catch (error) {
+      blockers.push(error instanceof Error ? error.message : String(error));
+      continue;
+    }
     if (content !== null) {
       rewritten.set(document.path, content);
       previous.set(document.path, document.previous);

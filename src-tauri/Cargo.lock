@@ -1064,6 +1064,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dom_query"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b35b4f772a1a8b88e5545a67c2d3a62a93d4edccc5a68f2145fe52e39c96d275"
+dependencies = [
+ "bit-set 0.11.1",
+ "cssparser 0.38.0",
+ "foldhash",
+ "html5ever 0.40.1",
+ "memchr",
+ "precomputed-hash",
+ "selectors 0.41.0",
+ "tendril",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2685,9 +2701,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.2"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88904434abc2901f197fe8cc55f0445e7ded921dba5911dad2e2b39b48e663c4"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memoffset"
@@ -3627,6 +3643,9 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "posto-backend",
+ "posto-core",
+ "posto-engine",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -3681,6 +3700,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "posto-engine"
+version = "0.11.0"
+dependencies = [
+ "chrono",
+ "posto-backend",
+ "posto-core",
+ "posto-richtext",
+ "regex",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "posto-images"
 version = "0.11.0"
 dependencies = [
@@ -3688,6 +3721,20 @@ dependencies = [
  "fast_image_resize",
  "image",
  "webp",
+]
+
+[[package]]
+name = "posto-richtext"
+version = "0.11.0"
+dependencies = [
+ "dom_query 0.30.0",
+ "fancy-regex",
+ "posto-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "similar",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4605,6 +4652,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "siphasher"

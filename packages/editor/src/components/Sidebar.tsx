@@ -1,3 +1,4 @@
+import { layoutOf } from "@posto/core/media/layout";
 import { useMemo, useState } from "react";
 import { Popover, Stack, Text } from "@mantine/core";
 import { SlidersHorizontal, TriangleAlert } from "lucide-react";
@@ -100,6 +101,7 @@ function SidebarContent(props: SidebarProps) {
       )}
       <div className="sidebar-groups">
         <FileTree
+          layout={layoutOf(props.config)}
           root={root}
           nodes={displayTree}
           activeKey={props.activeKey}

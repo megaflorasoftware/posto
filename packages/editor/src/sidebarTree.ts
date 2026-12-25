@@ -1,9 +1,6 @@
 import type { FileGroup } from "@posto/ipc";
-import {
-  matchCollectionForDir,
-  type ContentEntry,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { CollectionFolder } from "@posto/core/project/project";
 import { applyCollectionPrefs } from "./collectionPrefs";
 
 export interface DisplayGroup {
@@ -38,6 +35,14 @@ function relativePath(parent: string, child: string): string | null {
   const prefix = `${normalizedParent}/`;
   return normalizedChild.startsWith(prefix) ? normalizedChild.slice(prefix.length) : null;
 }
+
+/** The folder all of a collection's entries are in. It isn't always its base:
+ * several collections can share one and tell their files apart by globs. */
+function collectionPath(root: string, collection: ContentEntry, folders: Folders): string {
+  return joinedPath(root, folders[collection.name]?.folder ?? collection.path);
+}
+
+type Folders = Record<string, CollectionFolder>;
 
 function displayNode(
   display: DisplayGroup,
@@ -82,6 +87,7 @@ export function sidebarDisplayGroups(
   groups: FileGroup[],
   config: PagesConfig | null,
   root: string,
+  folders: Folders = {},
 ): DisplayGroup[] {
   if (!config) return groups.map((group) => ({ group, collection: null, exact: false }));
   return groups
@@ -96,10 +102,11 @@ export function sidebarDisplayGroups(
           original,
         };
       }
-      const collection = group.label ? matchCollectionForDir(config, root, group.path) : null;
+      const collection =
+        (group.label && config.content.find((entry) => entry.name === group.collection)) || null;
       const exact =
         collection !== null &&
-        normalizedPath(group.path) === normalizedPath(joinedPath(root, collection.path));
+        normalizedPath(group.path) === collectionPath(root, collection, folders);
       const withPrefs = collection
         ? { ...group, files: applyCollectionPrefs(group.files, collection) }
         : group;
@@ -142,11 +149,12 @@ export function sidebarDisplayTree(
   groups: FileGroup[],
   config: PagesConfig | null,
   root: string,
+  folders: Folders = {},
 ): DisplayGroupNode[] {
   const roots: DisplayGroupNode[] = [];
   const rootsByKey = new Map<string, DisplayGroupNode>();
 
-  for (const display of sidebarDisplayGroups(groups, config, root)) {
+  for (const display of sidebarDisplayGroups(groups, config, root, folders)) {
     const { group, collection } = display;
     // Loose root files and synthetic groups (Styles and data-document
     // collections) are already complete top-level sections.
@@ -156,7 +164,7 @@ export function sidebarDisplayTree(
     }
 
     const groupPath = normalizedPath(group.path);
-    const collectionRoot = collection ? joinedPath(root, collection.path) : null;
+    const collectionRoot = collection ? collectionPath(root, collection, folders) : null;
     const fromRoot = relativePath(root, groupPath);
     const fromCollection = collectionRoot ? relativePath(collectionRoot, groupPath) : null;
     if (fromRoot === null || (collectionRoot && fromCollection === null)) {
@@ -169,7 +177,7 @@ export function sidebarDisplayTree(
     const rootSegment = collectionRoot ? null : segments.shift();
     const treeRootPath = collectionRoot ?? joinedPath(root, rootSegment!);
     const rootKey = collection
-      ? `collection:${collection.name}:${normalizedPath(collection.path)}`
+      ? `collection:${collection.name}`
       : `folder:${normalizedPath(treeRootPath)}`;
     let treeRoot = rootsByKey.get(rootKey);
 

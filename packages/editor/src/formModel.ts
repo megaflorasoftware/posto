@@ -1,18 +1,8 @@
-import type { Document } from "yaml";
-import {
-  expandFieldTemplate,
-  plainDateField,
-  type ContentEntry,
-  type Field,
-} from "@posto/core/pagescms/config";
-import {
-  getValue,
-  setValue,
-  type ParsedFile,
-  type ValuePath,
-} from "@posto/core/pagescms/frontmatter";
-import type { EntryIdSource } from "@posto/core/project/entryIds";
+import { fieldApplies, UNSUPPORTED, type Field } from "@posto/core/pagescms/config";
+import type { ParsedFile, ValuePath } from "@posto/core/pagescms/frontmatter";
+import { valueError } from "@posto/core/pagescms/validate";
 import type { FileEntry } from "@posto/ipc";
+import type { ReferenceEntry } from "./project";
 
 /** Schema field a frontmatter path lands on; numeric list indices stay on
  * the list's own field definition. Null for paths the schema doesn't know. */
@@ -33,56 +23,29 @@ export function plainValues(parsed: ParsedFile): Record<string, unknown> {
   return js && typeof js === "object" && !Array.isArray(js) ? (js as Record<string, unknown>) : {};
 }
 
-/** A document's top-level mapping as plain values; {} for anything else. */
-function documentValues(doc: Document): Record<string, unknown> {
-  const js = doc.toJS();
-  return js && typeof js === "object" && !Array.isArray(js) ? (js as Record<string, unknown>) : {};
-}
-
-/** Writes schema defaults for absent keys (recursing into present non-list
- * objects). Forms run this on the first real edit so opening a file never
- * dirties it. */
-export function materializeDefaults(doc: Document, fieldList: Field[], base: ValuePath) {
-  for (const field of fieldList) {
-    if (field.name === "body") continue;
-    const path = [...base, field.name];
-    const current = getValue(doc, path);
-    if (current === undefined) {
-      if (field.default !== undefined) {
-        setValue(doc, path, field.default, {
-          dateField: plainDateField(field),
-        });
-      }
-    } else if (field.type === "object" && !field.list && field.fields) {
-      materializeDefaults(doc, field.fields, path);
+/** `fieldAt` for the values a form holds, which decide between the branches of
+ * a union: two of them may have a field of the same name. */
+export function fieldFor(
+  fields: Field[],
+  values: Record<string, unknown>,
+  path: ValuePath,
+): Field | null {
+  let scope = fields;
+  let found: Field | null = null;
+  let value: unknown = values;
+  for (const key of path) {
+    if (typeof key !== "number") {
+      const record = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+      found = scope.find((f) => f.name === key && fieldApplies(f, record)) ?? null;
+      if (!found) return null;
+      scope = found.fields ?? [];
     }
+    value =
+      value && typeof value === "object"
+        ? (value as Record<string | number, unknown>)[key]
+        : undefined;
   }
-}
-
-/** Recompute every controlled field after an item edit. Unrelated
- * templates resolve to their existing value, while repeated passes let
- * controlled fields feed one another without relying on fragile path-key
- * comparisons for nested schemas. */
-export function applyControlledTemplates(doc: Document, entry: ContentEntry | null) {
-  const schemas = entry?.fieldSchemas;
-  if (!schemas) return;
-  const controlled = Object.entries(schemas).filter(
-    ([name, schema]) =>
-      name !== "filename" && schema.template && schema.editBehavior === "controlled",
-  );
-  for (let pass = 0; pass <= controlled.length; pass++) {
-    let changed = false;
-    for (const [name, schema] of Object.entries(schemas)) {
-      if (name === "filename" || !schema.template || schema.editBehavior !== "controlled") continue;
-      const values = documentValues(doc);
-      const expanded = expandFieldTemplate(schema.template, values);
-      const path = name.split(".");
-      if (expanded === null || getValue(doc, path) === expanded) continue;
-      setValue(doc, path, expanded);
-      changed = true;
-    }
-    if (!changed) break;
-  }
+  return found;
 }
 
 export function asString(value: unknown): string {
@@ -92,16 +55,30 @@ export function asString(value: unknown): string {
   return "";
 }
 
-/** Initial value for a newly added list item, built from nested defaults. */
+/** What a required field holds while it's empty, if anything empty is valid. */
+function emptyValue(field: Field): unknown {
+  if (field.options?.emptyAsNull === true) return null;
+  if (field.list) return typeof field.list === "object" && field.list.min ? undefined : [];
+  const empty: Record<string, unknown> = { string: "", text: "", boolean: false };
+  if (field.type === "object") return newItemValue(field);
+  const value = empty[field.type];
+  return value === undefined || valueError({ ...field, required: false }, value)
+    ? undefined
+    : value;
+}
+
+/** A new list item. An object has its fields' defaults and an empty value where
+ * one is required; the rest isn't written until it's filled in. */
 export function newItemValue(field: Field): unknown {
-  if (field.type === "object") {
-    const item: Record<string, unknown> = {};
-    for (const child of field.fields ?? []) {
-      item[child.name] = child.default ?? (child.type === "object" ? newItemValue(child) : "");
-    }
-    return item;
+  if (field.type !== "object") return field.default ?? "";
+  const item: Record<string, unknown> = {};
+  for (const child of field.fields ?? []) {
+    if (child.type === UNSUPPORTED || !fieldApplies(child, item)) continue;
+    const expected = child.required || child.options?.emptyAsNull === true;
+    const value = child.default ?? (expected ? emptyValue(child) : undefined);
+    if (value !== undefined) item[child.name] = value;
   }
-  return field.default ?? "";
+  return item;
 }
 
 export interface SelectValue {
@@ -123,11 +100,11 @@ export function selectValues(field: Field): SelectValue[] {
 }
 
 /**
- * Expands a Pages CMS reference `value`/`label` template for one file:
+ * Expands a reference's `value`/`label` template for one file:
  * `{name}` (filename with extension), `{path}` (repo-root-relative),
  * `{filename}` (name without extension), `{extension}`, and `{primary}`
  * (frontmatter title when known, else the bare filename). Unknown tokens
- * expand to "" like Pages CMS.
+ * expand to "".
  */
 export function referenceTemplate(template: string, root: string, file: FileEntry): string {
   const dot = file.name.lastIndexOf(".");
@@ -143,35 +120,31 @@ export function referenceTemplate(template: string, root: string, file: FileEntr
 }
 
 /** The choices a file reference field offers, in sidebar order, deduped by
- * stored value. `files` should already carry titles and `.posto` ordering. */
+ * stored value. `files` should already carry titles and `.posto` ordering;
+ * `entries` are the ones among them that a reference can name. */
 export function referenceOptions(input: {
   files: FileEntry[];
   field: Field;
-  collection: ContentEntry | null;
   root: string;
-  entryIds: EntryIdSource | null;
+  entries: ReferenceEntry[];
 }): SelectValue[] {
   const valueTemplate =
     typeof input.field.options?.value === "string" ? input.field.options.value : null;
   const labelTemplate =
     typeof input.field.options?.label === "string" ? input.field.options.label : null;
+  const entries = new Map(input.entries.map((entry) => [entry.path, entry]));
+  const byId = input.field.options?.idScheme === "framework";
   const seen = new Set<string>();
-  // Astro `reference()` frontmatter holds the entry id, not a path; ids come
-  // from the same default-`generateId` rules Astro applies (frontmatter slug
-  // override, slugified base-relative path).
-  const frameworkBase =
-    input.field.options?.idScheme === "framework" && input.entryIds && input.collection
-      ? input.root + "/" + input.collection.path + "/"
-      : null;
-  const files = input.files.flatMap((file) => {
+  return input.files.flatMap((file) => {
+    const entry = entries.get(file.path);
+    if (!entry && !file.dataEntry) return [];
     const option = {
-      // Pages CMS stores the repo-root-relative path by default.
-      value: frameworkBase
-        ? (file.dataEntry?.id ??
-          input.entryIds!.derive(file.path.slice(frameworkBase.length), file.frontmatter?.slug))
-        : valueTemplate
-          ? referenceTemplate(valueTemplate, input.root, file)
-          : file.path.slice(input.root.length + 1),
+      value: referenceValue({
+        id: byId ? (file.dataEntry?.id ?? entry?.id ?? null) : null,
+        template: valueTemplate,
+        root: input.root,
+        file,
+      }),
       label:
         (labelTemplate
           ? referenceTemplate(labelTemplate, input.root, file)
@@ -181,5 +154,17 @@ export function referenceOptions(input: {
     seen.add(option.value);
     return [option];
   });
-  return files;
+}
+
+/** What a reference to `file` stores: the framework's ID for it, else the
+ * field's template, else its path in the site. */
+export function referenceValue(input: {
+  id: string | null;
+  template: string | null;
+  root: string;
+  file: FileEntry;
+}): string {
+  if (input.id !== null) return input.id;
+  if (input.template) return referenceTemplate(input.template, input.root, input.file);
+  return input.file.path.slice(input.root.length + 1);
 }

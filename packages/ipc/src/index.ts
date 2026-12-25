@@ -30,6 +30,8 @@ export interface FileEntry {
     path: (string | number)[];
     format: "json" | "yaml" | "toml";
   };
+  /** The collection it belongs to, by name. */
+  collection?: string | null;
 }
 
 export interface FileGroup {
@@ -40,6 +42,8 @@ export interface FileGroup {
   files: FileEntry[];
   /** Astro collection represented by a synthetic data-document group. */
   dataCollection?: string;
+  /** The collection a new file in it would join, by name. */
+  collection?: string | null;
 }
 
 export interface ChangedFile {
@@ -325,10 +329,7 @@ export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
 }
 
 export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return importFileMediaItem({
-    ...request,
-    mediaRoot: `${request.repositoryRoot}/public`,
-  });
+  return invoke("import_public_media_file", { request });
 }
 
 export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {

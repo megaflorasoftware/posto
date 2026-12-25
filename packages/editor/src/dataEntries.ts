@@ -1,5 +1,5 @@
 import { invoke, type FileEntry, type FileGroup } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
+import { fieldApplies, type ContentEntry } from "@posto/core/pagescms/config";
 import {
   appendDataEntry,
   parseDataDocument,
@@ -39,7 +39,9 @@ export async function createDataDocumentEntry(
   if (!draft) {
     for (const field of collection.fields) {
       if (field.name === "body" || field.name === "id") continue;
+      if (!fieldApplies(field, value)) continue;
       if (field.default !== undefined) value[field.name] = field.default;
+      else if (field.options?.emptyAsNull === true) value[field.name] = null;
     }
     const primary =
       collection.fields.find((field) => field.name === "title") ??
@@ -54,6 +56,9 @@ export async function createDataDocumentEntry(
 
 export async function deleteDataDocumentEntry(file: FileEntry): Promise<void> {
   if (!file.dataEntry) throw new Error("File is not a data-document entry");
+  if (file.dataEntry.path.length === 0) {
+    throw new Error(`${file.dataEntry.id} is a single file, so it has no entry to delete.`);
+  }
   const source = await invoke<string>("read_text_file", { path: file.path });
   const parsed = parseDataDocument(source, file.dataEntry.format);
   if (parsed.error) throw new Error(parsed.error);

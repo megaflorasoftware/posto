@@ -1,3 +1,4 @@
+import { siteFolder, staticRoot, type SiteLayout } from "@posto/core/media/layout";
 import { useCallback, useEffect, useState } from "react";
 import { importPublicMediaFile, invoke, openFile, openFiles, type FileEntry } from "@posto/ipc";
 import { markdownMediaKind } from "../markdownMedia";
@@ -135,15 +136,16 @@ function useMediaDirectoryFiles(
 const acceptsPublicMedia = (path: string) => isPublicMediaFile(path);
 const acceptsSourceImage = (path: string) => markdownMediaKind(path) === "image";
 
-export function usePublicMediaFiles(root: string) {
-  const state = useMediaDirectoryFiles(`${root}/public`, acceptsPublicMedia);
+/** The site's static files, in the folder that new ones go in. */
+export function usePublicMediaFiles(root: string, layout: SiteLayout) {
+  const state = useMediaDirectoryFiles(staticRoot(root, layout), acceptsPublicMedia);
   return { ...state, publicRoot: state.directoryRoot };
 }
 
-/** Astro source images are browsable as a generic, read-only image library.
+/** Source images are browsable as a generic, read-only image library.
  * Directories without an image anywhere below them are omitted. */
-export function useSourceImageFiles(root: string) {
-  const state = useMediaDirectoryFiles(`${root}/src`, acceptsSourceImage, true);
+export function useSourceImageFiles(root: string, folder: string) {
+  const state = useMediaDirectoryFiles(siteFolder(root, folder), acceptsSourceImage, true);
   return { ...state, sourceRoot: state.directoryRoot };
 }
 
@@ -158,7 +160,7 @@ export async function chooseAndImportPublicMedia(
       : await openFiles();
   const sources = selected.filter(isPublicMediaFile);
   if (selected.length > 0 && sources.length === 0) {
-    throw new Error("Choose non-text media files to import into public.");
+    throw new Error("Choose media files, not text, to import.");
   }
   const imported: string[] = [];
   for (const sourceFilePath of sources) {

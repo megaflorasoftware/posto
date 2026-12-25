@@ -112,15 +112,11 @@ impl ProjectIo for DiskIo {
     }
 }
 
-/// A path under `packages/core/test`, whose fixtures the Rust tests share.
-pub fn core_test_path(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/core/test")
-        .join(relative)
-}
-
-pub fn read_core_fixture(relative: &str) -> String {
-    let path = core_test_path(relative);
+/// A file under this crate's `tests/fixtures`.
+pub fn read_fixture(relative: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(relative);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
