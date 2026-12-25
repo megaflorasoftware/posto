@@ -13,7 +13,7 @@ use posto_core::{CdnSource, FileEntry, FileGroup, MediaEntry, MediaLibrary, Site
 use posto_engine::form::Form;
 use posto_engine::media::image_library_assets::{load_library, LibraryStores};
 use posto_engine::media::image_library_import::{
-    default_metadata_extension, draft_problems, ImageLibraryImport,
+    default_metadata_extension, draft_problems, shared_problems, ImageLibraryImport,
 };
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::image_library_references::LeftBehind;
@@ -1262,6 +1262,21 @@ fn an_import_waits_only_for_what_the_build_needs() {
     assert_eq!(
         Value::Object(entry),
         json!({ "alt": "", "rating": 4, "image": "./harbor.jpg" })
+    );
+}
+
+#[test]
+fn the_same_problem_in_many_images_is_said_once() {
+    let mut problems: Vec<_> = (0..40)
+        .map(|_| ("photo", "alt is required".to_string()))
+        .collect();
+    problems.push(("lake", "link: Must be a full URL".to_string()));
+    assert_eq!(
+        shared_problems(&problems),
+        [
+            "alt is required (40 images)",
+            "lake: link: Must be a full URL"
+        ]
     );
 }
 
