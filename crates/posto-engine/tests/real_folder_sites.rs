@@ -17,7 +17,9 @@ use posto_core::project::routes::{readable_route, SiteFiles};
 use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::{collection_files, new_entry_folder, takes_entries};
 use posto_core::{Collection, Field, FileGroup, PathSegment};
-use posto_engine::file_actions::{create_new_file, CreatedFile};
+use posto_engine::file_actions::{
+    create_new_file, rename_open_filename, CreatedFile, FilenameRename,
+};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::form::Form;
 use posto_engine::schemas::Schemas;
@@ -90,7 +92,10 @@ fn edit(
     schemas: &Schemas,
     adapter: &dyn ProjectAdapter,
 ) {
-    if !takes_entries(entry) || entry.data_file.is_some() {
+    if entry.data_file.is_some() {
+        return edit_data(entry, root, groups);
+    }
+    if !takes_entries(entry) {
         return;
     }
     if let Some(file) = collection_files(entry, root, groups).next() {
@@ -114,6 +119,19 @@ fn edit(
                 "  new {path}\n{}",
                 std::fs::read_to_string(&path).expect("readable")
             );
+            let name = match path.ends_with("/index.md") {
+                true => "renamed",
+                false => "renamed.md",
+            };
+            match rename_open_filename(root, Some(&path), name, &schemas.config, groups, adapter) {
+                FilenameRename::Rename { from, to } => {
+                    // A bundle's folder is what's renamed.
+                    let folder = |path: &str| path.trim_end_matches("/index.md").to_string();
+                    std::fs::rename(folder(&from), folder(&to)).expect("renamed");
+                    println!("  renamed {to}");
+                }
+                other => println!("  {other:?}"),
+            }
         }
         other => println!("  {other:?}"),
     }
@@ -141,6 +159,23 @@ fn check_built(root: &str, built: &str, groups: &[FileGroup], schemas: &Schemas)
     for page in missing {
         println!("    ? {} -> {}", page.file, page.route);
         assert!(!page.certain, "{} -> {}", page.file, page.route);
+    }
+}
+
+/// Changes the title or name in the first entry of a data file.
+fn edit_data(entry: &Collection, root: &str, groups: &[FileGroup]) {
+    let Some(file) = collection_files(entry, root, groups).next() else {
+        return;
+    };
+    let content = std::fs::read_to_string(&file.path).expect("readable");
+    let data = file.data_entry.clone().expect("an entry");
+    let mut form = Form::data(&file.path, &content, entry.clone(), data);
+    let text = form.fields().into_iter();
+    let text = text.filter(|field| ["title", "name"].contains(&field.name.as_str()));
+    let name = text.map(|field| field.name).next();
+    if let Some(change) = name.and_then(|name| form.set_text(&[name.into()], "Edited")) {
+        std::fs::write(&file.path, change.content).expect("written");
+        println!("  edited {}", file.path);
     }
 }
 
