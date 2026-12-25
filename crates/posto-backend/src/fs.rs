@@ -3,12 +3,16 @@
 //! Every function blocks; call them off the UI thread.
 
 use fs2::FileExt;
+use posto_core::frontmatter::{
+    can_have_frontmatter, opens_frontmatter, scalar_frontmatter, FrontmatterFormat,
+};
 use posto_core::project::detect::detect_project;
 use posto_core::project::folders::is_skipped_folder;
 use posto_core::project::registry::project_adapter;
 pub use posto_core::{FileEntry, FileGroup};
 use serde::{Deserialize, Serialize};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -29,107 +33,45 @@ const MAX_THUMBNAIL_CACHE_BYTES: u64 = 96 * 1024 * 1024;
 
 static TRANSACTION_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-const FRONTMATTER_TITLE_EXTENSIONS: &[&str] = &["md", "mdx", "markdown"];
-
-fn frontmatter_scalar(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty()
-        || matches!(trimmed, "~" | "null" | "Null" | "NULL" | "|" | ">")
-        || trimmed.starts_with('{')
-        || trimmed.starts_with('[')
-    {
-        return None;
-    }
-
-    if (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-    {
-        let unquoted = trimmed[1..trimmed.len() - 1].trim().to_string();
-        return (!unquoted.is_empty()).then_some(unquoted);
-    }
-
-    // YAML comments begin at a # preceded by whitespace. Quoted values were
-    // handled above, so a lightweight scan is sufficient for this scalar set.
-    let plain = trimmed
-        .find(" #")
-        .map(|index| &trimmed[..index])
-        .unwrap_or(trimmed)
-        .trim();
-    if plain.is_empty() {
-        return None;
-    }
-    if plain.eq_ignore_ascii_case("true") {
-        return Some("true".to_string());
-    }
-    if plain.eq_ignore_ascii_case("false") {
-        return Some("false".to_string());
-    }
-    if let Some(hexadecimal) = plain.strip_prefix("0x") {
-        if let Ok(number) = i64::from_str_radix(hexadecimal, 16) {
-            return Some(number.to_string());
-        }
-    }
-    if let Some(octal) = plain.strip_prefix("0o") {
-        if let Ok(number) = i64::from_str_radix(octal, 8) {
-            return Some(number.to_string());
-        }
-    }
-
-    let unsigned = plain.trim_start_matches(['+', '-']);
-    let leading_zero_integer = unsigned.len() > 1
-        && unsigned.starts_with('0')
-        && unsigned.chars().all(|character| character.is_ascii_digit());
-    if !leading_zero_integer {
-        if let Ok(integer) = plain.parse::<i64>() {
-            return Some(integer.to_string());
-        }
-        if let Ok(decimal) = plain.parse::<f64>() {
-            if decimal.is_finite() {
-                return Some(decimal.to_string());
-            }
-        }
-    }
-
-    Some(plain.to_string())
+/// The start of a text file, enough to say which frontmatter it has.
+fn read_opening(path: &Path) -> Option<String> {
+    let mut opening = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(256).read_to_end(&mut opening).ok()?;
+    Some(String::from_utf8_lossy(&opening).into_owned())
 }
 
-/// Extracts top-level `key: value` scalar pairs from a markdown file's
-/// leading frontmatter block. Line-based on purpose: sidebar labels and
-/// sort keys don't warrant a YAML parser — nested/multiline values are
-/// simply skipped and their consumers fall back (label → filename).
-fn frontmatter_scalars(
-    path: &Path,
-    ext: &str,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    if !FRONTMATTER_TITLE_EXTENSIONS.contains(&ext) {
+/// A file's top-level scalar frontmatter, for sidebar labels and sort keys.
+/// Only files that start like frontmatter are read whole.
+fn frontmatter_scalars(path: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    if !can_have_frontmatter(&path.to_text()) {
         return None;
     }
-    let content = std::fs::read_to_string(path).ok()?;
-    let mut lines = content.lines();
-    if lines.next()?.trim_end() != "---" {
+    if !opens_frontmatter(&read_opening(path)?) {
         return None;
     }
-    let mut pairs = std::collections::BTreeMap::new();
-    for line in lines {
-        let end = line.trim_end();
-        if end == "---" || end == "..." {
-            break;
-        }
-        // Indented lines belong to nested values; `- ` lines to sequences.
-        if line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once(':') {
-            let key = key.trim();
-            if key.is_empty() || key.contains(' ') {
-                continue;
-            }
-            if let Some(scalar) = frontmatter_scalar(value) {
-                pairs.insert(key.to_string(), scalar);
-            }
+    let pairs = scalar_frontmatter(&std::fs::read_to_string(path).ok()?)?;
+    Some(pairs.into_iter().collect())
+}
+
+/// The frontmatter format most content files under `dir` start with; `None`
+/// when none has frontmatter. Blocks.
+pub fn frontmatter_format(dir: &str) -> Option<FrontmatterFormat> {
+    let mut files = Vec::new();
+    collect_dir_files(Path::new(dir), &[], &[], &mut files);
+    let mut counts = std::collections::BTreeMap::new();
+    for file in files.iter().filter(|file| can_have_frontmatter(&file.path)) {
+        let opening = read_opening(Path::new(&file.path));
+        if let Some(format) = opening.as_deref().and_then(FrontmatterFormat::of_opening) {
+            *counts.entry(format).or_insert(0usize) += 1;
         }
     }
-    (!pairs.is_empty()).then_some(pairs)
+    // The first of equals, which is YAML before the others.
+    counts
+        .into_iter()
+        .rev()
+        .max_by_key(|(_, count)| *count)
+        .map(|(format, _)| format)
 }
 
 /// Display label from frontmatter: `title:`, else `name:`.
@@ -175,7 +117,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
             if TEXT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path, &ext);
+                let frontmatter = frontmatter_scalars(&path);
                 files.push(FileEntry {
                     title: frontmatter_title(frontmatter.as_ref()),
                     frontmatter,
@@ -1433,7 +1375,7 @@ mod tests {
         )
         .unwrap();
 
-        let actual = frontmatter_scalars(&fixture, "md").unwrap();
+        let actual = frontmatter_scalars(&fixture).unwrap();
         let expected = std::collections::BTreeMap::from([
             ("decimal".to_string(), "1.5".to_string()),
             ("disabled".to_string(), "false".to_string()),
@@ -1450,6 +1392,41 @@ mod tests {
             ("title".to_string(), "A: colon".to_string()),
         ]);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn titles_come_from_every_frontmatter_format() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, content) in [
+            (
+                "toml.md",
+                "+++\ntitle = 'Toml' # c\n[seo]\ntitle = 'x'\n+++\n",
+            ),
+            ("json.md", "{\n  \"title\": \"Json\"\n}\n\nBody\n"),
+            ("mark.md", "\u{feff}---\r\ntitle: Mark\r\n---\r\n"),
+            ("page.njk", "---\nname: Page\n---\n<p></p>\n"),
+            ("plain.html", "<title>No</title>\n"),
+            ("fold.md", "---\ntitle: >-\n  Two\n  lines\n---\n"),
+        ] {
+            std::fs::write(temp.path().join(name), content).unwrap();
+        }
+        let groups = list_files(temp.path().to_text()).unwrap();
+        let titles: Vec<_> = groups[0]
+            .files
+            .iter()
+            .map(|file| file.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Json"),
+                Some("Mark"),
+                Some("Page"),
+                None,
+                Some("Toml"),
+                Some("Two lines")
+            ]
+        );
     }
 
     #[test]

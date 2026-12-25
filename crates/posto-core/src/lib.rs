@@ -2,12 +2,13 @@
 //! `packages/core`. No UI, no async runtime and no platform code.
 
 pub mod astro;
+pub mod document;
+pub mod frontmatter;
 pub mod github;
 pub mod js;
 pub(crate) mod jsext;
 pub mod mdx;
 pub mod media;
-pub mod pagescms;
 pub mod posto;
 pub mod project;
 pub mod schema;

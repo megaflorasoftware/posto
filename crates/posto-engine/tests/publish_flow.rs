@@ -11,7 +11,7 @@ use posto_engine::media::media_io::{MediaCredential, MediaInspection, MediaPubli
 use posto_engine::publish::branches::{
     checkout, conflict_dialog, current_branch, list_branches, Branches, SwitchResult,
 };
-use posto_engine::publish::cdn_plan::{CdnPlanWarning, CdnPublishPlan};
+use posto_engine::publish::cdn_plan::{plan_cdn_publish, CdnPlanWarning, CdnPublishPlan};
 use posto_engine::publish::git_sync::{
     check_upstream, fetch_changes, local_changes, preview_media_plan, recover_interrupted_publish,
     revert_change, CredentialRequest, GitSync, MediaPublishState, PublishOutcome, PublishRun,
@@ -319,6 +319,54 @@ fn changed(status: &str, path: &str) -> ChangedFile {
     ChangedFile {
         status: status.to_string(),
         path: path.to_string(),
+    }
+}
+
+#[test]
+fn published_images_are_linked_in_every_frontmatter_format() {
+    let (site, _remote, mut media) = cdn_site();
+    site.write("posts/harbor.jpg", "IMAGE");
+    let inspection = media.inspections[&site.abs("src/data/photos/harbor.jpg")].clone();
+    media
+        .inspections
+        .insert(site.abs("posts/harbor.jpg"), inspection);
+    let mut config = config(false);
+    config.content = serde_json::from_value(json!([{
+        "name": "posts", "type": "collection", "path": "posts",
+        "fields": [{ "name": "cover", "type": "image", "options": { "mediaSource": "cdn" } }],
+    }]))
+    .expect("content");
+    let files = [
+        (
+            "posts/toml.md",
+            "+++\ndate = 2024-02-01 # c\ncover = ",
+            "\n+++\nBody\n",
+        ),
+        ("posts/json.md", "{\"n\": 1.0, \"cover\": ", "}\nBody\n"),
+        ("posts/page.njk", "---\ncover: ", "\n---\n<p>\n"),
+    ];
+    let mut paths = Vec::new();
+    for (path, before, after) in &files {
+        site.write(path, &format!("{before}\"./harbor.jpg\"{after}"));
+        paths.push(posto_core::FileEntry {
+            path: site.abs(path),
+            ..Default::default()
+        });
+    }
+    let groups = [FileGroup {
+        files: paths,
+        ..FileGroup::default()
+    }];
+    let plan = plan_cdn_publish(&site.root, &config, &groups, &media).expect("plan");
+    assert_eq!(plan.blockers, Vec::<String>::new());
+    let url = &plan.uploads[0].url;
+    for (path, before, after) in &files {
+        let write = plan
+            .writes
+            .iter()
+            .find(|write| write.path == site.abs(path))
+            .unwrap_or_else(|| panic!("{path} isn't rewritten"));
+        assert_eq!(write.content, format!("{before}\"{url}\"{after}"));
     }
 }
 

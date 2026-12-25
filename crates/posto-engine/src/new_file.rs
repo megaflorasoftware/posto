@@ -2,16 +2,15 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
-use crate::editor_tabs::is_markdown;
-use posto_core::pagescms::frontmatter::{parse_file, set_value, SetOptions};
+use posto_core::frontmatter::{
+    can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
+};
 use posto_core::schema::filename::{
     collection_extension, entry_filename_pattern, generate_filename, new_entry_values,
     renamed_filename,
 };
 use posto_core::schema::matching::{match_collection_for_dir, match_entry};
-use posto_core::schema::plain_date_field;
-use posto_core::yaml::YamlDoc;
-use posto_core::{EntryType, FileGroup, PathSegment, SiteConfig, TemplateEditBehavior};
+use posto_core::{EntryType, FileGroup, SiteConfig, TemplateEditBehavior};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -23,8 +22,6 @@ pub struct NewFile {
     pub path: String,
     pub content: String,
 }
-
-const UNTITLED: &str = "---\ntitle: \"Untitled\"\n---\n";
 
 /// `name.md`, else `name-2.md`, `name-3.md`, ... until no sibling has it.
 pub fn dedupe_filename(name: &str, taken: &HashSet<&str>) -> String {
@@ -45,11 +42,29 @@ fn taken(group: &FileGroup) -> HashSet<&str> {
     group.files.iter().map(|file| file.name.as_str()).collect()
 }
 
-fn untitled(group: &FileGroup) -> NewFile {
+/// The format for frontmatter where no file beside it shows one. The
+/// project's own preference belongs here: `.posto/index.json`'s
+/// `frontmatter`, then its framework's default.
+fn default_format(_config: &SiteConfig) -> FrontmatterFormat {
+    FrontmatterFormat::Yaml
+}
+
+/// The frontmatter format for a new file in `dir`: the one most of its
+/// collection's files use, or its folder's outside one. Blocks.
+pub fn new_file_format(root: &str, dir: &str, config: &SiteConfig) -> FrontmatterFormat {
+    let folder = match_collection_for_dir(config, root, dir)
+        .map_or_else(|| dir.to_string(), |entry| format!("{root}/{}", entry.path));
+    posto_backend::fs::frontmatter_format(&folder).unwrap_or_else(|| default_format(config))
+}
+
+fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
     let name = dedupe_filename("untitled.md", &taken(group));
+    let mut file = ParsedFile::with_format(format, "");
+    file.doc
+        .set(&["title".into()], &"Untitled".into(), SetOptions::default());
     NewFile {
         path: format!("{}/{name}", group.path),
-        content: UNTITLED.to_string(),
+        content: serialize_file(&file),
     }
 }
 
@@ -58,12 +73,17 @@ fn untitled(group: &FileGroup) -> NewFile {
 /// ("Untitled" for the primary field, today for dates the template needs,
 /// schema defaults for the rest), and the content carries those defaults.
 /// Elsewhere it's `untitled.md` titled "Untitled".
-pub fn build_new_file(root: &str, group: &FileGroup, config: &SiteConfig) -> NewFile {
+pub fn build_new_file(
+    root: &str,
+    group: &FileGroup,
+    config: &SiteConfig,
+    format: FrontmatterFormat,
+) -> NewFile {
     let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-        return untitled(group);
+        return untitled(group, format);
     };
     let values = new_entry_values(entry_filename_pattern(entry), entry);
-    build_new_file_from_values(root, group, config, &values)
+    build_new_file_from_values(root, group, config, &values, format)
 }
 
 /// Like [`build_new_file`], from values the user already entered (the
@@ -73,9 +93,10 @@ pub fn build_new_file_from_values(
     group: &FileGroup,
     config: &SiteConfig,
     values: &Map<String, Value>,
+    format: FrontmatterFormat,
 ) -> NewFile {
     let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-        return untitled(group);
+        return untitled(group, format);
     };
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
@@ -97,33 +118,18 @@ pub fn build_new_file_from_values(
         format!("untitled.{extension}")
     };
     let name = dedupe_filename(&name, &taken(group));
-    // Written like form edits: strings quoted, date fields plain, so
-    // date-typed schemas (Astro's `z.date()`) read a real date.
-    let mut doc = YamlDoc::empty_map();
-    let mut has_values = false;
-    for field in &entry.fields {
-        if field.name == "body" {
-            continue;
+    // Written like form edits, so date-typed schemas (Astro's `z.date()`)
+    // read a real date.
+    let mut file = ParsedFile::with_format(format, "");
+    if can_have_frontmatter(&name) {
+        for field in entry.fields.iter().filter(|field| field.name != "body") {
+            if let Some(value) = values.get(&field.name) {
+                file.doc
+                    .set_field(&[field.name.as_str().into()], field, value);
+            }
         }
-        let Some(value) = values.get(&field.name) else {
-            continue;
-        };
-        let options = SetOptions {
-            date_field: plain_date_field(Some(field)),
-        };
-        set_value(
-            &mut doc,
-            &[PathSegment::Key(field.name.clone())],
-            value,
-            options,
-        );
-        has_values = true;
     }
-    let content = if is_markdown(&name) && has_values {
-        format!("---\n{}---\n", doc.to_yaml())
-    } else {
-        String::new()
-    };
+    let content = serialize_file(&file);
     NewFile {
         path: format!("{}/{name}", group.path),
         content,
@@ -207,12 +213,13 @@ mod tests {
             "/site",
             &group("/site/notes", &["untitled.md"]),
             &SiteConfig::default(),
+            FrontmatterFormat::Yaml,
         );
         assert_eq!(
             created,
             NewFile {
                 path: "/site/notes/untitled-2.md".into(),
-                content: UNTITLED.into()
+                content: "---\ntitle: \"Untitled\"\n---\n".into()
             }
         );
     }
@@ -223,12 +230,94 @@ mod tests {
             "name": "posts", "type": "collection", "path": "posts", "filename": "{primary}.md",
             "fields": [{"name": "title", "type": "string"}, {"name": "draft", "type": "boolean", "default": true}]
         }));
-        let created = build_new_file("/site", &group("/site/posts", &["untitled.md"]), &config);
+        let created = build_new_file(
+            "/site",
+            &group("/site/posts", &["untitled.md"]),
+            &config,
+            FrontmatterFormat::Yaml,
+        );
         assert_eq!(created.path, "/site/posts/untitled-2.md");
         assert_eq!(
             created.content,
             "---\ntitle: \"Untitled\"\ndraft: true\n---\n"
         );
+    }
+
+    #[test]
+    fn new_files_take_the_format_most_of_their_collection_uses() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        let write = |path: &str, content: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+            std::fs::write(path, content).expect("file");
+        };
+        write("posts/_index.md", "---\ntitle: Posts\n---\n");
+        write("posts/one/index.md", "+++\ntitle = 'One'\n+++\n");
+        write("posts/two.md", "+++\ntitle = 'Two'\n+++\n");
+        write("posts/bare.md", "No frontmatter\n");
+        write("notes/a.njk", "---json\n{ \"title\": \"A\" }\n---\n");
+        write("empty/a.txt", "+++\n");
+        let config = config(json!({
+            "name": "posts", "type": "collection", "path": "posts", "filename": "{primary}.md",
+            "fields": [
+                {"name": "title", "type": "string"},
+                {"name": "date", "type": "date"},
+                {"name": "seo", "type": "object", "fields": [{"name": "until", "type": "date"}]}
+            ]
+        }));
+        let format = |dir: &str| new_file_format(&root, &format!("{root}/{dir}"), &config);
+        assert_eq!(format("posts/one"), FrontmatterFormat::Toml);
+        assert_eq!(format("notes"), FrontmatterFormat::FencedJson);
+        assert_eq!(format("empty"), FrontmatterFormat::Yaml);
+        assert_eq!(format("missing"), FrontmatterFormat::Yaml);
+
+        let values =
+            json!({ "title": "Hi", "date": "2024-02-01", "seo": { "until": "2025-01-01" } });
+        let build = |format| {
+            build_new_file_from_values(
+                &root,
+                &group(&format!("{root}/posts"), &[]),
+                &config,
+                values.as_object().expect("values"),
+                format,
+            )
+            .content
+        };
+        assert_eq!(
+            build(FrontmatterFormat::Toml),
+            "+++\ntitle = \"Hi\"\ndate = 2024-02-01\n\n[seo]\nuntil = 2025-01-01\n+++\n"
+        );
+        assert_eq!(
+            build(FrontmatterFormat::Yaml),
+            "---\ntitle: \"Hi\"\ndate: 2024-02-01\nseo:\n  until: 2025-01-01\n---\n"
+        );
+        assert_eq!(
+            build(FrontmatterFormat::Json),
+            "{\n  \"title\": \"Hi\",\n  \"date\": \"2024-02-01\",\n  \"seo\": {\n    \"until\": \"2025-01-01\"\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn templates_keep_their_default_values_too() {
+        for extension in ["html", "njk", "liquid"] {
+            let config = config(json!({
+                "name": "posts", "type": "collection", "path": "posts",
+                "filename": format!("{{primary}}.{extension}"),
+                "fields": [{"name": "title", "type": "string"}, {"name": "draft", "type": "boolean", "default": true}]
+            }));
+            let created = build_new_file(
+                "/site",
+                &group("/site/posts", &[]),
+                &config,
+                FrontmatterFormat::Yaml,
+            );
+            assert_eq!(created.path, format!("/site/posts/untitled.{extension}"));
+            assert_eq!(
+                created.content,
+                "---\ntitle: \"Untitled\"\ndraft: true\n---\n"
+            );
+        }
     }
 
     #[test]
@@ -238,8 +327,13 @@ mod tests {
             "fields": [{"name": "slug", "type": "string"}]
         }));
         let values = Map::new();
-        let created =
-            build_new_file_from_values("/site", &group("/site/posts", &[]), &config, &values);
+        let created = build_new_file_from_values(
+            "/site",
+            &group("/site/posts", &[]),
+            &config,
+            &values,
+            FrontmatterFormat::Yaml,
+        );
         assert_eq!(created.path, "/site/posts/untitled.mdx");
         assert_eq!(created.content, "");
     }
