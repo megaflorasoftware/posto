@@ -2,6 +2,7 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
+use crate::entry_files::moves_with;
 use crate::form_model::writable;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
@@ -15,15 +16,16 @@ use posto_core::schema::frontmatter_fields;
 use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
     belongs, bundle_folder, collection_folder, match_collection_for_dir, match_entry,
-    new_entry_folder,
+    new_entry_folder, path_in_collection,
 };
 use posto_core::schema::usage::fields_in;
 use posto_core::{
-    Collection, EntryLayout, EntryType, Field, FileGroup, ProjectIo, SiteConfig,
+    Collection, EntryLayout, EntryType, Field, FileEntry, FileGroup, ProjectIo, SiteConfig,
     TemplateEditBehavior,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
+use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -58,9 +60,55 @@ pub struct NewFileSite<'a> {
     pub io: &'a dyn ProjectIo,
 }
 
-/// `name.md`, else `name-2.md`, `name-3.md`, ... until no sibling has it.
-pub fn dedupe_filename(name: &str, taken: &HashSet<&str>) -> String {
-    if !taken.contains(name) {
+/// The entry that a file at `to` would share its ID with, among `others`: to
+/// the framework, only one of them would be there. `from` is where the file is
+/// now, if it's there already, and `slug` the ID that it gives itself.
+pub(crate) fn same_entry<'a>(
+    (root, config): (&str, &SiteConfig),
+    adapter: &dyn ProjectAdapter,
+    from: Option<&str>,
+    to: &str,
+    slug: Option<&str>,
+    others: impl Iterator<Item = &'a FileEntry> + Clone,
+) -> Option<&'a FileEntry> {
+    let ids = adapter.capabilities().entry_ids?;
+    let id = |collection: &Collection, path: &str, slug: Option<&str>| {
+        let relative = path_in_collection(collection, root, path);
+        ids.unique(relative.unwrap_or(path), slug)
+    };
+    let goes_along = |path: &str| {
+        from.is_some_and(|from| {
+            let (own, _) = moves_with(from, to);
+            let inside = path.strip_prefix(own);
+            inside.is_some_and(|inside| inside.is_empty() || inside.starts_with('/'))
+        })
+    };
+    // Nobody but the site's own code knows some IDs.
+    let mut collections = config.content.iter().filter(|collection| {
+        collection.data_file.is_none()
+            && collection.opaque_entry_ids != Some(true)
+            && belongs(collection, root, to)
+    });
+    collections.find_map(|collection| {
+        let new = id(collection, to, slug);
+        if from.is_some_and(|from| id(collection, from, slug) == new) {
+            return None;
+        }
+        others.clone().find(|file| {
+            let own = file.frontmatter.as_ref();
+            let own = own
+                .and_then(|values| values.get("slug"))
+                .map(String::as_str);
+            belongs(collection, root, &file.path)
+                && id(collection, &file.path, own) == new
+                && !goes_along(&file.path)
+        })
+    })
+}
+
+/// `name.md`, else `name-2.md`, `name-3.md`, ... until it isn't taken.
+pub fn dedupe_filename(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(name) {
         return name.to_string();
     }
     let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
@@ -69,7 +117,7 @@ pub fn dedupe_filename(name: &str, taken: &HashSet<&str>) -> String {
     };
     (2..)
         .map(|index| format!("{stem}-{index}{extension}"))
-        .find(|candidate| !taken.contains(candidate.as_str()))
+        .find(|candidate| !taken(candidate))
         .unwrap_or_default()
 }
 
@@ -102,7 +150,8 @@ pub fn collection_format(root: &str, entry: &Collection, config: &SiteConfig) ->
 }
 
 fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
-    let name = dedupe_filename("untitled.md", &taken(group));
+    let taken = taken(group);
+    let name = dedupe_filename("untitled.md", |name| taken.contains(name));
     let mut file = ParsedFile::with_format(format, "");
     file.doc
         .set(&["title".into()], &"Untitled".into(), SetOptions::default());
@@ -128,7 +177,7 @@ pub fn build_new_file(
         return Ok(untitled(group, format));
     };
     let values = new_entry_values(entry_filename_pattern(entry), entry);
-    let file = new_entry_file(entry, group, &values, format);
+    let file = new_entry_file(site, entry, group, &values, format);
     // Only `.posto` gives a collection without a schema of its own defaults.
     let defaults = entry.fields.iter().filter(|field| field.default.is_some());
     let defaults: HashSet<_> = defaults.map(|field| field.name.as_str()).collect();
@@ -145,7 +194,7 @@ pub fn build_filled_file(
     values: &Map<String, Value>,
     format: FrontmatterFormat,
 ) -> Result<NewFile, String> {
-    let file = new_entry_file(entry, group, values, format);
+    let file = new_entry_file(site, entry, group, values, format);
     start_entry(site, entry, file, values, format, |_, _| true)
 }
 
@@ -247,6 +296,7 @@ pub fn new_file_folder(root: &str, dir: &str, config: &SiteConfig) -> String {
 /// Like [`build_new_file`], for a known collection and values the user already
 /// entered (the reference field's "Create" dialog).
 pub fn new_entry_file(
+    site: NewFileSite,
     entry: &Collection,
     group: &FileGroup,
     values: &Map<String, Value>,
@@ -278,28 +328,54 @@ pub fn new_entry_file(
     };
     let mut taken = taken(group);
     // A folder and a file of one name would be the same page.
+    let files: Vec<String>;
     if matches!(entry.layout, Some(EntryLayout::Bundle | EntryLayout::Mixed)) {
         let stems: Vec<_> = taken.iter().map(|name| stem(name)).collect();
         match bundle {
             Some(_) => taken.extend(stems),
             None => {
-                let files = stems.iter().map(|stem| format!("{stem}.{extension}"));
-                let files: Vec<_> = files.collect();
-                return entry_at(
-                    entry,
-                    group,
-                    dedupe_filename(&name, &files.iter().map(String::as_str).collect()),
-                    values,
-                    format,
-                );
+                let named = stems.iter().map(|stem| format!("{stem}.{extension}"));
+                files = named.collect();
+                taken = files.iter().map(String::as_str).collect();
             }
         }
     }
-    let mut name = dedupe_filename(&name, &taken);
-    if let Some((_, file)) = bundle {
-        name = format!("{name}/{file}");
-    }
-    entry_at(entry, group, name, values, format)
+    let in_bundle = |name: &str| match bundle {
+        Some((_, file)) => format!("{name}/{file}"),
+        None => name.to_string(),
+    };
+    let slug = values.get("slug").and_then(Value::as_str);
+    let others = LazyCell::new(|| with_slugs(site, entry, group));
+    let name = dedupe_filename(&name, |name| {
+        let to = format!("{}/{}", group.path, in_bundle(name));
+        let place = (site.root, site.config);
+        let same = || same_entry(place, site.adapter, None, &to, slug, others.iter());
+        taken.contains(name) || same().is_some()
+    });
+    entry_at(entry, group, in_bundle(&name), values, format)
+}
+
+/// The entries in a folder, with the IDs that they give themselves.
+fn with_slugs(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<FileEntry> {
+    let files = group.files.iter();
+    let files = files.filter(|file| {
+        site.adapter.capabilities().entry_ids.is_some()
+            && belongs(entry, site.root, &file.path)
+            && can_have_frontmatter(&file.path)
+    });
+    let with_slug = files.map(|file| {
+        let read = site.io.front_matter(&file.path);
+        let scalars = read.map(|read| read.scalars.iter().cloned().collect());
+        FileEntry {
+            frontmatter: scalars,
+            ..file.clone()
+        }
+    });
+    let others = group
+        .files
+        .iter()
+        .filter(|file| !can_have_frontmatter(&file.path));
+    with_slug.chain(others.cloned()).collect()
 }
 
 /// `trip` of `trip.fr.md`, and of the folder `trip`.
@@ -439,14 +515,17 @@ mod tests {
         serde_json::from_value(json!({"media": [], "content": [entry]})).expect("config")
     }
 
-    fn build(group: &FileGroup, config: &SiteConfig) -> NewFile {
-        let site = NewFileSite {
+    fn site(config: &SiteConfig) -> NewFileSite<'_> {
+        NewFileSite {
             root: "/site",
             config,
             adapter: &GENERIC_ADAPTER,
             io: &posto_backend::NativeIo,
-        };
-        build_new_file(site, group, FrontmatterFormat::Yaml).expect("built")
+        }
+    }
+
+    fn build(group: &FileGroup, config: &SiteConfig) -> NewFile {
+        build_new_file(site(config), group, FrontmatterFormat::Yaml).expect("built")
     }
 
     fn group(path: &str, names: &[&str]) -> FileGroup {
@@ -468,9 +547,10 @@ mod tests {
     #[test]
     fn dedupes_names_against_siblings() {
         let taken: HashSet<&str> = ["untitled.md", "untitled-2.md", "README"].into();
-        assert_eq!(dedupe_filename("untitled.md", &taken), "untitled-3.md");
-        assert_eq!(dedupe_filename("README", &taken), "README-2");
-        assert_eq!(dedupe_filename("other.md", &taken), "other.md");
+        let dedupe = |name| dedupe_filename(name, |name| taken.contains(name));
+        assert_eq!(dedupe("untitled.md"), "untitled-3.md");
+        assert_eq!(dedupe("README"), "README-2");
+        assert_eq!(dedupe("other.md"), "other.md");
     }
 
     #[test]
@@ -547,6 +627,7 @@ mod tests {
             json!({ "title": "Hi", "date": "2024-02-01", "seo": { "until": "2025-01-01" } });
         let build = |format| {
             new_entry_file(
+                site(&config),
                 &config.content[0],
                 &group(&format!("{root}/posts"), &[]),
                 values.as_object().expect("values"),
@@ -593,6 +674,7 @@ mod tests {
         }));
         let values = Map::new();
         let created = new_entry_file(
+            site(&config),
             &config.content[0],
             &group("/site/posts", &[]),
             &values,

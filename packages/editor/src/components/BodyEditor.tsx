@@ -15,7 +15,6 @@ import type { RunChange } from "../fileChanges";
 import type { Editor } from "@tiptap/core";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
-import { Markdown } from "@tiptap/markdown";
 import { Blocks, CodeXml, Image as ImageIcon } from "lucide-react";
 
 import { assetUrl, onFileDrop } from "@posto/ipc";
@@ -44,6 +43,7 @@ import {
 import { ImageLibraryEditDialog } from "./ImageLibraryManageDialogs";
 import { htmlNodes } from "./HtmlNodes";
 import { RichTextImagePickerDialog } from "./RichTextImagePickerDialog";
+import { ownMarkdown } from "../ownMarkdown";
 import { templateNodes } from "./TemplateNodes";
 import {
   MdxFieldEnvContext,
@@ -593,7 +593,7 @@ export function BodyEditor(props: {
       // has no markdown equivalent.
       StarterKit.configure({ link: false, underline: false }),
       Link,
-      Markdown,
+      ownMarkdown(),
       // Standalone Markdown images are block tokens. Giving them a block node
       // keeps the ProseMirror document valid and therefore transformable.
       EditableBlockImage,
@@ -604,8 +604,7 @@ export function BodyEditor(props: {
       // <kbd> round-trip as chips instead of being stripped.
       ...htmlNodes,
       ...(mdx ? mdxNodes : []),
-      // Braces are only text in Astro's Markdown.
-      ...(mdx || props.project.project.type === "astro" ? [] : templateNodes),
+      ...(mdx ? [] : templateNodes(props.project.templates)),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],

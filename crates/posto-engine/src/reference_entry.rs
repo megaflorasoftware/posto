@@ -22,8 +22,27 @@ use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::data_document::is_positional;
 use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, IdScheme};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+
+/// An entry made for a reference field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedReference {
+    /// What the field stores for it.
+    pub value: String,
+    /// What to tell the user about it.
+    pub notices: Vec<String>,
+}
+
+impl From<String> for CreatedReference {
+    fn from(value: String) -> Self {
+        Self {
+            value,
+            notices: Vec::new(),
+        }
+    }
+}
 
 /// Creates the drafted entry and returns the value the reference field
 /// stores for it. Blocks.
@@ -33,7 +52,7 @@ pub fn create_reference_entry(
     values: &Map<String, Value>,
     context: &FormContext,
     adapter: &dyn ProjectAdapter,
-) -> Result<String, String> {
+) -> Result<CreatedReference, String> {
     if let Some(data_file) = &collection.data_file {
         let template = field.options.value.as_ref();
         let template = template.filter(|_| field.options.id_scheme != Some(IdScheme::Framework));
@@ -44,14 +63,14 @@ pub fn create_reference_entry(
         let path = format!("{}/{}", context.root, data_file.path);
         let created = create_data_document_entry(&path, collection, Some(values))?;
         let Some(template) = template else {
-            return Ok(created.id);
+            return Ok(created.id.into());
         };
         // The same as the field offers for it.
         let source = posto_backend::fs::read_text_file(path)?;
         let group = data_group(context.root, collection, &source);
         let file = find_data_entry(group.as_slice(), &created);
         let file = file.ok_or("The new entry changed right away. Choose it from the list.")?;
-        return Ok(reference_template(template, context.root, &file));
+        return Ok(reference_template(template, context.root, &file).into());
     }
     let folder = new_entry_folder(collection)
         .ok_or("Posto doesn't know where this collection's files are.")?;
@@ -67,13 +86,10 @@ pub fn create_reference_entry(
     };
     let created = build_filled_file(site, collection, &group, values, format)?;
     created.create()?;
-    Ok(reference_value(
-        collection,
-        field,
-        &created.path,
-        values,
-        context,
-    ))
+    Ok(CreatedReference {
+        value: reference_value(collection, field, &created.path, values, context),
+        notices: created.notices,
+    })
 }
 
 /// The value a reference field stores for a file just created at `path`
@@ -104,19 +120,29 @@ pub fn reference_value(
         frontmatter: Some(frontmatter),
         ..FileEntry::default()
     };
+    value_of_file(collection, field, &created, context)
+}
+
+/// The value a reference field stores for a file.
+pub(crate) fn value_of_file(
+    collection: &Collection,
+    field: &Field,
+    file: &FileEntry,
+    context: &FormContext,
+) -> String {
     match (field.options.id_scheme, context.entry_ids) {
         (Some(IdScheme::Framework), Some(ids)) => {
-            let relative = path_in_collection(collection, context.root, path);
-            let slug = created
+            let relative = path_in_collection(collection, context.root, &file.path);
+            let slug = file
                 .frontmatter
                 .as_ref()
                 .and_then(|frontmatter| frontmatter.get("slug"))
                 .map(String::as_str);
-            ids.derive(relative.unwrap_or(path), slug)
+            ids.derive(relative.unwrap_or(&file.path), slug)
         }
         _ => match &field.options.value {
-            Some(template) => reference_template(template, context.root, &created),
-            None => root_relative(context.root, path),
+            Some(template) => reference_template(template, context.root, file),
+            None => root_relative(context.root, &file.path),
         },
     }
 }
@@ -171,8 +197,8 @@ mod tests {
             &GENERIC_ADAPTER,
         )
         .expect("created");
-        assert_eq!(value, "src/content/authors/ada-lovelace.md");
-        let written = std::fs::read_to_string(dir.path().join(&value)).expect("new entry");
+        assert_eq!(value.value, "src/content/authors/ada-lovelace.md");
+        let written = std::fs::read_to_string(dir.path().join(&value.value)).expect("new entry");
         assert!(written.contains("title: \"Ada Lovelace\""), "{written}");
         // A second entry with the same name doesn't overwrite the first.
         let again = create_reference_entry(
@@ -183,7 +209,7 @@ mod tests {
             &GENERIC_ADAPTER,
         )
         .expect("created");
-        assert_eq!(again, "src/content/authors/ada-lovelace-2.md");
+        assert_eq!(again.value, "src/content/authors/ada-lovelace-2.md");
     }
 
     /// A place in a list is another entry's once the list changes.
@@ -221,7 +247,7 @@ mod tests {
         let create =
             |field| create_reference_entry(collection, field, values, &context, &GENERIC_ADAPTER);
         assert!(create(&by_place).is_err());
-        assert_eq!(create(&by_name), Ok("About".into()));
+        assert_eq!(create(&by_name), Ok("About".to_string().into()));
         let read = std::fs::read_to_string(dir.path().join("nav.yml")).expect("data");
         assert_eq!(read, "- name: Home\n- name: \"About\"\n");
         let options = |field| {

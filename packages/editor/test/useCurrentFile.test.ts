@@ -34,13 +34,16 @@ function commandCalls(command: string) {
   return invokeMock.mock.calls.filter(([called]) => called === command);
 }
 
+/** Rust's answer when nobody else changed the file. */
+const unchanged = (args: unknown) => (args as { content: string }).content;
+
 describe("useCurrentFile concurrency", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      return undefined;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
   });
 
@@ -53,7 +56,7 @@ describe("useCurrentFile concurrency", () => {
     const afterSave = vi.fn();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      return undefined;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     const { result } = renderHook(() => useCurrentFile({ onAfterSave: afterSave }));
     await act(() => result.current.openFile("/site/old.md"));
@@ -67,15 +70,15 @@ describe("useCurrentFile concurrency", () => {
       result.current.onEdit("changed");
       vi.advanceTimersByTime(AUTOSAVE_DELAY_MS);
     });
-    expect(commandCalls("write_text_file")).toHaveLength(0);
+    expect(commandCalls("save_file")).toHaveLength(0);
 
     await act(async () => {
       rename.resolve();
       await renameResult;
     });
 
-    expect(commandCalls("write_text_file")).toEqual([
-      ["write_text_file", { path: "/site/new.md", content: "changed" }],
+    expect(commandCalls("save_file")).toEqual([
+      ["save_file", { path: "/site/new.md", base: "disk:/site/old.md", content: "changed" }],
     ]);
     expect(afterSave).toHaveBeenCalledWith("/site/new.md", "changed");
   });
@@ -84,8 +87,8 @@ describe("useCurrentFile concurrency", () => {
     const write = deferred<void>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "write_text_file") return write.promise;
-      return undefined;
+      if (command === "save_file") return write.promise;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/old.md"));
@@ -94,7 +97,7 @@ describe("useCurrentFile concurrency", () => {
       vi.advanceTimersByTime(AUTOSAVE_DELAY_MS);
       await Promise.resolve();
     });
-    expect(commandCalls("write_text_file")[0]?.[1]).toEqual({
+    expect(commandCalls("save_file")[0]?.[1]).toMatchObject({
       path: "/site/old.md",
       content: "changed",
     });
@@ -122,19 +125,19 @@ describe("useCurrentFile concurrency", () => {
     await act(() => result.current.openFile("/site/next.md"));
 
     const calls = invokeMock.mock.calls.filter(([command]) =>
-      ["write_text_file", "read_text_file"].includes(command),
+      ["save_file", "read_text_file"].includes(command),
     );
     expect(calls.slice(-2)).toEqual([
-      ["write_text_file", { path: "/site/old.md", content: "changed" }],
+      ["save_file", { path: "/site/old.md", base: "disk:/site/old.md", content: "changed" }],
       ["read_text_file", { path: "/site/next.md" }],
     ]);
     expect(result.current.filePath).toBe("/site/next.md");
   });
 
   test("a post-commit layout-phase flush writes the latest raw edit", async () => {
-    invokeMock.mockImplementation(async (command) => {
+    invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return "before";
-      return undefined;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     let layoutFlush: Promise<void> | undefined;
     const { result } = renderHook(() => {
@@ -159,7 +162,7 @@ describe("useCurrentFile concurrency", () => {
     expect(layoutFlush).toBeDefined();
     await act(() => layoutFlush);
 
-    expect(commandCalls("write_text_file").at(-1)?.[1]).toEqual({
+    expect(commandCalls("save_file").at(-1)?.[1]).toMatchObject({
       path: "/site/post.md",
       content: "after",
     });
@@ -176,7 +179,7 @@ describe("useCurrentFile concurrency", () => {
     });
     await act(() => flush);
 
-    expect(commandCalls("write_text_file").at(-1)?.[1]).toEqual({
+    expect(commandCalls("save_file").at(-1)?.[1]).toMatchObject({
       path: "/site/post.md",
       content: "latest form edit",
     });
@@ -188,7 +191,7 @@ describe("useCurrentFile concurrency", () => {
 
     act(() => result.current.onFormEdit("the rest", false));
     await act(() => result.current.flushPendingSave());
-    expect(commandCalls("write_text_file").at(-1)?.[1]).toEqual({
+    expect(commandCalls("save_file").at(-1)?.[1]).toMatchObject({
       path: "/site/post.md",
       content: "the rest",
     });
@@ -208,7 +211,7 @@ describe("useCurrentFile concurrency", () => {
       result.current.clearPendingSave();
       vi.advanceTimersByTime(AUTOSAVE_DELAY_MS);
     });
-    expect(commandCalls("write_text_file")).toHaveLength(0);
+    expect(commandCalls("save_file")).toHaveLength(0);
   });
 
   test("reloadFromDisk does not clobber a pending edit", async () => {
@@ -220,6 +223,62 @@ describe("useCurrentFile concurrency", () => {
 
     expect(commandCalls("read_text_file")).toHaveLength(1);
     expect(result.current.fileContent).toBe("local edit");
+  });
+
+  /** What Rust has on disk, where a rename changed the page's link to itself. */
+  function siteWithLinks() {
+    const disk = { text: "Intro.\n\n[top](/old/#top)\n" };
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "read_text_file") return disk.text;
+      if (command !== "save_file") return undefined;
+      const { base, content } = args as { base: string; content: string };
+      const links = base === disk.text ? "" : "/new/";
+      disk.text = links ? content.replace("/old/", links) : content;
+      return disk.text;
+    });
+    const rename = async (): Promise<RenamedEntry> => {
+      disk.text = disk.text.replace("/old/", "/new/");
+      return { path: "/site/new.md", collection: null, folder: null, problem: null };
+    };
+    return { disk, rename };
+  }
+
+  test("a rename shows the links that followed it", async () => {
+    const { disk, rename } = siteWithLinks();
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/old.md"));
+    await act(() => result.current.renameOpenFile("/site/old.md", rename));
+    expect(result.current.fileContent).toBe(disk.text);
+
+    act(() => result.current.onEdit(disk.text.replace("Intro.", "Hello.")));
+    await act(() => result.current.flushPendingSave());
+    expect(disk.text).toBe("Hello.\n\n[top](/new/#top)\n");
+  });
+
+  test("an edit that was made during a rename leaves the links that followed it", async () => {
+    const { disk, rename } = siteWithLinks();
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/old.md"));
+    const before = result.current.fileContent;
+    act(() => result.current.onEdit(before.replace("Intro.", "Hello.")));
+    await act(() => result.current.renameOpenFile("/site/old.md", rename));
+    await act(() => result.current.flushPendingSave());
+
+    expect(commandCalls("save_file")[0][1]).toMatchObject({ path: "/site/new.md", base: before });
+    expect(result.current.fileContent).toBe("Hello.\n\n[top](/new/#top)\n");
+    expect(disk.text).toBe(result.current.fileContent);
+  });
+
+  test("a save that outlasts its file is still made from that file's text", async () => {
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/post.md"));
+    act(() => result.current.onEdit("changed"));
+    await act(async () => {
+      const saved = result.current.flushPendingSave();
+      result.current.closeFile();
+      await saved;
+    });
+    expect(commandCalls("save_file")[0][1]).toMatchObject({ base: "disk:/site/post.md" });
   });
 
   test("a failed template rename leaves later autosaves on the original path", async () => {
@@ -239,7 +298,7 @@ describe("useCurrentFile concurrency", () => {
       vi.advanceTimersByTime(AUTOSAVE_DELAY_MS);
     });
     await act(async () => Promise.resolve());
-    expect(commandCalls("write_text_file").at(-1)?.[1]).toEqual({
+    expect(commandCalls("save_file").at(-1)?.[1]).toMatchObject({
       path: "/site/old.md",
       content: "still here",
     });
@@ -256,8 +315,8 @@ describe("useCurrentFile concurrency", () => {
     });
 
     expect(outcome).toBe("closed");
-    expect(commandCalls("write_text_file")).toEqual([
-      ["write_text_file", { path: "/site/post.md", content: "changed" }],
+    expect(commandCalls("save_file")).toEqual([
+      ["save_file", { path: "/site/post.md", base: "disk:/site/post.md", content: "changed" }],
     ]);
     expect(result.current.filePath).toBeNull();
   });
@@ -280,8 +339,8 @@ describe("useCurrentFile concurrency", () => {
   test("closeFileAfterSave keeps a file open when its last write failed", async () => {
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "write_text_file") throw new Error("disk full");
-      return undefined;
+      if (command === "save_file") throw new Error("disk full");
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/post.md"));
@@ -300,8 +359,8 @@ describe("useCurrentFile concurrency", () => {
     const write = deferred<void>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      if (command === "write_text_file") return write.promise;
-      return undefined;
+      if (command === "save_file") return write.promise;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/old.md"));
@@ -328,7 +387,7 @@ describe("useCurrentFile concurrency", () => {
     const rename = deferred<void>();
     invokeMock.mockImplementation(async (command, args) => {
       if (command === "read_text_file") return `disk:${String(args?.path)}`;
-      return undefined;
+      return command === "save_file" ? unchanged(args) : undefined;
     });
     const { result } = renderHook(() => useCurrentFile({}));
     await act(() => result.current.openFile("/site/old.md"));
@@ -400,6 +459,43 @@ describe("useCurrentFile concurrency", () => {
       }),
     );
     expect(result.current.fileContent).toBe("![](/new.png) Two.");
+  });
+
+  test("merges what's typed while a change rewrites the file", async () => {
+    const files = disk({ "/site/a.md": "![](/old.png)\n\nOne.\n" });
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/a.md"));
+    await act(async () => {
+      await result.current.changeFiles(async () => {
+        files["/site/a.md"] = "![](/new.png)\n\nOne.\n";
+        result.current.onEdit("![](/old.png)\n\nTwo.\n");
+        return { moved: [], removed: [] };
+      });
+      await result.current.flushPendingSave();
+    });
+    // Rust merges by the text that the edit was made from.
+    expect(commandCalls("save_file").map(([, args]) => args)).toEqual([
+      {
+        path: "/site/a.md",
+        base: "![](/old.png)\n\nOne.\n",
+        content: "![](/old.png)\n\nTwo.\n",
+      },
+    ]);
+  });
+
+  test("keeps a value that can't be saved when a change rewrites the file", async () => {
+    const files = disk({ "/site/a.md": "old" });
+    const { result } = renderHook(() => useCurrentFile({}));
+    await act(() => result.current.openFile("/site/a.md"));
+    act(() => result.current.onFormEdit("old", false));
+    await act(() =>
+      result.current.changeFiles(async () => {
+        files["/site/a.md"] = "new";
+        return { moved: [], removed: [] };
+      }),
+    );
+    expect(result.current.saveState).toBe("invalid");
+    expect(result.current.fileContent).toBe("old");
   });
 
   test("closes a file that's deleted, and doesn't bring it back", async () => {

@@ -54,6 +54,7 @@ import {
   importedComponents,
   placeOf,
   referenceChoices,
+  saveFile,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
 import {
@@ -158,6 +159,8 @@ export class DocumentSession {
   /** The entry of a data file that this is. */
   private openEntry: OpenEntry | null = null;
   content: string;
+  /** The text of the file that `content` was made from. */
+  private saved: string;
   /** The collection it belongs to, by name. */
   collection: string | null;
   /** The folder that is all of the entry. */
@@ -187,7 +190,7 @@ export class DocumentSession {
     this.key = file.key ?? file.path;
     this.collection = file.dataEntry?.collection ?? file.collection ?? null;
     this.folder = file.folder ?? null;
-    this.content = content;
+    this.content = this.saved = content;
     this.tab = file.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
   }
 
@@ -499,12 +502,12 @@ export class DocumentSession {
         if (!this.closed) target = this.path;
         const { openEntry } = this;
         return openEntry
-          ? this.saveEntry(openEntry, target, content)
-          : invoke("write_text_file", { path: target, content });
+          ? this.saveEntry(openEntry, target, content).then(() => content)
+          : this.saveText(target, content);
       })
-      .then(() => {
+      .then((saved) => {
         if (this.saveTimer === undefined) this.state = "saved";
-        this.host.afterSave(target, content);
+        this.host.afterSave(target, saved);
       })
       .catch((error) => {
         console.error("Save failed", errorMessage(error));
@@ -516,6 +519,19 @@ export class DocumentSession {
       });
     this.activeSave = task;
     return task;
+  }
+
+  /** The file can have more than the edit afterwards, such as links that
+   * followed a rename. */
+  private async saveText(path: string, content: string): Promise<string> {
+    const saved = await saveFile(path, this.saved, content);
+    // Later edits don't have the rest yet, so their save adds it again.
+    this.saved = content;
+    if (saved !== content && this.content === content && !this.incomplete && !this.closed) {
+      this.content = this.saved = saved;
+      await this.rebuild();
+    }
+    return saved;
   }
 
   /** The file can have more than the edit afterwards. */
@@ -534,27 +550,42 @@ export class DocumentSession {
     if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
   }
 
-  /** Renames the open file, queued behind any in-flight save. */
-  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
-    const previous = this.activeSave ?? Promise.resolve();
-    const { collection, folder } = this;
-    let renamed: RenamedEntry = { path: this.path, collection, folder, problem: null };
-    const task = previous
-      .then(async () => {
-        renamed = await rename(this.path);
-        if (renamed.path === this.path) return;
-        this.path = this.key = renamed.path;
-        this.collection = renamed.collection;
-        this.folder = renamed.folder;
-      })
-      .catch((error: unknown) => {
-        renamed = { ...renamed, problem: errorMessage(error) };
-      })
-      .finally(() => {
-        if (this.activeSave === task) this.activeSave = null;
-      });
+  /** Runs work after the saves that are waiting, and before later ones. */
+  private inSaveQueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = (this.activeSave ?? Promise.resolve()).then(work);
+    const settled = () => {
+      if (this.activeSave === task) this.activeSave = null;
+    };
+    const task = result.then(settled, settled);
     this.activeSave = task;
-    return task.then(() => renamed);
+    return result;
+  }
+
+  /** The file is at `path` now, and can have other text: links to itself, or
+   * addresses of media. Values that can't be saved stay in the form, whose next
+   * save adds that text. */
+  private async followFile(path: string): Promise<void> {
+    if (path !== this.path) this.path = this.key = path;
+    this.followEntry();
+    if (!this.incomplete) await this.reloadFromDisk();
+  }
+
+  /** Renames the open file. */
+  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
+    return this.inSaveQueue(async () => {
+      const { path: from, collection, folder } = this;
+      try {
+        const renamed = await rename(from);
+        if (renamed.path !== from) {
+          this.collection = renamed.collection;
+          this.folder = renamed.folder;
+          await this.followFile(renamed.path);
+        }
+        return renamed;
+      } catch (error) {
+        return { path: this.path, collection, folder, problem: errorMessage(error) };
+      }
+    });
   }
 
   /** Runs work that can move, rewrite or delete files, between saves: edits are
@@ -562,30 +593,14 @@ export class DocumentSession {
    * what that was left with. */
   changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
     void this.flushPendingSave();
-    const previous = this.activeSave ?? Promise.resolve();
-    const result = previous.then(async () => {
+    return this.inSaveQueue(async () => {
       const changes = await work();
       if (isRemoved(this.path, changes)) {
         this.clearPendingSave();
         this.closed = this.removed = true;
-        return changes;
-      }
-      const path = pathAfter(this.path, changes);
-      if (path !== this.path) this.path = this.key = path;
-      this.followEntry();
-      await this.reloadFromDisk();
+      } else await this.followFile(pathAfter(this.path, changes));
       return changes;
     });
-    const task = result
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .finally(() => {
-        if (this.activeSave === task) this.activeSave = null;
-      });
-    this.activeSave = task;
-    return result;
   }
 
   async flushPendingSave(): Promise<void> {
@@ -607,9 +622,12 @@ export class DocumentSession {
     return this.saveTimer !== undefined;
   }
 
-  /** Re-reads the file after an external change, unless an edit is pending. */
-  async reloadFromDisk(): Promise<boolean> {
+  /** Re-reads the file after an external change, unless an edit is pending or
+   * couldn't be saved. */
+  async reloadFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
+    const isUnsaved = !this.openEntry && this.content !== this.saved;
+    if (isUnsaved && !discardUnsaved) return false;
     const path = this.path;
     let content: string;
     try {
@@ -628,7 +646,7 @@ export class DocumentSession {
     if (!isSame()) return false;
     if (found) openEntry?.reloaded(content, found);
     this.followEntry();
-    this.content = content;
+    this.content = this.saved = content;
     this.state = "saved";
     if (fields && !openEntry?.missing) this.build(fields);
     else this.lose(openEntry?.missing ?? "");

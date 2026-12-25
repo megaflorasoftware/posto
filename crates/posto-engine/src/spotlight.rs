@@ -4,10 +4,14 @@
 
 use crate::date_values::js_trim;
 use crate::sidebar_tree::sidebar_display_groups;
+use posto_backend::NativeIo;
+use posto_core::project::detect::detect_project;
 use posto_core::project::layout::SiteLayout;
+use posto_core::project::registry::project_adapter;
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use regex::RegexBuilder;
 use std::ops::Range;
+use std::path::Path;
 
 /// One palette row.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,14 +95,27 @@ pub fn open_file_items(
 
 /// Favicons a recent project's row tries, in order (the Astro default
 /// first), in its static folders.
-pub const FAVICON_CANDIDATES: [&str; 3] = ["favicon.svg", "favicon.ico", "favicon.png"];
+const FAVICON_CANDIDATES: [&str; 4] = [
+    "favicon.svg",
+    "favicon.ico",
+    "favicon.png",
+    "apple-touch-icon.png",
+];
 
 /// Paths to try for a project's favicon.
-pub fn favicon_paths(work_dir: &str, layout: &SiteLayout) -> Vec<String> {
+fn favicon_paths(work_dir: &str, layout: &SiteLayout) -> Vec<String> {
     FAVICON_CANDIDATES
         .iter()
         .flat_map(|name| layout.files_at(work_dir, &format!("/{name}")))
         .collect()
+}
+
+/// The favicon of the site at `work_dir`, if it has one. Blocks.
+pub fn find_favicon(work_dir: &str) -> Option<String> {
+    let project = detect_project(work_dir, &NativeIo).ok()?;
+    let layout = project_adapter(project.kind).layout(work_dir, &NativeIo);
+    let mut paths = favicon_paths(work_dir, &layout).into_iter();
+    paths.find(|path| Path::new(path).is_file())
 }
 
 /// Recently opened repositories, newest first: all but the open one, at

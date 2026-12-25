@@ -9,7 +9,7 @@
 //!
 //! ```ignore
 //! // After FileEvent::Saved { path, content }:
-//! match rename_for_template(root, file.file_path(), &path, &content, &config, &groups) {
+//! match rename_for_template(root, file.file_path(), &path, &content, &config, &groups, adapter) {
 //!     TemplateRename::Rename { from, to } => { file.rename_open_file(&from, &to); }
 //!     TemplateRename::Conflict(message) => notify_error(message),
 //!     TemplateRename::None => {}
@@ -20,13 +20,13 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::new_file::{
-    build_new_file, new_file_folder, new_file_format, rename_target_for_content, template_name,
-    EntryName, NewFileSite,
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content, same_entry,
+    template_name, EntryName, NewFileSite,
 };
 use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
 use posto_core::project::adapter::ProjectAdapter;
-use posto_core::schema::matching::match_entry;
+use posto_core::schema::matching::{match_entry, path_in_collection};
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
 
@@ -87,11 +87,22 @@ pub fn create_new_file(
     }))
 }
 
-/// A folder with the names taken in it, by files and folders. The sidebar
+/// A folder with the names taken in it, by files, folders and the index files
+/// of those. The sidebar
 /// shows a folder's files by collection, so this asks the disk. Blocks.
 pub(crate) fn folder_on_disk(path: String) -> FileGroup {
-    let names = posto_backend::fs::names_in(&path).into_iter();
-    let files = names.map(|name| FileEntry {
+    let names = posto_backend::fs::names_in(&path);
+    // An entry can be a folder with an index.
+    let pages = names.iter().filter(|name| !name.contains('.'));
+    let pages = pages.flat_map(|folder| {
+        let mut inside = posto_backend::fs::names_in(&format!("{path}/{folder}"));
+        inside.retain(|name| name.starts_with("index."));
+        inside
+            .into_iter()
+            .map(move |name| format!("{folder}/{name}"))
+    });
+    let pages: Vec<_> = pages.collect();
+    let files = names.into_iter().chain(pages).map(|name| FileEntry {
         path: format!("{path}/{name}"),
         name,
         ..FileEntry::default()
@@ -148,6 +159,32 @@ pub enum TemplateRename {
     },
 }
 
+/// Why the entry at `from` can't move to `to`, for the user.
+fn conflict(
+    root: &str,
+    config: &SiteConfig,
+    groups: &[FileGroup],
+    adapter: &dyn ProjectAdapter,
+    (from, to): (&str, &str),
+    slug: Option<&str>,
+) -> Option<String> {
+    let entry = match_entry(config, root, to);
+    let name = EntryName::of(root, to, entry);
+    if exists(groups, from, to) {
+        return Some(taken_message(name.name, name.is_folder()));
+    }
+    let others = groups.iter().filter(|group| group.kind.is_none());
+    let others = others.flat_map(|group| &group.files);
+    let site = (root, config);
+    let other = same_entry(site, adapter, Some(from), to, slug, others)?;
+    let path = entry.and_then(|entry| path_in_collection(entry, root, &other.path));
+    Some(format!(
+        "{} already goes by the name {}.",
+        path.unwrap_or(&other.name),
+        name.name.split('.').next().unwrap_or(name.name)
+    ))
+}
+
 /// After a save, whether the open file's name should follow its frontmatter
 /// (the collection's filename template).
 pub fn rename_for_template(
@@ -157,6 +194,7 @@ pub fn rename_for_template(
     content: &str,
     config: &SiteConfig,
     groups: &[FileGroup],
+    adapter: &dyn ProjectAdapter,
 ) -> TemplateRename {
     if open_path != Some(saved_path) {
         return TemplateRename::None;
@@ -164,10 +202,11 @@ pub fn rename_for_template(
     let Some(target) = rename_target_for_content(root, saved_path, content, config) else {
         return TemplateRename::None;
     };
-    if exists(groups, saved_path, &target) {
-        let entry = match_entry(config, root, &target);
-        let name = EntryName::of(root, &target, entry);
-        return TemplateRename::Conflict(taken_message(name.name, name.is_folder()));
+    let values = parse_file(content).doc.plain_values();
+    let slug = values.get("slug").and_then(Value::as_str);
+    let paths = (saved_path, target.as_str());
+    if let Some(message) = conflict(root, config, groups, adapter, paths, slug) {
+        return TemplateRename::Conflict(message);
     }
     TemplateRename::Rename {
         from: saved_path.to_string(),
@@ -213,8 +252,12 @@ pub fn rename_open_filename(
     if target == from {
         return FilenameRename::Unchanged;
     }
-    if exists(groups, from, &target) {
-        return FilenameRename::Conflict(taken_message(filename, current.is_folder()));
+    let mut files = groups.iter().flat_map(|group| &group.files);
+    let own = files.find(|file| file.path == from);
+    let own = own.and_then(|file| file.frontmatter.as_ref()?.get("slug"));
+    let slug = own.map(String::as_str);
+    if let Some(message) = conflict(root, config, groups, adapter, (from, &target), slug) {
+        return FilenameRename::Conflict(message);
     }
     FilenameRename::Rename {
         from: from.to_string(),
@@ -294,7 +337,8 @@ mod tests {
                 "/site/posts/untitled.md",
                 content,
                 &config(),
-                &groups(&[])
+                &groups(&[]),
+                &GENERIC_ADAPTER
             ),
             TemplateRename::Rename {
                 from: "/site/posts/untitled.md".into(),
@@ -308,7 +352,8 @@ mod tests {
                 "/site/posts/untitled.md",
                 content,
                 &config(),
-                &groups(&["/site/posts/taken.md"])
+                &groups(&["/site/posts/taken.md"]),
+                &GENERIC_ADAPTER
             ),
             TemplateRename::Conflict("A file named taken.md already exists.".into())
         );
@@ -319,7 +364,8 @@ mod tests {
                 "/site/posts/untitled.md",
                 content,
                 &config(),
-                &[]
+                &[],
+                &GENERIC_ADAPTER
             ),
             TemplateRename::None
         );

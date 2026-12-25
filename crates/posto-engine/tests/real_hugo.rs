@@ -239,7 +239,7 @@ fn check(site: &Site) {
         let FilenameRename::Rename { from, to } = rename else {
             panic!("{open}: {rename:?}");
         };
-        let more = translation_renames(&site.root, &config, &from, &to, &groups);
+        let more = translation_renames(&site.root, &config, &HUGO_ADAPTER, &from, &to, &groups);
         rename_entry(&from, &to).expect("renamed");
         for (from, to) in &more {
             if Path::new(from).exists() {

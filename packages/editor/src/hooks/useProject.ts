@@ -1,28 +1,31 @@
 import { useRef, useState } from "react";
-import type { FileGroup } from "@posto/ipc";
-import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
+import type { SiteListing } from "@posto/ipc";
 import { EMPTY_PROJECT, listSite, loadProject, type LoadedProject } from "../project";
+
+const NOTHING: SiteListing = { groups: [], sidebar: { nodes: [], collections: [] } };
 
 /** The open site: what it is, its schemas and its files. */
 export function useProject(onError: (message: string) => void) {
   const [loaded, setLoaded] = useState<LoadedProject | null>(null);
-  const [groups, setGroups] = useState<FileGroup[]>([]);
+  const [{ groups, sidebar }, setListing] = useState(NOTHING);
   // Latest values for callbacks that outlive the render they were created in.
   const loadedRef = useRef<{ root: string; project: LoadedProject } | null>(null);
   const groupsRef = useRef(groups);
   const generation = useRef(0);
+  const listings = useRef(0);
 
-  function commitGroups(next: FileGroup[]) {
-    groupsRef.current = next;
-    setGroups(next);
+  function commit(next: SiteListing) {
+    listings.current += 1;
+    groupsRef.current = next.groups;
+    setListing(next);
   }
 
-  async function list(root: string, project: LoadedProject): Promise<FileGroup[]> {
+  async function list(root: string, project: LoadedProject): Promise<SiteListing> {
     try {
       return await listSite(root, project.config);
     } catch (error) {
       onError(String(error));
-      return [];
+      return NOTHING;
     }
   }
 
@@ -36,40 +39,23 @@ export function useProject(onError: (message: string) => void) {
     if (current !== generation.current) return null;
     loadedRef.current = { root, project };
     setLoaded(project);
-    commitGroups(listed);
+    commit(listed);
     return project;
   }
 
   /** Lists the files again with the schemas as they are. */
   async function refreshFiles(root: string) {
-    const current = generation.current;
+    const [current, listing] = [generation.current, ++listings.current];
     const listed = await list(root, loadedRef.current?.project ?? EMPTY_PROJECT);
-    if (current === generation.current) commitGroups(listed);
+    // The latest one has what changed in the meantime.
+    if (current === generation.current && listing === listings.current) commit(listed);
   }
 
   function clear() {
     generation.current += 1;
     loadedRef.current = null;
     setLoaded(null);
-    commitGroups([]);
-  }
-
-  /** Keeps a saved file's title and frontmatter current. */
-  function updateSidebarTitle(path: string, content: string) {
-    const frontmatter = /\.(md|mdx|markdown)$/i.test(path) ? scalarFrontmatter(content) : null;
-    const title = frontmatter?.title ?? frontmatter?.name ?? null;
-    commitGroups(
-      groupsRef.current.map((group) =>
-        group.kind !== "data" && group.files.some((file) => file.path === path)
-          ? {
-              ...group,
-              files: group.files.map((file) =>
-                file.path === path ? { ...file, title, frontmatter } : file,
-              ),
-            }
-          : group,
-      ),
-    );
+    commit(NOTHING);
   }
 
   return {
@@ -77,10 +63,10 @@ export function useProject(onError: (message: string) => void) {
     project: loaded ?? EMPTY_PROJECT,
     current: () => loadedRef.current?.project ?? EMPTY_PROJECT,
     groups,
+    sidebar,
     groupsRef,
     load,
     refreshFiles,
     clear,
-    updateSidebarTitle,
   };
 }

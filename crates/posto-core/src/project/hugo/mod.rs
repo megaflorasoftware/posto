@@ -62,6 +62,14 @@ impl EntryIdSource for HugoEntryIds {
             name => format!("{folder}/{name}"),
         }
     }
+
+    /// `first.fr.md` is another page than `first.md`, and `first.html` isn't.
+    fn unique(&self, rel_path: &str, slug: Option<&str>) -> String {
+        let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let language = stem.split_once('.').map_or("", |(_, language)| language);
+        format!("{}.{language}", self.derive(rel_path, slug))
+    }
 }
 
 /// What `ref` and `relref` can call the page with this file in the content.

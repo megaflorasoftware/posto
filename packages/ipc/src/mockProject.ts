@@ -42,7 +42,7 @@ import {
   type SavedDataFile,
 } from "@posto/core/project/project";
 import recorded from "./demo-project.json";
-import type { FileEntry, FileGroup } from "./index";
+import type { FileEntry, FileGroup, Sidebar, SidebarNode, SiteListing } from "./index";
 
 const ROOT = "/mock/site";
 const answers = recorded as unknown as {
@@ -156,13 +156,129 @@ function dataGroup(root: string, entry: Collection, files: MockFiles): FileGroup
   return [{ label, path, kind: "data", dataCollection: entry.name, files: entries }];
 }
 
-function listSite(root: string, config: SiteConfig, files: MockFiles): FileGroup[] {
-  const groups = files.groups().map((group) => ({
+function listSite(root: string, config: SiteConfig, files: MockFiles): SiteListing {
+  const label = (file: FileEntry, collection: string | null) => {
+    const template = config.content.find(({ name }) => name === collection)?.entryName ?? "";
+    const expand = (_: string, token: string) =>
+      file.frontmatter?.[token.replace(/^fields\./, "")] ?? "";
+    return template.replace(/\{([^}]+)\}/g, expand).trim() || null;
+  };
+  const folders = files.groups().map((group) => ({
     ...group,
     collection: owner(root, config, `${group.path}/new.md`),
-    files: group.files.map((file) => ({ ...file, collection: owner(root, config, file.path) })),
+    files: group.files.map((file) => {
+      const collection = owner(root, config, file.path);
+      return { ...file, collection, label: label(file, collection) };
+    }),
   }));
-  return [...groups, ...config.content.flatMap((entry) => dataGroup(root, entry, files))];
+  const groups = [...folders, ...config.content.flatMap((entry) => dataGroup(root, entry, files))];
+  return { groups, sidebar: sidebarOf(root, config, groups) };
+}
+
+/** A collection's files in the order that its settings ask for. */
+function sorted(files: FileEntry[], entry: Collection | undefined): FileEntry[] {
+  const { sort, pinned = [] } = entry ?? {};
+  const value = (file: FileEntry) =>
+    sort?.by === "label"
+      ? (file.label ?? file.title ?? file.name)
+      : (file.frontmatter?.[(sort?.by ?? "").replace(/^fields\./, "")] ?? "");
+  const rank = (file: FileEntry) => (pinned.includes(file.name) ? pinned.indexOf(file.name) : 1e9);
+  const direction = sort?.direction === "desc" ? -1 : 1;
+  const compare = (a: FileEntry, b: FileEntry) =>
+    sort ? direction * value(a).localeCompare(value(b), undefined, { numeric: true }) : 0;
+  return [...files].sort((a, b) => rank(a) - rank(b) || compare(a, b));
+}
+
+function sidebarOf(root: string, config: SiteConfig, groups: FileGroup[]): Sidebar {
+  const order = (entry: Collection) => entry.order ?? Infinity;
+  const named = ({ name, label }: Collection) => ({ name, label: label ?? name });
+  const collections = [...config.content].sort((a, b) => {
+    const place = order(a) === order(b) ? 0 : order(a) - order(b);
+    return place || named(a).label.localeCompare(named(b).label);
+  });
+  const nodes: SidebarNode[] = [];
+  const nodeAt = (
+    among: SidebarNode[],
+    path: string,
+    label: string,
+    entry?: Collection,
+    kind?: string | null,
+  ) => {
+    const key = `directory:${entry?.name ?? kind ?? ""}:${path}`;
+    const known = among.find((node) => node.key === key);
+    if (known) return known;
+    const isRoot = among === nodes;
+    const node: SidebarNode = {
+      key,
+      label,
+      path,
+      kind: kind ?? null,
+      dataCollection: null,
+      collection: entry && isRoot ? named(entry) : null,
+      canCreate: path !== `${root}/public`,
+      open: isRoot,
+      files: [],
+      children: [],
+    };
+    among.push(node);
+    return node;
+  };
+  const place = (group: FileGroup) => {
+    if (group.kind === "styles") return Infinity;
+    if (!group.label) return -1;
+    const at = collections.findIndex(({ name }) => name === group.collection);
+    return at < 0 ? collections.length : at;
+  };
+  for (const group of [...groups].sort((a, b) =>
+    place(a) === place(b) ? 0 : place(a) - place(b),
+  )) {
+    const entry = config.content.find(({ name }) => name === group.collection);
+    const whole = !group.label || Boolean(group.kind);
+    const [first] = group.path.slice(root.length + 1).split("/");
+    const base = whole ? group.path : `${root}/${entry?.path ?? first}`;
+    const label = whole ? group.label : entry ? named(entry).label : first;
+    let node = nodeAt(nodes, base, label, entry, group.kind);
+    if (whole) {
+      node.dataCollection = group.dataCollection ?? null;
+      node.canCreate = group.kind !== "styles";
+    }
+    for (const name of group.path
+      .slice(base.length + 1)
+      .split("/")
+      .filter(Boolean)) {
+      node = nodeAt(node.children, `${node.path}/${name}`, name, entry);
+    }
+    node.files = sorted(group.files, entry).map((file) => ({
+      key: file.key ?? file.path,
+      path: file.path,
+      name: file.name,
+      label: file.label ?? file.name,
+      pinned: entry?.pinned?.includes(file.name) ?? false,
+    }));
+  }
+  return { nodes, collections: collections.map(named) };
+}
+
+/** What a reference field stores for a file, and offers. */
+function referenceOption(root: string, entry: Collection, field: Field, file: FileEntry) {
+  const inner = file.path.slice(`${root}/${entry.path}/`.length);
+  const name = file.dataEntry?.id ?? file.path.slice(file.path.lastIndexOf("/") + 1);
+  const expand = (template: string) =>
+    template.replace(/\{([^}]+)\}/g, (_, token: string) => {
+      if (token === "name") return name;
+      if (token === "path") return file.path.slice(root.length + 1);
+      const bare = name.replace(/\.[^.]+$/, "");
+      if (token === "filename") return bare;
+      return token === "primary" ? (file.title ?? bare) : "";
+    });
+  const { value, label, idScheme } = field.options ?? {};
+  const byId = idScheme === "framework";
+  const id = file.dataEntry?.id ?? pathEntryId(inner, file.frontmatter?.slug);
+  const path = file.dataEntry ? id : file.path.slice(root.length + 1);
+  return {
+    value: byId ? id : typeof value === "string" ? expand(value) : path,
+    label: typeof label === "string" ? expand(label) : (file.label ?? file.title ?? file.name),
+  };
 }
 
 function route(root: string, path: string, content: string) {
@@ -401,12 +517,12 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     }
     case "site_url":
       return files.read(`${root}/astro.config.mjs`) === null ? null : "https://example.com/";
-    case "reference_entries": {
-      const { path: base } = args.collection as Collection;
-      return (args.files as Array<{ path: string; slug: string | null }>).map((file) => ({
-        path: file.path,
-        id: pathEntryId(file.path.slice(`${root}/${base}/`.length), file.slug),
-      }));
+    case "favicon":
+      return null;
+    case "reference_options": {
+      const entry = args.collection as Collection;
+      const listed = sorted(args.files as FileEntry[], entry);
+      return listed.map((file) => referenceOption(root, entry, args.field as Field, file));
     }
     case "list_components": {
       const paths = files.list(`${ROOT}/src/components`);
@@ -440,20 +556,36 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
         args.content as string,
         args.dataEntry as KnownEntry | null,
       );
+    case "save_file":
+      files.write(args.path as string, args.content as string);
+      return args.content;
     case "save_data_entry":
       return saveDataEntry(args, files);
     case "create_file": {
       const group = args.group as FileGroup;
-      const wanted = group.dataCollection ?? group.collection;
+      const wanted = group.dataCollection ?? owner(root, config, `${group.path}/new.md`);
       const entry = config.content.find(({ name }) => name === wanted) ?? null;
       if (entry?.dataFile) return createDataEntry(root, entry, null, files);
       return createEntry(group.path, entry, null, files);
     }
-    case "create_entry": {
+    case "create_referenced_entry": {
       const entry = config.content.find(({ name }) => name === args.collection);
       if (!entry) throw new Error(`${String(args.collection)} takes no new files`);
-      if (entry.dataFile) return createDataEntry(root, entry, args.values as Json, files);
-      return createEntry(`${root}/${entry.path}`, entry, args.values as Json, files);
+      const values = args.values as Json;
+      const { path, dataEntry, notices } = entry.dataFile
+        ? createDataEntry(root, entry, values, files)
+        : createEntry(`${root}/${entry.path}`, entry, values, files);
+      const title = [values.title, values.name].find((value) => typeof value === "string");
+      const slug = typeof values.slug === "string" ? { slug: values.slug } : {};
+      const made = {
+        name: path.slice(path.lastIndexOf("/") + 1),
+        path,
+        title: title as string | undefined,
+        frontmatter: slug as Record<string, string>,
+        dataEntry: dataEntry ?? undefined,
+      };
+      const { value } = referenceOption(root, entry, args.field as Field, made);
+      return { value, notices };
     }
     case "rename_entry":
       return rename(root, config, args.path as string, args.filename as string, files);

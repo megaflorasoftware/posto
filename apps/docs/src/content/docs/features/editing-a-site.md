@@ -3,7 +3,7 @@ title: Editing a site
 description: Navigate the desktop workspace, edit structured content, use rich-text tools, and open the raw source when needed.
 ---
 
-Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from the site's [Astro content collections](/frameworks/astro/getting-started/), or from [descriptions in its `.posto` folder](/frameworks/describing-collections/). For files in no collection, Posto infers them from the frontmatter already there.
+Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from what the site's framework says about its content, such as [Astro's content collections](/frameworks/astro/getting-started/), and from [descriptions in its `.posto` folder](/frameworks/describing-collections/). For files in no collection, Posto infers them from the frontmatter already there.
 
 ## The desktop workspace
 
@@ -114,6 +114,10 @@ A page's file name is mostly part of its address, so links to it have to change 
 References to an entry follow it too: the values of `reference()` fields in an Astro site, and of reference fields that you [describe](/frameworks/describing-collections/) for any other. Posto changes them in frontmatter, data files, and component props, and in an Astro site's `getEntry()` calls that name the entry. It goes by the field's collection, so the same word elsewhere stays. Fields that Posto only guesses to be references, such as `author` in a Jekyll site, hold names and stay as they are.
 
 If a link seems to be to the page but Posto can't be sure, it leaves the link alone. It lists the files with such links before it renames the page, so that you can cancel. When a filename template renames the page as you type its title, and on phones, it tells you afterwards instead.
+
+Redirects keep leading away from the old address: `source` in `vercel.json`, `from` in `netlify.toml`, the keys of `redirects` in an Astro config, and `aliases` or `redirect_from` in a page's frontmatter stay as they are. Where a redirect leads to does follow. If Posto can't tell which of the two an address is, it leaves it alone and names the file. A `_redirects` file isn't changed, so check that one yourself.
+
+A name is taken when another entry has it, also when the files have different names. In an Astro site, `ada.md`, `ada.mdx`, `ada/index.md`, and a page with `slug: ada` would all be the entry `ada`, so references couldn't tell them apart. Posto doesn't give an entry such a name, whether you type it or a filename template makes it, and calls a new entry `ada-2.md` instead. If a site already has two like that and you rename one, Posto leaves the references alone and names the files with them.
 
 An address on another site isn't changed, nor are links that others have to yours.
 

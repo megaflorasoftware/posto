@@ -97,6 +97,7 @@ impl ReferenceDraft {
                 choices: None,
             };
             create_reference_entry(&collection, &field, &values, &context, data.adapter())
+                .map(|created| created.value)
         };
         let created = session.update(cx, |session, cx| session.change_files(cx, create));
         cx.spawn_in(window, async move |this, cx| {

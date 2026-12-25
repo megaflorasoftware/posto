@@ -18,5 +18,6 @@ A fast and simple desktop editor for static, markdown-based personal websites. P
   - Rich text `.mdx` editing, enabling non-technical users to drop in custom components alongside traditional markdown in an easy-to-use interface
   - Markdown schemas based on content collections, intelligently rendering specific field inputs or option dropdowns based on the actual site schema (for both markdown frontmatter and custom component props)
   - Make an Astro collection of an image with metadata, and Posto will treat it as a media library. Write your alt text and other metadata once, bring it everywhere!
+- Works with [Hugo](https://gohugo.io/), [Eleventy](https://www.11ty.dev/), [Jekyll](https://jekyllrb.com/), [Zola](https://www.getzola.org/) and plain HTML sites too, by their own folder conventions
 - Easy site publish flow, making site updates simple for everyone
 - SEO and social previews

@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { describe, expect, test, vi } from "vitest";
 import { FileTree } from "../src/components/FileTree";
-import type { DisplayGroupNode } from "../src/components/Sidebar";
+import type { SidebarNode } from "@posto/ipc";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 Object.defineProperty(window, "matchMedia", {
@@ -23,27 +22,33 @@ Object.defineProperty(window, "matchMedia", {
   })),
 });
 
-const posts: DisplayGroupNode = {
-  group: {
-    label: "Posts",
-    path: "/site/posts",
-    files: [{ name: "first.md", path: "/site/posts/first.md" }],
-  },
-  collection: null,
-  exact: false,
+const file = (name: string, pinned = false) => {
+  const path = `/site/posts/${name}`;
+  return { key: path, path, name, label: `The ${name}`, pinned };
+};
+
+const folder: SidebarNode = {
+  key: "directory:posts:/site/posts",
+  label: "Posts",
+  path: "/site/posts",
+  kind: null,
+  dataCollection: null,
+  collection: { name: "posts", label: "Posts" },
+  canCreate: true,
+  open: true,
+  files: [file("first.md", true)],
   children: [],
-  depth: 0,
-  defaultOpen: true,
+};
+const drafts = { ...folder, key: "drafts", label: "drafts", collection: null, canCreate: false };
+const posts: SidebarNode = {
+  ...folder,
+  children: [{ ...drafts, open: false, files: [file("draft.md")] }],
 };
 
 const props = {
-  root: "/site",
-  layout: DEFAULT_LAYOUT,
   activeKey: null,
-  variant: "desktop" as const,
-  developerMode: false,
+  developerMode: true,
   onOpen: vi.fn(),
-  onDelete: vi.fn(),
   onNewFile: vi.fn(),
   onSettings: vi.fn(),
 };
@@ -62,6 +67,16 @@ describe("FileTree", () => {
       </MantineProvider>,
     );
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /The first.md/ })).toBeTruthy());
+
+    // As it was laid out: what's pinned, what's closed, and which folder takes files.
+    expect(screen.getAllByLabelText("Pinned")).toHaveLength(1);
+    expect(screen.queryByText("The draft.md")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /The first.md/ }));
+    expect(props.onOpen).toHaveBeenCalledWith("/site/posts/first.md");
+    fireEvent.click(screen.getByRole("button", { name: /^New file in/ }));
+    expect(props.onNewFile).toHaveBeenCalledWith(posts);
+    fireEvent.click(screen.getByRole("button", { name: /^Settings for/ }));
+    expect(props.onSettings).toHaveBeenCalledWith("posts", posts.files);
   });
 });

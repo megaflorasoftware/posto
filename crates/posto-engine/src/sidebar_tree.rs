@@ -646,17 +646,27 @@ pub fn visible_rows(nodes: &[DisplayGroupNode], open: &OpenFolders) -> Vec<TreeR
     rows
 }
 
+/// Identifies a folder between refreshes. Files outside of the collection keep a
+/// folder of their own, and one data file can have the entries of several.
+pub fn directory_key(display: &DisplayGroup) -> String {
+    let owner = display.collection.as_ref();
+    let owner = owner.map(|collection| collection.name.as_str());
+    let owner = owner.or(display.group.kind.as_deref());
+    format!(
+        "directory:{}:{}",
+        owner.unwrap_or_default(),
+        display.group.path
+    )
+}
+
+pub fn is_pinned(file: &FileEntry, collection: Option<&Collection>) -> bool {
+    let pinned = collection.and_then(|collection| collection.pinned.as_ref());
+    pinned.is_some_and(|names| names.contains(&file.name))
+}
+
 fn push_directory(node: &DisplayGroupNode, folders: &OpenFolders, rows: &mut Vec<TreeRow>) {
     let group = &node.display.group;
-    // Files outside of the collection keep a folder of their own.
-    let kind = group.kind.as_deref();
-    let owner = node.display.collection.as_ref();
-    let key = format!(
-        "directory:{}:{}",
-        kind.or(owner.map(|collection| collection.name.as_str()))
-            .unwrap_or(""),
-        group.path
-    );
+    let key = directory_key(&node.display);
     let open = folders.is_open(&key, node.depth);
     rows.push(TreeRow {
         key,
@@ -677,9 +687,6 @@ fn push_directory(node: &DisplayGroupNode, folders: &OpenFolders, rows: &mut Vec
 
 fn push_files(display: &DisplayGroup, depth: usize, rows: &mut Vec<TreeRow>) {
     let collection = &display.collection;
-    let pinned = collection
-        .as_ref()
-        .and_then(|collection| collection.pinned.as_ref());
     rows.extend(display.group.files.iter().map(|file| TreeRow {
         key: format!("file:{}", file.key()),
         depth,
@@ -687,7 +694,7 @@ fn push_files(display: &DisplayGroup, depth: usize, rows: &mut Vec<TreeRow>) {
         content: TreeRowContent::File {
             file: Arc::new(file.clone()),
             collection: collection.clone(),
-            pinned: pinned.is_some_and(|names| names.contains(&file.name)),
+            pinned: is_pinned(file, collection.as_deref()),
         },
     }));
 }

@@ -2,19 +2,24 @@
 //! fields, wherever a site has them.
 //!
 //! A value counts when its field is for the entry's collection and it's exactly
-//! what the field stores for the entry. Fields that are only a guess hold
+//! what the field stores for the entry. If an entry that stays has the same,
+//! nobody knows which of them is meant, so it's reported. Fields that are only a guess hold
 //! names, such as those of authors, and those aren't changed.
 
 use crate::form::FormContext;
-use crate::reference_entry::reference_value;
+use crate::media::image_library_references::Mention;
+use crate::page_links::LinkedSite;
+use crate::reference_entry::{reference_value, value_of_file};
 use posto_core::mdx::{
     import_bindings, parse_props, prop_js_value, scan_any_element, JsValue, MdxProp, PropValue,
 };
-use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource, ProjectAdapter};
+use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::matching::belongs;
 use posto_core::shortcodes::TagForm;
-use posto_core::{Collection, Field, FieldOptions, IdScheme, ProjectIo, SiteConfig};
+use posto_core::{
+    Collection, Field, FieldOptions, FileEntry, FileGroup, IdScheme, ProjectIo, SiteConfig,
+};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -39,10 +44,15 @@ pub(crate) struct DataEntry {
 /// A component's file, and the name it exports it by.
 type Component = (String, Option<String>);
 
+/// A collection, whether a field has the framework's IDs of its entries or by
+/// which template it names them, and what the field has.
+type Stored = (String, bool, Option<String>, String);
+
 pub(crate) struct References<'a> {
     root: &'a str,
     config: &'a SiteConfig,
     io: &'a dyn ProjectIo,
+    groups: &'a [FileGroup],
     entry_ids: Option<&'static dyn EntryIdSource>,
     components: Option<&'static dyn ComponentSchemaSource>,
     moved: Vec<MovedEntry>,
@@ -54,6 +64,8 @@ pub(crate) struct References<'a> {
     values: BTreeSet<String>,
     /// The reference fields of components, by their file and export.
     known: RefCell<HashMap<Component, Vec<Field>>>,
+    /// Whether an entry that stays has a value.
+    stays: RefCell<HashMap<Stored, bool>>,
 }
 
 /// Whether text goes on as a name.
@@ -85,20 +97,18 @@ fn each_reference(fields: &[Field], found: &mut dyn FnMut(&Field)) {
 
 impl<'a> References<'a> {
     pub fn new(
-        root: &'a str,
-        config: &'a SiteConfig,
-        adapter: &dyn ProjectAdapter,
-        io: &'a dyn ProjectIo,
+        site: &LinkedSite<'a>,
         moved: Vec<MovedEntry>,
         deleted: Option<DataEntry>,
         gone: bool,
     ) -> Self {
-        let capabilities = adapter.capabilities();
+        let capabilities = site.adapter.capabilities();
         let components = capabilities.component_blocks;
         let mut references = Self {
-            root,
-            config,
-            io,
+            root: site.root,
+            config: site.config,
+            io: site.io,
+            groups: site.groups,
             entry_ids: capabilities.entry_ids,
             components: components.filter(|source| source.form() == TagForm::Jsx),
             moved,
@@ -106,6 +116,7 @@ impl<'a> References<'a> {
             gone,
             values: BTreeSet::new(),
             known: RefCell::default(),
+            stays: RefCell::default(),
         };
         references.values = references.every_value();
         references
@@ -161,16 +172,42 @@ impl<'a> References<'a> {
         (!unknown).then_some(target)
     }
 
-    fn value(&self, target: &Collection, field: &Field, entry: &MovedEntry, path: &str) -> String {
-        let context = FormContext {
+    fn context(&self) -> FormContext<'_> {
+        FormContext {
             config: self.config,
             root: self.root,
             groups: &[],
             entry_ids: self.entry_ids.map(|ids| ids as &dyn EntryIdSource),
             developer_mode: false,
             choices: None,
+        }
+    }
+
+    fn value(&self, target: &Collection, field: &Field, entry: &MovedEntry, path: &str) -> String {
+        reference_value(target, field, path, &entry.values, &self.context())
+    }
+
+    /// Whether a field has this value for an entry that doesn't move.
+    fn stays(&self, target: &Collection, field: &Field, value: &str) -> bool {
+        let options = &field.options;
+        let stored = (
+            target.name.clone(),
+            options.id_scheme == Some(IdScheme::Framework),
+            options.value.clone(),
+            value.to_string(),
+        );
+        if let Some(known) = self.stays.borrow().get(&stored) {
+            return *known;
+        }
+        let groups = self.groups.iter().filter(|group| group.kind.is_none());
+        let has_it = |file: &FileEntry| {
+            belongs(target, self.root, &file.path)
+                && !self.moved.iter().any(|moved| moved.from == file.path)
+                && value_of_file(target, field, file, &self.context()) == value
         };
-        reference_value(target, field, path, &entry.values, &context)
+        let found = groups.flat_map(|group| &group.files).any(has_it);
+        self.stays.borrow_mut().insert(stored, found);
+        found
     }
 
     pub fn concerns(&self, text: &str) -> bool {
@@ -181,12 +218,12 @@ impl<'a> References<'a> {
 
     /// What a field has for an entry afterwards, if this value is for one of
     /// them. For one that's gone, just something else.
-    pub fn renamed(&self, field: &Field, value: &str) -> Option<String> {
+    pub fn renamed(&self, field: &Field, value: &str) -> Option<Mention> {
         if !self.values.contains(value) {
             return None;
         }
         let target = self.target(field)?;
-        let gone = || format!("{value}-deleted");
+        let gone = || Mention::Renamed(format!("{value}-deleted"));
         let mut deleted = self.deleted.iter();
         if deleted.any(|entry| entry.collection == target.name && entry.id == value) {
             return Some(gone());
@@ -196,10 +233,19 @@ impl<'a> References<'a> {
             belongs(target, self.root, &entry.from)
                 && self.value(target, field, entry, &entry.from) == value
         })?;
-        match self.gone {
-            true => Some(gone()),
-            false => Some(self.value(target, field, entry, &entry.to)),
+        if self.gone {
+            return Some(gone());
         }
+        let next = self.value(target, field, entry, &entry.to);
+        // The framework's own ID is only another entry's if that's a version of
+        // this one, such as a translation.
+        let is_id = field.options.id_scheme == Some(IdScheme::Framework);
+        let unsure = next != value
+            && (self.stays(target, field, value) || (!is_id && self.stays(target, field, &next)));
+        Some(match unsure {
+            true => Mention::Unsure,
+            false => Mention::Renamed(next),
+        })
     }
 
     /// The references in a document's components, and in code, with what they
@@ -228,7 +274,7 @@ impl<'a> References<'a> {
                 let field = Self::by_id(collection.as_str());
                 let next = self.renamed(&field, id.as_str());
                 if let Some(next) = next.filter(|_| !is_example(id.start())) {
-                    found.push((id.range(), Some(next)));
+                    found.push((id.range(), next.known()));
                 }
             }
         }
@@ -252,7 +298,7 @@ impl<'a> References<'a> {
                 let props = self.in_props(&tag.props_source, &fields).into_iter();
                 found.extend(props.map(|(range, next)| {
                     let start = after + start;
-                    (start + range.start..start + range.end, Some(next))
+                    (start + range.start..start + range.end, next)
                 }));
             }
         }
@@ -288,16 +334,18 @@ impl<'a> References<'a> {
 
     /// The strings in a tag's props that name one of the entries. Changing one
     /// has to change just that prop, or it's something else in quotes.
-    fn in_props(&self, source: &str, fields: &[Field]) -> Vec<(Range<usize>, String)> {
+    fn in_props(&self, source: &str, fields: &[Field]) -> Vec<(Range<usize>, Option<String>)> {
         let Some(before) = parse_props(source) else {
             return Vec::new();
         };
         let mut found = Vec::new();
         for field in fields {
             for value in &self.values {
-                let Some(next) = self.renamed(field, value) else {
+                let Some(mention) = self.renamed(field, value) else {
                     continue;
                 };
+                let known = mention.known();
+                let next = known.clone().unwrap_or_else(|| format!("{value}-renamed"));
                 for quote in ["\"", "'", "`"] {
                     let quoted = format!("{quote}{value}{quote}");
                     for (at, _) in source.match_indices(&quoted) {
@@ -317,7 +365,7 @@ impl<'a> References<'a> {
                                 && strings(new).contains(&next)
                         });
                         if is_reference {
-                            found.push((range, next.clone()));
+                            found.push((range, known.clone()));
                         }
                     }
                 }

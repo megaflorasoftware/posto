@@ -29,7 +29,7 @@ struct SitePage: Codable, Hashable, Sendable {
     /// The same, in full, for the notices above a preview.
     var notes: [String] {
         if siteUrl == nil {
-            return ["Posto couldn't find this site's address. It looks for the site option in the Astro config, a public/CNAME file, a homepage in package.json, and GitHub Pages."]
+            return ["Posto couldn't find this site's address. It looks in the site's own settings, a CNAME file, the homepage in package.json, and GitHub Pages."]
         }
         if route == nil {
             return ["Posto can't tell which page this file becomes on the site."]

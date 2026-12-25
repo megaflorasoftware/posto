@@ -269,14 +269,19 @@ pub(crate) fn root_relative(root: &str, path: &str) -> String {
 /// else the filename). Unknown tokens expand to nothing.
 pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").expect("token"));
-    let dot = file.name.rfind('.').filter(|dot| *dot > 0);
-    let bare = dot.map_or(file.name.as_str(), |dot| &file.name[..dot]);
+    // An entry that is a folder can be listed by that name.
+    let name = match file.data_entry {
+        Some(_) => file.name.as_str(),
+        None => file.path.rsplit('/').next().unwrap_or(&file.path),
+    };
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let bare = dot.map_or(name, |dot| &name[..dot]);
     TOKEN
         .replace_all(template, |captures: &Captures| match &captures[1] {
-            "name" => file.name.clone(),
+            "name" => name.to_string(),
             "path" => root_relative(root, &file.path),
             "filename" => bare.to_string(),
-            "extension" => dot.map_or(String::new(), |dot| file.name[dot + 1..].to_string()),
+            "extension" => dot.map_or(String::new(), |dot| name[dot + 1..].to_string()),
             "primary" => file.title.clone().unwrap_or_else(|| bare.to_string()),
             _ => String::new(),
         })

@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
 
 import { Editor } from "@tiptap/core";
-import { Markdown } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, test } from "vitest";
 
+import type { TemplateTags } from "@posto/core/project/project";
 import { htmlNodes } from "../src/components/HtmlNodes";
+import { ownMarkdown } from "../src/ownMarkdown";
 import { templateNodes } from "../src/components/TemplateNodes";
 
-function markdownEditor(content: string): Editor {
+const ANY: TemplateTags = {
+  openings: ["{{<", "{{%", "{{{", "{{", "{%", "{#"],
+  verbatim: ["raw"],
+};
+
+function markdownEditor(content: string, tags = ANY): Editor {
   return new Editor({
-    extensions: [StarterKit, Markdown, ...htmlNodes, ...templateNodes],
+    extensions: [StarterKit, ownMarkdown(), ...htmlNodes, ...templateNodes(tags)],
     content,
     contentType: "markdown",
   });
@@ -52,6 +58,16 @@ describe("template tags", () => {
     expect(sources(editor)).toHaveLength(count);
     expect(editor.getMarkdown()).toBe(text);
     editor.destroy();
+  });
+
+  test("leaves what isn't a tag on this site as text", () => {
+    const hugo = { openings: ["{{<", "{{%"], verbatim: [] };
+    const editor = markdownEditor("{{ x }} {% y %} {{< z >}}", hugo);
+    expect(sources(editor)).toEqual(["{{< z >}}"]);
+    editor.destroy();
+    const astro = markdownEditor("{{ x }}", { openings: [], verbatim: [] });
+    expect(sources(astro)).toEqual([]);
+    astro.destroy();
   });
 
   test("leaves other braces as text", () => {

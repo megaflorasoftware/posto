@@ -1,8 +1,8 @@
 # Golden fixture generators
 
 These scripts run the TypeScript that Rust was ported from and that the mobile
-apps still use, and record what it does, so Rust can be tested against it. Run them from the repo root with the installed
-`node_modules`.
+apps still use, and record what it does, so Rust can be tested against it. Run
+them from the repo root with the installed `node_modules`.
 
 ## Markdown parse and serialize (`crates/posto-richtext`)
 
@@ -38,6 +38,19 @@ POSTO_GOLDEN_SITE=/path/to/site POSTO_GOLDEN_SITE_OUT=/tmp/site-golden.json \
   packages/editor/node_modules/.bin/vitest run \
   --config scripts/golden/richtext-markdown.vitest.config.ts richtext-site
 ```
+
+## The others
+
+Each says at its top how to run it and what it writes:
+
+- `yaml.mjs` (cases in `yaml-cases.mjs`): parsing and editing YAML and data files
+- `yaml-corpus.mjs`: the same for a folder of your own files; writes nothing to
+  the repo
+- `mdx.mjs`: scanning MDX components and their props
+- `js.mjs`: number formatting, sorting, URL escapes, slugs and globs
+- `entities.mjs`: HTML character references
+- `marked.mjs`: Markdown tokens
+- `media.test.ts`: media moves, renames and CDN plans
 
 ## Records that Rust keeps
 

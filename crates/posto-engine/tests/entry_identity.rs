@@ -371,6 +371,46 @@ fn of_two_entries_alike_none_is_guessed() {
     );
 }
 
+/// A site can have two entries with one ID by mistake, and deleting one is how to
+/// mend that.
+#[test]
+fn of_two_entries_with_one_id_the_one_that_was_clicked_goes() {
+    let files = [
+        (
+            "nav.yml",
+            "- id: ada # first\n  label: One\n- id: bob\n- id: ada # second\n  label: Two\n",
+            "- id: ada # first\n  label: One\n- id: bob\n",
+            "- id: bob\n- id: ada # second\n  label: Two\n",
+        ),
+        (
+            "nav.json",
+            "[\n  { \"id\": \"ada\", \"label\": \"One\" },\n  { \"id\": \"bob\" },\n  { \"id\": \"ada\", \"label\": \"Two\" }\n]\n",
+            "[\n  { \"id\": \"ada\", \"label\": \"One\" },\n  { \"id\": \"bob\" }\n]\n",
+            "[\n  { \"id\": \"bob\" },\n  { \"id\": \"ada\", \"label\": \"Two\" }\n]\n",
+        ),
+    ];
+    for (file, twins, without_second, without_first) in files {
+        for (row, expected) in [(2, without_second), (0, without_first)] {
+            let mut window = Window::new(file, twins, false);
+            let clicked = window.sidebar[row].clone();
+            window.delete(clicked.clone());
+            assert_eq!(window.errors, [""; 0]);
+            assert_eq!(window.read(), expected);
+            // The other one has the ID to itself now, but it isn't this one.
+            window.delete(clicked);
+            assert_eq!(window.errors.len(), 1, "{:?}", window.errors);
+            assert_eq!(window.read(), expected);
+        }
+        // Someone else moved them, so nobody knows which is which.
+        let mut window = Window::new(file, twins, false);
+        let clicked = window.sidebar[2].clone();
+        window.write(without_first);
+        window.delete(clicked);
+        assert_eq!(window.errors.len(), 1);
+        assert_eq!(window.read(), without_first);
+    }
+}
+
 /// The sidebar shows an entry as it was before the last save.
 #[test]
 fn a_row_still_names_the_entry_that_was_edited_here() {
