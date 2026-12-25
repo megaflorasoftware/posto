@@ -1,4 +1,4 @@
-import { useEffect, useId, useReducer, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useReducer, useState, type ReactNode } from "react";
 import { ActionIcon, Alert, Button, NumberInput, Switch, Textarea, TextInput } from "@mantine/core";
 import { Check, GripVertical, Image, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -1022,7 +1022,12 @@ function FileReferenceField(props: { field: Field; path: ValuePath; ctx: FieldCo
   );
   const [files, setFiles] = useState<SelectValue[]>([]);
   const { root, groups, project } = props.ctx;
-  const { field } = props;
+  // List items get a new field object each time; only its options matter here.
+  const field = useMemo(
+    () => props.field,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(props.field.options)],
+  );
   useEffect(() => {
     if (!collection) return;
     let cancelled = false;
