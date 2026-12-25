@@ -145,7 +145,7 @@ fn new_files_match_the_typescript() {
             io: &posto_backend::NativeIo,
         };
         let built = match match_collection_for_dir(&config, "/site", dir) {
-            Some(entry) => new_entry_file(entry, &group, &values, format),
+            Some(entry) => new_entry_file(site, entry, &group, &values, format),
             None => build_new_file(site, &group, format).expect("built"),
         };
         assert_eq!(

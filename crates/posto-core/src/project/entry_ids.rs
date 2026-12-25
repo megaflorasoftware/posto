@@ -5,6 +5,11 @@ use std::sync::LazyLock;
 
 pub trait EntryIdSource: Send + Sync + std::fmt::Debug {
     fn derive(&self, rel_path: &str, slug: Option<&str>) -> String;
+    /// What only one entry of a collection can have. That's its ID, unless
+    /// entries can share one, such as those that are one page in two languages.
+    fn unique(&self, rel_path: &str, slug: Option<&str>) -> String {
+        self.derive(rel_path, slug)
+    }
     /// Finds the entries that a site's code asks for, by the groups
     /// `collection` and `id`.
     fn calls(&self) -> &[Regex] {

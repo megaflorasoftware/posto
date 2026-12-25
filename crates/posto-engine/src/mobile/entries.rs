@@ -19,6 +19,7 @@ use crate::new_file::{
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
 use posto_backend::{fs, NativeIo};
+use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
 use posto_core::project::detect::ProjectType;
@@ -267,6 +268,7 @@ pub struct RenamedEntry {
 fn rename(
     root: &str,
     config: &SiteConfig,
+    adapter: &dyn ProjectAdapter,
     from: String,
     to: Result<Option<String>, String>,
     groups: &[FileGroup],
@@ -281,7 +283,7 @@ fn rename(
         Ok(None) => return at(from, None),
         Err(problem) => return at(from, Some(problem)),
     };
-    let translations = translation_renames(root, config, &from, &to, groups);
+    let translations = translation_renames(root, config, adapter, &from, &to, groups);
     let renames = [&[(from.clone(), to.clone())], &translations[..]].concat();
     let links = plan_links(root, config, groups, &renames);
     if entry_files::rename_entry(&from, &to).is_err() {
@@ -339,15 +341,18 @@ pub fn follow_filename_template(
     content: String,
 ) -> Result<RenamedEntry, String> {
     if rename_target_for_content(&root, &path, &content, &config).is_none() {
-        return Ok(rename(&root, &config, path, Ok(None), &[]));
+        let adapter = project_adapter(ProjectType::Generic);
+        return Ok(rename(&root, &config, adapter, path, Ok(None), &[]));
     }
+    let adapter = project_adapter(detect_project(&root, &NativeIo)?.kind);
     let groups = load_physical_groups(&root)?;
-    let to = match rename_for_template(&root, Some(&path), &path, &content, &config, &groups) {
+    let open = Some(path.as_str());
+    let to = match rename_for_template(&root, open, &path, &content, &config, &groups, adapter) {
         TemplateRename::None => Ok(None),
         TemplateRename::Conflict(problem) => Err(problem),
         TemplateRename::Rename { to, .. } => Ok(Some(to)),
     };
-    Ok(rename(&root, &config, path, to, &groups))
+    Ok(rename(&root, &config, adapter, path, to, &groups))
 }
 
 /// Gives an entry the name the user typed.
@@ -366,7 +371,7 @@ pub fn rename_entry(
         FilenameRename::Conflict(problem) => Err(problem),
         FilenameRename::Rename { to, .. } => Ok(Some(to)),
     };
-    Ok(rename(&root, &config, path, to, &groups))
+    Ok(rename(&root, &config, adapter, path, to, &groups))
 }
 
 /// "Regenerate Filename": gives an entry the name that `template` makes of its
@@ -385,7 +390,10 @@ pub fn regenerate_filename(
     };
     match name {
         Ok(Some(name)) => rename_entry(root, project, config, path, name),
-        other => Ok(rename(&root, &config, path, other, &[])),
+        other => {
+            let adapter = project_adapter(project);
+            Ok(rename(&root, &config, adapter, path, other, &[]))
+        }
     }
 }
 
