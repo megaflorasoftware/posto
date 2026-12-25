@@ -29,7 +29,7 @@ fn serve(files: Files) -> Result<DevServer, String> {
 fn needs(files: Files) -> (String, bool, Option<&'static str>) {
     let server = serve(files).unwrap();
     let tool = server.tool.map(|tool| tool.program);
-    (server.command(4000, 4001), server.needs_node, tool)
+    (server.command(4000, 4001).unwrap(), server.needs_node, tool)
 }
 
 const HUGO: &str = "hugo server --port 4000 --renderToMemory --buildDrafts --buildFuture";
@@ -140,8 +140,23 @@ fn a_configured_command_wins_over_everything() {
 }
 
 #[test]
+fn plain_html_is_served_as_it_is() {
+    let plain = |files| serve(files).unwrap();
+    let server = plain(&[("index.html", "")]);
+    assert_eq!((server.command(1, 2), server.needs_node), (None, false));
+    // Only for formatting, say.
+    let tools = r#"{"devDependencies":{"prettier":"3"}}"#;
+    let server = plain(&[("index.html", ""), ("package.json", tools)]);
+    assert_eq!((server.command(1, 2), server.needs_node), (None, false));
+    // Vite's sites have one too.
+    let vite = r#"{"scripts":{"dev":"vite"}}"#;
+    let (command, ..) = needs(&[("index.html", ""), ("package.json", vite)]);
+    assert_eq!(command, "vite --port 4000");
+}
+
+#[test]
 fn an_unknown_site_says_what_to_add() {
-    let error = serve(&[("index.html", "")]).unwrap_err();
+    let error = serve(&[("about.html", "")]).unwrap_err();
     assert!(error.contains(".posto/index.json"), "{error}");
     let error = serve(&[("package.json", "{"), ("astro.config.mjs", "")]).unwrap_err();
     assert!(error.starts_with("Invalid package.json"), "{error}");

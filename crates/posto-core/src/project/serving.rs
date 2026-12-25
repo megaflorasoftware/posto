@@ -5,7 +5,7 @@ use crate::jsext::js_pattern;
 use crate::project::data_document::{data_document_format, parse_data_document};
 use crate::project::detect::{marker_paths, ProjectEvidence};
 use crate::project::dev_server::{FrameworkServer, SingleServer, Tool};
-use crate::types::ProjectIo;
+use crate::types::{PathKind, ProjectIo};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -142,6 +142,7 @@ fn astro_setting(root: &str, name: &str, io: &dyn ProjectIo) -> Option<String> {
 pub(crate) fn astro_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
     FrameworkServer {
         command: Some("npx astro dev --ignore-lock --port {port}".into()),
+        plain_files: false,
         tool: None,
         single: Some(&ASTRO),
         base_path: base_path(astro_setting(root, "base", io)),
@@ -157,6 +158,7 @@ pub(crate) fn eleventy_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer
     let prefix = config.and_then(|source| js_string_field(&source, "pathPrefix"));
     FrameworkServer {
         command: Some("npx @11ty/eleventy --serve --port {port}".into()),
+        plain_files: false,
         tool: None,
         single: None,
         base_path: base_path(prefix),
@@ -176,6 +178,14 @@ pub(crate) fn eleventy_output(root: &str, io: &dyn ProjectIo) -> Vec<String> {
             .or_else(|| Some(SETTER.captures(&source)?[1].to_string()))
     });
     with_output(output_folder(configured, "_site"), &[".cache"])
+}
+
+/// A site without a framework may be plain HTML.
+pub(crate) fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+    Ok(FrameworkServer {
+        plain_files: io.path_exists(&format!("{root}/index.html"), Some(PathKind::File))?,
+        ..FrameworkServer::default()
+    })
 }
 
 /// What `hugo server` reads, the most specific first.
@@ -199,6 +209,7 @@ pub(crate) fn hugo_server(root: &str, io: &dyn ProjectIo) -> FrameworkServer {
         command: Some(
             "hugo server --port {port} --renderToMemory --buildDrafts --buildFuture".into(),
         ),
+        plain_files: false,
         tool: Some(&HUGO),
         single: None,
         base_path: base_path(hugo_setting(root, "baseURL", io)),
@@ -231,6 +242,7 @@ pub(crate) fn jekyll_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkS
             "{runner} serve --port {{port}} --livereload --livereload-port {{reload_port}} \
              --drafts --future"
         )),
+        plain_files: false,
         tool: Some(tool),
         single: None,
         base_path: base_path(jekyll_setting(root, "baseurl", io)),

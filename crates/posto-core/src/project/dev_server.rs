@@ -80,6 +80,8 @@ impl SingleServer {
 pub struct FrameworkServer {
     /// For a site that has no command of its own.
     pub command: Option<String>,
+    /// Without a command, the site's files are its pages.
+    pub plain_files: bool,
     /// What the framework's command line needs, unless that's Node.
     pub tool: Option<&'static Tool>,
     pub single: Option<&'static SingleServer>,
@@ -90,7 +92,7 @@ pub struct FrameworkServer {
 /// How to serve one site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevServer {
-    command: String,
+    command: Option<String>,
     /// It needs Node, and the site's packages if it has any.
     pub needs_node: bool,
     pub tool: Option<&'static Tool>,
@@ -99,10 +101,11 @@ pub struct DevServer {
 }
 
 impl DevServer {
-    pub fn command(&self, port: u16, reload_port: u16) -> String {
-        self.command
-            .replace(PORT, &port.to_string())
-            .replace(RELOAD_PORT, &reload_port.to_string())
+    /// `None` for a site to serve as the files it consists of.
+    pub fn command(&self, port: u16, reload_port: u16) -> Option<String> {
+        let command = self.command.as_ref()?;
+        let command = command.replace(PORT, &port.to_string());
+        Some(command.replace(RELOAD_PORT, &reload_port.to_string()))
     }
 }
 
@@ -140,11 +143,23 @@ pub fn dev_server(
             };
             Some(format!("{script} --port {PORT}"))
         })
-        .or(framework.command)
-        .ok_or(
-            "Posto doesn't know how to preview this site. Add a \"dev\" script to package.json, \
-             or a \"dev\" command to .posto/index.json.",
-        )?;
+        .or(framework.command);
+    let Some(command) = command else {
+        if !framework.plain_files {
+            return Err(
+                "Posto doesn't know how to preview this site. Add a \"dev\" script to \
+                 package.json, or a \"dev\" command to .posto/index.json."
+                    .into(),
+            );
+        }
+        return Ok(DevServer {
+            command: None,
+            needs_node: false,
+            tool: None,
+            single: None,
+            base_path: String::new(),
+        });
+    };
     let has_packages = package
         .as_ref()
         .is_some_and(|package| package.dependencies().next().is_some());
@@ -163,7 +178,7 @@ pub fn dev_server(
         runs(&command, tool.program) && !packaged
     });
     Ok(DevServer {
-        command,
+        command: Some(command),
         needs_node,
         tool,
         single: framework.single,

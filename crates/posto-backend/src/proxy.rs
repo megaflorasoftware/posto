@@ -16,7 +16,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// and stops when dropped.
 #[derive(Default)]
 pub(crate) struct PreviewProxy {
-    listener: Mutex<Option<ProxyListener>>,
+    listener: Mutex<Option<Listener>>,
     pub(crate) upstream_port: Arc<Mutex<u16>>,
     pub(crate) routes: Arc<Routes>,
 }
@@ -140,13 +140,41 @@ enum Relayed {
     Nothing,
 }
 
-/// The accepting thread, and how to stop it.
-struct ProxyListener {
-    port: u16,
+/// A server for this machine only: its accepting thread, and how to stop it.
+pub(crate) struct Listener {
+    pub(crate) port: u16,
     stopped: Arc<AtomicBool>,
 }
 
-impl Drop for ProxyListener {
+impl Listener {
+    /// Calls `handle` with every connection, each on a thread of its own.
+    pub(crate) fn start(
+        name: &str,
+        handle: impl Fn(TcpStream) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let failed = |error| format!("Failed to start the preview: {error}");
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(failed)?;
+        let port = listener.local_addr().map_err(failed)?.port();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        let handle = Arc::new(handle);
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let handle = handle.clone();
+                    std::thread::spawn(move || handle(conn));
+                }
+            })
+            .map_err(failed)?;
+        Ok(Self { port, stopped })
+    }
+}
+
+impl Drop for Listener {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
         // `incoming()` blocks until a connection arrives; make one so the
@@ -253,7 +281,7 @@ const REPORTER: &str = concat!(
     "r()})()</script>"
 );
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -421,27 +449,35 @@ pub(crate) fn connect_localhost(port: u16) -> std::io::Result<TcpStream> {
     Err(last_err)
 }
 
+/// Reads a request until its head is complete, and says where that ends.
+/// `None` when there's no such request.
+pub(crate) fn read_head(client: &mut TcpStream) -> std::io::Result<Option<(Vec<u8>, usize)>> {
+    use std::io::Read;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = client.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            return Ok(Some((buf, pos + 4)));
+        }
+        if buf.len() > 64 * 1024 {
+            return Ok(None);
+        }
+    }
+}
+
 fn handle_proxy_conn(
     mut client: TcpStream,
     upstream_port: std::sync::Arc<Mutex<u16>>,
     routes: Arc<Routes>,
 ) -> std::io::Result<()> {
-    use std::io::{Read, Write};
-    // Read the first request head.
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end = loop {
-        let n = client.read(&mut chunk)?;
-        if n == 0 {
-            return Ok(());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() > 64 * 1024 {
-            return Ok(());
-        }
+    use std::io::Write;
+    let Some((buf, header_end)) = read_head(&mut client)? else {
+        return Ok(());
     };
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
     // The reporter script injected into every page (see REPORTER) phones home
@@ -563,33 +599,12 @@ impl PreviewProxy {
         if let Some(listener) = guard.as_ref() {
             return Ok(listener.port);
         }
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| format!("Failed to start preview proxy: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to start preview proxy: {e}"))?
-            .port();
         let upstream = self.upstream_port.clone();
         let routes = self.routes.clone();
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stop = stopped.clone();
-        std::thread::Builder::new()
-            .name("posto-preview-proxy".to_string())
-            .spawn(move || {
-                for conn in listener.incoming().flatten() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let upstream = upstream.clone();
-                    let routes = routes.clone();
-                    std::thread::spawn(move || {
-                        let _ = handle_proxy_conn(conn, upstream, routes);
-                    });
-                }
-            })
-            .map_err(|e| format!("Failed to start preview proxy: {e}"))?;
-        *guard = Some(ProxyListener { port, stopped });
-        Ok(port)
+        let listener = Listener::start("posto-preview-proxy", move |conn| {
+            let _ = handle_proxy_conn(conn, upstream.clone(), routes.clone());
+        })?;
+        Ok(guard.insert(listener).port)
     }
 }
 

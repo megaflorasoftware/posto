@@ -10,6 +10,7 @@ use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::serving::{
     eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
+    plain_server,
 };
 use crate::types::{MediaEntry, ProjectIo, SiteConfig};
 use regex::Regex;
@@ -116,7 +117,7 @@ impl ProjectAdapter for GenericAdapter {
             ProjectType::Eleventy => Ok(eleventy_server(root, io)),
             ProjectType::Hugo => Ok(hugo_server(root, io)),
             ProjectType::Jekyll => jekyll_server(root, io),
-            _ => Ok(FrameworkServer::default()),
+            _ => plain_server(root, io),
         }
     }
 
