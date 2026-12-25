@@ -5,7 +5,7 @@ use crate::ui::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use posto_backend::NativeIo;
-use posto_core::mdx::{import_info, resolve_import_path};
+use posto_core::mdx::import_bindings;
 use posto_core::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
 use posto_core::PagesConfig;
 use posto_engine::spotlight::SpotlightItem;
@@ -21,23 +21,17 @@ pub fn load_components(
     config: &PagesConfig,
 ) -> HashMap<String, ComponentFields> {
     let mut components = HashMap::new();
-    for statement in imports {
-        let import = import_info(statement);
-        let (Some(name), Some(spec)) = (import.names.first(), &import.spec) else {
+    for import in imports
+        .iter()
+        .flat_map(|statement| import_bindings(statement))
+    {
+        let component = source.imported_component(document_path, &import, &NativeIo);
+        let Some(component) = component else {
             continue;
-        };
-        let Some(path) = resolve_import_path(document_path, spec) else {
-            continue;
-        };
-        let component = ComponentRef {
-            name: name.clone(),
-            path,
         };
         // One broken import doesn't hide the schemas of the rest.
         if let Ok(Some(fields)) = source.component_fields(&component, &NativeIo, Some(config)) {
-            for name in import.names {
-                components.insert(name, fields.clone());
-            }
+            components.insert(import.local, fields);
         }
     }
     components
@@ -85,9 +79,10 @@ impl BodyEditor {
         let Some(source) = self.component_source(cx) else {
             return;
         };
-        let name = component.name.as_str();
-        self.imports
-            .add(source.import_for(component, &self.path), name);
+        let doc = self.rich.read(cx).state().doc.clone();
+        let name = self
+            .imports
+            .add_component(component, source, &self.path, &doc, &NativeIo);
         let content = if self.inserts_inline(cx) {
             json!({"type": "mdxRawInline", "attrs": {"source": format!("<{name} />")}})
         } else {
@@ -100,7 +95,7 @@ impl BodyEditor {
             };
             // Until its source has been read, assume it takes children. The
             // editor matches the sections to the component once it has.
-            let slots = match self.host.components().get(name) {
+            let slots = match self.host.components().get(&name) {
                 Some(schema) => {
                     let default = schema
                         .has_default_slot
@@ -165,7 +160,7 @@ impl BodyEditor {
                     .strip_prefix(&root)
                     .unwrap_or(&component.path);
                 SpotlightItem {
-                    id: component.path.clone(),
+                    id: format!("{}#{}", component.path, component.name),
                     label: component.name.clone(),
                     description: path.trim_start_matches('/').to_string(),
                     target: Some(component),

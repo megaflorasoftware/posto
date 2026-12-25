@@ -157,11 +157,13 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
         [
             ComponentRef {
                 name: "Callout".into(),
-                path: component_path.into()
+                path: component_path.into(),
+                export: None,
             },
             ComponentRef {
                 name: "Counter".into(),
-                path: island_path.into()
+                path: island_path.into(),
+                export: None,
             },
         ]
     );
@@ -205,7 +207,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     assert_eq!(fields.slots, Some(vec!["footer".to_string()]));
     assert_eq!(fields.has_default_slot, Some(true));
     assert_eq!(
-        source.import_for(&refs[0], "/site/src/content/post.mdx"),
+        source.import_for(&refs[0], "/site/src/content/post.mdx", "Callout"),
         "import Callout from '../components/callout.astro';"
     );
     assert_eq!(
@@ -224,6 +226,7 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
             &ComponentRef {
                 name: "Empty".into(),
                 path: "/site/src/components/empty.astro".into(),
+                export: None,
             },
             &empty,
             None,
