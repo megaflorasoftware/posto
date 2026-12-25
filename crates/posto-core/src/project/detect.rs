@@ -1,7 +1,6 @@
 //! Classifies a working directory as Astro, Eleventy, Hugo, Jekyll or generic.
 
 use crate::project::package_json::PackageJson;
-use crate::project::support::project_type_implemented;
 use crate::project::workspace::{classify, ProjectInventory};
 use crate::types::{PathKind, ProjectIo};
 use regex::Regex;
@@ -223,16 +222,6 @@ pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, Str
     Ok(classify(Some(&inventory)))
 }
 
-fn limited_support(kind: ProjectType) -> Option<String> {
-    let framework = kind
-        .framework()
-        .filter(|_| !project_type_implemented(kind))?;
-    Some(format!(
-        "Posto doesn't fully support {framework} yet. Fields come from each file's own values, \
-         and the preview doesn't follow the open file."
-    ))
-}
-
 /// Classifies a folder by its markers. A framework's own config file says more
 /// than a dependency, and that more than what could be left over or belong to
 /// something else.
@@ -255,7 +244,7 @@ pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
         let recognized = ProjectType::parse(name);
         let kind = recognized.unwrap_or(ProjectType::Generic);
         let diagnostic = match recognized {
-            Some(kind) => limited_support(kind),
+            Some(_) => None,
             None => Some(format!(
                 "Posto doesn't know the project type \"{name}\" from .posto/index.json, \
                  so it treats this site as a generic one."
@@ -302,5 +291,5 @@ pub fn project_info_from_markers<S: AsRef<str>>(markers: &[S]) -> ProjectInfo {
         .filter(|(other, _)| *other == kind)
         .filter_map(|(_, signal)| signal.map(str::to_string))
         .collect();
-    info(kind, found, limited_support(kind))
+    info(kind, found, None)
 }

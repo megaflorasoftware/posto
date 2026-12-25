@@ -9,7 +9,7 @@ use posto_core::posto::config::{
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
-use posto_core::{ProjectIo, SiteConfig};
+use posto_core::{Field, IdScheme, ProjectIo, SiteConfig};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -47,7 +47,17 @@ impl Schemas {
             previous.and_then(|schemas| schemas.posto.clone())
         });
         let layout = adapter.layout(root, io);
-        let config = resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        let mut config =
+            resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        // An entry's path means nothing to a framework that has names for
+        // them. One with schemas of its own says itself how references are
+        // written.
+        let untyped = adapter.schema_sources(root, io).is_none();
+        if untyped && adapter.capabilities().entry_ids.is_some() {
+            for collection in &mut config.content {
+                name_entries(&mut collection.fields);
+            }
+        }
         Schemas {
             root: root.to_string(),
             project: adapter.kind(),
@@ -55,6 +65,21 @@ impl Schemas {
             derived,
             posto,
             error: (!errors.is_empty()).then(|| errors.join(" ")),
+        }
+    }
+
+    /// Reads every source again. It's the same as before unless they say
+    /// something else, which a change to one entry rarely makes them do.
+    pub fn reload(
+        self: &Arc<Self>,
+        root: &str,
+        adapter: &dyn ProjectAdapter,
+        io: &dyn ProjectIo,
+    ) -> Arc<Self> {
+        let next = Self::load(root, adapter, io, Some(self));
+        match next.config == self.config && next.error == self.error {
+            true => self.clone(),
+            false => Arc::new(next),
         }
     }
 
@@ -125,6 +150,15 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
         }
     }
     Ok((config != PostoConfig::default()).then_some(config))
+}
+
+fn name_entries(fields: &mut [Field]) {
+    for field in fields {
+        if field.kind == "reference" && field.options.value.is_none() {
+            field.options.id_scheme = Some(IdScheme::Framework);
+        }
+        name_entries(field.fields.as_deref_mut().unwrap_or_default());
+    }
 }
 
 fn resolve_effective_config(
@@ -325,7 +359,7 @@ mod tests {
         assert!(names(&other).is_empty());
         assert!(other.error.is_some());
 
-        let other = load_at("/site", ProjectType::Hugo, &broken, Some(&good));
+        let other = load_at("/site", ProjectType::Generic, &broken, Some(&good));
         assert!(names(&other).is_empty());
     }
 

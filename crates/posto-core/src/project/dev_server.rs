@@ -4,6 +4,8 @@ use crate::posto::config::{parse_posto_index, POSTO_INDEX_PATH};
 use crate::project::adapter::ProjectAdapter;
 use crate::project::package_json::PackageJson;
 use crate::types::ProjectIo;
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// Stands for the port to serve on in a command.
 pub const PORT: &str = "{port}";
@@ -72,6 +74,65 @@ impl SingleServer {
             "{label} is already serving this site{at}. Stop it where it was started, such as in \
              a terminal, then retry. With {label} {since} or later, both can run."
         ))
+    }
+}
+
+/// Why a dev server ended, as it said last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerFailure {
+    /// For the user, with paths from the site's folder.
+    pub message: String,
+    /// The file it's about, relative to the site.
+    pub file: Option<String>,
+}
+
+impl ServerFailure {
+    /// The last error in what the server of the site at `root` printed.
+    pub fn find(root: &str, output: &[String]) -> Option<Self> {
+        static STYLE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new("\u{1b}\\[[0-9;]*[A-Za-z]").expect("styles"));
+        // `ERROR`, `[error]`, `Error:` or `YAMLException:`, after what a tool
+        // starts its lines with.
+        static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"^\s*(?:[^|]{1,30}\|\s*)?(?:\[?(?:ERROR|error)\]?:?\s+|(?:\w+ )?\w*(?:Error|Exception):\s+)(.+)$",
+            )
+            .expect("errors")
+        });
+        let line = output.iter().rev().find_map(|line| {
+            let line = STYLE.replace_all(line, "");
+            let found = ERROR.captures(&line)?;
+            Some(found[1].trim().to_string())
+        })?;
+        let prefix = format!("{}/", root.trim_end_matches('/'));
+        // The last path is the closest to the cause.
+        let Some(at) = line.rfind(&prefix) else {
+            return Some(Self {
+                message: line,
+                file: None,
+            });
+        };
+        static PLACE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#"^([^":]+?)((?::\d+)*)(?:[":)\s]|$)"#).expect("places"));
+        let rest = &line[at + prefix.len()..];
+        let quoted = line[..at].ends_with('"');
+        let place = match quoted {
+            true => rest.split('"').next().unwrap_or(rest),
+            false => rest,
+        };
+        let found = PLACE.captures(place);
+        let file = found.as_ref().map(|found| found[1].trim().to_string());
+        let end = match (quoted, &found) {
+            (true, _) => place.len(),
+            (false, Some(found)) => found[1].len() + found[2].len(),
+            (false, None) => rest.len(),
+        };
+        let reason = rest[end..].trim_start_matches(['"', ':', ')', ' ']);
+        let message = match reason {
+            "" => line.replace(&prefix, ""),
+            reason => format!("{}: {reason}", rest[..end].trim()),
+        };
+        Some(Self { message, file })
     }
 }
 

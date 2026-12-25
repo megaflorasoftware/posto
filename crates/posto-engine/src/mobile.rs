@@ -5,6 +5,7 @@
 //! `src-tauri` and `apps/ios/native` expose these functions as commands of the
 //! same names. All of them block.
 
+use crate::file_actions::folder_on_disk;
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::{
     build_filled_file, build_new_file, collection_format, new_file_folder, new_file_format,
@@ -461,11 +462,7 @@ pub fn plan_new_file(
     config: SiteConfig,
     group: FileGroup,
 ) -> Result<PlannedFile, String> {
-    let folder = new_file_folder(&root, &group.path, &config);
-    let group = match folder == group.path {
-        true => group,
-        false => listed_group(folder),
-    };
+    let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
     let format = new_file_format(&root, &group.path, &config);
     let site = NewFileSite {
         root: &root,
@@ -490,7 +487,7 @@ pub fn plan_new_entry(
         .filter(|entry| entry.data_file.is_none() && takes_entries(entry))
         .ok_or_else(|| format!("{collection} takes no new files"))?;
     let folder = new_entry_folder(entry).unwrap_or_default();
-    let group = listed_group(format!("{root}/{folder}").trim_end_matches('/').to_string());
+    let group = folder_on_disk(format!("{root}/{folder}").trim_end_matches('/').to_string());
     let format = collection_format(&root, entry, &config);
     let site = NewFileSite {
         root: &root,
@@ -499,24 +496,6 @@ pub fn plan_new_entry(
         io: &NativeIo,
     };
     build_filled_file(site, entry, &group, &values, format).map(PlannedFile::from)
-}
-
-/// A folder with the files in it, which a new name has to differ from.
-fn listed_group(path: String) -> FileGroup {
-    let files = posto_backend::fs::list_dir_files(path.clone(), Vec::new()).unwrap_or_default();
-    FileGroup {
-        files: files
-            .into_iter()
-            .filter(|file| file.path == format!("{path}/{}", file.name))
-            .map(|file| FileEntry {
-                name: file.name,
-                path: file.path,
-                ..FileEntry::default()
-            })
-            .collect(),
-        path,
-        ..FileGroup::default()
-    }
 }
 
 /// Where a saved file moves to when its name follows its fields.

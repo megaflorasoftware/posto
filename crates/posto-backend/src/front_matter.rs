@@ -42,6 +42,24 @@ pub fn front_matter(path: &str) -> Option<Arc<FrontMatter>> {
     found
 }
 
+/// Reads the frontmatter of many files at once, for [`front_matter`] to know.
+/// Blocks.
+pub fn prepare(paths: &[String]) {
+    // Fewer are done before threads would be.
+    const EACH: usize = 100;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let share = paths.len().div_ceil(threads.min(8)).max(EACH);
+    std::thread::scope(|scope| {
+        for paths in paths.chunks(share) {
+            scope.spawn(move || {
+                for path in paths {
+                    front_matter(path);
+                }
+            });
+        }
+    });
+}
+
 /// Only files that start like frontmatter are read whole.
 fn read(path: &Path) -> Option<FrontMatter> {
     let mut file = std::fs::File::open(path).ok()?;

@@ -300,7 +300,9 @@ fn projects_load_with_their_schemas() {
 
     let loaded = ok("load_project", json!({ "root": root }));
     assert_eq!(loaded["project"]["type"], "hugo");
-    assert_eq!(loaded["config"]["content"][0]["name"], "posts");
+    // What `.posto/` describes, beside the pages every Hugo site can have.
+    let content = loaded["config"]["content"].as_array().unwrap();
+    assert!(content.iter().any(|entry| entry["name"] == "posts"));
 
     // The config goes back as it came, with a missing argument named.
     let file = root.join("content/posts/a.md");

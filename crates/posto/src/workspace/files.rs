@@ -415,7 +415,7 @@ impl Workspace {
         .detach();
     }
 
-    fn listed_file(&self, path: &str, cx: &App) -> FileEntry {
+    pub(super) fn listed_file(&self, path: &str, cx: &App) -> FileEntry {
         let groups = self
             .site
             .as_ref()

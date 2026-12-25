@@ -221,7 +221,7 @@ fn a_site_comes_with_everything_it_defines() {
     let project = mobile::load_project(site.root.clone()).expect("project");
     assert_eq!(project.project.kind, ProjectType::Hugo);
     assert_eq!(project.config.content[0].name, "posts");
-    assert!(!project.has_derived);
+    assert!(project.has_derived);
     assert!(!project.capabilities.component_blocks);
     let json = serde_json::to_value(&project).expect("json");
     assert_eq!(json["frontmatter"], "toml");
@@ -290,7 +290,7 @@ fn files_come_with_the_collection_they_belong_to() {
         .map(|entry| (entry.file.name.as_str(), entry.collection.as_deref()))
         .collect();
     assert_eq!(owners["one.md"], Some("posts"));
-    assert_eq!(owners["_index.md"], None);
+    assert_eq!(owners["_index.md"], Some("_index"));
     let data = group("data/authors.yaml");
     assert_eq!(data.data_collection.as_deref(), Some("authors"));
     assert_eq!(data.files[0].file.title.as_deref(), Some("Ada"));
@@ -298,7 +298,8 @@ fn files_come_with_the_collection_they_belong_to() {
 
     let paths = vec![site.at("content/posts/new.md"), site.at("content/new.md")];
     let matches = mobile::match_files(site.root.clone(), project.config, paths);
-    assert_eq!(matches, [Some("posts".to_string()), None]);
+    let expected = ["posts", "_pages"].map(|name| Some(name.to_string()));
+    assert_eq!(matches, expected);
 }
 
 #[test]
@@ -314,7 +315,10 @@ fn a_changed_file_says_what_to_read_again() {
         [InvalidationScope::DerivedConfig]
     );
     assert!(affected("hugo.toml").contains(&InvalidationScope::ProjectType));
-    assert_eq!(affected("content/posts/one.md"), []);
+    // Its fields are part of what the section's are taken from.
+    let fields = [InvalidationScope::DerivedConfig];
+    assert_eq!(affected("content/posts/one.md"), fields);
+    assert_eq!(affected("static/a.jpg"), []);
 }
 
 #[test]
@@ -389,7 +393,10 @@ fn new_files_have_the_sites_frontmatter() {
     };
     let file = mobile::plan_new_file(site.root.clone(), config.clone(), group).expect("a file");
     assert_eq!(file.path, site.at("content/posts/untitled.md"));
-    assert_eq!(file.content, "+++\ntitle = \"Untitled\"\n+++\n");
+    // What Hugo starts a page with, in the site's format.
+    let start = "+++\ntitle = \"Untitled\"\ndate = 20";
+    assert!(file.content.starts_with(start), "{}", file.content);
+    assert!(file.content.ends_with("draft = true\n+++\n"));
 
     let values = json!({ "title": "One" })
         .as_object()

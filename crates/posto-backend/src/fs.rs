@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use crate::front_matter::front_matter;
+use crate::front_matter::{front_matter, prepare};
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
@@ -83,6 +83,38 @@ fn output_paths(root: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What in the site isn't its own, as full paths: what its framework writes
+/// when it builds, and packages it fetched.
+fn foreign_paths(root: &str) -> Vec<PathBuf> {
+    let mut paths = output_paths(root);
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return paths;
+    };
+    let adapter = project_adapter(project.kind);
+    for folder in adapter.package_folders(root, &NativeIo) {
+        paths.extend(fetched_packages(root, &Path::new(root).join(folder)));
+    }
+    paths
+}
+
+/// The packages in a folder that git doesn't keep with the site: they have a
+/// repository of their own, as submodules do, or are ignored. The others are
+/// part of the site, so whoever edits it may well edit them.
+fn fetched_packages(root: &str, folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let packages = entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir());
+    let (mut fetched, kept): (Vec<_>, Vec<_>) =
+        packages.partition(|path| path.join(".git").exists());
+    if !kept.is_empty() {
+        let kept = kept.iter().map(|path| path.to_text()).collect();
+        let ignored = crate::git::ignored_paths(root.to_string(), kept);
+        fetched.extend(ignored.unwrap_or_default().into_iter().map(PathBuf::from));
+    }
+    fetched
+}
+
 fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<FileGroup>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -106,10 +138,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .unwrap_or_default();
             // Code (.ts, .css, config files, …) isn't content.
             if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path.to_text());
                 files.push(FileEntry {
-                    title: frontmatter_title(frontmatter.as_ref()),
-                    frontmatter,
                     name,
                     path: path.to_text(),
                     ..FileEntry::default()
@@ -118,8 +147,6 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
         }
     }
     if !files.is_empty() {
-        // Sort by what the sidebar displays: frontmatter title, else filename.
-        files.sort_by_key(|f| f.title.as_ref().unwrap_or(&f.name).to_lowercase());
         groups.push(FileGroup {
             label: dir.strip_prefix(root).unwrap_or(dir).to_text(),
             path: dir.to_text(),
@@ -135,7 +162,8 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
 
 /// The sidebar: one flat group per folder under `root` that directly holds
 /// text files (each `label` is the folder relative to `root`, "" for the
-/// root itself), leaving out what its framework's builds write, sorted by
+/// root itself), leaving out what its framework's builds write and packages
+/// it fetched, sorted by
 /// label, then one `kind: "styles"` group with every
 /// stylesheet. Files sort by frontmatter title, else name.
 pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
@@ -144,8 +172,20 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
         return Err(format!("Not a directory: {root}"));
     }
     let mut groups = Vec::new();
-    let output = output_paths(&root);
+    let output = foreign_paths(&root);
     collect_groups(path, path, &output, &mut groups);
+    let files = groups.iter().flat_map(|group| &group.files);
+    prepare(&files.map(|file| file.path.clone()).collect::<Vec<_>>());
+    for group in &mut groups {
+        for file in &mut group.files {
+            file.frontmatter = frontmatter_scalars(&file.path);
+            file.title = frontmatter_title(file.frontmatter.as_ref());
+        }
+        // Sort by what the sidebar displays: frontmatter title, else filename.
+        group
+            .files
+            .sort_by_cached_key(|file| file.title.as_ref().unwrap_or(&file.name).to_lowercase());
+    }
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
     // All stylesheets in the tree form one flat "Styles" section, appended
@@ -1460,6 +1500,31 @@ mod tests {
             None
         );
         assert!(read_text_file_optional(temp.path().to_text()).is_err());
+    }
+
+    #[test]
+    fn a_fetched_theme_is_not_part_of_the_site() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git2::Repository::init(root).unwrap();
+        write("hugo.toml", "theme = 'mine'");
+        write("content/a.md", "A");
+        write(".gitignore", "themes/downloaded/\n");
+        for theme in ["mine", "submodule", "downloaded"] {
+            write(&format!("themes/{theme}/README.md"), "Theme");
+            write(&format!("themes/{theme}/assets/{theme}.css"), "");
+        }
+        write("themes/submodule/.git", "gitdir: ../../.git/modules/x");
+        let groups = list_files(root.to_text()).unwrap();
+        let labels: Vec<_> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["content", "themes/mine", "Styles"]);
+        let styles: Vec<_> = groups[2].files.iter().map(|file| &*file.name).collect();
+        assert_eq!(styles, ["mine.css"]);
     }
 
     #[test]
