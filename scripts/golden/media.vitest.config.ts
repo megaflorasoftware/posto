@@ -1,7 +1,6 @@
-// Vitest config for the media and publish golden generator
-// (scripts/golden/media.test.ts), which records what the editor's media
-// moves, reference rewrites, edit dialogs, validation and CDN publish plans
-// write. Writes crates/posto-engine/tests/golden/media.json:
+// Vitest config for the media golden generator (scripts/golden/media.test.ts),
+// which records what validating an image library writes. Writes
+// crates/posto-engine/tests/golden/media_validation.json:
 //
 //   packages/editor/node_modules/.bin/vitest run --config scripts/golden/media.vitest.config.ts
 //
