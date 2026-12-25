@@ -130,6 +130,15 @@ pub(crate) fn date_of(name: &str) -> Option<&str> {
     DATED.find(name).map(|found| found.as_str())
 }
 
+/// The name for an entry that's called something else, with the date that the
+/// file or folder at `path` has in its own.
+pub(crate) fn keeping_date(path: &str, wanted: &str) -> String {
+    match date_of(name_of(path)).filter(|_| date_of(wanted).is_none()) {
+        Some(date) => format!("{date}{wanted}"),
+        None => wanted.to_string(),
+    }
+}
+
 /// The site's files with one of these extensions, by their paths in it.
 pub(crate) fn site_files(
     root: &str,

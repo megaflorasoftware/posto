@@ -61,11 +61,6 @@ fn detects_every_place_hugo_reads_its_config() {
 
 #[test]
 fn other_generators_with_the_same_config_name_are_generic() {
-    let zola = [
-        ("/site/config.toml", "base_url = \"https://example.org\""),
-        ("/site/content/post.md", ""),
-    ];
-    assert_eq!(detect(&zola).kind, ProjectType::Generic);
     let hexo = [
         ("/site/_config.yml", "title: Hexo"),
         ("/site/package.json", r#"{"dependencies":{"hexo":"8"}}"#),

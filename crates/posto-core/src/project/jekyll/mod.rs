@@ -5,12 +5,12 @@ mod content;
 mod routes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
-use crate::paths::joined;
+use crate::paths::{folder_of, joined};
 use crate::project::adapter::{
     Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
     StartingContent,
 };
-use crate::project::conventions::{date_of, like_siblings, starting_with, DATED};
+use crate::project::conventions::{keeping_date, like_siblings, starting_with, DATED};
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::layout::SiteLayout;
@@ -139,11 +139,9 @@ impl ProjectAdapter for JekyllAdapter {
 
     /// Jekyll takes a post's date from its name, and leaves out one without.
     fn entry_name(&self, path: &str, wanted: &str) -> String {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let is_post = folder.split('/').any(|name| name == "_posts");
-        match date_of(name).filter(|_| is_post && date_of(wanted).is_none()) {
-            Some(date) => format!("{date}{wanted}"),
-            None => wanted.to_string(),
+        match folder_of(path).split('/').any(|name| name == "_posts") {
+            true => keeping_date(path, wanted),
+            false => wanted.to_string(),
         }
     }
 

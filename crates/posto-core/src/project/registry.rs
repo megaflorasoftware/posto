@@ -7,6 +7,7 @@ use crate::project::eleventy::ELEVENTY_ADAPTER;
 use crate::project::generic::GENERIC_ADAPTER;
 use crate::project::hugo::HUGO_ADAPTER;
 use crate::project::jekyll::JEKYLL_ADAPTER;
+use crate::project::zola::ZOLA_ADAPTER;
 use serde::{Deserialize, Serialize};
 
 macro_rules! project_types {
@@ -47,6 +48,7 @@ project_types! {
     Eleventy "eleventy" => ELEVENTY_ADAPTER,
     Hugo "hugo" => HUGO_ADAPTER,
     Jekyll "jekyll" => JEKYLL_ADAPTER,
+    Zola "zola" => ZOLA_ADAPTER,
     Generic "generic" => GENERIC_ADAPTER,
 }
 

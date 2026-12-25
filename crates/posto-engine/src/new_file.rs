@@ -79,13 +79,14 @@ fn taken(group: &FileGroup) -> HashSet<&str> {
 
 /// The frontmatter format for a new file in `dir`: the one the site is set to,
 /// else the one most of its collection's files use, or its folder's outside
-/// one, else YAML. Blocks.
+/// one, else the framework's usual one. Blocks.
 pub fn new_file_format(root: &str, dir: &str, config: &SiteConfig) -> FrontmatterFormat {
     match match_collection_for_dir(config, root, dir) {
         Some(entry) => collection_format(root, entry, config),
         None => config
             .frontmatter
             .or_else(|| posto_backend::fs::frontmatter_format(dir, |_| true))
+            .or(config.usual_frontmatter)
             .unwrap_or_default(),
     }
 }
@@ -96,7 +97,8 @@ pub fn collection_format(root: &str, entry: &Collection, config: &SiteConfig) ->
         let folder = format!("{root}/{}", collection_folder(entry)?);
         posto_backend::fs::frontmatter_format(&folder, |path| belongs(entry, root, path))
     };
-    config.frontmatter.or_else(in_files).unwrap_or_default()
+    let found = config.frontmatter.or_else(in_files);
+    found.or(config.usual_frontmatter).unwrap_or_default()
 }
 
 fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {

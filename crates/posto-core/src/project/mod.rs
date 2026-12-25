@@ -22,3 +22,4 @@ pub mod registry;
 pub mod routes;
 mod settings;
 pub mod workspace;
+pub mod zola;

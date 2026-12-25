@@ -125,7 +125,9 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
             component_blocks: imported_from(project.kind).is_some(),
             entry_ids: capabilities.entry_ids.is_some(),
         },
-        frontmatter: schemas.config.frontmatter.unwrap_or_default(),
+        frontmatter: (schemas.config.frontmatter)
+            .or(schemas.config.usual_frontmatter)
+            .unwrap_or_default(),
         watch: WatchRules {
             workspace: workspace_files().into_iter().map(String::from).collect(),
             ignore: ignore

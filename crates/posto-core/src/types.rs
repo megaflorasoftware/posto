@@ -601,6 +601,10 @@ pub struct SiteConfig {
     /// The frontmatter format of new files, when the site is set to one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<FrontmatterFormat>,
+    /// The one that new files have without others to go by, if the framework
+    /// prefers one to YAML.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usual_frontmatter: Option<FrontmatterFormat>,
     /// Empty for a site in one language, or whose framework has no way to say.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<Language>,

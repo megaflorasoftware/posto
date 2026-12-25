@@ -350,7 +350,7 @@ fn mistakes_name_the_file_and_the_key() {
         ),
         (
             json!({ "project": "gatsby" }),
-            "project must be one of astro, eleventy, hugo, jekyll, generic",
+            "project must be one of astro, eleventy, hugo, jekyll, zola, generic",
         ),
         (
             json!({ "frontmatter": "ini" }),
