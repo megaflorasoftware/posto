@@ -64,8 +64,14 @@ the source of each top-level block and of what's between them:
   escapes the text needs.
 
 `BodySyntax` in `posto-core` says which template tags are kept as opaque nodes
-(`RawBlock`, `RawInline`) and which components are blocks. It's chosen by file
-extension in one place, `BodyEditor::new`, until adapters supply it.
+(`RawBlock`, `RawInline`) and which components are blocks. The adapter gives it
+for each file (`ProjectAdapter::body_syntax`), with the shortcodes the site has.
+When a file is renamed or the shortcodes change, `BodyEditor` reads the body again.
+
+Shortcodes are components like those in MDX: the same nodes, cards, props and
+insert menu, from the same `ComponentSchemaSource`. `TagForm` says how the tag is
+written, and `posto_core::shortcodes` reads and writes those that aren't JSX. A
+shortcode the site doesn't have stays opaque.
 
 `Original::loss` finds the first block that `serialize` would change the meaning
 of. A file that has one opens as text, with a notice.

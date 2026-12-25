@@ -142,6 +142,9 @@ components and entry IDs, which exist today:
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
+- **Components:** the ones a site has, with their fields. Astro's come from
+  component files, Hugo's from shortcode templates, and Eleventy's from the
+  functions its config adds. Posto reads these and never runs them.
 
 Detection markers and skipped folders have one definition, in `posto-core`,
 which the backend uses too.
