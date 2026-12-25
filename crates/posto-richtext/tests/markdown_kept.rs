@@ -254,3 +254,23 @@ fn expressions() {
     let doc = LoadedBody::load("- {a}\n\n1. {b}", &BodySyntax::MDX).doc;
     check(&doc).unwrap();
 }
+
+/// `<https://x.com/>` isn't an element that closes itself.
+#[test]
+fn addresses_in_brackets_are_links() {
+    for markdown in [
+        "<https://x.com/>",
+        "a <https://x.com/a/> b",
+        "1. At [https://x.com/][r] with\n\n[r]: https://x.com/",
+        "[https://x.com/](https://x.com/)",
+    ] {
+        let body = LoadedBody::load(markdown, &BodySyntax::MARKDOWN);
+        assert_eq!(body.loss(), None, "{markdown}");
+        let mut links = 0;
+        body.doc.descendants(|node, _, _, _| {
+            links += usize::from(node.marks.iter().any(|mark| mark.kind == MarkKind::Link));
+            true
+        });
+        assert_eq!(links, 1, "{markdown}");
+    }
+}

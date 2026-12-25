@@ -171,7 +171,9 @@ fn match_name(src: &str, pattern: NamePattern) -> Option<(&str, usize)> {
         }
         end += 1;
     }
-    if pattern == NamePattern::AnyTag && !followed_by_tag_end(src, end) {
+    // `<https://x.com/>` is an address.
+    let is_address = bytes[end - 1] == b':';
+    if pattern == NamePattern::AnyTag && (is_address || !followed_by_tag_end(src, end)) {
         return None;
     }
     Some((&src[1..end], end))

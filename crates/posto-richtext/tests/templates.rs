@@ -278,3 +278,23 @@ mod editing {
         }
     }
 }
+
+/// Templates are filled in first, so the address can have spaces.
+#[test]
+fn definitions_with_a_template_in_their_address() {
+    let markdown = "See [our\nforum][3], [bugs][2] and [docs][1].\n\n\
+                    [1]: /docs\n[2]: {{ site.repository }}/issues 'All'\n[3]: https://x.com/\n\nend\n";
+    let mut body = LoadedBody::load(markdown, &BodySyntax::MARKDOWN);
+    assert_eq!(body.loss(), None);
+    let doc = body.doc.clone();
+    assert_eq!(doc.child_count(), 2);
+    assert_eq!(body.compose(&doc), markdown);
+    let link = |text: &str| {
+        let node = doc.content[0].content.iter();
+        let mut node = node.filter(|node| node.text.as_deref() == Some(text));
+        node.next().expect("text").marks[0].attrs.clone()
+    };
+    assert_eq!(link("bugs")["href"], "{{ site.repository }}/issues");
+    assert_eq!(link("bugs")["title"], "All");
+    assert_eq!(link("our\nforum")["href"], "https://x.com/");
+}
