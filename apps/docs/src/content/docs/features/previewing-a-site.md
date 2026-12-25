@@ -18,6 +18,10 @@ The preview pane shows the running site:
 
 The live preview is desktop only; it depends on the local development server, which the mobile app does not run.
 
+### When the server doesn't start
+
+Some servers don't start while a file has a mistake. Hugo's doesn't when a page's front matter can't be read, for example. Posto then shows the server's last error, with a button that opens the file if the error names one. Once that file is saved, Posto starts the server again. **Show info for developers** has everything the server printed.
+
 ### How Posto finds a file's page
 
 - **Astro**: pages are the files in `src/pages` (or `pages` in your `srcDir`). An entry of a content collection is where a dynamic page puts it: Posto reads which collection a page such as `src/pages/blog/[...slug].astro` passes to `getCollection()`, and whether its `params` use the entry's ID or a field. It follows functions in the site's own files, but not in packages. Starlight's docs are at the top of the site.
