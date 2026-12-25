@@ -11,7 +11,10 @@ A collection's [loader](https://docs.astro.build/en/guides/content-collections/#
 
 - **`glob()`** — a folder-backed collection. The loader's `base` sets the folder, while `pattern` sets the file type (`**/*.md` selects Markdown) and whether subfolders are included. Each entry is one file.
 - **`file()`** — a single-file data collection. One JSON, YAML, or TOML file holds many entries, edited one at a time.
-- **Custom loaders** are not editable and do not appear as a collection.
+- **Starlight's `docsLoader()`** — the `src/content/docs` folder.
+- **Any other loader** leaves the collection without a location, and Posto says so in the sidebar.
+
+Posto reads `base`, `pattern`, and the `file()` path from the config's text, so write them as plain strings. It does not guess: with a variable, a template containing `${}`, or a `file()` parser, the collection's files aren't matched to its schema. Schema files left over from a renamed or removed collection are ignored.
 
 Entry IDs follow Astro's default `generateId` (the frontmatter `slug`, otherwise the base-relative path slugified), so the filenames Posto manages match the site's URLs.
 
@@ -19,23 +22,31 @@ Entry IDs follow Astro's default `generateId` (the frontmatter `slug`, otherwise
 
 Posto reads Astro's generated JSON Schema. These common Zod types produce dedicated controls:
 
-| Zod schema                         | Posto field                                        |
-| ---------------------------------- | -------------------------------------------------- |
-| `z.string()`                       | Text input (honors `.min()`, `.max()`, `.regex()`) |
-| `z.number()` / `z.number().int()`  | Number input (honors `.min()`, `.max()`)           |
-| `z.boolean()`                      | Toggle switch                                      |
-| `z.enum([...])` / `z.literal("x")` | Select dropdown                                    |
-| `z.date()` / `z.coerce.date()`     | Date picker, saved as a plain YAML date            |
-| `z.string().date()` / `z.iso.*`    | Date picker, saved as a quoted string              |
-| `z.array(...)`                     | Repeatable list (honors `.min()`, `.max()`)        |
-| `z.object({...})`                  | Nested group of fields                             |
-| `image()`                          | Image picker                                       |
-| `reference("collection")`          | Dropdown of that collection's entries              |
-| `.optional()` / `.nullable()`      | Same control, not required                         |
+| Zod schema                                    | Posto field                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------ |
+| `z.string()`                                  | Text input (honors `.min()`, `.max()`, `.regex()`, `.url()`, `.email()`) |
+| `z.number()`                                  | Number input (honors `.min()`, `.max()`, `.positive()`, `.int()`, …)     |
+| `z.boolean()`                                 | Toggle switch                                                            |
+| `z.enum([...])`, `z.literal(1)`, their unions | Select dropdown, saved as the text or number the schema names            |
+| `z.date()` / `z.coerce.date()`                | Date picker, saved as a plain YAML date                                  |
+| `z.string().date()` / `z.iso.date()`          | Date picker, saved as a quoted string                                    |
+| `z.string().datetime()` / `z.iso.datetime()`  | Date and time picker, saved as a quoted string (new values are in UTC)   |
+| `z.array(...)`                                | Repeatable list (honors `.min()`, `.max()`)                              |
+| `z.object({...})`, `.and()`                   | Nested group of fields                                                   |
+| `z.discriminatedUnion("type", [...])`         | Select dropdown, then the fields of the chosen branch                    |
+| `z.union([...])` of objects                   | The fields of every branch; those not in all of them are optional        |
+| `z.union([z.string(), z.number()])`           | Text input                                                               |
+| `image()`                                     | Image picker                                                             |
+| `reference("collection")`                     | Dropdown of that collection's entries                                    |
+| `.optional()`                                 | Same control, not required                                               |
+| `.nullable()`                                 | Same control; clearing it saves `null`                                   |
+| `.default(...)`                               | Same control. Toggles, dropdowns, and lists show the default             |
+
+Posto doesn't write a default into the file, because Astro applies it when it builds.
 
 ### `image()` and `reference()`
 
-Astro compiles [`image()`](https://docs.astro.build/en/guides/images/#images-in-content-collections) and [`reference()`](https://docs.astro.build/en/guides/content-collections/#defining-collection-references) fields to plain strings in the generated schema, so Posto recovers them by scanning `content.config.ts`. It handles the common shapes: a bare `image()`, `z.array(image())`, `image()` nested inside a `z.object(...)`, and `reference("...")` optionally wrapped in `z.array(...)`.
+Astro compiles [`image()`](https://docs.astro.build/en/guides/images/#images-in-content-collections) and [`reference()`](https://docs.astro.build/en/guides/content-collections/#defining-collection-references) fields to plain strings in the generated schema, so Posto recovers them by scanning `content.config.ts`. It handles the common shapes: a bare `image()`, `z.array(image())`, `image()` nested inside a `z.object(...)`, and the same for `reference("...")`. Schemas declared in the same file, as a constant or a function, work too.
 
 ```ts
 // src/content.config.ts
@@ -54,11 +65,13 @@ If a schema is built dynamically or in a way the scanner cannot follow, these fi
 
 ## Not supported
 
-These schemas still edit and validate, but render as plain text rather than a specialized control:
+Posto has no control for these values. It shows them read-only, keeps them as they are in the file, and never blocks a save because of them. Edit them in the raw file.
 
-- **Unions of different types**, e.g. `z.union([z.string(), z.number()])`.
+- **Records and tuples**, e.g. `z.record(...)` and `z.tuple([...])`.
+- **Arrays of arrays.**
+- **Unions that mix objects or lists with other values**, e.g. `z.union([z.boolean(), z.object({...})])`.
+- **Schemas that contain themselves**, from where they repeat.
 - **`z.custom()`, `z.any()`, `z.unknown()`**, and other schemas with no concrete shape.
-- **Nested arrays** (an array of arrays) with no simple item shape.
 
 Two further limits:
 

@@ -53,6 +53,13 @@ read-only, never as an empty text box, and is kept as it is in the file.
 
 **References** are resolved by field path, not field name.
 
+**Unions.** The fields of one branch carry `options.when`, a sibling field and
+the values that pick the branch. Two branches may have a field of the same name,
+so look fields up with the record they're in (`field_applies`).
+
+**Defaults.** `default` is written into files. A default the framework's build
+applies is `options.buildDefault`: the form shows it and never writes it.
+
 ## `.posto/`
 
 JSON, tolerant of mistakes, unknown keys preserved on write.
@@ -128,6 +135,7 @@ reference targets and image fields. In order of preference, they come from:
    `astro:content` and `astro/loaders`, using the site's own Node modules.
 2. **Scanning the config's source**, which must recognize when it can't tell.
 
-The result of either is the same intermediate type, so the rest of the pipeline
-doesn't know which one ran. Desktop saves the evaluated result where mobile can
+The result of either is the same intermediate type
+(`posto_core::astro::content_config::ContentConfig`), so the rest of the
+pipeline doesn't know which one ran. Desktop saves the evaluated result where mobile can
 read it.
