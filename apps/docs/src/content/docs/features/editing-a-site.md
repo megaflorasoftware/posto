@@ -115,6 +115,10 @@ References to an entry follow it too: the values of `reference()` fields in an A
 
 If a link seems to be to the page but Posto can't be sure, it leaves the link alone. It lists the files with such links before it renames the page, so that you can cancel. When a filename template renames the page as you type its title, and on phones, it tells you afterwards instead.
 
+Redirects keep leading away from the old address: `source` in `vercel.json`, `from` in `netlify.toml`, the keys of `redirects` in an Astro config, and `aliases` or `redirect_from` in a page's frontmatter stay as they are. Where a redirect leads to does follow. If Posto can't tell which of the two an address is, it leaves it alone and names the file. A `_redirects` file isn't changed, so check that one yourself.
+
+A name is taken when another entry has it, also when the files have different names. In an Astro site, `ada.md`, `ada.mdx`, `ada/index.md`, and a page with `slug: ada` would all be the entry `ada`, so references couldn't tell them apart. Posto doesn't give an entry such a name, whether you type it or a filename template makes it, and calls a new entry `ada-2.md` instead. If a site already has two like that and you rename one, Posto leaves the references alone and names the files with them.
+
 An address on another site isn't changed, nor are links that others have to yours.
 
 ## Deleting an entry

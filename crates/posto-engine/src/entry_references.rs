@@ -8,11 +8,12 @@
 
 use crate::form::FormContext;
 use crate::media::image_library_references::Mention;
+use crate::page_links::LinkedSite;
 use crate::reference_entry::{reference_value, value_of_file};
 use posto_core::mdx::{
     import_bindings, parse_props, prop_js_value, scan_any_element, JsValue, MdxProp, PropValue,
 };
-use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource, ProjectAdapter};
+use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::matching::belongs;
 use posto_core::shortcodes::TagForm;
@@ -96,22 +97,18 @@ fn each_reference(fields: &[Field], found: &mut dyn FnMut(&Field)) {
 
 impl<'a> References<'a> {
     pub fn new(
-        root: &'a str,
-        config: &'a SiteConfig,
-        adapter: &dyn ProjectAdapter,
-        io: &'a dyn ProjectIo,
-        groups: &'a [FileGroup],
+        site: &LinkedSite<'a>,
         moved: Vec<MovedEntry>,
         deleted: Option<DataEntry>,
         gone: bool,
     ) -> Self {
-        let capabilities = adapter.capabilities();
+        let capabilities = site.adapter.capabilities();
         let components = capabilities.component_blocks;
         let mut references = Self {
-            root,
-            config,
-            io,
-            groups,
+            root: site.root,
+            config: site.config,
+            io: site.io,
+            groups: site.groups,
             entry_ids: capabilities.entry_ids,
             components: components.filter(|source| source.form() == TagForm::Jsx),
             moved,

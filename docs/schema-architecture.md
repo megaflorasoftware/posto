@@ -214,7 +214,10 @@ folder and add a line there, then its name in those two files and a docs page.
   and phones alike.
 - **Components:** those a document can use, with their props as fields.
   `project::js_components` reads them from JavaScript modules.
-- **Entry IDs**, for references.
+- **Entry IDs**, for references. `EntryIdSource::unique` is what no two entries
+  can share, which isn't always the ID: Hugo's `first.md` and `first.fr.md` are
+  one page in two languages. `new_file::same_entry` goes by it whenever an entry
+  gets a name.
 - **Layout** (`SiteLayout`): the static folders and the public URL of each
   (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
   source media folders, the base path that references need, whether a page
@@ -247,9 +250,11 @@ folder and add a line there, then its name in those two files and a docs page.
 - **Page names** (`page_names`): how the framework's own links name a page, such
   as `ref "posts/first"`. `posto_engine::page_links` has links follow a renamed
   page by these, by its file's path, and by its address. Only what names the page
-  exactly is changed. The rest is reported before the rename. References follow
+  exactly is changed. The rest is reported before the rename. An address that a
+  redirect leads away from stays (`posto_engine::redirects`). References follow
   in the same step (`posto_engine::entry_references`), by their field's
-  collection and scheme. `EntryIdSource::calls` finds the entries that a site's
+  collection and scheme, unless an entry that stays has the same value.
+  `EntryIdSource::calls` finds the entries that a site's
   code asks for.
 - **New entries:** a collection's filename template says where they go, which
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.

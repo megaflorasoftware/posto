@@ -177,16 +177,7 @@ fn plan(
         routes: site.routes,
         named: named_pages(site, &files),
         moved: moved_pages(site, &files, gone),
-        references: References::new(
-            site.root,
-            site.config,
-            site.adapter,
-            site.io,
-            site.groups,
-            entries.collect(),
-            deleted,
-            gone,
-        ),
+        references: References::new(site, entries.collect(), deleted, gone),
     };
     plan_reference_updates(&MediaChange {
         root: site.root,
