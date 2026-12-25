@@ -393,6 +393,17 @@ impl ProjectAdapter for AstroAdapter {
                     .component_dirs(root)
                     .into_iter()
                     .map(|dir| PathMatcher::prefix(format!("{dir}/")))
+                    // Where the types of their props may come from. `**/`
+                    // needs at least one folder.
+                    .chain(["src/", "src/**/"].iter().flat_map(|dir| {
+                        ["ts", "tsx", "mts", "js", "jsx", "mjs"].map(|extension| {
+                            PathMatcher::glob(format!("{root}/{dir}*.{extension}"))
+                        })
+                    }))
+                    .chain(
+                        ["tsconfig.json", "jsconfig.json"]
+                            .map(|name| PathMatcher::exact(format!("{root}/{name}"))),
+                    )
                     .collect(),
                 refresh: InvalidationScope::ComponentSchemas,
             },

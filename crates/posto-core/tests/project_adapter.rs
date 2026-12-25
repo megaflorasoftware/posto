@@ -109,8 +109,13 @@ fn invalidations_return_only_affected_refresh_scopes() {
     };
     assert_eq!(
         scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
-        [DerivedConfig]
+        [DerivedConfig, ComponentSchemas]
     );
+    for path in ["src/types.ts", "src/lib/ui/types.ts", "tsconfig.json"] {
+        let path = format!("/site/{path}");
+        assert_eq!(scopes(&ASTRO_ADAPTER, &path), [ComponentSchemas], "{path}");
+    }
+    assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
     assert_eq!(
         scopes(&GENERIC_ADAPTER, "/site/astro.config.mjs"),
         [ProjectType]
