@@ -11,21 +11,33 @@ import type {
   PagesConfig,
 } from "@posto/core/pagescms/config";
 import { applyCollectionPrefs } from "./collectionPrefs";
-import { createDataDocumentEntry } from "./dataEntries";
-import { referenceOptions, referenceValue, type SelectValue } from "./formModel";
+import {
+  namesByTitle,
+  referenceOptions,
+  referenceTemplate,
+  referenceValue,
+  type SelectValue,
+} from "./formModel";
 import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
 import {
   EMPTY_PROJECT,
   type ComponentFields,
   type ComponentRef,
+  type CreatedEntry,
+  type DataEntryRef,
+  type EntryDeletion,
+  type EntryPlace,
+  type FormFields,
   type ImportedComponent,
   type InsertableComponent,
   type InvalidationScope,
+  type KnownEntry,
   type LoadedProject,
   type Page,
-  type PlannedFile,
   type ProjectType,
+  type RenamedEntry,
   type RepositoryProjects,
+  type SavedDataFile,
 } from "@posto/core/project/project";
 
 export function repositoryProjects(root: string): Promise<RepositoryProjects> {
@@ -49,19 +61,14 @@ export function listSite(root: string, config: PagesConfig): Promise<FileGroup[]
   return invoke("list_site", { root, config });
 }
 
-/** The collection a file belongs to: one of the listed ones, or one that was
- * just made or renamed. */
-export async function collectionOf(
+/** Where a file belongs: one of the listed ones, or one that isn't. */
+export async function placeOf(
   root: string,
   config: PagesConfig,
   path: string,
-): Promise<string | null> {
-  const [name] = await invoke<Array<string | null>>("match_files", {
-    root,
-    config,
-    paths: [path],
-  });
-  return name ?? null;
+): Promise<EntryPlace> {
+  const [place] = await invoke<EntryPlace[]>("match_files", { root, config, paths: [path] });
+  return place;
 }
 
 export function collectionNamed(
@@ -85,6 +92,32 @@ export async function affectedBy(
       paths,
     }),
   );
+}
+
+/** The form for a file with this content. Ask again when the content or the
+ * collection changes from outside. */
+export function formFields(input: {
+  root: string;
+  collection: ContentEntry | null;
+  path: string;
+  content: string;
+  dataEntry?: KnownEntry | null;
+}): Promise<FormFields> {
+  return invoke<FormFields>("form_fields", { ...input, dataEntry: input.dataEntry ?? null }).catch(
+    (error: unknown) => ({ fields: [], error: String(error) }),
+  );
+}
+
+/** Saves a data file with an edit of an entry. What changed elsewhere stays, but
+ * the user's edit wins in the values that both changed. */
+export function saveDataEntry(input: {
+  path: string;
+  /** The text that the content was made from, which has the entry. */
+  base: string;
+  content: string;
+  entry: DataEntryRef;
+}): Promise<SavedDataFile> {
+  return invoke("save_data_entry", input);
 }
 
 /** The page a file makes, by the key it's listed with, if it makes one. */
@@ -161,31 +194,22 @@ export async function referenceChoices(input: {
   return referenceOptions({ files: applyCollectionPrefs(files, collection), field, root, entries });
 }
 
-/** Creates the entry a reference field needs, and returns what the field
- * stores for it. */
+/** Creates the entry a reference field needs. `value` is what the field stores
+ * for it. */
 export async function createReferencedEntry(input: {
   root: string;
   project: LoadedProject;
-  config: PagesConfig;
-  groups: FileGroup[];
   collection: ContentEntry;
   field: Field | null;
   values: Record<string, unknown>;
-}): Promise<string> {
-  const { root, project, config, collection, field, values } = input;
-  if (collection.dataFile) {
-    const group = input.groups.find(
-      (candidate) => candidate.dataCollection === collection.name,
-    ) ?? {
-      label: collection.label ?? collection.name,
-      path: `${root}/${collection.dataFile.path}`,
-      files: [],
-      dataCollection: collection.name,
-    };
-    return createDataDocumentEntry(group, collection, values);
+}): Promise<{ value: string; notices: string[] }> {
+  const { root, project, collection, field, values } = input;
+  const template = typeof field?.options?.value === "string" ? field.options.value : null;
+  const byId = field?.options?.idScheme === "framework";
+  if (collection.dataFile?.positional && (byId || !namesByTitle(template))) {
+    throw new Error(`Entries of ${collection.label ?? collection.name} have no ID to refer to.`);
   }
-  const created = await planNewEntry(root, config, collection.name, values);
-  await invoke("create_text_file", { ...created });
+  const created = await createEntry(root, project, collection.name, values);
   const scalars = Object.entries(values).flatMap(([key, value]) =>
     ["string", "number", "boolean"].includes(typeof value) ? [[key, String(value)]] : [],
   );
@@ -196,12 +220,19 @@ export async function createReferencedEntry(input: {
     title: frontmatter.title ?? frontmatter.name ?? null,
     frontmatter,
   };
-  const [entry] =
-    field?.options?.idScheme === "framework"
-      ? await referenceEntries(root, project.project.type, collection, [file])
-      : [];
-  const template = typeof field?.options?.value === "string" ? field.options.value : null;
-  return referenceValue({ id: entry?.id ?? null, template, root, file });
+  if (created.dataEntry) {
+    const { id } = created.dataEntry;
+    const value =
+      byId || !template
+        ? id
+        : referenceTemplate(template, root, { ...file, name: id, dataEntry: created.dataEntry });
+    return { value, notices: created.notices };
+  }
+  const [entry] = byId
+    ? await referenceEntries(root, project.project.type, collection, [file])
+    : [];
+  const value = referenceValue({ id: entry?.id ?? null, template, root, file });
+  return { value, notices: created.notices };
 }
 
 export function listComponents(
@@ -237,33 +268,72 @@ export function componentFields(
   });
 }
 
-/** The file "New file" makes in a sidebar folder. */
-export function planNewFile(
+/** "New file" in a sidebar folder or a data file. */
+export function createFile(
   root: string,
-  config: PagesConfig,
+  loaded: LoadedProject,
   group: FileGroup,
-): Promise<PlannedFile> {
-  return invoke("plan_new_file", { root, config, group });
+): Promise<CreatedEntry> {
+  const { project, config } = loaded;
+  return invoke("create_file", { root, project: project.type, config, group });
 }
 
 /** A new entry of a collection with the values the user gave it. */
-export function planNewEntry(
+function createEntry(
   root: string,
-  config: PagesConfig,
+  loaded: LoadedProject,
   collection: string,
   values: Record<string, unknown>,
-): Promise<PlannedFile> {
-  return invoke("plan_new_entry", { root, config, collection, values });
+): Promise<CreatedEntry> {
+  const { project, config } = loaded;
+  return invoke("create_entry", { root, project: project.type, config, collection, values });
 }
 
-/** Where a saved file moves to when its name follows its fields. */
-export function renameTarget(
+/** Has a saved entry's name follow its fields, where a template says so. */
+export function followFilenameTemplate(
   root: string,
   config: PagesConfig,
   path: string,
   content: string,
-): Promise<string | null> {
-  return invoke("rename_target", { root, config, path, content });
+): Promise<RenamedEntry> {
+  return invoke("follow_filename_template", { root, config, path, content });
+}
+
+/** Gives an entry the name the user typed. All of it moves: its folder, if it
+ * has one of its own, and its translations. */
+export function renameEntry(
+  root: string,
+  loaded: LoadedProject,
+  path: string,
+  filename: string,
+): Promise<RenamedEntry> {
+  const { project, config } = loaded;
+  return invoke("rename_entry", { root, project: project.type, config, path, filename });
+}
+
+/** Gives an entry the name that a template makes of its fields. */
+export function regenerateFilename(
+  root: string,
+  loaded: LoadedProject,
+  input: { path: string; content: string; template: string },
+): Promise<RenamedEntry> {
+  const { project, config } = loaded;
+  return invoke("regenerate_filename", { root, project: project.type, config, ...input });
+}
+
+/** What deleting a file takes with it. */
+export function entryDeletion(
+  root: string,
+  config: PagesConfig,
+  file: FileEntry,
+): Promise<EntryDeletion> {
+  return invoke("entry_deletion", { root, config, file });
+}
+
+/** Deletes a file, with the folder that `entryDeletion` said goes too, or an
+ * entry of a data file. */
+export function deleteEntry(file: FileEntry, folder: string | null): Promise<void> {
+  return invoke("delete_entry", { file, folder });
 }
 
 /** The settings of a collection that its dialog edits. */
@@ -329,4 +399,4 @@ export function storesEntryId(field: Field, loaded: Pick<LoadedProject, "capabil
 }
 
 export { EMPTY_PROJECT };
-export type { LoadedProject };
+export type { CreatedEntry, EntryDeletion, EntryPlace, FormFields, LoadedProject, RenamedEntry };

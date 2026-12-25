@@ -85,7 +85,9 @@ than one. Then nothing is written. The open entry is followed from one version o
 the file to the next by `CurrentFile`, which also knows what its own saves did.
 Changes on both sides are merged by entry (`project::entry_merge`), as lines of
 one entry can read like those of the next. "Keep my version" keeps the values the
-user edited. An entry that was removed stays removed, and the user is told. What rewrites whole files, such as publishing
+user edited. An entry that was removed stays removed, and the user is told.
+Phones ask Rust the same (`mobile::entries`): JavaScript hands back the
+`DataEntryRef` and the text that has it there, and never looks an entry up itself. What rewrites whole files, such as publishing
 and moving media, checks that the file is still the one it read.
 
 An edit changes what it names and nothing else, so a YAML alias of a value that

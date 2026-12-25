@@ -120,7 +120,7 @@ A data file holds either a list of objects that each have an `id` or `slug`, or 
 
 An edit changes only the text of what you edit. Comments, formatting, and the other entries stay as they are. When a YAML value has an anchor (`&cover`), its aliases (`*cover`) keep the value they had: editing or deleting the original writes that value out in their place.
 
-Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file. An entry of a plain list has none of these, so Posto goes by all of its content. On desktop, when someone else changed or removed such an entry, or the list has two that are the same, an edit or a delete could reach the wrong one. Posto then refuses and tells you, and you can open the entry again from the sidebar. References can't name such an entry either, unless their `value` is `{primary}`. Give the entries of a list an `id` to avoid all of this.
+Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file. An entry of a plain list has none of these, so Posto goes by all of its content. When someone else changed or removed such an entry, or the list has two that are the same, an edit or a delete could reach the wrong one. Posto then refuses and tells you, and you can open the entry again from the sidebar. References can't name such an entry either, unless their `value` is `{primary}`. Give the entries of a list an `id` to avoid all of this.
 
 ## Fields
 

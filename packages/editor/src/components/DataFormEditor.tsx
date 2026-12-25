@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Alert } from "@mantine/core";
 import type { ContentEntry, PagesConfig } from "@posto/core/pagescms/config";
-import type { FileEntry, FileGroup } from "@posto/ipc";
+import type { KnownEntry } from "@posto/core/project/project";
+import type { FileGroup } from "@posto/ipc";
 import { DataEntryForm } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
 import type { LoadedProject } from "../project";
@@ -10,8 +11,12 @@ import { FieldList, type FieldContext } from "./FieldEditor";
 /** The form of one entry in a data document. */
 export function DataFormEditor(props: {
   content: string;
+  /** Absolute path of the data file. */
+  path: string;
   entry: ContentEntry;
-  dataEntry: NonNullable<FileEntry["dataEntry"]>;
+  dataEntry: KnownEntry;
+  /** Why the entry can't be found any more. */
+  missing: string | null;
   config: PagesConfig;
   root: string;
   groups: FileGroup[];
@@ -19,13 +24,17 @@ export function DataFormEditor(props: {
   fieldsHeader?: ReactNode;
   onChange: (content: string, valid: boolean) => void;
   onPostoSaved?: () => void;
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
   const { form, context } = useFileForm({
+    root: props.root,
+    path: props.path,
+    dataEntry: props.dataEntry,
+    missing: props.missing,
     content: props.content,
     entry: props.entry,
-    create: (content, currentEntry) =>
-      new DataEntryForm(content, props.entry, props.dataEntry, currentEntry),
+    create: (content, fields, currentEntry) =>
+      new DataEntryForm(content, fields, props.dataEntry.entry.format, currentEntry),
     onChange: props.onChange,
   });
   const ctx: FieldContext = {
@@ -39,11 +48,9 @@ export function DataFormEditor(props: {
     onReferenceCreated: props.onReferenceCreated,
   };
 
+  if (!form) return null;
   if (form.parseError) {
     return <Alert color="yellow">Form editing is unavailable: {form.parseError}</Alert>;
-  }
-  if (form.missing) {
-    return <Alert color="yellow">This entry no longer exists in the backing data file.</Alert>;
   }
   return (
     <div className="form-editor">

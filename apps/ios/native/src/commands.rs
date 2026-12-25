@@ -185,9 +185,6 @@ commands! {
     sync fs::read_text_file(path);
     sync fs::read_text_file_optional(path);
     sync fs::write_text_file(path, content);
-    sync fs::create_text_file(path, content);
-    sync fs::rename_file(from, to);
-    sync fs::delete_file(path);
     sync fs::delete_media_file(media_root, file_path);
     sync fs::rename_media_file(media_root, file_path, target_file_path);
     sync fs::move_media_file(media_root, file_path, destination_directory);
@@ -256,9 +253,15 @@ commands! {
     sync project::list_components(root, project, document_path);
     sync project::imported_components(project, config, document_path, statements);
     sync project::component_fields(project, config, components);
-    sync project::plan_new_file(root, config, group);
-    sync project::plan_new_entry(root, config, collection, values);
-    sync project::rename_target(root, config, path, content);
+    sync project::form_fields(root, collection, path, content, data_entry);
+    sync project::save_data_entry(path, base, content, entry);
+    sync project::create_file(root, project, config, group);
+    sync project::create_entry(root, project, config, collection, values);
+    sync project::follow_filename_template(root, config, path, content);
+    sync project::rename_entry(root, project, config, path, filename);
+    sync project::regenerate_filename(root, project, config, path, content, template);
+    sync project::entry_deletion(root, config, file);
+    sync project::delete_entry(file, folder);
     sync project::collection_preferences(source);
     sync project::update_collection_preferences(source, preferences);
     sync project::update_field_template(source, path, schema);

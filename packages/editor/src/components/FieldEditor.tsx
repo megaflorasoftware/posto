@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useReducer, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Alert, Button, NumberInput, Switch, Textarea, TextInput } from "@mantine/core";
 import { Check, GripVertical, Image, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -32,6 +32,7 @@ import { serializeFile, type ValuePath } from "@posto/core/pagescms/frontmatter"
 import type { Errors } from "@posto/core/pagescms/validate";
 import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm, type FormStore } from "../forms";
+import { useFileForm } from "../hooks/useFileForm";
 import {
   collectionNamed,
   createReferencedEntry,
@@ -47,7 +48,15 @@ import { FieldRowsAction, FieldTemplateActions } from "./FieldTemplateActions";
 import { AdaptiveSelect } from "./AdaptiveSelect";
 import { Dialog } from "./Dialog";
 import { useMediaDropZone, type PostoListDragData } from "./MediaDragDrop";
-import { asString, newItemValue, selectValues, type SelectValue } from "../formModel";
+import {
+  asString,
+  controlValue,
+  inheritedNote,
+  newItemValue,
+  placeholderOf,
+  selectValues,
+  type SelectValue,
+} from "../formModel";
 
 export interface FieldContext {
   config: PagesConfig;
@@ -71,7 +80,7 @@ export interface FieldContext {
   /** Reloads the effective collection config after an item-level template edit. */
   onPostoSaved?: () => void;
   /** Refreshes collection data after creating an item from a reference field. */
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: (collection: ContentEntry, notices: string[]) => Promise<void> | void;
 }
 
 /** A form's fields. When its file can't be edited here they're only shown. */
@@ -103,55 +112,30 @@ function ReferenceEntryDraft(props: {
 }) {
   const { collection, ctx } = props;
   const project = ctx.project ?? EMPTY_PROJECT;
-  const [form] = useState(() => {
-    const values = newEntryValues(entryFilenamePattern(collection), collection);
-    const doc = new Document(values);
-    return new FrontmatterForm(serializeFile({ doc, body: "", hadFrontmatter: true }), collection);
+  const [content, setContent] = useState(() => {
+    const doc = new Document(newEntryValues(entryFilenamePattern(collection), collection));
+    return serializeFile({ doc, body: "", hadFrontmatter: true });
   });
-  const [valid, setValid] = useState(form.errors().size === 0);
-  const [, redraw] = useReducer((count: number) => count + 1, 0);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  function edited() {
-    setValid(form.errors().size === 0);
-    redraw();
-  }
-
   const folder = project.folders[collection.name];
   const provisionalPath = collection.dataFile
     ? `${ctx.root}/${collection.dataFile.path}`
     : `${ctx.root}/${folder?.newEntries ?? collection.path}/untitled.md`;
+  const { form, values, context } = useFileForm({
+    root: ctx.root,
+    path: provisionalPath,
+    content,
+    entry: collection,
+    create: (text, fields, currentEntry) => new FrontmatterForm(text, fields, currentEntry),
+    onChange: setContent,
+  });
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const valid = form !== null && form.errors().size === 0;
   const draftCtx: FieldContext = {
     ...ctx,
+    ...context,
     entry: collection,
     documentPath: provisionalPath,
-    errors: () => form.errors(),
-    templateValues: () => form.values(),
-    value: (path) => {
-      let value: unknown = form.values();
-      for (const key of path) {
-        if (value === null || typeof value !== "object") return undefined;
-        value = (value as Record<string | number, unknown>)[key];
-      }
-      return value;
-    },
-    edit: (path, value) => {
-      form.edit(path, value);
-      edited();
-    },
-    listAppend: (path, value) => {
-      form.listAppend(path, value);
-      edited();
-    },
-    listRemove: (path, index) => {
-      form.listRemove(path, index);
-      edited();
-    },
-    listMove: (path, from, to) => {
-      form.listMove(path, from, to);
-      edited();
-    },
   };
 
   async function save() {
@@ -159,18 +143,16 @@ function ReferenceEntryDraft(props: {
     setSaving(true);
     setSaveError(null);
     try {
-      const referenceValue = await createReferencedEntry({
+      const created = await createReferencedEntry({
         root: ctx.root,
         project,
-        config: ctx.config,
-        groups: ctx.groups,
         collection,
         field: props.field,
-        values: form.values(),
+        values,
       });
-      await ctx.onReferenceCreated?.(collection);
-      if (props.field.list) ctx.listAppend(props.path, referenceValue);
-      else ctx.edit(props.path, referenceValue);
+      await ctx.onReferenceCreated?.(collection, created.notices);
+      if (props.field.list) ctx.listAppend(props.path, created.value);
+      else ctx.edit(props.path, created.value);
       props.onClose();
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
@@ -181,9 +163,7 @@ function ReferenceEntryDraft(props: {
   return (
     <>
       {saveError && <Alert color="red">{saveError}</Alert>}
-      <div className="reference-entry-form">
-        <FieldList form={form} ctx={draftCtx} />
-      </div>
+      <div className="reference-entry-form">{form && <FieldList form={form} ctx={draftCtx} />}</div>
       <div className="reference-entry-dialog-footer">
         <Button disabled={!valid} loading={saving} onClick={() => void save()}>
           Save
@@ -309,6 +289,7 @@ function FieldShell(props: {
   actions?: ReactNode;
 }) {
   const error = props.ctx.errors().get(props.path.join("."));
+  const inherited = inheritedNote(props.field, props.ctx.value(props.path));
   return (
     <div className={`form-field${error ? " invalid" : ""}`}>
       {props.field.label !== false && (
@@ -324,6 +305,7 @@ function FieldShell(props: {
         </div>
       )}
       {props.children}
+      {inherited && <div className="field-description">{inherited}</div>}
       {props.field.description && (
         <div className="field-description">{props.field.description}</div>
       )}
@@ -333,7 +315,9 @@ function FieldShell(props: {
 }
 
 function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
-  const value = props.ctx.value(props.path);
+  const own = props.ctx.value(props.path);
+  const value = controlValue(props.field, own);
+  const placeholder = placeholderOf(props.field, own);
   // Cleared text-like inputs delete the key so optional fields don't leave
   // `key: ""` litter behind in the frontmatter.
   const editText = (raw: string) => props.ctx.edit(props.path, raw === "" ? undefined : raw);
@@ -398,6 +382,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             size="xs"
             rows={rows}
             disabled={locked || templateSchema?.editBehavior === "controlled"}
+            placeholder={placeholder}
             value={asString(value)}
             rightSection={regenerate}
             rightSectionPointerEvents="all"
@@ -408,6 +393,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             className="templated-control"
             size="xs"
             disabled={locked || templateSchema?.editBehavior === "controlled"}
+            placeholder={placeholder}
             value={asString(value)}
             rightSection={regenerate}
             rightSectionPointerEvents="all"
@@ -422,6 +408,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             disabled={locked}
             min={typeof field.options?.min === "number" ? field.options.min : undefined}
             max={typeof field.options?.max === "number" ? field.options.max : undefined}
+            placeholder={placeholder}
             value={typeof value === "number" ? value : asString(value)}
             onChange={(raw) =>
               props.ctx.edit(
@@ -469,7 +456,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
         return (
           <Switch
             size="sm"
-            checked={(value ?? field.options?.buildDefault) === true}
+            checked={value === true}
             disabled={locked}
             onChange={(e) => props.ctx.edit(props.path, e.currentTarget.checked)}
           />
@@ -524,6 +511,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             size="xs"
             autosize
             minRows={3}
+            placeholder={placeholder}
             value={asString(value)}
             onChange={(e) => editText(e.currentTarget.value)}
           />
@@ -1040,7 +1028,7 @@ function FileReferenceField(props: { field: Field; path: ValuePath; ctx: FieldCo
       cancelled = true;
     };
   }, [root, groups, project, collection, field]);
-  const value = asString(props.ctx.value(props.path));
+  const value = asString(controlValue(props.field, props.ctx.value(props.path)));
   const missing = value !== "" && !files.some((f) => f.value === value);
 
   return (

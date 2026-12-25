@@ -12,7 +12,6 @@
 import {
   expandFieldTemplate,
   frontmatterFields,
-  inferFields,
   plainDateField,
   UNSUPPORTED,
   type ContentEntry,
@@ -26,13 +25,13 @@ import {
   removeListItem,
   serializeFile,
   setValue,
+  withLineEndings,
   type ParsedFile,
   type ValuePath,
 } from "@posto/core/pagescms/frontmatter";
 import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/pagescms/validate";
 import {
   appendDataListItem,
-  dataDocumentEntries,
   dataEntryValues,
   deleteDataValue,
   moveDataListItem,
@@ -41,9 +40,9 @@ import {
   serializeDataDocument,
   setDataValue,
   type DataDocumentFormat,
-  type DataEntryLocator,
   type ParsedDataDocument,
 } from "@posto/core/project/dataDocument";
+import type { FormFields } from "@posto/core/project/project";
 import { asString, fieldFor, plainValues } from "./formModel";
 
 /** Result of an edit: the file's new text, which can always be saved, and
@@ -54,6 +53,7 @@ export interface FormEmit {
 }
 
 export interface FormStore {
+  /** Those Rust gives for the file: see `formFields`. */
   readonly fields: Field[];
   readonly parseError: string | null;
   /** Why the fields can be seen but not edited. */
@@ -111,19 +111,45 @@ function withValue(root: unknown, path: ValuePath, value: unknown): unknown {
 }
 
 abstract class DocumentForm implements FormStore {
-  abstract readonly fields: Field[];
-  abstract readonly parseError: string | null;
+  fields: Field[];
+  /** False when the fields come from the values themselves. */
+  private hasSchema: boolean;
   abstract readonly readOnly: string | null;
   private held: Held[] = [];
   private shown: { values: Record<string, unknown>; errors: Errors } | null = null;
 
-  /** `hasSchema` is false when the fields come from the values themselves.
-   * `currentEntry` is the entry as the config has it now: templates apply from
+  /** `currentEntry` is the entry as the config has it now: templates apply from
    * the next edit on. */
   protected constructor(
-    private readonly hasSchema: boolean,
+    private readonly given: FormFields,
     private readonly currentEntry: () => ContentEntry | null,
-  ) {}
+  ) {
+    this.fields = given.fields;
+    this.hasSchema = this.declared().length > 0;
+  }
+
+  private declared(): Field[] {
+    const entry = this.currentEntry();
+    return entry ? frontmatterFields(entry) : [];
+  }
+
+  /** The error of the document itself. */
+  protected abstract readonly documentError: string | undefined;
+
+  get parseError(): string | null {
+    return this.documentError ?? this.given.error;
+  }
+
+  /** The schema changed. Values that aren't in the document stay. */
+  setFields(next: Field[]): void {
+    this.hasSchema = this.declared().length > 0;
+    // A guess doesn't say that a field which is shown isn't one.
+    const guessed = next.some((field) => field.options?.inferred === true);
+    const shown = guessed ? this.fields : [];
+    const more = shown.filter((field) => !next.some(({ name }) => name === field.name));
+    this.fields = [...next, ...more];
+    this.shown = null;
+  }
 
   protected abstract fileValues(): Record<string, unknown>;
   protected abstract serialize(): string;
@@ -339,26 +365,24 @@ export class FrontmatterForm extends DocumentForm {
   /** The block as it was read, for as long as no field changes. */
   private block: string | null;
   private readonly bodyPrefix: string;
-  readonly fields: Field[];
+  /** The body as the editor last gave it, whose lines can end otherwise. */
+  private shownBody: string;
   readonly hasNull = true;
 
   constructor(
-    content: string,
-    entry: ContentEntry | null,
-    currentEntry: () => ContentEntry | null = () => entry,
+    private readonly content: string,
+    given: FormFields,
+    currentEntry: () => ContentEntry | null,
   ) {
-    const declared = entry ? frontmatterFields(entry) : [];
-    super(declared.length > 0, currentEntry);
+    super(given, currentEntry);
     this.parsed = parseFile(content);
     this.block = content.slice(0, content.length - this.parsed.body.length);
     this.bodyPrefix = this.parsed.body.match(/^\r?\n/)?.[0] ?? "";
-    // Without a schema the fields are inferred once per load, so they don't
-    // shift around while the user types.
-    this.fields = declared.length > 0 ? declared : inferFields(plainValues(this.parsed));
+    this.shownBody = this.parsed.body.slice(this.bodyPrefix.length);
   }
 
-  get parseError(): string | null {
-    return this.parsed.error ?? null;
+  protected get documentError() {
+    return this.parsed.error;
   }
 
   get readOnly(): string | null {
@@ -370,11 +394,12 @@ export class FrontmatterForm extends DocumentForm {
 
   /** The body as the editor shows it: without the frontmatter's blank line. */
   body(): string {
-    return this.parsed.body.slice(this.bodyPrefix.length);
+    return this.shownBody;
   }
 
   setBody(text: string): FormEmit {
-    this.parsed.body = this.bodyPrefix + text;
+    this.shownBody = text;
+    this.parsed.body = this.bodyPrefix + withLineEndings(text, this.content);
     return this.emit();
   }
 
@@ -410,47 +435,48 @@ export class DataEntryForm extends DocumentForm {
   private readonly parsed: ParsedDataDocument;
   /** The document as it was read, for as long as nothing changes. */
   private source: string | null;
-  private readonly locator: DataEntryLocator;
-  readonly fields: Field[];
+  /** Null when the entry isn't in the document. */
+  private readonly entryPath: ValuePath | null;
+  /** Why the entry can't be edited any more. */
+  private lost: string | null;
   readonly hasNull: boolean;
 
   constructor(
     content: string,
-    entry: ContentEntry,
-    dataEntry: { id: string; path: ValuePath; format: DataDocumentFormat },
-    currentEntry: () => ContentEntry | null = () => entry,
+    given: FormFields,
+    format: DataDocumentFormat,
+    currentEntry: () => ContentEntry | null,
   ) {
-    super(true, currentEntry);
-    this.parsed = parseDataDocument(content, dataEntry.format);
+    super(given, currentEntry);
+    this.parsed = parseDataDocument(content, format);
     this.source = content;
-    this.hasNull = dataEntry.format !== "toml";
-    const { id, path } = dataEntry;
-    // A file that is one entry has no list to look it up in.
-    const found =
-      path.length > 0 && dataDocumentEntries(this.parsed).find((candidate) => candidate.id === id);
-    this.locator = found || { id, path };
-    this.fields = frontmatterFields(entry);
+    this.hasNull = format !== "toml";
+    this.entryPath = given.dataEntry?.path ?? null;
+    this.lost = given.missing ?? null;
   }
 
-  get parseError(): string | null {
-    return this.parsed.error ?? null;
+  /** The entry isn't in the document any more, which has this content. What the
+   * form shows stays, for the user to read. */
+  lose(message: string, content: string): void {
+    this.lost = message;
+    this.source = content;
+  }
+
+  protected get documentError() {
+    return this.parsed.error;
   }
 
   get readOnly(): string | null {
-    return this.parsed.readOnly ?? null;
-  }
-
-  /** The entry no longer exists in the document. */
-  get missing(): boolean {
-    return dataEntryValues(this.parsed, this.locator) === null;
+    return this.lost ?? this.parsed.readOnly ?? null;
   }
 
   private full(path: ValuePath): ValuePath {
-    return [...this.locator.path, ...path];
+    return [...(this.entryPath ?? []), ...path];
   }
 
   protected fileValues() {
-    return dataEntryValues(this.parsed, this.locator) ?? {};
+    const path = this.entryPath;
+    return (path && dataEntryValues(this.parsed, { id: "", path })) ?? {};
   }
   protected serialize() {
     return this.source ?? serializeDataDocument(this.parsed);

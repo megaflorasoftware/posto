@@ -235,7 +235,10 @@ pub fn save_over(
     entry: Option<&DataEntryRef>,
 ) -> Result<(), String> {
     match entry {
-        Some(entry) => save_data_document_over(path, base, content, entry),
+        Some(entry) => match save_data_document_over(path, base, content, entry)? {
+            Some(merged) if merged.gone => Err(gone_message(path)),
+            _ => Ok(()),
+        },
         None => posto_backend::save::save_over(path, base, content),
     }
 }

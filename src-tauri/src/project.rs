@@ -1,13 +1,14 @@
 //! The commands about a site's project and schemas, over
 //! `posto_engine::mobile`.
 
-use posto_backend::fs::FileGroup;
+use posto_backend::fs::{FileEntry, FileGroup};
 use posto_core::project::adapter::{ComponentFields, ComponentRef, InvalidationScope};
 use posto_core::project::detect::ProjectType;
-use posto_core::{Collection, FieldTemplateSchema, SiteConfig};
+use posto_core::{Collection, DataEntryRef, FieldTemplateSchema, SiteConfig};
 use posto_engine::mobile::{
-    self, CollectionPreferences, EntryFile, ImportedComponent, InsertableComponent, LoadedProject,
-    Page, PlannedFile, ReferenceEntry, RepositoryProjects, SiteGroup,
+    self, CollectionPreferences, CreatedEntry, EntryDeletion, EntryFile, EntryPlace, FormFields,
+    ImportedComponent, InsertableComponent, KnownEntry, LoadedProject, Page, ReferenceEntry,
+    RenamedEntry, RepositoryProjects, SavedDataFile, SiteGroup,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -44,7 +45,7 @@ pub async fn match_files(
     root: String,
     config: SiteConfig,
     paths: Vec<String>,
-) -> Result<Vec<Option<String>>, String> {
+) -> Result<Vec<EntryPlace>, String> {
     blocking(move || Ok(mobile::match_files(root, config, paths))).await
 }
 
@@ -120,32 +121,98 @@ pub async fn component_fields(
 }
 
 #[tauri::command]
-pub async fn plan_new_file(
+pub async fn form_fields(
     root: String,
-    config: SiteConfig,
-    group: FileGroup,
-) -> Result<PlannedFile, String> {
-    blocking(move || mobile::plan_new_file(root, config, group)).await
+    collection: Option<Collection>,
+    path: String,
+    content: String,
+    data_entry: Option<KnownEntry>,
+) -> Result<FormFields, String> {
+    blocking(move || {
+        Ok(mobile::form_fields(
+            root, collection, path, content, data_entry,
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn plan_new_entry(
+pub async fn save_data_entry(
+    path: String,
+    base: String,
+    content: String,
+    entry: DataEntryRef,
+) -> Result<SavedDataFile, String> {
+    blocking(move || mobile::save_data_entry(path, base, content, entry)).await
+}
+
+#[tauri::command]
+pub async fn create_file(
     root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    group: FileGroup,
+) -> Result<CreatedEntry, String> {
+    blocking(move || mobile::create_file(root, project, config, group)).await
+}
+
+#[tauri::command]
+pub async fn create_entry(
+    root: String,
+    project: ProjectType,
     config: SiteConfig,
     collection: String,
     values: Map<String, Value>,
-) -> Result<PlannedFile, String> {
-    blocking(move || mobile::plan_new_entry(root, config, collection, values)).await
+) -> Result<CreatedEntry, String> {
+    blocking(move || mobile::create_entry(root, project, config, collection, values)).await
 }
 
 #[tauri::command]
-pub async fn rename_target(
+pub async fn follow_filename_template(
     root: String,
     config: SiteConfig,
     path: String,
     content: String,
-) -> Result<Option<String>, String> {
-    blocking(move || Ok(mobile::rename_target(root, config, path, content))).await
+) -> Result<RenamedEntry, String> {
+    blocking(move || mobile::follow_filename_template(root, config, path, content)).await
+}
+
+#[tauri::command]
+pub async fn rename_entry(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    path: String,
+    filename: String,
+) -> Result<RenamedEntry, String> {
+    blocking(move || mobile::rename_entry(root, project, config, path, filename)).await
+}
+
+#[tauri::command]
+pub async fn regenerate_filename(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    path: String,
+    content: String,
+    template: String,
+) -> Result<RenamedEntry, String> {
+    blocking(move || mobile::regenerate_filename(root, project, config, path, content, template))
+        .await
+}
+
+#[tauri::command]
+pub async fn entry_deletion(
+    root: String,
+    config: SiteConfig,
+    file: FileEntry,
+) -> Result<EntryDeletion, String> {
+    blocking(move || Ok(mobile::entry_deletion(root, config, file))).await
+}
+
+#[tauri::command]
+pub async fn delete_entry(file: FileEntry, folder: Option<String>) -> Result<(), String> {
+    blocking(move || mobile::delete_entry(file, folder)).await
 }
 
 #[tauri::command]

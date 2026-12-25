@@ -11,9 +11,9 @@ use posto_backend::save::{merge, merge_over, save_text_file, SaveOutcome};
 use posto_core::document::EditableDoc;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
-    append_data_entry, append_positional_entry, collection_entries, is_positional,
-    parse_data_document, remove_data_entry, serialize_data_document, DataEntryLocator,
-    DocumentFormat, ParsedDataDocument,
+    append_data_entry, append_positional_entry, collection_entries, data_entry_values,
+    is_positional, parse_data_document, remove_data_entry, serialize_data_document,
+    DataEntryLocator, DocumentFormat, ParsedDataDocument,
 };
 use posto_core::project::entry_identity::{find_entry, identify, NAMES};
 use posto_core::project::entry_merge::{entry_edits, Both};
@@ -83,6 +83,44 @@ fn requested_id(draft: Option<&Map<String, Value>>) -> String {
     }
 }
 
+/// The entries of a document, wherever it keeps them.
+fn siblings(parsed: &ParsedDataDocument, collection: &Collection) -> Vec<Map<String, Value>> {
+    let entries = collection_entries(collection, parsed).into_iter();
+    entries
+        .filter_map(|entry| data_entry_values(parsed, &entry))
+        .collect()
+}
+
+/// What a new entry starts with where no schema says: the text and lists that
+/// all of the others have, empty, and a name where they have theirs.
+fn values_like(others: &[Map<String, Value>]) -> Map<String, Value> {
+    let untitled = || Value::String("Untitled".into());
+    let shared = |key: &&String| others.iter().all(|other| other.contains_key(*key));
+    let first = others.first().into_iter();
+    let keys: Vec<&String> = first.flat_map(Map::keys).filter(shared).collect();
+    let is_text = |key: &str| others.iter().all(|other| other[key].is_string());
+    let texts = || {
+        keys.iter()
+            .filter(|key| *key != &"id" && *key != &"slug" && is_text(key))
+    };
+    let named = |name: &&str| texts().any(|key| key == name);
+    let name = NAMES.into_iter().find(named);
+    let name = name.or_else(|| Some(texts().next()?.as_str()));
+    let Some(name) = name else {
+        return Map::from_iter([("title".to_string(), untitled())]);
+    };
+    let value = |key: &str| match key {
+        key if key == name => Some(untitled()),
+        "id" | "slug" => None,
+        key if is_text(key) => Some(Value::String(String::new())),
+        key => others[0][key].is_array().then(|| Value::Array(Vec::new())),
+    };
+    let values = keys
+        .iter()
+        .filter_map(|key| Some((key.to_string(), value(key)?)));
+    values.collect()
+}
+
 /// A new entry added to a data document's `source`, and the document's new
 /// text. Without a draft the entry starts like any new one: see
 /// [`new_entry_values`].
@@ -102,6 +140,7 @@ pub fn add_data_entry(
     let before = parsed.current_value().unwrap_or_default();
     let positional = is_positional(collection);
     let taken = taken_ids(collection, &parsed);
+    let others_have = siblings(&parsed, collection);
     let requested = match positional {
         true => String::new(),
         false => requested_id(draft),
@@ -118,7 +157,10 @@ pub fn add_data_entry(
         true => Map::new(),
         false => Map::from_iter([("id".to_string(), Value::String(id.clone()))]),
     };
-    let starting = || new_entry_values("", collection);
+    let starting = || match collection.fields.is_empty() {
+        true => values_like(&others_have),
+        false => new_entry_values("", collection),
+    };
     let mut given = draft.cloned().unwrap_or_else(starting);
     if requested.is_empty() {
         given.shift_remove("id");
@@ -340,24 +382,23 @@ pub fn save_data_document(
     }
 }
 
-/// The same, when there's no one to ask. Fails if an entry that was edited is
-/// gone, once the rest is saved. Blocks.
+/// The same, when there's no one to ask. Returns what the file has now, unless
+/// that's exactly `content`. Blocks.
 pub fn save_data_document_over(
     path: &str,
     base: &str,
     content: &str,
     entry: &DataEntryRef,
-) -> Result<(), String> {
-    let SaveOutcome::Conflict(disk) = save_data_document(path, base, content, entry)? else {
-        return Ok(());
+) -> Result<Option<MergedDocument>, String> {
+    let disk = match save_data_document(path, base, content, entry)? {
+        SaveOutcome::Saved => return Ok(None),
+        SaveOutcome::Merged(text) => return Ok(Some(MergedDocument { text, gone: false })),
+        SaveOutcome::Conflict(disk) => disk,
     };
     let merged = merge_data_documents(base, content, &disk, entry, Both::KeepOurs)
         .ok_or_else(|| format!("{path} can't take these edits."))?;
     replace_document(path, &disk, &merged.text)?;
-    match merged.gone {
-        true => Err(gone_message(path)),
-        false => Ok(()),
-    }
+    Ok(Some(merged))
 }
 
 pub(crate) fn gone_message(path: &str) -> String {
@@ -462,6 +503,19 @@ mod tests {
         let file = data_group("/site", &found[0], &added).expect("group").files[1].clone();
         assert!(matches!(&file.data_entry, Some(DataEntryRef { id, .. }) if id == "2"));
         assert_eq!(remove_data_entry_from(&added, &file).expect("removed"), nav);
+
+        // Without a schema, a new one starts like its neighbours.
+        let people = "- name: Ada\n  url: /ada\n  tags: [x]\n- url: /bob\n  name: Bob\n  age: 3\n  tags: []\n";
+        let found = collections(&[("people.yml", people)]);
+        let (_, added) = add_data_entry(people, &found[0], None).expect("added");
+        assert_eq!(
+            added,
+            format!("{people}- name: \"Untitled\"\n  url: \"\"\n  tags: []\n")
+        );
+        let icons = "- src: /a.png\n";
+        let found = collections(&[("icons.yml", icons)]);
+        let (_, added) = add_data_entry(icons, &found[0], None).expect("added");
+        assert_eq!(added, format!("{icons}- src: \"Untitled\"\n"));
 
         // A map's key is the ID, so the entry doesn't repeat it.
         let authors = "ada:\n  name: Ada\nbob:\n  name: Bob\n";

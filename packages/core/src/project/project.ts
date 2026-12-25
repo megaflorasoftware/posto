@@ -97,9 +97,84 @@ export interface ComponentFields {
   hasDefaultSlot?: boolean;
 }
 
-export interface PlannedFile {
-  path: string;
+/** The form for one file. */
+export interface FormFields {
+  /** They fit the file's values, and know what it inherits. */
+  fields: Field[];
+  /** Why the file can't be read. */
+  error: string | null;
+  /** The entry of a data file, as it is in the content. */
+  dataEntry?: DataEntryRef | null;
+  /** Why that can't be found. Nothing may be edited then. */
+  missing?: string | null;
+}
+
+/** One of the entries of a data file. Others can move, change or remove it, so
+ * only Rust says where it is, for each text of the file. */
+export interface DataEntryRef {
+  collection: string;
+  id: string;
+  path: (string | number)[];
+  format: "json" | "yaml" | "toml";
+  /** What tells it from the file's other entries. */
+  identity?: {
+    positional: boolean;
+    id: string | null;
+    content: string;
+    shared: boolean;
+    list: string;
+  };
+}
+
+export interface KnownEntry {
+  entry: DataEntryRef;
+  /** The text that has it there. Null for one as it was listed or made. */
+  text: string | null;
+  /** The file only differs from that text by what was edited here. */
+  edited: boolean;
+}
+
+/** A data file after an edit was saved. */
+export interface SavedDataFile {
+  /** What it has now, with changes from elsewhere if there were any. */
   content: string;
+  dataEntry: DataEntryRef | null;
+  /** The entry in the content that was given. */
+  givenEntry: DataEntryRef | null;
+  /** Why the entry can't be found any more. */
+  problem: string | null;
+}
+
+/** Where a file belongs. */
+export interface EntryPlace {
+  /** The collection it's in, by name. */
+  collection: string | null;
+  /** The folder that is all of the entry, which goes by its name. */
+  folder: string | null;
+}
+
+export interface CreatedEntry {
+  path: string;
+  /** The entry in a data file. */
+  dataEntry: DataEntryRef | null;
+  /** What to tell the user about it. */
+  notices: string[];
+}
+
+/** An entry after a rename. */
+export interface RenamedEntry extends EntryPlace {
+  /** Its file: the one from before, unless it was renamed. */
+  path: string;
+  /** What went wrong, for the user. */
+  problem: string | null;
+}
+
+/** What deleting an entry takes with it. */
+export interface EntryDeletion {
+  /** The folder that goes, if that is all of the entry. */
+  folder: string | null;
+  /** What to ask first, if more goes than the entry's own file. */
+  question: { title: string; message: string } | null;
 }
 
 /** A project before one is loaded. */

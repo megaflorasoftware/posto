@@ -3,9 +3,11 @@
  * files that hold many entries. Rust lists them with the collection each
  * belongs to.
  */
-import type { FileGroup } from "@posto/ipc";
+import type { FileEntry, FileGroup } from "@posto/ipc";
+import type { CreatedEntry } from "@posto/core/project/project";
 import type { PagesConfig } from "@posto/core/pagescms/config";
 import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import { isMade } from "../../../../packages/editor/src/openEntry";
 import { listSite } from "../../../../packages/editor/src/project";
 
 export class FileGroups {
@@ -38,6 +40,12 @@ export class FileGroups {
           }
         : group,
     );
+  }
+
+  /** An entry that was just made, once it's listed. */
+  findEntry(made: CreatedEntry): FileEntry | undefined {
+    const files = this.groups.flatMap((group) => group.files);
+    return files.find((file) => isMade(file, made));
   }
 
   find(key: string) {

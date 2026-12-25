@@ -2,6 +2,7 @@ import { fieldApplies, UNSUPPORTED, type Field } from "@posto/core/pagescms/conf
 import type { ParsedFile, ValuePath } from "@posto/core/pagescms/frontmatter";
 import { valueError } from "@posto/core/pagescms/validate";
 import type { FileEntry } from "@posto/ipc";
+import { basename } from "./entryNames";
 import type { ReferenceEntry } from "./project";
 
 /** Schema field a frontmatter path lands on; numeric list indices stay on
@@ -81,6 +82,49 @@ export function newItemValue(field: Field): unknown {
   return item;
 }
 
+/** What the site gives a field when the file doesn't. */
+interface Inherited {
+  /** Missing when only running the site tells. */
+  value?: unknown;
+  /** The file it's from. */
+  source: string;
+  /** The file's own value is added to it. */
+  joined?: boolean;
+}
+
+/** Says what a file inherits for a field, which is never written into it. A
+ * control shows a single value itself. */
+export function inheritedNote(field: Field, value: unknown): string | null {
+  const inherited = field.options?.inherited as Inherited | undefined;
+  if (!inherited || (value !== undefined && !inherited.joined)) return null;
+  const { value: given, source, joined } = inherited;
+  if (given === undefined || given === null) return `Set in ${source}`;
+  if (typeof given === "object") {
+    const items = Array.isArray(given) ? (given as unknown[]) : null;
+    if (!items || items.some((item) => item !== null && typeof item === "object")) {
+      return `Set in ${source}`;
+    }
+    const text = items.map(asString).join(", ");
+    return joined ? `Added by ${source}: ${text}` : `From ${source}: ${text}`;
+  }
+  return joined ? `Added by ${source}: ${asString(given)}` : `From ${source}`;
+}
+
+const TEXT = ["string", "text", "number"];
+
+/** What an empty text field shows: the value the site has without it. */
+export function placeholderOf(field: Field, value: unknown): string | undefined {
+  if (value !== undefined || field.list || !TEXT.includes(field.type)) return undefined;
+  return asString(field.options?.buildDefault) || undefined;
+}
+
+/** The value a control shows. Text that the site fills in isn't text the user
+ * can clear, so that is a placeholder instead. */
+export function controlValue(field: Field, value: unknown): unknown {
+  const shows = !field.list && ![...TEXT, "image", "object", UNSUPPORTED].includes(field.type);
+  return value === undefined && shows ? field.options?.buildDefault : value;
+}
+
 export interface SelectValue {
   value: string;
   label: string;
@@ -107,16 +151,24 @@ export function selectValues(field: Field): SelectValue[] {
  * expand to "".
  */
 export function referenceTemplate(template: string, root: string, file: FileEntry): string {
-  const dot = file.name.lastIndexOf(".");
-  const bare = dot > 0 ? file.name.slice(0, dot) : file.name;
+  // An entry that is a folder is listed by that name.
+  const name = file.dataEntry ? file.name : basename(file.path);
+  const dot = name.lastIndexOf(".");
+  const bare = dot > 0 ? name.slice(0, dot) : name;
   const data: Record<string, string> = {
-    name: file.name,
+    name,
     path: file.path.slice(root.length + 1),
     filename: bare,
-    extension: dot > 0 ? file.name.slice(dot + 1) : "",
+    extension: dot > 0 ? name.slice(dot + 1) : "",
     primary: file.title ?? bare,
   };
   return template.replace(/\{([^}]+)\}/g, (_, token: string) => data[token] ?? "");
+}
+
+/** Whether a reference's `value` can name an entry of a list without IDs. Its
+ * place, which is all the name it has, is another's once the list changes. */
+export function namesByTitle(template: string | null): boolean {
+  return template !== null && template.includes("{primary}") && !template.includes("name}");
 }
 
 /** The choices a file reference field offers, in sidebar order, deduped by
@@ -138,6 +190,8 @@ export function referenceOptions(input: {
   return input.files.flatMap((file) => {
     const entry = entries.get(file.path);
     if (!entry && !file.dataEntry) return [];
+    const byPlace = file.dataEntry?.identity?.positional === true;
+    if (byPlace && (byId || !namesByTitle(valueTemplate))) return [];
     const option = {
       value: referenceValue({
         id: byId ? (file.dataEntry?.id ?? entry?.id ?? null) : null,
