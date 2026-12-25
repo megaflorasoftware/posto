@@ -201,3 +201,17 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
     );
     assert_eq!(without_props.diagnostics[0].feature, "component-blocks");
 }
+
+/// A pull can change thousands of files, and every glob was compiled for each.
+#[test]
+fn many_changed_paths_are_matched_quickly() {
+    let paths: Vec<_> = (0..5000)
+        .map(|n| format!("/site/src/content/posts/{n}.md"))
+        .collect();
+    let started = std::time::Instant::now();
+    for adapter in [&ASTRO_ADAPTER as &dyn ProjectAdapter, &ELEVENTY_ADAPTER] {
+        assert_eq!(invalidation_scopes_for_paths(adapter, "/site", &paths, None), []);
+    }
+    // It took minutes.
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
