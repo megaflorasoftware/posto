@@ -228,7 +228,7 @@ impl PreviewPane {
                 let background = cx.theme().background;
                 page.update(cx, |page, cx| page.set_background(background, cx));
             }
-            let url = format!("http://localhost:{port}{route}");
+            let url = self.server.read(cx).session().page_url(port, &route);
             page.update(cx, |page, cx| page.load(&url, cx));
         }
     }
@@ -287,9 +287,11 @@ impl PreviewPane {
             .background_executor()
             .spawn(async move { session.fetch_page(target.route) });
         self.route_check = Some(cx.spawn_in(window, async move |this, cx| {
-            if fetch.await.is_ok() {
-                this.update_in(cx, |this, window, cx| this.navigate(route, window, cx))
-                    .ok();
+            if let Ok(page) = fetch.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.navigate(page.route.into(), window, cx)
+                })
+                .ok();
             }
         }));
     }

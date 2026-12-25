@@ -7,21 +7,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::events::FsChanged;
-use crate::fs::SKIP_DIRS;
 use crate::paths::PathExt as _;
 use crate::proxy::lock;
-
-/// Paths the project adapter doesn't care about, relative to the watched
-/// root: everything under `prefix` or matching `glob` (`*` stays within one
-/// folder, `**` crosses folders), except under `except_prefixes`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IgnoreRule {
-    pub prefix: Option<String>,
-    pub glob: Option<String>,
-    #[serde(default)]
-    pub except_prefixes: Vec<String>,
-}
+use posto_core::project::adapter::IgnoreRule;
+use posto_core::project::folders::is_unwatched;
+use posto_core::project::workspace::is_project_marker;
 
 /// One window's watcher. Watching a new root replaces the previous watch;
 /// dropping the session stops it.
@@ -30,73 +20,9 @@ pub struct WatchSession {
     watcher: Mutex<Option<notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>>>,
 }
 
-/// Paths whose changes the frontend doesn't care about: build output and
-/// dependency churn, plus everything under `.astro` except the generated
-/// collection schemas (the dev server rewrites other `.astro` files
-/// constantly, which would otherwise spam refreshes).
-fn adapter_ignored(rel: &str, rules: &[IgnoreRule]) -> bool {
-    rules.iter().any(|rule| {
-        let excepted = rule
-            .except_prefixes
-            .iter()
-            .any(|prefix| rel.starts_with(prefix));
-        if excepted {
-            return false;
-        }
-        rule.prefix
-            .as_ref()
-            .is_some_and(|prefix| rel.starts_with(prefix))
-            || rule
-                .glob
-                .as_ref()
-                .is_some_and(|glob| wildcard_match(glob, rel))
-    })
-}
-
-fn wildcard_match(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.as_bytes();
-    let value = value.as_bytes();
-    let (mut p, mut v, mut star, mut matched) = (0, 0, None, 0);
-    while v < value.len() {
-        if p < pattern.len() && (pattern[p] == b'?' && value[v] != b'/' || pattern[p] == value[v]) {
-            p += 1;
-            v += 1;
-        } else if p < pattern.len() && pattern[p] == b'*' {
-            let recursive = p + 1 < pattern.len() && pattern[p + 1] == b'*';
-            p += if recursive { 2 } else { 1 };
-            star = Some((p, recursive));
-            matched = v;
-        } else if let Some((after_star, recursive)) = star {
-            if !recursive && value[matched] == b'/' {
-                return false;
-            }
-            matched += 1;
-            v = matched;
-            p = after_star;
-        } else {
-            return false;
-        }
-    }
-    while p < pattern.len() && pattern[p] == b'*' {
-        p += 1;
-    }
-    p == pattern.len()
-}
-
 fn watch_ignored(root: &str, path: &str, rules: &[IgnoreRule]) -> bool {
-    let rel = match path.strip_prefix(root) {
-        Some(rel) => rel.trim_start_matches('/'),
-        None => return true,
-    };
-    if adapter_ignored(rel, rules) {
-        return true;
-    }
-    rel.split('/').any(|segment| {
-        matches!(
-            segment,
-            "node_modules" | ".git" | ".DS_Store" | ".vercel" | ".netlify" | "cache"
-        ) || SKIP_DIRS.contains(&segment)
-    })
+    path.strip_prefix(root)
+        .is_none_or(|path| is_unwatched(path.trim_start_matches('/'), rules))
 }
 
 impl WatchSession {
@@ -113,7 +39,7 @@ impl WatchSession {
     pub fn watch_root(
         &self,
         root: String,
-        ignore_rules: Option<Vec<IgnoreRule>>,
+        ignore_rules: Vec<IgnoreRule>,
         extra_paths: Option<Vec<String>>,
         workspace_root: Option<String>,
         on_change: impl Fn(FsChanged) + Send + 'static,
@@ -131,13 +57,12 @@ impl WatchSession {
 
 fn watch(
     root: String,
-    ignore_rules: Option<Vec<IgnoreRule>>,
+    ignore_rules: Vec<IgnoreRule>,
     extra_paths: Option<Vec<String>>,
     workspace_root: Option<String>,
     on_change: impl Fn(FsChanged) + Send + 'static,
 ) -> Result<notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>, String> {
     let emit_root = Path::new(&root).to_text();
-    let ignore_rules = ignore_rules.unwrap_or_default();
     let extra_paths = extra_paths.unwrap_or_default();
     let emit_extra_paths: Vec<String> = extra_paths
         .iter()
@@ -153,9 +78,9 @@ fn watch(
                     .map(|event| event.path.to_text())
                     .filter(|path| {
                         emit_extra_paths.iter().any(|extra| extra == path)
-                            || emit_workspace_root.as_ref().is_some_and(|workspace| {
-                                crate::workspace::is_project_marker_change(workspace, path)
-                            })
+                            || emit_workspace_root
+                                .as_ref()
+                                .is_some_and(|workspace| is_project_marker(workspace, path))
                             || !watch_ignored(&emit_root, path, &ignore_rules)
                     })
                     .collect();
@@ -198,12 +123,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn watcher_globs_match_frontend_semantics() {
-        assert!(wildcard_match("a/**/b/*.md", "a/nested/deep/b/post.md"));
-        assert!(!wildcard_match("a/*/b/*.md", "a/nested/deep/b/post.md"));
-    }
-
-    #[test]
     fn watch_sessions_report_changes_until_dropped() {
         use std::sync::mpsc;
 
@@ -213,7 +132,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let session = WatchSession::new();
         session
-            .watch_root(root.to_text(), None, None, None, move |event| {
+            .watch_root(root.to_text(), Vec::new(), None, None, move |event| {
                 let _ = sender.send(event);
             })
             .unwrap();

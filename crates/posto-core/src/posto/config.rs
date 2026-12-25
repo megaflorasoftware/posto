@@ -76,6 +76,8 @@ pub struct PostoConfig {
 pub struct PostoIndex {
     pub collection_order: Option<Vec<String>>,
     pub project: Option<String>,
+    /// Starts the site's dev server, on the port that `{port}` stands for.
+    pub dev_command: Option<String>,
     pub media_sources: Option<Vec<CdnSource>>,
 }
 
@@ -105,11 +107,13 @@ pub fn parse_posto_index(source: &str) -> PostoIndex {
         return PostoIndex::default();
     };
     let collections = doc.get("collections").and_then(Value::as_object);
+    let dev = doc.get("dev").and_then(Value::as_object);
     let media = doc.get("media").and_then(Value::as_object);
     PostoIndex {
         collection_order: collections
             .and_then(|collections| string_array(collections.get("order"))),
         project: optional_string(doc.get("project")),
+        dev_command: dev.and_then(|dev| optional_string(dev.get("command"))),
         media_sources: media.and_then(|media| parse_cdn_sources(media.get("sources"))),
     }
 }

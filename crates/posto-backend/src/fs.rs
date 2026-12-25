@@ -3,6 +3,9 @@
 //! Every function blocks; call them off the UI thread.
 
 use fs2::FileExt;
+use posto_core::project::detect::detect_project;
+use posto_core::project::folders::is_skipped_folder;
+use posto_core::project::registry::project_adapter;
 pub use posto_core::{FileEntry, FileGroup};
 use serde::{Deserialize, Serialize};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -11,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::paths::PathExt as _;
-use crate::Backend;
+use crate::{Backend, NativeIo};
 
 // Content formats only — code files (.ts, .js, .css, config files, …) are
 // deliberately excluded from the file chooser.
@@ -24,7 +27,6 @@ const MAX_THUMBNAIL_CACHE_BYTES: u64 = 48 * 1024 * 1024;
 #[cfg(not(feature = "mobile"))]
 const MAX_THUMBNAIL_CACHE_BYTES: u64 = 96 * 1024 * 1024;
 
-pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "_site", "dist", "build", "out", "target"];
 static TRANSACTION_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const FRONTMATTER_TITLE_EXTENSIONS: &[&str] = &["md", "mdx", "markdown"];
@@ -138,7 +140,20 @@ fn frontmatter_title(
     pairs.get("title").or_else(|| pairs.get("name")).cloned()
 }
 
-fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
+/// What the site's framework writes when it builds, as full paths.
+fn output_paths(root: &str) -> Vec<PathBuf> {
+    // Without knowing the framework, everything is listed.
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return Vec::new();
+    };
+    project_adapter(project.kind)
+        .output_paths(root, &NativeIo)
+        .iter()
+        .map(|path| Path::new(root).join(path))
+        .collect()
+}
+
+fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<FileGroup>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -151,7 +166,7 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
             continue;
         }
         if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
+            if !is_skipped_folder(&name) && !output.contains(&path) {
                 subdirs.push(path);
             }
         } else {
@@ -183,13 +198,14 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
         });
     }
     for sub in subdirs {
-        collect_groups(root, &sub, groups);
+        collect_groups(root, &sub, output, groups);
     }
 }
 
 /// The sidebar: one flat group per folder under `root` that directly holds
 /// text files (each `label` is the folder relative to `root`, "" for the
-/// root itself), sorted by label, then one `kind: "styles"` group with every
+/// root itself), leaving out what its framework's builds write, sorted by
+/// label, then one `kind: "styles"` group with every
 /// stylesheet. Files sort by frontmatter title, else name.
 pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
     let path = Path::new(&root);
@@ -197,13 +213,14 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
         return Err(format!("Not a directory: {root}"));
     }
     let mut groups = Vec::new();
-    collect_groups(path, path, &mut groups);
+    let output = output_paths(&root);
+    collect_groups(path, path, &output, &mut groups);
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
     // All stylesheets in the tree form one flat "Styles" section, appended
     // last so it lands at the bottom of the sidebar.
     let mut styles = Vec::new();
-    collect_dir_files(path, &["css".to_string()], &mut styles);
+    collect_dir_files(path, &["css".to_string()], &output, &mut styles);
     if !styles.is_empty() {
         styles.sort_by_key(|f| f.name.to_lowercase());
         groups.push(FileGroup {
@@ -217,7 +234,12 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
     Ok(groups)
 }
 
-fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>) {
+fn collect_dir_files(
+    dir: &Path,
+    extensions: &[String],
+    output: &[PathBuf],
+    out: &mut Vec<FileEntry>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -228,8 +250,8 @@ fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>
             continue;
         }
         if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
-                collect_dir_files(&path, extensions, out);
+            if !is_skipped_folder(&name) && !output.contains(&path) {
+                collect_dir_files(&path, extensions, output, out);
             }
         } else {
             let ext = path
@@ -256,7 +278,7 @@ pub fn list_dir_files(dir: String, extensions: Vec<String>) -> Result<Vec<FileEn
         return Err(format!("Not a directory: {dir}"));
     }
     let mut files = Vec::new();
-    collect_dir_files(path, &extensions, &mut files);
+    collect_dir_files(path, &extensions, &[], &mut files);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -443,7 +465,7 @@ fn collect_directories(dir: &Path, out: &mut Vec<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()) {
+        if path.is_dir() && !name.starts_with('.') && !is_skipped_folder(&name) {
             out.push(path.to_text());
             collect_directories(&path, out);
         }
@@ -474,7 +496,7 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            (entry.path().is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()))
+            (entry.path().is_dir() && !name.starts_with('.') && !is_skipped_folder(&name))
                 .then(|| entry.path().to_text())
         })
         .collect::<Vec<_>>();
@@ -1486,6 +1508,31 @@ mod tests {
     }
 
     #[test]
+    fn a_frameworks_build_output_is_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        };
+        for path in [
+            "public/index.html",
+            "public/main.css",
+            "content/public/post.md",
+        ] {
+            write(path);
+        }
+        let labels = || -> Vec<String> {
+            let groups = list_files(dir.path().to_text()).unwrap();
+            groups.into_iter().map(|group| group.label).collect()
+        };
+        // Astro's and others' static files.
+        assert_eq!(labels(), ["content/public", "public", "Styles"]);
+        write("hugo.toml");
+        assert_eq!(labels(), ["content/public"]);
+    }
+
+    #[test]
     fn directories_flatten_to_top_level_groups() {
         let dir = std::env::temp_dir().join(format!("posto-test-{}", std::process::id()));
         let blogs = dir.join("src/content/blogs");
@@ -1503,7 +1550,7 @@ mod tests {
         std::fs::write(dir.join("src/code.ts"), "x").unwrap();
 
         let mut groups = Vec::new();
-        collect_groups(&dir, &dir, &mut groups);
+        collect_groups(&dir, &dir, &[], &mut groups);
         groups.sort_by(|a, b| a.label.cmp(&b.label));
         let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(labels, vec!["", "docs", "docs/guides", "src/content/blogs"]);

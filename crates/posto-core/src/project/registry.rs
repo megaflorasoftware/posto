@@ -6,13 +6,14 @@
 use crate::project::adapter::ProjectAdapter;
 use crate::project::astro::ASTRO_ADAPTER;
 use crate::project::detect::ProjectType;
-use crate::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER, HUGO_ADAPTER};
+use crate::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER, HUGO_ADAPTER, JEKYLL_ADAPTER};
 
 pub fn project_adapter(kind: ProjectType) -> &'static dyn ProjectAdapter {
     match kind {
         ProjectType::Astro => &ASTRO_ADAPTER,
         ProjectType::Eleventy => &ELEVENTY_ADAPTER,
         ProjectType::Hugo => &HUGO_ADAPTER,
+        ProjectType::Jekyll => &JEKYLL_ADAPTER,
         ProjectType::Generic => &GENERIC_ADAPTER,
     }
 }
