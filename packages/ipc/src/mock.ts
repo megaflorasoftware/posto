@@ -10,7 +10,8 @@ import {
   type WorkflowRun,
 } from "./index";
 import demoSite from "./demo-site.json";
-import { mockProjectCommand, type MockFiles } from "./mockProject";
+import { mockMediaCommand, type MockMediaFiles } from "./mockMedia";
+import { mockProjectCommand } from "./mockProject";
 import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 
 /**
@@ -226,7 +227,7 @@ function mockGroups(): FileGroup[] {
   return groups;
 }
 
-const mockSite: MockFiles = {
+const mockSite: MockMediaFiles = {
   read: (path) => (path in mockFiles && !mockDeleted.has(path) ? mockFiles[path] : null),
   list: (dir) =>
     mockDirectories.has(dir) ? listMockDirFiles(dir, []).map(({ path }) => path) : [],
@@ -243,11 +244,26 @@ const mockSite: MockFiles = {
     delete mockFiles[path];
     mockDeleted.add(path);
   },
+  exists: (path) => (path in mockFiles && !mockDeleted.has(path)) || mockDirectories.has(path),
+  move(from, to) {
+    const within = (path: string) => path === from || path.startsWith(`${from}/`);
+    for (const path of Object.keys(mockFiles).filter(within)) {
+      const content = mockFiles[path];
+      this.remove(path);
+      this.write(to + path.slice(from.length), content);
+    }
+    for (const path of [...mockDirectories].filter(within)) {
+      mockDirectories.delete(path);
+      mockDirectories.add(to + path.slice(from.length));
+    }
+  },
 };
 
 async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   const answer = mockProjectCommand(cmd, args ?? {}, mockSite);
   if (answer !== undefined) return answer;
+  const changed = mockMediaCommand(cmd, args ?? {}, mockSite);
+  if (changed !== undefined) return changed;
   switch (cmd) {
     case "list_files":
       return mockGroups();
@@ -271,8 +287,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       return null;
     case "media_publish_recover":
       return { state: "clean" };
-    case "media_pending_deletes":
-      return [];
     case "media_list_objects":
       return { objects: [], directories: [] };
     case "media_record_delete":
@@ -296,13 +310,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     case "media_remote_image_details":
     case "media_image_details":
       return { captureDate: null, dimensions: { width: 1200, height: 800 } };
-    case "media_inspect_file":
-      return {
-        sha256: "0123456789abcdef".repeat(4),
-        size: 1024,
-        contentType: "image/jpeg",
-        dimensions: { width: 1200, height: 800 },
-      };
     case "list_directories": {
       const dir = args?.dir as string;
       const directories = new Set<string>([`${dir}/nested`]);
@@ -316,17 +323,14 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       return [...directories].sort();
     }
-    case "import_file_media_item":
-    case "import_public_media_file": {
+    case "import_file_media_item": {
       const request = args?.request as {
-        repositoryRoot: string;
-        mediaRoot?: string;
+        mediaRoot: string;
         sourceFilePath: string;
         directory: string;
       };
       const name = request.sourceFilePath.split("/").pop() as string;
-      const mediaRoot = request.mediaRoot ?? `${request.repositoryRoot}/public`;
-      const target = [mediaRoot, request.directory, name].filter(Boolean).join("/");
+      const target = [request.mediaRoot, request.directory, name].filter(Boolean).join("/");
       if (target in mockFiles && !mockDeleted.has(target)) {
         throw new Error(`File already exists: ${target}`);
       }
@@ -335,10 +339,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       mockDeleted.delete(target);
       return target;
     }
-    case "create_file_media_directory":
-    case "create_public_media_directory": {
-      const mediaRoot =
-        (args?.mediaRoot as string | undefined) ?? `${args?.repositoryRoot as string}/public`;
+    case "create_file_media_directory": {
+      const mediaRoot = args?.mediaRoot as string;
       const directoryPath = [mediaRoot, args?.directory as string].filter(Boolean).join("/");
       if (mockDirectories.has(directoryPath)) {
         throw new Error(`Folder already exists: ${directoryPath}`);
@@ -372,8 +374,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       return path in mockFiles && !mockDeleted.has(path) ? mockFiles[path] : null;
     }
-    case "ignored_paths":
-      return [];
     case "path_exists": {
       const path = args?.path as string;
       const kind = args?.kind;
@@ -401,44 +401,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       mockDeleted.add(path);
       return null;
     }
-    case "rename_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      const target = args?.targetFilePath as string;
-      if (!path.startsWith(`${mediaRoot}/`) || !target.startsWith(`${mediaRoot}/`)) {
-        throw new Error("Media rename is outside its root");
-      }
-      if (target in mockFiles || mockDirectories.has(target)) {
-        throw new Error(`A file or folder already exists at ${target}`);
-      }
-      mockFiles[target] = mockFiles[path] ?? "";
-      rememberMockPath(target);
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      mockDeleted.delete(target);
-      return null;
-    }
-    case "move_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      const destination = args?.destinationDirectory as string;
-      if (
-        !path.startsWith(`${mediaRoot}/`) ||
-        (destination !== mediaRoot && !destination.startsWith(`${mediaRoot}/`))
-      ) {
-        throw new Error("Media move is outside its root");
-      }
-      const target = `${destination}/${path.split("/").pop()}`;
-      if (target in mockFiles || mockDirectories.has(target)) {
-        throw new Error(`A file or folder with that name already exists in ${destination}`);
-      }
-      mockFiles[target] = mockFiles[path] ?? "";
-      rememberMockPath(target);
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      mockDeleted.delete(target);
-      return null;
-    }
     case "create_image_library_directory": {
       const path = args?.directoryPath as string;
       if ((path.split("/").pop() ?? "").startsWith(".")) {
@@ -451,43 +413,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     case "delete_image_library_asset": {
       const imagePath = args?.imagePath as string;
       const metadataPath = args?.metadataPath as string;
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "move_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      const destination = args?.destinationDirectory as string;
-      const targetImage = `${destination}/${imagePath.split("/").pop()}`;
-      const targetMetadata = `${destination}/${metadataPath.split("/").pop()}`;
-      if (targetImage in mockFiles || targetMetadata in mockFiles) {
-        throw new Error(`A file with that name already exists in ${destination}`);
-      }
-      mockFiles[targetImage] = mockFiles[imagePath] ?? "";
-      mockFiles[targetMetadata] = mockFiles[metadataPath] ?? "";
-      rememberMockPath(targetImage);
-      rememberMockPath(targetMetadata);
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "rename_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      const targetImagePath = args?.targetImagePath as string;
-      const targetMetadataPath = args?.targetMetadataPath as string;
-      if (targetImagePath in mockFiles || targetMetadataPath in mockFiles) {
-        throw new Error("An image-library destination already exists");
-      }
-      mockFiles[targetImagePath] = mockFiles[imagePath] ?? "";
-      mockFiles[targetMetadataPath] = args?.serializedMetadata as string;
-      rememberMockPath(targetImagePath);
-      rememberMockPath(targetMetadataPath);
       delete mockFiles[imagePath];
       delete mockFiles[metadataPath];
       mockDeleted.add(imagePath);
@@ -507,34 +432,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       for (const path of Array.from(mockDirectories)) {
         if (path === directory || path.startsWith(`${directory}/`)) mockDirectories.delete(path);
-      }
-      return null;
-    }
-    case "move_media_directory":
-    case "move_image_library_directory": {
-      const directory = args?.directoryPath as string;
-      const destination = args?.destinationDirectory as string;
-      const root = (args?.mediaRoot ?? args?.libraryRoot) as string;
-      if (
-        !directory.startsWith(`${root}/`) ||
-        (destination !== root && !destination.startsWith(`${root}/`))
-      ) {
-        throw new Error("Media move is outside its root");
-      }
-      const target = `${destination}/${directory.split("/").pop()}`;
-      if (mockDirectories.has(target)) throw new Error(`Folder already exists: ${target}`);
-      for (const path of Object.keys(mockFiles)) {
-        if (!path.startsWith(`${directory}/`)) continue;
-        const moved = `${target}${path.slice(directory.length)}`;
-        mockFiles[moved] = mockFiles[path];
-        rememberMockPath(moved);
-        delete mockFiles[path];
-        mockDeleted.add(path);
-      }
-      for (const path of Array.from(mockDirectories)) {
-        if (path !== directory && !path.startsWith(`${directory}/`)) continue;
-        mockDirectories.delete(path);
-        mockDirectories.add(`${target}${path.slice(directory.length)}`);
       }
       return null;
     }

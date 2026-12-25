@@ -127,7 +127,7 @@ function PublicGrid(props: {
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
-  const state = usePublicMediaFiles(props.root, props.layout);
+  const state = usePublicMediaFiles(props.root, props.layout.staticFolders[0].path);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,9 +145,12 @@ function PublicGrid(props: {
     setImporting(true);
     setError(null);
     try {
-      const imported = await chooseAndImportPublicMedia(props.root, currentDirectory, {
-        multiple: false,
-      });
+      const imported = await chooseAndImportPublicMedia(
+        props.root,
+        state.publicRoot,
+        currentDirectory,
+        { multiple: false },
+      );
       if (imported[0]) {
         await state.refresh();
         pick(imported[0], imported[0].split("/").pop() ?? "media");

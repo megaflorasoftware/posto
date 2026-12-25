@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeAll, expect, test } from "vitest";
-import { importPublicMediaFile, invoke } from "../src/index";
+import { importFileMediaItem, invoke } from "../src/index";
 import { installMockBackend } from "../src/mock";
 import type { LoadedProject } from "@posto/core/project/project";
 
@@ -75,8 +75,9 @@ test("recursive listings skip hidden entries and generated directories", async (
 
 test("public media imports copy a file without a metadata sidecar", async () => {
   await expect(
-    importPublicMediaFile({
+    importFileMediaItem({
       repositoryRoot: "/mock/site",
+      mediaRoot: "/mock/site/public",
       sourceFilePath: "/mock/uploads/brochure.pdf",
       directory: "downloads",
     }),

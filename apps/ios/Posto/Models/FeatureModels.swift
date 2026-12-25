@@ -457,15 +457,24 @@ final class MediaModel {
         (try? await engine.call("media.moveTargets", ["tab": .string(tab)])) ?? [""]
     }
 
-    func moveSelection(to destination: String) async {
-        let ok = await perform("media.moveItems", [
-            "tab": .string(tab),
-            "ids": .array(selectedItems.map(JSONValue.string)),
-            "folders": .array(selectedFolders.map(JSONValue.string)),
-            "destination": .string(destination),
-        ])
-        if ok { selecting = false; clearSelection() }
+    /// Moves the selection, or returns what to ask first.
+    func moveSelection(to destination: String, agreed: Bool) async -> MediaQuestion? {
+        do {
+            let question = try await engine.call("media.moveItems", [
+                "tab": .string(tab),
+                "ids": .array(selectedItems.map(JSONValue.string)),
+                "folders": .array(selectedFolders.map(JSONValue.string)),
+                "destination": .string(destination),
+                "agreed": .bool(agreed),
+            ], as: MediaQuestion?.self)
+            if let question { return question }
+            selecting = false
+            clearSelection()
+        } catch {
+            self.error = error.localizedDescription
+        }
         await load(reload: true)
+        return nil
     }
 
     func validateSelection() async -> ValidationResult? {
@@ -486,19 +495,18 @@ final class MediaModel {
     }
 
     func importPublic(_ paths: [String]) async {
-        if await perform("media.importPublic", ["directory": .string(directory), "sources": .array(paths.map(JSONValue.string))]) {
+        if await perform("media.importPublic", ["tab": .string(tab), "directory": .string(directory), "sources": .array(paths.map(JSONValue.string))]) {
             await load(reload: true)
         }
     }
 
-    func renamePublic(_ item: MediaItem, to filename: String) async -> String? {
-        do {
-            try await engine.run("media.renamePublic", ["path": .string(item.id), "filename": .string(filename)])
-            await load(reload: true)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
+    /// Renames a static file, or returns what to ask first.
+    func renamePublic(_ item: MediaItem, to filename: String, agreed: Bool) async throws -> MediaQuestion? {
+        let question = try await engine.call("media.renamePublic", [
+            "tab": .string(tab), "path": .string(item.id), "filename": .string(filename), "agreed": .bool(agreed),
+        ], as: MediaQuestion?.self)
+        if question == nil { await load(reload: true) }
+        return question
     }
 
     func deletePublic(_ item: MediaItem) async {

@@ -1,4 +1,4 @@
-import { layoutOf, type SiteLayout } from "@posto/core/media/layout";
+import { layoutOf, staticRoot, type SiteLayout } from "@posto/core/media/layout";
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Alert, Button, Group, Loader, Text, TextInput } from "@mantine/core";
 import { Dropzone, IMAGE_MIME_TYPE } from "@mantine/dropzone";
@@ -7,7 +7,7 @@ import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
 import type { ValuePath } from "@posto/core/site/frontmatter";
 import { validateForm } from "@posto/core/site/validate";
 import {
-  importPublicMediaFile,
+  importFileMediaItem,
   onFileDrop,
   prepareImageSources,
   type FileGroup,
@@ -39,7 +39,7 @@ function PublicImportLocation(props: {
   toolbar?: ReactNode;
   onDirectoryChange: (directory: string) => void;
 }) {
-  const state = usePublicMediaFiles(props.root, props.layout);
+  const state = usePublicMediaFiles(props.root, props.layout.staticFolders[0].path);
   return (
     <>
       {state.error && (
@@ -184,8 +184,9 @@ export function ImageLibraryImportDialog(props: {
     let imported = 0;
     try {
       for (const item of drafts) {
-        const path = await importPublicMediaFile({
+        const path = await importFileMediaItem({
           repositoryRoot: props.root,
+          mediaRoot: staticRoot(props.root, layoutOf(props.config)),
           sourceFilePath: item.sourceImagePath,
           directory: currentDirectory,
         });

@@ -18,10 +18,8 @@ import { Dialog } from "./Dialog";
 import { ChevronRight, CloudOff, CloudUpload, Info, Undo2 } from "lucide-react";
 import type { ChangedFile } from "@posto/ipc";
 import type { MediaPublishState, PublishStage } from "../hooks/useGitSync";
-import { keptCopyNotes, plural, publishStageLabel, uploadNotes } from "../publishNotes";
+import { plural, publishStageLabel } from "../publishNotes";
 import { CdnCredentialForm } from "./CdnCredentialForm";
-
-export { keptCopyNotes, publishStageLabel, uploadNotes } from "../publishNotes";
 
 // Must match the backend's fallback commit message in publish().
 const DEFAULT_COMMIT_MESSAGE = "Site updates";
@@ -91,7 +89,7 @@ function Note(props: { icon: ReactNode; children: ReactNode }) {
 
 /** What publishing will do with CDN media, and anything that blocks it. */
 function MediaSummary(props: { media: MediaPublishState }) {
-  const { plan, planError, sources } = props.media;
+  const { plan, planError } = props.media;
   if (planError) {
     return (
       <Alert color="red" mt="sm">
@@ -107,23 +105,18 @@ function MediaSummary(props: { media: MediaPublishState }) {
   }
   return (
     <Stack gap="xs" mt="sm" className="publish-media">
-      {uploadNotes(plan, sources).map((note) => (
+      {plan.uploadNotes.map((note) => (
         <Note key={note} icon={<CloudUpload size={16} />}>
           {note}
         </Note>
       ))}
-      {plan.deletes.length > 0 && (
-        <Note icon={<CloudOff size={16} />}>
-          {plural(plan.deletes.length, "deleted image", "deleted images")} will be removed from the
-          CDN after publishing.
-        </Note>
-      )}
+      {plan.deleteNote && <Note icon={<CloudOff size={16} />}>{plan.deleteNote}</Note>}
       {plan.blockers.map((blocker) => (
         <Alert key={blocker} color="red">
           {blocker}
         </Alert>
       ))}
-      {keptCopyNotes(plan.warnings).map((note) => (
+      {plan.keptNotes.map((note) => (
         <Note key={note} icon={<Info size={16} />}>
           {note}
         </Note>

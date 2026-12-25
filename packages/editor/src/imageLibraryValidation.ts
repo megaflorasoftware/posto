@@ -26,10 +26,27 @@ import {
   readImageDetails,
   readRemoteImageDetails,
 } from "@posto/ipc";
-import { mapWithConcurrency } from "./imageLibraryReferences";
 import { valueAtPath } from "./imageLibraryMetadata";
 
 const CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, Result>(
+  items: T[],
+  concurrency: number,
+  task: (item: T) => Promise<Result>,
+): Promise<Result[]> {
+  const results: Result[] = [];
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return results;
+}
 
 export interface ImageLibraryValidation {
   updated: string[];

@@ -140,12 +140,6 @@ export function serializeFile(parsed: ParsedFile): string {
   return fence + (empty ? "" : yamlText(parsed.doc, source)) + fence + parsed.body;
 }
 
-/** Throws rather than letting an edit of a block that is only kept get lost. */
-export function requireEditable(parsed: ParsedFile, path: string): void {
-  if (!parsed.kept) return;
-  throw new Error(`Posto can't edit ${parsed.kept.format} frontmatter on this device: ${path}`);
-}
-
 export type ValuePath = (string | number)[];
 
 export function getValue(doc: Document, path: ValuePath): unknown {

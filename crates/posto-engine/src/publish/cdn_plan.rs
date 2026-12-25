@@ -1,4 +1,4 @@
-//! What publishing CDN-bound media would do (`packages/editor/src/cdnPublish/plan.ts`).
+//! What publishing CDN-bound media would do.
 //!
 //! Local images stay in the working tree until Publish, so planning reads them,
 //! computes their object keys and URLs, and prepares every content rewrite

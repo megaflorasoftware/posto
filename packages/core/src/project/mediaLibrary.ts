@@ -368,19 +368,6 @@ export function discoverImageLibraryAssets(
   return assets;
 }
 
-export interface ImageDimensionFields {
-  width: string[][];
-  height: string[][];
-}
-
-/** Fields annotated `initial=schema.<image field>.width` or `….height`. Astro can't
- * size remote images itself, so CDN images rely on them. */
-export function imageDimensionFields(library: MediaLibrary): ImageDimensionFields | null {
-  const width = fieldsWithDefault(library.fields, "width", library.imageFieldPath);
-  const height = fieldsWithDefault(library.fields, "height", library.imageFieldPath);
-  return width.length > 0 || height.length > 0 ? { width, height } : null;
-}
-
 function emptyValue(value: unknown): boolean {
   return value === undefined || value === null || value === "";
 }

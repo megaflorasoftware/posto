@@ -1,6 +1,6 @@
-import { siteFolder, staticRoot, type SiteLayout } from "@posto/core/media/layout";
+import { siteFolder } from "@posto/core/media/layout";
 import { useCallback, useEffect, useState } from "react";
-import { importPublicMediaFile, invoke, openFile, openFiles, type FileEntry } from "@posto/ipc";
+import { importFileMediaItem, invoke, openFile, openFiles, type FileEntry } from "@posto/ipc";
 import { markdownMediaKind } from "../markdownMedia";
 
 const TEXT_EXTENSIONS = new Set([
@@ -136,9 +136,9 @@ function useMediaDirectoryFiles(
 const acceptsPublicMedia = (path: string) => isPublicMediaFile(path);
 const acceptsSourceImage = (path: string) => markdownMediaKind(path) === "image";
 
-/** The site's static files, in the folder that new ones go in. */
-export function usePublicMediaFiles(root: string, layout: SiteLayout) {
-  const state = useMediaDirectoryFiles(staticRoot(root, layout), acceptsPublicMedia);
+/** The files in a static folder of the site. */
+export function usePublicMediaFiles(root: string, folder: string) {
+  const state = useMediaDirectoryFiles(siteFolder(root, folder), acceptsPublicMedia);
   return { ...state, publicRoot: state.directoryRoot };
 }
 
@@ -151,6 +151,7 @@ export function useSourceImageFiles(root: string, folder: string) {
 
 export async function chooseAndImportPublicMedia(
   repositoryRoot: string,
+  mediaRoot: string,
   directory: string,
   options: { multiple?: boolean; onImported?: (path: string) => void } = {},
 ): Promise<string[]> {
@@ -164,7 +165,12 @@ export async function chooseAndImportPublicMedia(
   }
   const imported: string[] = [];
   for (const sourceFilePath of sources) {
-    const path = await importPublicMediaFile({ repositoryRoot, sourceFilePath, directory });
+    const path = await importFileMediaItem({
+      repositoryRoot,
+      mediaRoot,
+      sourceFilePath,
+      directory,
+    });
     imported.push(path);
     options.onImported?.(path);
   }

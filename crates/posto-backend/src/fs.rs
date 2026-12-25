@@ -819,16 +819,6 @@ fn reject_output(repository_root: &str, target: &Path) -> Result<(), String> {
     }
 }
 
-/// Where the site's static files are, for callers that don't say.
-fn static_media_root(repository_root: &str) -> String {
-    let layout = detect_project(repository_root, &NativeIo)
-        .map(|project| project_adapter(project.kind).layout(repository_root, &NativeIo))
-        .unwrap_or_default();
-    let folder = layout.static_folders.first();
-    let folder = folder.map_or("", |folder| folder.path.as_str());
-    Path::new(repository_root).join(folder).to_text()
-}
-
 fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, String> {
     let repository = canonical_root(repository_root)?;
     let requested = Path::new(media_root);
@@ -880,15 +870,6 @@ pub fn create_file_media_directory(
             format!("Failed to create folder {}: {error}", target.display())
         }
     })
-}
-
-/// The same in the site's static files, for the mobile apps.
-pub fn create_public_media_directory(
-    repository_root: String,
-    directory: String,
-) -> Result<(), String> {
-    let media_root = static_media_root(&repository_root);
-    create_file_media_directory(repository_root, media_root, directory)
 }
 
 /// Deletes an image-library entry and its image together after verifying that
@@ -1215,16 +1196,6 @@ pub struct ImageLibraryImportResult {
     pub metadata_path: String,
 }
 
-/// Copies a file into the first folder of static files the site at
-/// `repository_root` has.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicMediaImportRequest {
-    pub repository_root: String,
-    pub source_file_path: String,
-    pub directory: String,
-}
-
 /// Copies a file into `<media_root>/<directory>`, never over an existing one.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1533,30 +1504,6 @@ pub fn import_file_media_item(
     request: FileMediaImportRequest,
 ) -> Result<String, String> {
     execute_file_media_import(request, &import_lock_directory(backend)?)
-}
-
-/// Imports into the site's static files, for the mobile apps.
-fn execute_public_media_import(
-    request: PublicMediaImportRequest,
-    lock_directory: &Path,
-) -> Result<String, String> {
-    let media_root = static_media_root(&request.repository_root);
-    execute_file_media_import(
-        FileMediaImportRequest {
-            repository_root: request.repository_root,
-            media_root,
-            source_file_path: request.source_file_path,
-            directory: request.directory,
-        },
-        lock_directory,
-    )
-}
-
-pub fn import_public_media_file(
-    backend: &Backend,
-    request: PublicMediaImportRequest,
-) -> Result<String, String> {
-    execute_public_media_import(request, &import_lock_directory(backend)?)
 }
 
 /// Reads a picked image's raw bytes so the webview can decode it same-origin
@@ -2091,25 +2038,29 @@ mod tests {
     }
 
     #[test]
-    fn public_media_import_copies_only_the_file_inside_public() {
+    fn media_import_copies_only_the_file_inside_its_folder() {
         let temp = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let source_file = source.path().join("guide.pdf");
         std::fs::write(&source_file, b"pdf").unwrap();
-        let request = || PublicMediaImportRequest {
+        let request = || FileMediaImportRequest {
             repository_root: temp.path().to_text(),
+            media_root: temp.path().join("public").to_text(),
             source_file_path: source_file.to_text(),
             directory: "downloads/guides".into(),
         };
 
-        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
+        std::fs::create_dir(temp.path().join("public")).unwrap();
+        let create = |directory: &str| {
+            let media_root = temp.path().join("public").to_text();
+            create_file_media_directory(temp.path().to_text(), media_root, directory.into())
+        };
+        create("downloads").unwrap();
         assert!(temp.path().join("public/downloads").is_dir());
-        assert!(
-            create_public_media_directory(temp.path().to_text(), "../outside".into(),).is_err()
-        );
+        assert!(create("../outside").is_err());
 
         let locks = test_lock_directory(temp.path());
-        let imported = execute_public_media_import(request(), &locks).unwrap();
+        let imported = execute_file_media_import(request(), &locks).unwrap();
         assert_eq!(
             Path::new(&imported),
             temp.path()
@@ -2124,17 +2075,17 @@ mod tests {
                 .count(),
             1
         );
-        assert!(execute_public_media_import(request(), &locks).is_err());
+        assert!(execute_file_media_import(request(), &locks).is_err());
 
-        let traversal = PublicMediaImportRequest {
+        let traversal = FileMediaImportRequest {
             directory: "../outside".into(),
             ..request()
         };
-        assert!(execute_public_media_import(traversal, &locks).is_err());
+        assert!(execute_file_media_import(traversal, &locks).is_err());
     }
 
     #[test]
-    fn concurrent_public_media_import_never_overwrites_the_winner() {
+    fn concurrent_media_import_never_overwrites_the_winner() {
         let temp = tempfile::tempdir().unwrap();
         let first_source = tempfile::tempdir().unwrap();
         let second_source = tempfile::tempdir().unwrap();
@@ -2142,11 +2093,12 @@ mod tests {
         let second_file = second_source.path().join("shared.pdf");
         std::fs::write(&first_file, b"first").unwrap();
         std::fs::write(&second_file, b"second").unwrap();
-        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
+        std::fs::create_dir_all(temp.path().join("public/downloads")).unwrap();
 
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let request = |source_file: &Path| PublicMediaImportRequest {
+        let request = |source_file: &Path| FileMediaImportRequest {
             repository_root: temp.path().to_text(),
+            media_root: temp.path().join("public").to_text(),
             source_file_path: source_file.to_text(),
             directory: "downloads".into(),
         };
@@ -2157,13 +2109,13 @@ mod tests {
         let first_locks = locks.clone();
         let first = std::thread::spawn(move || {
             first_barrier.wait();
-            execute_public_media_import(first_request, &first_locks)
+            execute_file_media_import(first_request, &first_locks)
         });
         let second_barrier = barrier.clone();
         let second_locks = locks.clone();
         let second = std::thread::spawn(move || {
             second_barrier.wait();
-            execute_public_media_import(second_request, &second_locks)
+            execute_file_media_import(second_request, &second_locks)
         });
         barrier.wait();
         let results = [first.join().unwrap(), second.join().unwrap()];

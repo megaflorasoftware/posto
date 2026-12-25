@@ -150,14 +150,6 @@ export interface ImageLibraryImportResult {
   metadataPath: string;
 }
 
-export interface MediaFileInspection {
-  sha256: string;
-  size: number;
-  contentType: string;
-  /** Display dimensions, or null when the format doesn't declare them. */
-  dimensions: { width: number; height: number } | null;
-}
-
 /** A storage secret entered by the user. Bunny needs only `secret`. */
 export interface MediaCredential {
   accessKeyId?: string;
@@ -231,10 +223,6 @@ export function recordMediaDelete(root: string, intent: MediaDeleteIntent): Prom
   return invoke("media_record_delete", { root, intent });
 }
 
-export function pendingMediaDeletes(root: string): Promise<MediaDeleteIntent[]> {
-  return invoke("media_pending_deletes", { root });
-}
-
 export type MediaPublishRecovery =
   | { state: "clean" }
   | { state: "rolledBack" }
@@ -263,27 +251,16 @@ export function publishMedia(
   return invoke("media_publish", { request, onProgress: channel });
 }
 
-export interface PublicMediaImportRequest {
+export interface FileMediaImportRequest {
   repositoryRoot: string;
+  mediaRoot: string;
   sourceFilePath: string;
   directory: string;
-}
-
-export interface FileMediaImportRequest extends PublicMediaImportRequest {
-  mediaRoot: string;
 }
 
 export interface FileMediaItemRequest {
   mediaRoot: string;
   path: string;
-}
-
-export interface MoveFileMediaItemRequest extends FileMediaItemRequest {
-  destinationDirectory: string;
-}
-
-export interface RenameFileMediaItemRequest extends FileMediaItemRequest {
-  targetPath: string;
 }
 
 type BrowserBackend = {
@@ -324,14 +301,6 @@ export function importImageLibraryAsset(
   return invoke("import_image_library_asset", { plan });
 }
 
-export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
-  return invoke("media_inspect_file", { path });
-}
-
-export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return invoke("import_public_media_file", { request });
-}
-
 export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {
   return invoke("import_file_media_item", { request });
 }
@@ -351,34 +320,10 @@ export function deleteFileMediaItem(request: FileMediaItemRequest): Promise<void
   });
 }
 
-export function renameFileMediaItem(request: RenameFileMediaItemRequest): Promise<void> {
-  return invoke("rename_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    targetFilePath: request.targetPath,
-  });
-}
-
 export function deleteFileMediaDirectory(request: FileMediaItemRequest): Promise<void> {
   return invoke("delete_media_directory", {
     mediaRoot: request.mediaRoot,
     directoryPath: request.path,
-  });
-}
-
-export function moveFileMediaItem(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
-}
-
-export function moveFileMediaDirectory(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-    destinationDirectory: request.destinationDirectory,
   });
 }
 

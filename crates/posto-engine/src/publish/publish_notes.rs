@@ -1,4 +1,4 @@
-//! The words the Publish dialog uses for media (`packages/editor/src/publishNotes.ts`).
+//! The words the Publish dialog uses for media.
 
 use super::cdn_plan::{CdnPlanWarning, CdnPublishPlan};
 use super::git_sync::PublishStage;

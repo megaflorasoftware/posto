@@ -247,10 +247,7 @@ export default function RepoHome({
     afterPull: refreshAfterPull,
     // Publish progress lives on the Publish button; only failures surface.
     onPublishError: setStatus,
-    media: {
-      config: () => site.current().config,
-      groups: () => site.groupsRef.current,
-    },
+    config: () => site.current().config,
   });
   const branches = useBranches(root, {
     onError: notifyError,
@@ -724,9 +721,8 @@ export default function RepoHome({
         <main className="mobile-media-screen">
           <MediaLibraryPane
             root={root}
-            config={config!}
+            project={site.project}
             groups={site.groups}
-            libraries={config?.mediaLibraries ?? []}
             onImport={importIntoLibrary}
             onBeforeChange={currentFile.flushPendingSave}
             onChanged={(library, options) => {

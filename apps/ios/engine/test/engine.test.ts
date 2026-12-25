@@ -1120,6 +1120,74 @@ describe("media", () => {
     });
     expect(listing.items.map((item) => item.entryId)).toContain("portraits/person");
   });
+
+  it("has a tab for every static folder", async () => {
+    const add = (staticFolders: Array<{ path: string; label: string }>) =>
+      changeDemoProject((project) => ({ ...project, staticFolders }));
+    const repo = {
+      owner: "example-org",
+      name: "posto",
+      cloneUrl: "https://github.com/example-org/posto.git",
+      defaultBranch: "main",
+    };
+    const reopen = () => call("repo.open", { repoRoot: "/mock/site", repo, developerMode: true });
+    const first = { path: "public", label: "public" };
+    add([first, { path: "media", label: "media" }]);
+    await reopen();
+    const tabs = await call<Array<{ id: string; label: string; kind: string }>>("media.tabs");
+    const served = tabs.filter((tab) => tab.kind === "public");
+    expect(served.map((tab) => tab.label)).toEqual(["public", "media"]);
+    const [, { id: tab }] = served;
+    const portraits = { tab, directory: "portraits" };
+    const imported = await call<string[]>("media.importPublic", {
+      ...portraits,
+      sources: ["/tmp/new.png"],
+    });
+    expect(imported).toEqual(["/mock/site/media/portraits/new.png"]);
+    await call("media.deleteItems", { tab, ids: imported, folders: [] });
+    add([first]);
+    await reopen();
+  });
+
+  it("renames and moves media with what mentions it", async () => {
+    const read = (path: string) =>
+      call<string>("backend.invoke", { command: "read_text_file", args: { path } });
+    const post = "/mock/site/src/pages/about.mdx";
+    const original = await read(post);
+    const before = `${original}\n![A photo](/images/photo.jpg)\n`;
+    const write = (content: string) =>
+      call("backend.invoke", { command: "write_text_file", args: { path: post, content } });
+    await write(before);
+    const tab = "__posto_public__";
+    const folder = "/mock/site/public/images";
+    const rename = (from: string, filename: string) =>
+      call("media.renamePublic", { tab, path: `${folder}/${from}`, filename });
+    const move = (from: string, ids: string[], destination: string) =>
+      call("media.moveItems", { tab: from, ids, folders: [], destination });
+
+    expect(await rename("photo.jpg", "renamed.jpg")).toBeNull();
+    expect(await read(post)).toBe(before.replaceAll("images/photo.jpg", "images/renamed.jpg"));
+    expect(await move(tab, [`${folder}/renamed.jpg`], "images/nested")).toBeNull();
+    expect(await read(post)).toContain("/images/nested/renamed.jpg");
+    await move(tab, [`${folder}/nested/renamed.jpg`], "images");
+    await rename("renamed.jpg", "photo.jpg");
+    expect(await read(post)).toBe(before);
+    await write(original);
+
+    const library = "/mock/site/media";
+    await call("media.list", { tab: "media", directory: "portraits" });
+    await call("media.openAsset", { tab: "media", id: `${library}/portraits/person.yaml` });
+    expect(await call("media.saveAsset", { filename: "someone.jpg" })).toBeNull();
+    expect(await read(`${library}/portraits/someone.yaml`)).toContain("./someone.jpg");
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: portraits/someone\n");
+    expect(await move("media", [`${library}/portraits/someone.yaml`], "")).toBeNull();
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: someone\n");
+    await move("media", [`${library}/someone.yaml`], "portraits");
+    await call("media.list", { tab: "media", directory: "portraits" });
+    await call("media.openAsset", { tab: "media", id: `${library}/portraits/someone.yaml` });
+    await call("media.saveAsset", { filename: "person.jpg" });
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: portraits/person\n");
+  });
 });
 
 describe("deployments", () => {

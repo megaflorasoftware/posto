@@ -9,22 +9,16 @@ import type {
   BranchInfo,
   ChangedFile,
   CheckoutOutcome,
-  FileGroup,
   MediaCredential,
   MediaPublishRecovery,
 } from "@posto/ipc";
 import {
-  countPendingCdnMedia,
-  planCdnPublish,
-  type CdnPublishPlan,
-} from "../../../../packages/editor/src/cdnPublish/plan";
+  countPendingMedia,
+  planMediaPublish,
+  type MediaPublishPlan,
+} from "../../../../packages/editor/src/mediaChanges";
 import type { PublishStage } from "../../../../packages/editor/src/hooks/useGitSync";
-import {
-  keptCopyNotes,
-  plural,
-  publishStageLabel,
-  uploadNotes,
-} from "../../../../packages/editor/src/publishNotes";
+import { publishStageLabel } from "../../../../packages/editor/src/publishNotes";
 import { slugifyBranchName } from "../../../../packages/editor/src/hooks/useBranches";
 import { changedFilesPreview, publishMedia } from "./ipc";
 import { errorMessage, invoke } from "./host";
@@ -34,7 +28,6 @@ const FETCH_INTERVAL_MS = 30_000;
 export interface GitHost {
   root(): string;
   config(): SiteConfig | null;
-  groups(): FileGroup[];
   /** Flushes pending edits so git sees them. */
   beforeSync(): Promise<void>;
   /** Runs after a pull, media publish, or recovery rewrote the tree. */
@@ -71,7 +64,7 @@ export class GitSync {
   changes: ChangedFile[] | null = null;
   changesError: string | null = null;
   private changedFiles: { root: string; files: ChangedFile[] } | null = null;
-  mediaPlan: CdnPublishPlan | null = null;
+  mediaPlan: MediaPublishPlan | null = null;
   planning = false;
   planError: string | null = null;
   stage: PublishStage | null = null;
@@ -156,7 +149,7 @@ export class GitSync {
   private async refreshPendingMedia(dir: string, changed: ChangedFile[]) {
     const config = this.mediaConfig();
     const count =
-      config && changed.length === 0 ? await countPendingCdnMedia(dir, config).catch(() => 0) : 0;
+      config && changed.length === 0 ? await countPendingMedia(dir, config).catch(() => 0) : 0;
     if (this.host.root() === dir) this.pendingMediaCount = count;
   }
 
@@ -204,7 +197,7 @@ export class GitSync {
     this.planning = true;
     this.host.changed();
     try {
-      const plan = await planCdnPublish({ root: dir, config, groups: this.host.groups() });
+      const plan = await planMediaPublish(dir, config);
       const preview =
         plan.writes.length + plan.removals.length > 0
           ? await changedFilesPreview(
@@ -329,7 +322,7 @@ export class GitSync {
     const config = this.mediaConfig();
     if (!config) return invoke<string>("publish", { root: dir, message });
     this.setStage({ stage: "planning" });
-    const plan = await planCdnPublish({ root: dir, config, groups: this.host.groups() });
+    const plan = await planMediaPublish(dir, config);
     this.mediaPlan = plan;
     if (plan.blockers.length > 0) throw new Error(plan.blockers.join(" "));
     if (plan.uploads.length === 0 && plan.deletes.length === 0) {
@@ -401,7 +394,6 @@ export class GitSync {
 
   publishView(scopeLabel: string | null): PublishView {
     const plan = this.mediaPlan;
-    const sources = this.mediaConfig()?.cdnSources ?? [];
     const stage = this.stage;
     return {
       changes: this.changes,
@@ -409,13 +401,10 @@ export class GitSync {
       changesError: this.changesError,
       planning: this.planning,
       planError: this.planError,
-      uploadNotes: plan ? uploadNotes(plan, sources) : [],
-      deleteNote:
-        plan && plan.deletes.length > 0
-          ? `${plural(plan.deletes.length, "deleted image", "deleted images")} will be removed from the CDN after publishing.`
-          : null,
+      uploadNotes: plan?.uploadNotes ?? [],
+      deleteNote: plan?.deleteNote ?? null,
       blockers: plan?.blockers ?? [],
-      keptNotes: plan ? keptCopyNotes(plan.warnings) : [],
+      keptNotes: plan?.keptNotes ?? [],
       publishing: this.publishing,
       stage: stage
         ? {
