@@ -437,7 +437,9 @@ const methods: Record<string, Method> = {
     const current = requireRepo();
     if (await current.git.revert(args.file as ChangedFile)) {
       void current.refreshContent();
-      if (await current.document?.reloadFromDisk()) current.documentChanged();
+      const { document } = current;
+      const isOpen = document?.path.endsWith(`/${(args.file as ChangedFile).path}`);
+      if (await document?.reloadFromDisk(isOpen)) current.documentChanged();
     }
     return current.git.publishView(scopeLabel(current));
   },

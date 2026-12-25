@@ -584,10 +584,12 @@ export class DocumentSession {
     return this.saveTimer !== undefined;
   }
 
-  /** Re-reads the file after an external change, unless an edit is pending. */
-  async reloadFromDisk(): Promise<boolean> {
+  /** Re-reads the file after an external change, unless an edit is pending or
+   * couldn't be saved. */
+  async reloadFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
-    if (!this.openEntry && this.content !== this.saved) return false;
+    const isUnsaved = !this.openEntry && this.content !== this.saved;
+    if (isUnsaved && !discardUnsaved) return false;
     const path = this.path;
     let content: string;
     try {

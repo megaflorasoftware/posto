@@ -64,4 +64,7 @@ it("shows them once it's read again, but never over an edit", async () => {
   document.setBody("Mine\n");
   document.clearPendingSave();
   expect(await document.reloadFromDisk()).toBe(false);
+  // Unless that's what was asked for, by reverting the file.
+  expect(await document.reloadFromDisk(true)).toBe(true);
+  expect(document.content).toBe(disk.text);
 });
