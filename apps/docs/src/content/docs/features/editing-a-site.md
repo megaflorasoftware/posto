@@ -54,7 +54,7 @@ If a file has formatting that the visual editor might change around an edit, it 
 
 On desktop, if a pull, a branch switch, or another app changes the open file, Posto keeps those changes along with yours. Only when both changed the same lines does it ask. **Keep my version** uses your version of those lines, and keeps everything else that changed on disk. **Use version on disk** drops all your unsaved edits to the file.
 
-Posto doesn't save over a file it can't read, such as one that another app saved in an encoding other than UTF-8, or one that is read-only. It says so, and your edits stay in the editor until you've fixed the file. If a file is a symbolic link, Posto saves to the file that it points to.
+Posto doesn't save over a file it can't read, such as one that another app saved in an encoding other than UTF-8, or one that is read-only. It says so, and your edits stay in the editor until you've fixed the file. Posto also asks before it leaves edits behind that it couldn't save, when you open another site, close the window, or quit. The details of a library image are saved with the same care: only the values you edit are written, and Posto asks if someone else changed the same one. If a file is a symbolic link, Posto saves to the file that it points to.
 
 ## Typed frontmatter
 

@@ -355,7 +355,20 @@ impl EditorPane {
             .collect();
         files.sort_by(|(a, _), (b, _)| a.cmp(b));
         if let Some(file) = &self.file {
-            files.extend(file.fields.read(cx).unsaved(&file.path, cx));
+            let form = file.fields.read(cx).form();
+            files.push((file.path.clone(), form.unsaved()));
+        }
+        files.retain(|(_, unsaved)| !unsaved.is_empty());
+        files.extend(self.unsaved_in_site(cx));
+        files
+    }
+
+    /// Those that would be lost with the site: about its library images. What's
+    /// typed in a file is kept until the site is opened again.
+    pub fn unsaved_in_site(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let mut files = Vec::new();
+        if let Some(file) = &self.file {
+            files.extend(file.fields.read(cx).unsaved_details(cx));
         }
         if let Some(library) = &self.library {
             files.extend(library.read(cx).unsaved(cx));

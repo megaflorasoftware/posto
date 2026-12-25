@@ -4,7 +4,7 @@ use super::unsaved::confirm_loss;
 use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
-use crate::media::LibraryEvent;
+use crate::media::{EntryEvent, LibraryEvent, MediaIndex};
 use crate::sidebar::FilesEvent;
 use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::button::ButtonVariant;
@@ -20,6 +20,7 @@ use posto_engine::file_actions::{
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
 use posto_engine::file_paths::moved_path;
+use std::rc::Rc;
 use std::time::Instant;
 
 impl Workspace {
@@ -554,27 +555,63 @@ impl Workspace {
     /// The file changed on disk in the lines being edited, so only one version
     /// of them can stay.
     fn settle_conflict(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let settle = move |path: &str, keep_ours: bool, cx: &mut App| {
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |file| file.resolve_conflict(path, keep_ours));
+            });
+        };
+        Self::ask_which_version(path, "lines", settle, window, cx);
+    }
+
+    /// The same for the details of a library image.
+    pub(super) fn on_entry_event(
+        &mut self,
+        index: &Entity<MediaIndex>,
+        event: &EntryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EntryEvent::Failed(error) => notify_error(error.clone(), window, cx),
+            EntryEvent::Conflict(path) => {
+                let index = index.clone();
+                let settle = move |path: &str, keep_ours: bool, cx: &mut App| {
+                    index.update(cx, |index, cx| index.resolve_conflict(path, keep_ours, cx));
+                };
+                Self::ask_which_version(path, "values", settle, window, cx);
+            }
+        }
+    }
+
+    /// `parts` is what the versions are compared by.
+    fn ask_which_version(
+        path: &str,
+        parts: &'static str,
+        settle: impl Fn(&str, bool, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let name = path.rsplit('/').next().unwrap_or(path);
         let title = format!("{name} changed on disk");
+        let description = format!(
+            "Some {parts} you edited were also changed outside this window. Keep your \
+             version of those {parts}, along with other changes on disk, or use the \
+             version on disk and lose all your unsaved edits."
+        );
         let path = path.to_string();
-        let session = self.session.clone();
+        let settle = Rc::new(settle);
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let settle = |keep_ours: bool| {
-                let (session, path) = (session.clone(), path.clone());
+                let (settle, path) = (settle.clone(), path.clone());
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    session.update(cx, |session, cx| {
-                        session.update_file(cx, |file| file.resolve_conflict(&path, keep_ours));
-                    });
+                    settle(&path, keep_ours, cx);
                     true
                 }
             };
             dialog
                 .title(title.clone())
-                .description(
-                    "Some lines you edited were also changed outside this window. Keep your \
-                     version of those lines, along with other changes on disk, or use the \
-                     version on disk and lose all your unsaved edits.",
-                )
+                .description(description.clone())
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)

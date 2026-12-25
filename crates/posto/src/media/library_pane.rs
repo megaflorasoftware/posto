@@ -24,11 +24,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
-use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::project::routes::{readable_route, routes_equal};
 use posto_core::MediaLibrary;
-use posto_engine::form::{Form, Unsaved};
-use posto_engine::media::image_library_metadata::metadata_extension;
+use posto_engine::form::Unsaved;
 use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
 use posto_engine::media::media_browser::MediaTab;
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
@@ -581,17 +579,12 @@ impl LibraryPane {
         details.alt = alt(&saved);
         details.read = saved.clone();
         details.entry = entry;
-        let (Some(fields), Place::Library { library, .. }) = (&details.fields, &self.place) else {
+        let Some(fields) = &details.fields else {
             return;
         };
-        let mut typed = fields.read(cx).form().draft_values();
-        // Where the image is changed with its name.
-        if let Some(key) = library.image_field_path.first() {
-            match saved.get(key) {
-                Some(image) => typed.insert(key.clone(), image.clone()),
-                None => typed.remove(key),
-            };
-        }
+        let typed = fields.read(cx).form().draft_values();
+        let index = self.context.index(cx);
+        let typed = index.update(cx, |index, _| index.with_edits(&path, &typed, &saved));
         let more = typed != saved;
         fields.update(cx, |fields, cx| {
             fields.update_form(cx, |form| {
@@ -615,6 +608,8 @@ impl LibraryPane {
                 let editing = self.context.index(cx).read(cx).is_editing(entry.item.id());
                 if details.read != metadata && !editing {
                     details.read = metadata.clone();
+                    let index = self.context.index(cx);
+                    index.update(cx, |index, _| index.read_entry(entry.item.id(), &metadata));
                     let fields = details.fields.as_ref();
                     let differs = |fields: &&Entity<FieldForm>| {
                         fields.read(cx).form().draft_values() != metadata
@@ -734,10 +729,9 @@ impl LibraryPane {
         let (Some(fields), path) = (&details.fields, details.entry.item.id()) else {
             return;
         };
-        if let Some(content) = serialized(path, fields.read(cx).form()) {
-            let index = self.context.index(cx);
-            index.update(cx, |index, cx| index.edit_entry(path, content, cx));
-        }
+        let values = fields.read(cx).form().draft_values();
+        let index = self.context.index(cx);
+        index.update(cx, |index, cx| index.edit_entry(path, values, cx));
         cx.notify();
     }
 
@@ -794,15 +788,9 @@ impl LibraryPane {
     {
         let (root, config) = (self.context.root(cx), self.context.config(cx));
         let (groups, entry_ids) = (self.context.groups(cx), self.context.entry_ids(cx));
-        let (mut item, place) = (entry.item.clone(), self.place.clone());
-        if let MediaItem::Asset(asset) = &mut item {
-            // What to go back to should this fail: what's saved by now.
-            if let Ok(extension) = metadata_extension(&asset.metadata_path) {
-                asset.metadata_source = serialize_image_library_metadata(&metadata, extension);
-            }
-            if !matches!(place, Place::Library { .. }) {
-                return None;
-            }
+        let (item, place) = (entry.item.clone(), self.place.clone());
+        if matches!(item, MediaItem::Asset(_)) && !matches!(place, Place::Library { .. }) {
+            return None;
         }
         Some(move |filename: &str, left_behind| match (&item, &place) {
             (MediaItem::Asset(asset), Place::Library { library, .. }) => {
@@ -1982,13 +1970,6 @@ fn columns_in(pane: Pixels, column: Pixels) -> usize {
 
 fn alt(metadata: &Map<String, Value>) -> Option<String> {
     metadata.get("alt")?.as_str().map(str::to_string)
-}
-
-/// A library entry's file as its form has it.
-fn serialized(path: &str, form: &Form) -> Option<String> {
-    let extension = metadata_extension(path).ok()?;
-    let values = form.draft_values();
-    Some(serialize_image_library_metadata(&values, extension))
 }
 
 /// What identifies a file once it has this name. A library's entry is known by

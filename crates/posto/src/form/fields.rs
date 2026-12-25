@@ -154,10 +154,17 @@ impl FieldForm {
     /// The values here that couldn't be saved, by file: this form's, called
     /// `name`, and those of the library images its fields show.
     pub fn unsaved(&self, name: &str, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
-        let libraries = self.controls.values().filter_map(ControlState::library);
         let mut files = vec![(name.to_string(), self.form.unsaved())];
-        files.extend(libraries.filter_map(|library| library.read(cx).unsaved(cx)));
+        files.extend(self.unsaved_details(cx));
         files
+    }
+
+    /// Those of the library images alone.
+    pub fn unsaved_details(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let libraries = self.controls.values().filter_map(ControlState::library);
+        libraries
+            .filter_map(|library| library.read(cx).unsaved(cx))
+            .collect()
     }
 
     /// Changes the form because of something other than its own controls, and
