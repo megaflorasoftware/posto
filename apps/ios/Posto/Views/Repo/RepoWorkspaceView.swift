@@ -214,7 +214,7 @@ private struct SheetRepo<Content: View>: View {
     }
 }
 
-/// The engine's latest notice in a floating banner: errors stay until
+/// The engine's latest notice in a floating banner: warnings and errors stay until
 /// dismissed (as the Tauri app's error toasts do), others clear themselves.
 struct StatusBanner: View {
     let repo: RepoModel
@@ -227,6 +227,8 @@ struct StatusBanner: View {
                         switch status.severity {
                         case "error":
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        case "warning":
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
                         case "progress":
                             ProgressView().controlSize(.small)
                         default:

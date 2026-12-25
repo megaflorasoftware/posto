@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { ContentEntry, Field } from "@posto/core/pagescms/config";
 import { DataEntryForm, FrontmatterForm } from "../src/forms";
-import { newItemValue } from "../src/formModel";
+import { controlValue, inheritedNote, newItemValue, placeholderOf } from "../src/formModel";
 
 const entry = (fields: Field[]): ContentEntry => ({
   name: "posts",
@@ -14,7 +14,7 @@ const title: Field = { name: "title", label: "Title", type: "string", required: 
 const slug: Field = { name: "slug", type: "string", pattern: "^[a-z-]+$" };
 
 function form(content: string, fields: Field[]) {
-  return new FrontmatterForm(content, entry(fields));
+  return new FrontmatterForm(content, { fields, error: null }, () => entry(fields));
 }
 
 describe("values a file can't have", () => {
@@ -184,9 +184,118 @@ describe("files this can't write back", () => {
     const people = { ...entry([title]), dataFile: { format: "toml" as const, path: "a.toml" } };
     const at = { id: "ada", path: ["ada"], format: "toml" as const };
     const commented = '# People\n[ada]\ntitle = "Ada"\n';
-    const kept = new DataEntryForm(commented, people, at);
+    const given = { fields: [title], error: null };
+    const kept = new DataEntryForm(commented, given, at, () => people);
     expect(kept.values()).toEqual({ title: "Ada" });
     expect(kept.readOnly).not.toBeNull();
-    expect(new DataEntryForm('[ada]\ntitle = "Ada"\n', people, at).readOnly).toBeNull();
+    const plain = new DataEntryForm('[ada]\ntitle = "Ada"\n', given, at, () => people);
+    expect(plain.readOnly).toBeNull();
+  });
+
+  test("a file that only Rust can't read isn't edited", () => {
+    const given = { fields: [title], error: "Duplicate key" };
+    const post = new FrontmatterForm("---\ntitle: Hi\n---\n", given, () => entry([title]));
+    expect(post.parseError).toBe("Duplicate key");
+    expect(post.edit(["title"], "x").content).toBe("---\ntitle: Hi\n---\n");
+  });
+});
+
+describe("Windows line endings", () => {
+  const windows = (text: string) => text.replaceAll("\n", "\r\n");
+
+  test("stay in every line that an edit writes", () => {
+    const notes: Field = { name: "notes", type: "text" };
+    const content = windows("---\ntitle: Hi # keep\nnotes: |\n  a\n  b\n---\n\nOne\nTwo\n");
+    const post = form(content, [title, notes]);
+    expect(post.values().notes).toBe("a\nb\n");
+    expect(post.edit(["title"], "Hello").content).toBe(
+      windows('---\ntitle: "Hello" # keep\nnotes: |\n  a\n  b\n---\n\nOne\nTwo\n'),
+    );
+    expect(post.setBody("New\nText\n").content).toBe(
+      windows('---\ntitle: "Hello" # keep\nnotes: |\n  a\n  b\n---\n\nNew\nText\n'),
+    );
+    // The editor knows its own text again.
+    expect(post.body()).toBe("New\nText\n");
+  });
+
+  test("stay in a block that isn't edited here, and in data files", () => {
+    const toml = windows('+++\ntitle = "Hi"\n+++\nOne\n');
+    expect(form(toml, [title]).setBody("Two\nThree\n").content).toBe(
+      windows('+++\ntitle = "Hi"\n+++\nTwo\nThree\n'),
+    );
+    const people = { ...entry([title]), dataFile: { format: "yaml" as const, path: "a.yml" } };
+    const at = { id: "ada", path: ["ada"], format: "yaml" as const };
+    const data = windows("ada:\n  title: Ada\nbob:\n  title: Bob\n");
+    const given = { fields: [title], error: null };
+    const ada = new DataEntryForm(data, given, at, () => people);
+    expect(ada.edit(["title"], "A").content).toBe(
+      windows('ada:\n  title: "A"\nbob:\n  title: Bob\n'),
+    );
+  });
+});
+
+describe("fields that are guesses", () => {
+  const guess = (name: string, type: string): Field => ({
+    name,
+    type,
+    options: { inferred: true },
+  });
+
+  test("another schema keeps what isn't in the file, and the fields shown", () => {
+    const tags: Field = { ...guess("tags", "string"), list: true };
+    const post = form("---\ntitle: Hi\nown: true\n---\n", [
+      guess("title", "string"),
+      tags,
+      guess("own", "boolean"),
+    ]);
+    post.listAppend(["tags"], "");
+    post.edit(["own"], undefined);
+    post.setFields([guess("title", "string"), tags, guess("weight", "number")]);
+    expect(post.fields.map(({ name }) => name)).toEqual(["title", "tags", "weight", "own"]);
+    expect(post.values()).toEqual({ title: "Hi", tags: [""] });
+  });
+
+  test("a schema's own fields replace those that were shown", () => {
+    const post = form("---\ntitle: Hi\n---\n", [title, slug]);
+    post.setFields([title]);
+    expect(post.fields).toEqual([title]);
+  });
+});
+
+describe("what a file inherits", () => {
+  const given = (value: unknown, joined = false): Field => ({
+    name: "layout",
+    type: "string",
+    options: {
+      ...(typeof value === "string" ? { buildDefault: value } : {}),
+      inherited: { ...(value === null ? {} : { value }), source: "posts.json", joined },
+    },
+  });
+
+  test("is said beside a field, and by whom", () => {
+    expect(inheritedNote(given("post"), undefined)).toBe("From posts.json");
+    expect(inheritedNote(given(["a", 2]), undefined)).toBe("From posts.json: a, 2");
+    expect(inheritedNote(given({ a: 1 }), undefined)).toBe("Set in posts.json");
+    expect(inheritedNote(given(null), undefined)).toBe("Set in posts.json");
+    expect(inheritedNote(given("post"), "own")).toBeNull();
+    expect(inheritedNote(given(["a"], true), ["own"])).toBe("Added by posts.json: a");
+    expect(inheritedNote(title, undefined)).toBeNull();
+  });
+
+  test("is a placeholder for text, and the value of other controls", () => {
+    const layout = given("post");
+    expect(placeholderOf(layout, undefined)).toBe("post");
+    expect(placeholderOf(layout, "")).toBeUndefined();
+    expect(controlValue(layout, undefined)).toBeUndefined();
+    const select = { ...layout, type: "select" };
+    expect(controlValue(select, undefined)).toBe("post");
+    expect(controlValue(select, "own")).toBe("own");
+    expect(placeholderOf(select, undefined)).toBeUndefined();
+  });
+
+  test("is never written", () => {
+    const post = form("---\ntitle: Hi\n---\n", [title, given("post")]);
+    expect(post.values()).toEqual({ title: "Hi" });
+    expect(post.edit(["title"], "Hello").content).toBe('---\ntitle: "Hello"\n---\n');
   });
 });

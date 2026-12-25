@@ -51,7 +51,7 @@ import {
 import { fieldFor, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
 import type { Field } from "@posto/core/pagescms/config";
 import type { DocumentSession, FieldScope } from "./document";
-import { shownValues } from "./fieldViews";
+import { inheritedNotes, shownValues } from "./fieldViews";
 import { MediaSession } from "./media";
 import { RepoSession, type RepoIdentity } from "./repo";
 import { pageOnSite, previewRoute, seoPreview, siteUrl } from "./site";
@@ -128,7 +128,8 @@ function formResult(target: string, store: FormStore | null) {
   return {
     values: shownValues(store.fields, store.values()),
     errors: Object.fromEntries(store.errors()),
-    dates: dateControls(store.fields, store.values()),
+    dates: dateControls(store.fields, shownValues(store.fields, store.values())),
+    inherited: inheritedNotes(store.fields, store.values()),
   };
 }
 
@@ -215,10 +216,10 @@ const methods: Record<string, Method> = {
   },
   "repo.listWorkspaceCandidates": () => requireRepo().listWorkspaceCandidates(),
   "repo.listChildDirectories": (args) => invoke("list_child_directories", { dir: args.dir }),
-  "repo.setDeveloperMode": (args) => {
+  "repo.setDeveloperMode": async (args) => {
     const current = requireRepo();
     current.developerMode = args.enabled === true;
-    if (!current.developerMode && current.document) current.document.setTab("content");
+    if (!current.developerMode && current.document) await current.document.setTab("content");
     current.changed();
     current.documentChanged();
     return current.view();
@@ -239,8 +240,9 @@ const methods: Record<string, Method> = {
     requireRepo().dismissStatus(args.id as number);
     return requireRepo().view();
   },
+  "repo.deletion": (args) => requireRepo().deletion(args.key as string),
   "repo.deleteFile": async (args) => {
-    await requireRepo().deleteFile(args.key as string);
+    await requireRepo().deleteFile(args.key as string, (args.folder as string | null) ?? null);
     return requireRepo().view();
   },
 
@@ -256,9 +258,9 @@ const methods: Record<string, Method> = {
     await requireRepo().document?.flushPendingSave();
     return null;
   },
-  "doc.setTab": (args) => {
+  "doc.setTab": async (args) => {
     const document = requireRepo().requireDocument();
-    document.setTab(args.tab as EditorTab);
+    await document.setTab(args.tab as EditorTab);
     return document.view();
   },
   "doc.setBody": (args) => {
@@ -279,10 +281,6 @@ const methods: Record<string, Method> = {
     error: await requireRepo().refreshFilename(),
     view: requireRepo().requireDocument().view(),
   }),
-  "doc.delete": async () => {
-    await requireRepo().deleteOpenFile();
-    return requireRepo().view();
-  },
   "doc.imagePreview": (args) =>
     requireRepo()
       .requireDocument()

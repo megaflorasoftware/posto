@@ -69,8 +69,8 @@ function Harness() {
     listAppend: vi.fn(),
     listRemove: vi.fn(),
     listMove: vi.fn(),
-    onReferenceCreated: async () => {
-      mocks.refreshed();
+    onReferenceCreated: async (_collection, notices) => {
+      mocks.refreshed(notices);
       setGroups([
         {
           label: "Authors",
@@ -108,12 +108,12 @@ test("creates and selects a referenced collection entry from its field label", a
     switch (command) {
       case "reference_entries":
         return Promise.resolve([{ path, id: null }]);
-      case "plan_new_entry": {
-        const { title } = args.values as { title: string };
-        return Promise.resolve({ path, content: `---\ntitle: "${title}"\n---\n` });
+      case "form_fields": {
+        const { fields } = args.collection as { fields: unknown };
+        return Promise.resolve({ fields, error: null });
       }
-      case "create_text_file":
-        return Promise.resolve(undefined);
+      case "create_entry":
+        return Promise.resolve({ path, id: null, notices: ["Fill in the rest"] });
       default:
         throw new Error(`Unexpected command: ${command}`);
     }
@@ -131,12 +131,12 @@ test("creates and selects a referenced collection entry from its field label", a
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
   await waitFor(() => {
-    const create = mocks.invoke.mock.calls.find(([command]) => command === "create_text_file");
+    const create = mocks.invoke.mock.calls.find(([command]) => command === "create_entry");
     expect(create?.[1]).toMatchObject({
-      path: "/repo/src/content/authors/ada-lovelace.md",
+      collection: "authors",
+      values: { title: "Ada Lovelace" },
     });
-    expect(String(create?.[1]?.content)).toContain('title: "Ada Lovelace"');
   });
-  await waitFor(() => expect(mocks.refreshed).toHaveBeenCalledOnce());
+  await waitFor(() => expect(mocks.refreshed).toHaveBeenCalledWith(["Fill in the rest"]));
   expect(await screen.findByText("Ada Lovelace")).toBeTruthy();
 });

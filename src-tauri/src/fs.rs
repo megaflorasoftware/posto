@@ -69,21 +69,6 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn create_text_file(path: String, content: String) -> Result<(), String> {
-    fs::create_text_file(path, content)
-}
-
-#[tauri::command]
-pub fn rename_file(from: String, to: String) -> Result<(), String> {
-    fs::rename_file(from, to)
-}
-
-#[tauri::command]
-pub fn delete_file(path: String) -> Result<(), String> {
-    fs::delete_file(path)
-}
-
-#[tauri::command]
 pub fn create_image_library_directory(
     library_root: String,
     directory_path: String,

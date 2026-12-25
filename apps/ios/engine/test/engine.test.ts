@@ -731,6 +731,22 @@ describe("repository home", () => {
     await expect(call("repo.deleteFile", { key: doomed.key })).rejects.toThrow(/no longer exists/);
   });
 
+  it("closes a file that goes with the folder of a deleted entry", async () => {
+    // The demo lists no files of nested folders, so one beside it stands for
+    // the entry.
+    const folder = "/mock/site/src/blog/trip";
+    const entry = "/mock/site/src/blog/trip.md";
+    const open = `${folder}/index.fr.md`;
+    await writeFile(entry, "---\ntitle: Trip\n---\n");
+    await writeFile(open, "---\ntitle: Voyage\n---\n");
+    await call("repo.refresh");
+    await call("doc.open", { key: open });
+    const after = await call<HomeView>("repo.deleteFile", { key: entry, folder });
+    expect(after.documentKey).toBeNull();
+    expect(allFiles(after.tree).map((file) => file.key)).not.toContain(entry);
+    await call("backend.invoke", { command: "delete_entry", args: { file: { path: open } } });
+  });
+
   it("deletes the open file, closing it without its pending save", async () => {
     await writeFile("/mock/site/src/blog/open-doomed.md", "---\ntitle: Open doomed\n---\n\nBye.\n");
     const view = await call<HomeView>("repo.refresh");
@@ -783,7 +799,82 @@ describe("repository home", () => {
       expect(await readData()).toEqual({});
     } finally {
       forgetInDemo("team");
-      await call("backend.invoke", { command: "delete_file", args: { path: dataPath } });
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path: dataPath } } });
+      await call("repo.refresh");
+    }
+  });
+
+  it("adds an entry to a data file and opens it", async () => {
+    const dataPath = "/mock/site/src/data/team.json";
+    try {
+      defineInDemo([teamCollection([{ name: "name", type: "string", required: true }])]);
+      await writeFile(dataPath, JSON.stringify({ ada: { id: "ada", name: "Ada" } }));
+      await call("repo.refresh");
+      const made = await call<{ isData: boolean; name: string }>("repo.createFile", {
+        groupPath: dataPath,
+        dataCollection: "team",
+      });
+      expect(made).toMatchObject({ isData: true, name: "untitled" });
+    } finally {
+      await call("doc.close");
+      forgetInDemo("team");
+      await call("backend.invoke", {
+        command: "delete_entry",
+        args: { file: { path: dataPath } },
+      });
+      await call("repo.refresh");
+    }
+  });
+
+  it("shows what a file inherits without writing it", async () => {
+    const path = "/mock/site/src/inherits/a.md";
+    const given = (value: unknown) => ({
+      ...(typeof value === "object" ? {} : { buildDefault: value }),
+      inherited: { value, source: "src/inherits/inherits.json" },
+    });
+    defineInDemo([
+      {
+        name: "inherits",
+        type: "collection",
+        path: "src/inherits",
+        fields: [
+          { name: "title", type: "string" },
+          { name: "layout", type: "string", options: given("post") },
+          { name: "kind", type: "select", options: { values: ["a", "b"], ...given("b") } },
+          { name: "tags", type: "string", list: true, options: given(["x", "y"]) },
+          { name: "odd", type: "unsupported" },
+        ],
+      },
+    ]);
+    const content = "---\ntitle: A\nodd: [[1], [2]]\n---\n\nText\n";
+    await writeFile(path, content);
+    try {
+      await call("repo.refresh");
+      const view = await call<{
+        form: {
+          fields: Array<{ name: string; placeholder: string | null; locked: boolean }>;
+          values: Record<string, unknown>;
+          inherited: Record<string, string>;
+        };
+      }>("doc.open", { key: path });
+      const { fields, values, inherited } = view.form;
+      expect(inherited).toEqual({
+        layout: "From src/inherits/inherits.json",
+        kind: "From src/inherits/inherits.json",
+        tags: "From src/inherits/inherits.json: x, y",
+      });
+      expect(fields.find(({ name }) => name === "layout")?.placeholder).toBe("post");
+      expect(fields.find(({ name }) => name === "odd")?.locked).toBe(true);
+      expect(values).toEqual({ title: "A", kind: "b", odd: "- - 1\n- - 2" });
+      await call("form.edit", { path: ["title"], value: "B" });
+      await call("doc.flush");
+      expect(await call("backend.invoke", { command: "read_text_file", args: { path } })).toBe(
+        content.replace("title: A", 'title: "B"'),
+      );
+    } finally {
+      await call("doc.close");
+      forgetInDemo("inherits");
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path } } });
       await call("repo.refresh");
     }
   });
