@@ -125,6 +125,24 @@ fn a_refused_server_says_where_the_other_one_is() {
 }
 
 #[test]
+fn missing_gems_are_told_from_other_failures() {
+    let tool = serve(&[("_config.yml", ""), ("Gemfile", "")]).unwrap().tool;
+    let told = |printed: &str| {
+        let lines: Vec<_> = printed.lines().map(str::to_string).collect();
+        tool.unwrap().lacks_packages(&lines)
+    };
+    // Without any gems, and without one of them.
+    for printed in [
+        "bundler: command not found: jekyll\nInstall missing gem executables with `bundle install`",
+        "Could not find gem 'jekyll' in locally installed gems.\n\
+         Run `bundle install` to install missing gems.",
+    ] {
+        assert!(told(printed).unwrap().contains("Run \"bundle install\""));
+    }
+    assert_eq!(told("Liquid Exception: Liquid syntax error"), None);
+}
+
+#[test]
 fn a_configured_command_wins_over_everything() {
     let index = r#"{"dev":{"command":"make preview PORT={port}"}}"#;
     let command = "make preview PORT=4000".to_string();

@@ -26,6 +26,7 @@ static HUGO: Tool = Tool {
     version_argument: "version",
     missing: "Not found. Install it as described at gohugo.io/installation \
               (on a Mac: brew install hugo), then retry.",
+    packages: None,
 };
 
 static BUNDLER: Tool = Tool {
@@ -34,6 +35,12 @@ static BUNDLER: Tool = Tool {
     version_argument: "--version",
     missing: "Not found. Install Ruby as described at jekyllrb.com/docs/installation, \
               then retry.",
+    // In all of its messages about gems that aren't installed.
+    packages: Some((
+        "`bundle install`",
+        "This site's gems aren't installed. Run \"bundle install\" in the site's folder, \
+         then retry.",
+    )),
 };
 
 static JEKYLL: Tool = Tool {
@@ -42,6 +49,7 @@ static JEKYLL: Tool = Tool {
     version_argument: "--version",
     missing: "Not found. Install it as described at jekyllrb.com/docs/installation, \
               then retry.",
+    packages: None,
 };
 
 /// The settings in the first of these YAML, TOML or JSON files for which
