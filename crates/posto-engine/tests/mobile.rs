@@ -7,9 +7,9 @@ use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
-use posto_core::{DirFile, FileGroup, PathKind, ProjectIo, SiteConfig};
+use posto_core::{DirFile, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
-use posto_engine::mobile::{self, CollectionPreferences, EntryFile};
+use posto_engine::mobile::{self, CollectionPreferences, EntryFile, SavedDataFile};
 use posto_engine::schemas::Schemas;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -482,4 +482,55 @@ fn a_template_leaves_the_fields_definition() {
     assert_eq!(updated["path"], "content/posts");
     let updated = mobile::update_collection_order(None, vec!["posts".into()]);
     assert!(updated.contains("\"order\""));
+}
+
+/// Entries come back from JavaScript as they were listed, after the file changed.
+#[test]
+fn data_entries_are_found_where_they_are_by_now() {
+    let nav = "- label: Home\n  url: /\n- label: About\n  url: /about\n- label: Blog\n";
+    let site = Site::new(&[("nav.yml", nav)]);
+    let config: SiteConfig = serde_json::from_value(json!({
+        "content": [{
+            "name": "nav", "path": "nav.yml", "fields": [{"name": "label", "type": "string"}],
+            "dataFile": {"path": "nav.yml", "format": "yaml", "positional": true}
+        }]
+    }))
+    .expect("config");
+    let listed = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let group = listed
+        .into_iter()
+        .find(|group| group.data_collection.is_some());
+    // As JavaScript has them, whose numbers are doubles.
+    let files = serde_json::to_value(group.expect("a data file").files).expect("json");
+    let file = |index: usize| -> FileEntry {
+        let mut file = files[index].clone();
+        file.as_object_mut().expect("a file").remove("collection");
+        serde_json::from_value(file).expect("a file")
+    };
+    mobile::delete_data_entry(file(0)).expect("deleted");
+    let about = file(1).data_entry.expect("an entry");
+    let base = std::fs::read_to_string(site.at("nav.yml")).expect("read");
+    let found = mobile::find_data_entry(None, base.clone(), about.clone()).expect("found");
+    assert_eq!(found.path, [0.into()]);
+    assert!(mobile::delete_data_entry(file(0)).is_err());
+
+    let ours = base.replace("About", "Us");
+    let edited = mobile::find_data_entry(Some(base.clone()), ours.clone(), found.clone());
+    assert!(edited.is_err(), "it has another name");
+    let theirs = base.replace("Blog", "News");
+    std::fs::write(site.at("nav.yml"), &theirs).expect("written");
+    let path = site.at("nav.yml");
+    let save = |content: &str, keep_ours| {
+        let (base, content) = (base.clone(), content.to_string());
+        mobile::save_data_entry(path.clone(), base, content, found.clone(), keep_ours)
+    };
+    let both = theirs.replace("About", "Us");
+    assert_eq!(save(&ours, false), Ok(SavedDataFile::Merged(both.clone())));
+    // The other one's value was edited here too by now.
+    let again = base.replace("About", "We");
+    assert_eq!(save(&again, false), Ok(SavedDataFile::Conflict(both)));
+
+    let name = "nav".to_string();
+    let created = mobile::create_data_entry(site.root.clone(), config, name, None);
+    assert_eq!(created.expect("created").path, [2.into()]);
 }

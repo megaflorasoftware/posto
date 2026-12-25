@@ -5,6 +5,10 @@
 //! `src-tauri` and `apps/ios/native` expose these functions as commands of the
 //! same names. All of them block.
 
+use crate::data_entries::{
+    create_data_document_entry, delete_data_document_entry, document_format, save_data_document,
+    save_data_document_over,
+};
 use crate::file_actions::folder_on_disk;
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::{
@@ -13,6 +17,7 @@ use crate::new_file::{
 };
 use crate::schemas::Schemas;
 use crate::site_url::resolve_site_url;
+use posto_backend::save::SaveOutcome;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::mdx::import_bindings;
@@ -24,7 +29,9 @@ use posto_core::project::adapter::{
     invalidation_scopes_for_paths, ComponentFields, ComponentRef, ComponentSchemaSource,
     InvalidationScope,
 };
+use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
+use posto_core::project::entry_identity::{find_entry, follow_entry};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
@@ -38,7 +45,8 @@ use posto_core::schema::matching::{
 };
 use posto_core::shortcodes::TagForm;
 use posto_core::{
-    Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo, SiteConfig,
+    Collection, CollectionSort, DataEntryRef, FieldTemplateSchema, FileEntry, FileGroup, ProjectIo,
+    SiteConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -507,6 +515,79 @@ pub fn plan_new_entry(
         io: &NativeIo,
     };
     build_filled_file(site, entry, &group, &values, format).map(PlannedFile::from)
+}
+
+/// Adds an entry to the data file of `collection`, with the values the user gave
+/// it or those of a new one.
+pub fn create_data_entry(
+    root: String,
+    config: SiteConfig,
+    collection: String,
+    values: Option<Map<String, Value>>,
+) -> Result<DataEntryRef, String> {
+    let entry = config.content.iter().find(|entry| entry.name == collection);
+    let entry = entry.and_then(|entry| Some((entry, entry.data_file.as_ref()?)));
+    let (entry, file) = entry.ok_or_else(|| format!("{collection} has no data file"))?;
+    create_data_document_entry(&format!("{root}/{}", file.path), entry, values.as_ref())
+}
+
+/// Removes an entry that [`list_site`] listed from its data file, wherever it is
+/// by now. Fails when that can't be told.
+pub fn delete_data_entry(file: FileEntry) -> Result<(), String> {
+    delete_data_document_entry(&file)
+}
+
+/// Where an entry is in the text of its data file. With the text it was last
+/// found in, `before`, also when it was edited since. Fails with what to tell
+/// the user when it's gone or could be more than one.
+pub fn find_data_entry(
+    before: Option<String>,
+    content: String,
+    entry: DataEntryRef,
+) -> Result<DataEntryRef, String> {
+    let parse = |text: &str| parse_data_document(text, document_format(entry.format));
+    let next = parse(&content);
+    if let Some(error) = next.error {
+        return Err(error);
+    }
+    let found = match before {
+        Some(before) => follow_entry(&parse(&before), &next, &entry),
+        None => find_entry(&next, &entry),
+    };
+    found.map_err(|problem| problem.message(&entry.id, &entry.collection))
+}
+
+/// What saving a data file did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "outcome", content = "content")]
+pub enum SavedDataFile {
+    Saved,
+    /// It had changed elsewhere too, and has both changes now: this text.
+    Merged(String),
+    /// Something else has a value that was edited, or the entry is gone.
+    /// Nothing was written; the file has this text.
+    Conflict(String),
+}
+
+/// Saves a data file with an edit of `entry`, made from the text `base`. With
+/// `keep_ours`, a value that was changed elsewhere too isn't asked about.
+pub fn save_data_entry(
+    path: String,
+    base: String,
+    content: String,
+    entry: DataEntryRef,
+    keep_ours: bool,
+) -> Result<SavedDataFile, String> {
+    if keep_ours {
+        save_data_document_over(&path, &base, &content, &entry)?;
+        return posto_backend::fs::read_text_file(path).map(SavedDataFile::Merged);
+    }
+    let saved = save_data_document(&path, &base, &content, &entry)?;
+    Ok(match saved {
+        SaveOutcome::Saved => SavedDataFile::Saved,
+        SaveOutcome::Merged(text) => SavedDataFile::Merged(text),
+        SaveOutcome::Conflict(text) => SavedDataFile::Conflict(text),
+    })
 }
 
 /// Where a saved file moves to when its name follows its fields.
