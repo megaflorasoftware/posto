@@ -10,7 +10,8 @@ use super::{choose_files, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, ImageRequest, ImageTarget};
 use crate::rich_text::NodeRef;
-use crate::ui::notify_error;
+use crate::ui::{notify_error, notify_warning};
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -512,6 +513,9 @@ pub fn pick_media(
             let (root, config) = (context.root(cx), context.config(cx));
             let (into, folder) = drop_folder(&root, &config, &target.document_path);
             let picked = picked_files(model, on_pick);
+            if let Some(why) = into.unserved() {
+                notify_warning(why.to_string(), window, cx);
+            }
             import_files(&context, into, folder, sources, picked, window, cx);
         } else {
             import_for(&context, model, sources, on_pick, window, cx);
@@ -724,6 +728,11 @@ impl Render for MediaPicker {
                 .loading(self.importing)
                 .on_click(cx.listener(|this, _, window, cx| this.import(window, cx)))
         };
+        let unserved = match self.model.grid() {
+            RichTextPickerGrid::Folder(shown) => shown.unserved().map(str::to_string),
+            RichTextPickerGrid::Library { .. } => None,
+        };
+        let unserved = unserved.map(|why| Alert::warning("media-unserved", why).small());
         let actions = match self.model.grid() {
             RichTextPickerGrid::Library { .. } => Some(picker_actions(
                 open_folder_button("Open Media Library", folder),
@@ -744,6 +753,7 @@ impl Render for MediaPicker {
                     .clone()
                     .map(|error| problem("media-error", error)),
             )
+            .children(unserved)
             .child(div().h(px(440.)).child(self.browser.clone()))
             .children(actions)
     }
