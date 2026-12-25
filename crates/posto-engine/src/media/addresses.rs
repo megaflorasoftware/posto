@@ -137,6 +137,19 @@ fn is_base(code: &str) -> bool {
     BASE.is_match(code)
 }
 
+/// Whether the string that starts here is a file's name to the framework, and
+/// not an address: `import a from "`, `resources.Get "`.
+fn names_file(text: &str) -> bool {
+    static READS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\b(?:from|import|require|readFile|imageConfig|Get\w*|glob)\s*\(?\s*["'`]\z"#)
+            .expect("file name pattern")
+    });
+    // Only the end matters, and looking for it is slow in a long text.
+    let near = text.char_indices().rev().take(40);
+    let start = near.last().map_or(0, |(at, _)| at);
+    READS.is_match(&text[start..])
+}
+
 /// The start of the tag or template code that `text` ends inside of.
 fn open_tag(text: &str) -> Option<usize> {
     const NEAR: usize = 4000;
@@ -601,6 +614,15 @@ impl<'a> Moves<'a> {
             found = Found::Unknown;
         }
         match found {
+            Found::Moved(next) if quoted && names_file(before) => {
+                // It would end the string, and can't be escaped as an address.
+                let ends = next.contains(|c: char| "\"'`\\$".contains(c));
+                Some(if ends {
+                    Found::Unsure
+                } else {
+                    Found::Moved(next)
+                })
+            }
             Found::Moved(next) => {
                 let escaped = decode_uri_component(address).is_some_and(|plain| plain != address);
                 let breaks = |c: char| match quoted {
@@ -805,6 +827,27 @@ mod tests {
             "![](/a.png)",
         );
         assert_eq!(plain.0, "![](/b%20c.png)");
+    }
+
+    #[test]
+    fn names_of_files_are_never_escaped() {
+        let moved = ("src/assets/a.png", "src/assets/b & ü.png");
+        let config = SiteConfig::default();
+        let rewrite = |moved, text: &str| {
+            let document = "src/pages/x.astro";
+            rewritten(&config, moved, &[], document, Syntax::Code, text)
+        };
+        assert_eq!(
+            rewrite(moved, "import a from '../assets/a.png';").0,
+            "import a from '../assets/b & ü.png';"
+        );
+        assert_eq!(
+            rewrite(moved, "<img src='../assets/a.png'>").0,
+            "<img src='../assets/b%20%26%20%C3%BC.png'>"
+        );
+        let quoted = ("src/assets/a.png", "src/assets/it's.png");
+        let import = "import a from '../assets/a.png';";
+        assert_eq!(rewrite(quoted, import), (import.to_string(), true));
     }
 
     #[test]
