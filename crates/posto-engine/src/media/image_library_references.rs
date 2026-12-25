@@ -659,7 +659,7 @@ impl Planner<'_> {
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
         }
-        // Writing it from its values would lay all of it out anew.
+        // As text, so that keys that are addresses follow too.
         if entry.is_none() && format == DocumentFormat::Json {
             return self.update_text(path, previous, Syntax::Code);
         }

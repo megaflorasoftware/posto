@@ -299,7 +299,7 @@
         {
           "path": "/site/src/data/links.json",
           "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
+          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}"
         },
         {
           "path": "/site/src/data/places.toml",
@@ -325,7 +325,7 @@
       "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/archive/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\"\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
@@ -2115,7 +2115,7 @@
       "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/archive/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\"\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
@@ -4521,7 +4521,7 @@
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
@@ -4911,7 +4911,7 @@
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
@@ -5312,7 +5312,7 @@
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
