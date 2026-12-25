@@ -3,7 +3,9 @@ title: Describing collections
 description: Tell Posto what a Hugo, Eleventy or other site contains with files in its .posto folder.
 ---
 
-Posto reads an Astro site's collections from its [content config](/frameworks/astro/typed-collections/). For any other site, describe them in a `.posto` folder at the root of the site. Without it, every Markdown file still opens, with fields guessed from its frontmatter.
+Posto reads an Astro site's collections from its [content config](/frameworks/astro/typed-collections/), and works out those of an [Eleventy](/frameworks/eleventy/) or [Jekyll](/frameworks/jekyll/) site from its folders. To adjust them, or to describe any other site, use a `.posto` folder at the root of the site. Without either, every Markdown file still opens, with fields guessed from its frontmatter.
+
+A file with the name of a collection that Posto found adjusts that collection. One that gives a place replaces whatever Posto worked out for that place.
 
 - `.posto/collections/<name>.json` describes one collection.
 - `.posto/index.json` holds settings for the whole site.

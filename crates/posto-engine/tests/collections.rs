@@ -143,12 +143,13 @@ fn collections_with_one_base_keep_their_own_files() {
 #[test]
 fn a_new_file_joins_the_collection_of_its_folder() {
     let site = shared_base();
+    let adapter = project_adapter(ProjectType::Astro);
     let new_file = |dir: &str| {
         let group = FileGroup {
             path: format!("{}/{dir}", site.root),
             ..FileGroup::default()
         };
-        match create_new_file(&site.root, &group, &site.config).expect("created") {
+        match create_new_file(&site.root, &group, &site.config, adapter).expect("created") {
             Some(CreatedFile::File { path, .. }) => path[site.root.len() + 1..].to_string(),
             other => panic!("{other:?}"),
         }
@@ -200,8 +201,14 @@ fn references_offer_the_id_and_title_an_entry_gives_itself() {
     let authors = &site.config.content[0];
     let field = &site.config.content[1].fields[0];
     let draft = Form::reference_draft(authors.clone(), &site.root);
-    let value =
-        create_reference_entry(authors, field, &draft.draft_values(), &context).expect("created");
+    let value = create_reference_entry(
+        authors,
+        field,
+        &draft.draft_values(),
+        &context,
+        project_adapter(ProjectType::Astro),
+    )
+    .expect("created");
     assert!(value.starts_with("authors/"), "{value}");
     assert!(site
         .read(&format!("src/content/{value}.md"))
@@ -316,7 +323,6 @@ fn posto_describes_a_site_of_any_framework() {
             [
                 "Posts",
                 "  trip",
-                "    index.md",
                 "Home",
                 "Authors",
                 "  ada",
@@ -410,7 +416,7 @@ fn new_files_have_the_frontmatter_the_site_is_set_to() {
         path: format!("{}/content", site.root),
         ..FileGroup::default()
     };
-    create_new_file(&site.root, &group, &site.config).expect("created");
+    create_new_file(&site.root, &group, &site.config, adapter).expect("created");
     let content = site.read("content/untitled.md");
     assert_eq!(content, "+++\ntitle = \"Untitled\"\n+++\n");
 }

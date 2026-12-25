@@ -5,6 +5,7 @@ import type { PagesConfig } from "@posto/core/pagescms/config";
 import type { FileGroup } from "@posto/ipc";
 import { fileTreeData, sidebarFileLabel } from "../src/components/FileTree";
 import { sidebarDisplayTree } from "../src/components/Sidebar";
+import { owned } from "./owned";
 
 const file = (path: string) => ({ name: path.split("/").pop()!, path });
 
@@ -80,7 +81,7 @@ describe("sidebarDisplayTree", () => {
       ],
     };
 
-    const [docs] = sidebarDisplayTree(groups, config, root);
+    const [docs] = sidebarDisplayTree(owned(config, root, groups), config, root);
 
     expect(docs.group.label).toBe("Docs");
     expect(docs.exact).toBe(true);
@@ -117,6 +118,38 @@ describe("sidebarDisplayTree", () => {
       "frameworks",
     ]);
     expect(mantineDocs.children?.[3].children?.[0].label).toBe("github");
+  });
+
+  test("a collection's folder is where its files are, which can be below its base", () => {
+    const config: PagesConfig = {
+      media: [],
+      content: ["blog", "docs"].map((name) => ({
+        name,
+        type: "collection" as const,
+        path: "content",
+        include: [`${name}/**/*.md`],
+        fields: [],
+      })),
+    };
+    const groups: FileGroup[] = ["blog", "docs"].map((name) => ({
+      label: `content/${name}`,
+      path: `/site/content/${name}`,
+      collection: name,
+      files: [file(`/site/content/${name}/a.md`)],
+    }));
+    const folders = Object.fromEntries(
+      ["blog", "docs"].map((name) => [
+        name,
+        { folder: `content/${name}`, newEntries: `content/${name}` },
+      ]),
+    );
+
+    const tree = sidebarDisplayTree(groups, config, "/site", folders);
+
+    expect(tree.map((node) => [node.group.label, node.exact, node.children.length])).toEqual([
+      ["blog", true, 0],
+      ["docs", true, 0],
+    ]);
   });
 
   test("infers ordinary parent folders and keeps each filesystem root open", () => {

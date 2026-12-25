@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use posto_backend::devserver::{kill_all_servers, kill_stale_servers, DevServerSession};
+use posto_backend::pages::list_pages;
 use posto_backend::{AppDirs, Backend};
 
 /// One test at a time: `kill_all_servers` reaches every session in the
@@ -240,4 +241,40 @@ fn a_damaged_pid_file_kills_nothing() {
 
     kill_stale_servers(&backend);
     assert!(pid_files(&backend).is_empty());
+}
+
+#[test]
+fn a_framework_lists_its_pages_without_writing_in_the_site() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(dir.path()));
+    let site = dir.path().join("site");
+    let programs = site.join("node_modules/.bin");
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::write(site.join("eleventy.config.js"), "").unwrap();
+    let root = site.to_string_lossy().into_owned();
+    // It isn't installed.
+    assert_eq!(list_pages(&backend, &root), None);
+
+    let eleventy = programs.join("eleventy");
+    let script = "#!/bin/sh\necho \"$@\" > ../arguments\necho ready\necho loud >&2\n\
+                  echo '[{\"url\":\"/b/\",\"inputPath\":\"./a.md\"},{\"url\":\"/_site/\",\"inputPath\":\"./_site/index.html\"}]'\n";
+    std::fs::write(&eleventy, script).unwrap();
+    std::fs::set_permissions(&eleventy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pages = list_pages(&backend, &root).unwrap();
+    let pages: Vec<_> = pages
+        .iter()
+        .map(|page| (&*page.file, &*page.route))
+        .collect();
+    assert_eq!(pages, [(&*format!("{root}/a.md"), "/b/")]);
+    let arguments = std::fs::read_to_string(dir.path().join("arguments")).unwrap();
+    let output = arguments.trim().split("--output=").nth(1).unwrap();
+    assert!(
+        !output.starts_with(&root) && !Path::new(output).exists(),
+        "{output}"
+    );
+
+    std::fs::write(&eleventy, format!("{script}exit 1\n")).unwrap();
+    assert_eq!(list_pages(&backend, &root), None);
 }

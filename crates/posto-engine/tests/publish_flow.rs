@@ -201,19 +201,25 @@ fn cancelling_the_password_prompt_uploads_and_commits_nothing() {
 
 #[test]
 fn blocking_problems_stop_publishing_before_any_upload() {
-    let (site, remote, media) = cdn_site();
-    site.write("astro.config.mjs", "");
-    site.write(
-        "src/content.config.ts",
-        "image().describe(\"value=posto.media.cdn\")",
-    );
-    let outcome = finished(run(&site, Some(config(false))).start(&media));
-    assert!(!outcome.published);
-    assert!(outcome.error.as_deref().is_some_and(
-        |error| error.starts_with("Publish failed: src/content.config.ts assigns images")
-    ));
-    assert!(media.published.lock().expect("lock").is_empty());
-    assert_eq!(remote_commits(&remote), 1);
+    for (astro_config, path) in [
+        ("", "src/content.config.ts"),
+        (
+            "export default { srcDir: './app' };",
+            "app/content.config.ts",
+        ),
+    ] {
+        let (site, remote, media) = cdn_site();
+        site.write("astro.config.mjs", astro_config);
+        site.write(path, "image().describe(\"value=posto.media.cdn\")");
+        let outcome = finished(run(&site, Some(config(false))).start(&media));
+        assert!(!outcome.published);
+        let blocker = format!("Publish failed: {path} assigns images");
+        assert!(outcome
+            .error
+            .is_some_and(|error| error.starts_with(&blocker)));
+        assert!(media.published.lock().expect("lock").is_empty());
+        assert_eq!(remote_commits(&remote), 1);
+    }
 }
 
 #[test]

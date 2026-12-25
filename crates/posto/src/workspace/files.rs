@@ -1,18 +1,20 @@
 //! Opening, saving, renaming, creating and deleting files.
 
+use super::unsaved::confirm_loss;
 use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
 use crate::media::LibraryEvent;
 use crate::sidebar::FilesEvent;
-use crate::ui::notify_error;
+use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
-use posto_core::project::adapter::routes_equal;
+use posto_core::project::routes::FileRoute;
 use posto_core::{FileEntry, FileGroup};
 use posto_engine::current_file::{CloseOutcome, FileEvent};
+use posto_engine::entry_files::{deletion, rename_entry, translation_renames, Deletion};
 use posto_engine::file_actions::{
     create_new_file, find_data_entry, refresh_filename_template, rename_failed_message,
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
@@ -29,7 +31,7 @@ impl Workspace {
     ) {
         match event {
             FilesEvent::Open(file) => self.open_file((**file).clone(), true, window, cx),
-            FilesEvent::Delete(file) => self.delete_file((**file).clone(), cx),
+            FilesEvent::Delete(file) => self.delete_file(file, window, cx),
             FilesEvent::NewFile(group) => self.create_file(group.clone(), window, cx),
             FilesEvent::CollectionSettings(collection, files) => {
                 self.collection_settings(collection, files, window, cx)
@@ -86,11 +88,10 @@ impl Workspace {
     }
 
     /// Takes the preview to the open file's page.
-    fn show_open_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.session.read(cx).file();
-        if let Some(path) = file.file_path().map(str::to_string) {
-            let content = file.content().to_string();
-            self.show_page_for(&path, &content, window, cx);
+    fn show_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.session.read(cx).file().active_key();
+        if let Some(key) = key.map(str::to_string) {
+            self.show_page_for(key, window, cx);
         }
     }
 
@@ -110,11 +111,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FileEvent::Opened { path, content, .. } => {
+            FileEvent::Opened { .. } => {
                 self.leave_library(cx);
                 self.visit_file(cx);
                 if self.show_opened_page {
-                    self.show_page_for(path, content, window, cx);
+                    self.show_open_page(window, cx);
+                } else if let Some(key) = session.read(cx).file().active_key() {
+                    self.followed = Some((key.to_string(), self.pages_of(key, cx)));
                 }
             }
             FileEvent::OpenFailed { path, error } => {
@@ -142,11 +145,11 @@ impl Workspace {
             } => match result {
                 Ok(()) => {
                     self.history.file_renamed(from, to);
-                    let content = session.read(cx).file().content().to_string();
+                    self.rename_translations(from, to, window, cx);
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
                     }
-                    self.show_page_for(to, &content, window, cx);
+                    self.show_page_for(to.clone(), window, cx);
                 }
                 Err(_) => {
                     let name = to.rsplit('/').next().unwrap_or(to);
@@ -195,22 +198,30 @@ impl Workspace {
         });
     }
 
-    fn show_page_for(
-        &self,
-        path: &str,
-        content: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(site) = &self.site else { return };
-        let site = site.read(cx);
-        if let Some(route) = site
-            .data
-            .adapter()
-            .route_for_file(&site.root(), path, content)
-        {
-            self.preview
-                .update(cx, |preview, cx| preview.show_file(route, window, cx));
+    fn pages_of(&self, file: &str, cx: &App) -> Vec<FileRoute> {
+        let site = self.site.as_ref();
+        site.map(|site| site.read(cx).data.routes.routes_of(file))
+            .unwrap_or_default()
+    }
+
+    /// Takes the preview to the page of the file with this key, now or once
+    /// it's known where that is.
+    fn show_page_for(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = self.pages_of(&file, cx);
+        self.followed = Some((file, pages.clone()));
+        self.preview
+            .update(cx, |preview, cx| preview.show_file(pages, window, cx));
+    }
+
+    /// Follows the open file's page after a change to the site, such as to
+    /// the file's own `slug`.
+    pub(super) fn show_moved_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((file, pages)) = &self.followed else {
+            return;
+        };
+        let is_open = self.session.read(cx).file().active_key() == Some(file);
+        if is_open && self.pages_of(file, cx) != *pages {
+            self.show_page_for(file.clone(), window, cx);
         }
     }
 
@@ -231,18 +242,10 @@ impl Workspace {
 
     /// The file whose page is at `route`.
     pub(super) fn file_for_route(&self, route: &str, cx: &App) -> Option<FileEntry> {
-        let site = self.site.as_ref()?.read(cx);
-        let (root, adapter) = (site.root(), site.data.adapter());
-        site.data
-            .groups
-            .iter()
-            .flat_map(|group| &group.files)
-            .find(|file| {
-                adapter
-                    .route_for_file(&root, &file.path, "")
-                    .is_some_and(|page| routes_equal(&page.route, route))
-            })
-            .cloned()
+        let data = &self.site.as_ref()?.read(cx).data;
+        let file = data.routes.file_at(route)?;
+        let mut files = data.groups.iter().flat_map(|group| &group.files);
+        files.find(|listed| listed.key() == file).cloned()
     }
 
     pub(super) fn on_editor_event(
@@ -289,6 +292,7 @@ impl Workspace {
         match event {
             LibraryEvent::OpenPage(route) => {
                 let route = route.clone();
+                self.followed = None;
                 self.preview
                     .update(cx, |preview, cx| preview.open_page(route, window, cx));
             }
@@ -328,7 +332,10 @@ impl Workspace {
     fn rename_open_file(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(site) = &self.site else { return };
         let open = self.session.read(cx).file().file_path();
-        match rename_open_filename(open, name, &site.read(cx).data.groups) {
+        let site = site.read(cx);
+        let (root, data) = (site.root(), &site.data);
+        let config = &data.schemas.config;
+        match rename_open_filename(&root, open, name, config, &data.groups, data.adapter()) {
             FilenameRename::Rename { from, to } => return self.rename(&from, &to, cx),
             FilenameRename::Conflict(message) => notify_error(message, window, cx),
             FilenameRename::Unchanged | FilenameRename::Rejected => {}
@@ -353,7 +360,9 @@ impl Workspace {
         let (Some(path), Some(entry)) = (file.file_path(), self.editor.read(cx).entry()) else {
             return;
         };
-        match refresh_filename_template(path, file.content(), entry, template) {
+        let Some(site) = &self.site else { return };
+        let root = site.read(cx).root();
+        match refresh_filename_template(&root, path, file.content(), entry, template) {
             Ok(Some(name)) => self.rename_open_file(&name, window, cx),
             Ok(None) => {}
             Err(message) => notify_error(message, window, cx),
@@ -364,13 +373,16 @@ impl Workspace {
         let Some(site) = self.site.clone() else {
             return;
         };
-        let (root, config) = {
+        let (root, config, adapter) = {
             let site = site.read(cx);
-            (site.root(), site.data.schemas.config.clone())
+            let config = site.data.schemas.config.clone();
+            (site.root(), config, site.data.adapter())
         };
         // A new entry can go into the document that's open.
         let created = self.session.update(cx, |session, cx| {
-            session.change_files(cx, move |_| create_new_file(&root, &group, &config))
+            session.change_files(cx, move |_| {
+                create_new_file(&root, &group, &config, adapter)
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(created) = created.await else { return };
@@ -384,7 +396,10 @@ impl Workspace {
             };
             site.update(cx, |site, cx| site.refresh_now(cx)).await;
             this.update_in(cx, |this, window, cx| match created {
-                CreatedFile::File { path, .. } => {
+                CreatedFile::File { path, notices, .. } => {
+                    for notice in notices {
+                        notify_warning(notice, window, cx);
+                    }
                     let file = this.listed_file(&path, cx);
                     this.open_file(file, true, window, cx);
                 }
@@ -418,37 +433,108 @@ impl Workspace {
             })
     }
 
-    /// The row in the sidebar has already asked.
-    fn delete_file(&mut self, file: FileEntry, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| {
-            session.update_file(cx, |open| open.delete_file(file));
+    /// An entry's translations go by its name too, so they follow it.
+    fn rename_translations(
+        &mut self,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        let renames = {
+            let site = site.read(cx);
+            let data = &site.data;
+            translation_renames(&site.root(), &data.schemas.config, from, to, &data.groups)
+        };
+        if renames.is_empty() {
+            return;
+        }
+        let changed: Vec<_> = renames.iter().map(|(_, to)| to.clone()).collect();
+        let renamed = self.session.update(cx, |session, cx| {
+            session.change_files(cx, move |_| {
+                let mut renames = renames.iter();
+                renames.try_for_each(|(from, to)| rename_entry(from, to))
+            })
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let result = renamed.await;
+            cx.update(|window, cx| {
+                if let Some(Err(error)) = result {
+                    notify_error(error, window, cx);
+                }
+                site.update(cx, |site, cx| site.refresh(changed, cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The row in the sidebar has already asked, but not about a folder that
+    /// goes with the file.
+    fn delete_file(&mut self, file: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(site) = &self.site else { return };
+        let site = site.read(cx);
+        let (root, config, file) = (site.root(), site.data.schemas.config.clone(), file.clone());
+        let found = cx
+            .background_executor()
+            .spawn(async move { deletion(&root, &config, &file) });
+        cx.spawn_in(window, async move |this, cx| {
+            let deletion = found.await;
+            this.update_in(cx, |this, window, cx| {
+                this.confirm_deletion(deletion, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_deletion(
+        &mut self,
+        deletion: Deletion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session.clone();
+        let file = deletion.file.clone();
+        let delete = move |cx: &mut App| {
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |open| open.delete_file(file.clone()));
+            });
+        };
+        let Some((title, description)) = deletion.question() else {
+            return delete(cx);
+        };
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let delete = delete.clone();
+            dialog
+                .title(title.clone())
+                .description(description.clone())
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(true)
+                        .ok_variant(ButtonVariant::Danger)
+                        .ok_text("Delete"),
+                )
+                .on_ok(move |_, _, cx| {
+                    delete(cx);
+                    true
+                })
         });
     }
 
     fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let session = session.clone();
-            dialog
-                .title("Discard unsaved changes?")
-                .description(
-                    "Some edits to this file could not be saved because a field is invalid or \
-                     the last save failed. Closing the editor will discard them.",
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text("Keep editing")
-                        .ok_variant(ButtonVariant::Danger)
-                        .ok_text("Discard and close"),
-                )
-                .on_ok(move |_, _, cx| {
-                    session.update(cx, |session, cx| {
-                        session.update_file(cx, |file| file.close_file());
-                    });
-                    true
-                })
-        });
+        let close = move |_: &mut Window, cx: &mut App| {
+            session.update(cx, |session, cx| {
+                session.update_file(cx, |file| file.close_file());
+            });
+        };
+        let notice = "Some edits to this file could not be saved because the last save failed. \
+                      Closing the editor will discard them.";
+        confirm_loss(notice, "Discard and close", close, |_| {}, window, cx);
     }
 
     /// The file changed on disk in the lines being edited, so only one version

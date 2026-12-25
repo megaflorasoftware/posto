@@ -38,6 +38,8 @@ import {
   rewriteMarkdownImageDestinations,
   rewriteMarkdownMediaDestinations,
 } from "../src/imageLibraryReferences";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
+import { owned } from "./owned";
 
 describe("image library reference updates", () => {
   beforeEach(() => {
@@ -70,7 +72,9 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups: [{ path: "src/content/posts", files: [{ name: "hello.md", path }] }] as FileGroup[],
+      groups: owned(config, root, [
+        { path: "src/content/posts", files: [{ name: "hello.md", path }] },
+      ] as FileGroup[]),
       library,
       relocations: [
         {
@@ -127,7 +131,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -175,13 +179,13 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups: [
+      groups: owned(config, root, [
         {
           label: "posts",
           path: `${root}/src/content/posts`,
           files: [{ name: "hello.mdx", path }],
         },
-      ],
+      ]),
       library,
       relocations: [
         {
@@ -232,6 +236,7 @@ describe("image library reference updates", () => {
       },
     ];
     const plan = await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       groups,
       replacements: new Map([
         ["/images/old%20photo.jpg", "/images/new%20photo.jpg"],
@@ -257,6 +262,7 @@ describe("image library reference updates", () => {
     readStats.delay = true;
 
     await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       groups: [
         {
           label: "posts",
@@ -300,6 +306,7 @@ describe("image library reference updates", () => {
     ];
 
     const plan = await planMarkdownMediaReferenceUpdates({
+      layout: DEFAULT_LAYOUT,
       root: "/site",
       groups,
       replacements: new Map(),
@@ -366,7 +373,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -392,7 +399,7 @@ describe("image library reference updates", () => {
     const repeatedPlan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {
@@ -439,7 +446,7 @@ describe("image library reference updates", () => {
     const plan = await planImageLibraryReferenceUpdates({
       root,
       config,
-      groups,
+      groups: owned(config, root, groups),
       library,
       relocations: [
         {

@@ -4,15 +4,15 @@
 //! logic inside `FieldEditor.tsx`.
 //!
 //! Edits go through the retained YAML (or data) document, so comments, key
-//! order and quoting survive. Each edit returns the whole file's new text and
-//! whether the form validates; hand both to
-//! [`CurrentFile::on_form_edit`](crate::current_file::CurrentFile::on_form_edit).
+//! order and quoting survive. Each edit returns the whole file's new text; hand
+//! it to [`CurrentFile::on_edit`](crate::current_file::CurrentFile::on_edit).
+//! Values the schema rejects aren't in it: see [`Form::unsaved`].
 //!
 //! ```ignore
 //! let mut form = Form::frontmatter(path, file.content(), entry);
 //! let rows = form.rows(&context);
 //! if let Some(change) = form.set_text(&["title".into()], "Hello") {
-//!     file.on_form_edit(change.content, change.valid);
+//!     file.on_edit(change.content);
 //! }
 //! // When the file's content changes from elsewhere (Raw, a reload):
 //! form.sync(file.content());
@@ -25,13 +25,15 @@ use crate::date_values::{
     date_value_from_control, has_time_of_day,
 };
 use crate::form_model::{
-    apply_controlled_templates, as_string, controlled_templates, dotted_path, field_for,
-    new_item_value, reference_options, select_value, select_values, SelectValue,
+    apply_controlled_templates, as_string, field_for, new_item_value, reference_options,
+    select_value, select_values, write_nulls, SelectValue,
 };
+use crate::media::files::Reference;
+use crate::select_options::suggestions;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
-use posto_core::js::decode_uri_component;
-use posto_core::media::paths::{media_input_path, resolve_media, resolve_media_for_value};
+use posto_core::js::scalar_string;
+use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
 use posto_core::posto::annotations::is_locked_field;
 use posto_core::project::data_document::{
@@ -45,25 +47,29 @@ use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
     collection_files, new_entry_extension, new_entry_folder, takes_entries,
 };
-use posto_core::schema::validate::{validate_form, Errors};
-use posto_core::schema::{field_applies, frontmatter_fields, missing_value, plain_date_field};
+use posto_core::schema::usage::{fields_in, has_guesses};
+use posto_core::schema::validate::{hint, validate_form, Errors};
+use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme, Label,
-    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
-    UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme,
+    Inherited, Label, ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
+    TemplateEditBehavior, UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
-/// What an edit produced: the file's new text, and whether the form
-/// validates (only valid forms are saved).
+mod held;
+
+use held::Held;
+pub use held::{named_error, Unsaved};
+
+/// What an edit produced: the file's new text, which can always be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormChange {
     pub content: String,
-    pub valid: bool,
 }
 
 /// Why the form can't be shown.
@@ -129,6 +135,8 @@ pub enum Control {
         disabled: bool,
         /// A manual template the user can regenerate the value from.
         regenerate: Option<String>,
+        /// Values other entries have that go with what's typed.
+        suggestions: Vec<String>,
     },
     /// `text` fields, and types the form doesn't know.
     LongText {
@@ -256,7 +264,16 @@ pub struct FieldRow {
     pub label: Option<String>,
     pub required: bool,
     pub description: Option<String>,
+    /// What the file gets here from elsewhere in the site, if it's in use.
+    pub inherited: Option<String>,
     pub error: Option<String>,
+    /// The error keeps this value from being saved. Otherwise it's about what
+    /// the file has.
+    pub unsaved: bool,
+    /// Something that may be a mistake, but doesn't have to be.
+    pub hint: Option<String>,
+    /// What the site's build uses while there's no value.
+    pub placeholder: Option<String>,
     /// Posto sets this field itself (`value=` annotation).
     pub locked: bool,
     pub actions: Vec<FieldAction>,
@@ -279,8 +296,12 @@ enum Document {
         locator: DataEntryLocator,
         entry: DataEntryRef,
     },
-    /// An entry being created from a reference field, held in memory.
-    Draft { doc: EditableDoc },
+    /// Values held in memory: an entry being created from a reference field,
+    /// or with their own `fields`, an image library entry's.
+    Draft {
+        doc: EditableDoc,
+        fields: Option<Vec<Field>>,
+    },
     /// An MDX component's props: plain values with their own field list.
     Props { fields: Vec<Field> },
 }
@@ -319,9 +340,9 @@ pub struct Form {
     document: Document,
     last_emitted: Option<String>,
     processed: String,
-    /// Opening a file never changes it: schema defaults for absent keys are
-    /// written with the first real edit.
-    defaults_applied: bool,
+    /// Opening a file never changes it: the `null`s its schema requires are
+    /// written with the first edit of a field.
+    nulls_written: bool,
     /// Fields read from the frontmatter's shape when there's no schema.
     /// Recomputed only for outside content, so fields don't shift while the
     /// user types.
@@ -329,6 +350,8 @@ pub struct Form {
     values: Map<String, Value>,
     errors: Errors,
     lists: HashMap<String, ListRows>,
+    /// What isn't in the document, in the order it's in the form.
+    held: Vec<Held>,
     /// Values templates and media folders expand over, when they aren't the
     /// form's own (component props use the file's frontmatter).
     outside_values: Option<Map<String, Value>>,
@@ -383,6 +406,18 @@ fn list_limits(field: &Field) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// The fields for a file's own values, where the collection has none or only
+/// guesses.
+fn own_fields(entry: Option<&Collection>, values: &Map<String, Value>) -> Vec<Field> {
+    match entry.filter(|entry| has_guesses(&entry.fields)) {
+        Some(entry) => {
+            let fields = frontmatter_fields(entry).into_iter().cloned();
+            fields_in(&fields.collect::<Vec<_>>(), values)
+        }
+        None => infer_fields(values),
+    }
+}
+
 /// How a date field is edited, and what the picker shows.
 pub fn date_control(field: &Field, raw: &str) -> (DateGranularity, String) {
     let time = field.options.time == Some(true);
@@ -418,7 +453,7 @@ pub fn date_input_value(field: &Field, raw: &str, input: &str) -> String {
 
 /// TOML has no null, so a key that may be null but has to be there takes a
 /// value like any other required one.
-fn require_value(field: &mut Field) {
+pub(crate) fn require_value(field: &mut Field) {
     if field.options.empty_as_null.take() == Some(true) {
         field.required = Some(true);
     }
@@ -434,6 +469,27 @@ fn yaml_text(value: Option<&Value>) -> String {
             doc.to_yaml().trim_end().to_string()
         }
         scalar => as_string(scalar),
+    }
+}
+
+/// Says what a file inherits. A control shows a single value itself.
+fn inherited_text(inherited: &Inherited) -> String {
+    let source = &inherited.source;
+    let text = match &inherited.value {
+        None => return format!("Set in {source}"),
+        Some(Value::Array(items))
+            if !items.iter().any(|item| item.is_array() || item.is_object()) =>
+        {
+            let items: Vec<String> = items.iter().map(scalar_string).collect();
+            items.join(", ")
+        }
+        Some(Value::Array(_) | Value::Object(_)) => return format!("Set in {source}"),
+        Some(value) if inherited.joined => scalar_string(value),
+        Some(_) => return format!("From {source}"),
+    };
+    match inherited.joined {
+        true => format!("Added by {source}: {text}"),
+        false => format!("From {source}: {text}"),
     }
 }
 
@@ -563,7 +619,6 @@ impl Form {
         let values = parsed.doc.plain_values();
         let mut form = Self {
             path: path.to_string(),
-            entry,
             document: Document::Frontmatter {
                 parsed,
                 body_prefix,
@@ -571,14 +626,16 @@ impl Form {
             },
             last_emitted: None,
             processed: content.to_string(),
-            defaults_applied: false,
-            inferred: infer_fields(&values),
+            nulls_written: false,
+            inferred: own_fields(entry.as_ref(), &values),
+            entry,
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
+            held: Vec::new(),
             outside_values: None,
         };
-        form.errors = validate_form(&form.fields(), &form.values);
+        form.refresh();
         form
     }
 
@@ -595,7 +652,6 @@ impl Form {
         let values = data_entry_values(&parsed, &locator).unwrap_or_default();
         let mut form = Self {
             path: path.to_string(),
-            entry: Some(entry),
             document: Document::Data {
                 parsed,
                 locator,
@@ -603,14 +659,16 @@ impl Form {
             },
             last_emitted: None,
             processed: content.to_string(),
-            defaults_applied: false,
-            inferred: infer_fields(&values),
+            nulls_written: false,
+            inferred: own_fields(Some(&entry), &values),
+            entry: Some(entry),
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
+            held: Vec::new(),
             outside_values: None,
         };
-        form.errors = validate_form(&form.fields(), &form.values);
+        form.refresh();
         form
     }
 
@@ -633,21 +691,40 @@ impl Form {
         for (name, value) in &values {
             doc.set(&[name.as_str().into()], value, SetOptions::default());
         }
+        Self::draft(
+            path,
+            Some(collection),
+            Document::Draft { doc, fields: None },
+        )
+    }
+
+    /// An image library entry's values, with their own `fields`. Edits change
+    /// the values only; read what can be saved with [`Form::draft_values`].
+    pub fn record(path: &str, fields: Vec<Field>, values: &Map<String, Value>) -> Self {
+        let document = Document::Draft {
+            doc: record_doc(values),
+            fields: Some(fields),
+        };
+        Self::draft(path.to_string(), None, document)
+    }
+
+    fn draft(path: String, entry: Option<Collection>, document: Document) -> Self {
         let mut form = Self {
             path,
-            entry: Some(collection),
-            document: Document::Draft { doc },
+            entry,
+            document,
             last_emitted: None,
             processed: String::new(),
-            // The draft has its defaults already.
-            defaults_applied: true,
-            inferred: infer_fields(&values),
-            values,
+            nulls_written: true,
+            inferred: Vec::new(),
+            values: Map::new(),
             errors: Errors::default(),
             lists: HashMap::new(),
+            held: Vec::new(),
             outside_values: None,
         };
-        form.errors = validate_form(&form.fields(), &form.values);
+        form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
+        form.refresh();
         form
     }
 
@@ -667,22 +744,37 @@ impl Form {
             document: Document::Props { fields },
             last_emitted: None,
             processed: String::new(),
-            defaults_applied: true,
+            nulls_written: true,
             inferred: Vec::new(),
             values,
             errors: Errors::default(),
             lists: HashMap::new(),
+            held: Vec::new(),
             outside_values: None,
         };
         form.errors = validate_form(&form.fields(), &form.values);
         form
     }
 
-    /// Replaces a props form's values from outside (the card's props
+    /// Replaces a props or record form's values from outside (the card's props
     /// changed), keeping list row ids and expansion. Nothing happens when
     /// they are the same, in the same order. Other forms re-read their
     /// file with [`Form::sync`] instead, so this ignores them.
     pub fn set_values(&mut self, values: Map<String, Value>) {
+        let before = self.file_values();
+        if let Document::Draft {
+            doc,
+            fields: Some(_),
+        } = &mut self.document
+        {
+            if !before.iter().eq(values.iter()) {
+                *doc = record_doc(&values);
+                self.keep_held(&before);
+                self.refresh();
+                self.fit_lists();
+            }
+            return;
+        }
         if !matches!(self.document, Document::Props { .. }) || self.values.iter().eq(values.iter())
         {
             return;
@@ -716,14 +808,40 @@ impl Form {
     pub fn set_entry(&mut self, entry: Option<Collection>) {
         let inferred = self.infers_fields();
         self.entry = entry;
-        if !inferred && self.infers_fields() {
+        if self.guesses_fields() {
+            let shown = std::mem::take(&mut self.inferred);
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
+            // One whose value was just cleared stays, though no entry has it
+            // any more.
+            for field in shown {
+                if !self.inferred.iter().any(|known| known.name == field.name) {
+                    self.inferred.push(field);
+                }
+            }
+        } else if !inferred && self.infers_fields() {
             self.inferred = infer_fields(&self.values);
         }
+        self.refresh();
+    }
+
+    /// Whether the collection's fields are a guess, to which the file adds
+    /// what's different in it.
+    fn guesses_fields(&self) -> bool {
+        let entry = self.entry.as_ref();
+        entry.is_some_and(|entry| has_guesses(&entry.fields))
     }
 
     /// Whether the fields come from the values, for want of a schema.
     fn infers_fields(&self) -> bool {
-        !matches!(self.document, Document::Props { .. })
+        let given = matches!(
+            self.document,
+            Document::Props { .. }
+                | Document::Draft {
+                    fields: Some(_),
+                    ..
+                }
+        );
+        !given
             && self
                 .entry
                 .as_ref()
@@ -743,15 +861,22 @@ impl Form {
         match &self.document {
             Document::Frontmatter { parsed, .. } => parsed.doc.format() == DocumentFormat::Toml,
             Document::Data { entry, .. } => entry.format == DataFormat::Toml,
-            Document::Draft { doc } => doc.format() == DocumentFormat::Toml,
+            Document::Draft { doc, .. } => doc.format() == DocumentFormat::Toml,
             Document::Props { .. } => false,
         }
     }
 
     fn declared_fields(&self) -> Vec<Field> {
         match (&self.document, &self.entry) {
-            (Document::Props { fields }, _) => fields.clone(),
-            (_, Some(entry)) if !self.infers_fields() => {
+            (
+                Document::Props { fields }
+                | Document::Draft {
+                    fields: Some(fields),
+                    ..
+                },
+                _,
+            ) => fields.clone(),
+            (_, Some(entry)) if !self.infers_fields() && !self.guesses_fields() => {
                 frontmatter_fields(entry).into_iter().cloned().collect()
             }
             _ => self.inferred.clone(),
@@ -785,13 +910,8 @@ impl Form {
         }
     }
 
-    /// The draft dialog reads its document directly; the forms read the
-    /// values as of the last edit.
     fn current_value(&self, path: &[PathSegment]) -> Option<Value> {
-        match &self.document {
-            Document::Draft { doc } => doc.get(path),
-            _ => value_in(&self.values, path).cloned(),
-        }
+        value_in(&self.values, path).cloned()
     }
 
     /// The field at `path`, in the branch the values pick.
@@ -800,28 +920,23 @@ impl Form {
     }
 
     /// The default the site's build uses for the first missing key on `path`,
-    /// with the path to it and its field.
-    fn build_default<'p>(
-        &self,
-        path: &'p [PathSegment],
-    ) -> Option<(&'p [PathSegment], Field, Value)> {
+    /// and how much of the path leads there.
+    fn build_default(&self, path: &[PathSegment]) -> Option<(usize, Value)> {
         if matches!(self.document, Document::Props { .. }) {
             return None;
         }
         let missing = (1..=path.len()).find(|end| self.current_value(&path[..*end]).is_none())?;
-        let missing = &path[..missing];
-        let field = self.field(missing)?;
-        let default = field.options.build_default.clone()?;
-        Some((missing, field, default))
+        let field = self.field(&path[..missing])?;
+        Some((missing, field.options.build_default?))
     }
 
     /// The value the site has at `path`: the file's, or else the default its
     /// build uses.
     fn effective_value(&self, path: &[PathSegment]) -> Option<Value> {
         self.current_value(path).or_else(|| {
-            let (missing, _, default) = self.build_default(path)?;
+            let (missing, default) = self.build_default(path)?;
             let inside = Map::from_iter([(String::new(), default)]);
-            let path = [&["".into()], &path[missing.len()..]].concat();
+            let path = [&["".into()], &path[missing..]].concat();
             value_in(&inside, &path).cloned()
         })
     }
@@ -858,17 +973,14 @@ impl Form {
         match &self.document {
             Document::Frontmatter { parsed, .. } => serialize_file(parsed),
             Document::Data { parsed, .. } => serialize_data_document(parsed),
-            Document::Draft { doc } => doc.source().to_string(),
+            Document::Draft { doc, .. } => doc.source().to_string(),
             Document::Props { .. } => String::new(),
         }
     }
 
-    /// The draft's values, for saving it.
+    /// The values to save, without those in [`Form::unsaved`].
     pub fn draft_values(&self) -> Map<String, Value> {
-        match &self.document {
-            Document::Draft { doc } => doc.plain_values(),
-            _ => self.values.clone(),
-        }
+        self.file_values()
     }
 
     /// The file's content changed. Content this form produced is ignored;
@@ -878,9 +990,10 @@ impl Form {
         if content == shown {
             return;
         }
+        let before = self.file_values();
         self.processed = content.to_string();
         self.last_emitted = None;
-        self.defaults_applied = false;
+        self.nulls_written = false;
         match &mut self.document {
             Document::Frontmatter {
                 parsed,
@@ -909,10 +1022,11 @@ impl Form {
             }
             Document::Draft { .. } | Document::Props { .. } => return,
         }
-        if self.infers_fields() {
-            self.inferred = infer_fields(&self.values);
+        if self.infers_fields() || self.guesses_fields() {
+            self.inferred = own_fields(self.entry.as_ref(), &self.values);
         }
-        self.errors = validate_form(&self.fields(), &self.values);
+        self.keep_held(&before);
+        self.refresh();
         self.fit_lists();
     }
 
@@ -920,63 +1034,37 @@ impl Form {
         self.notice().is_none()
     }
 
-    /// `inside` is the list or object the edit changes a part of. If it's only
-    /// there by default, the file needs all of it.
+    /// `inside` is the list or object the edit changes a part of.
     fn before_edit(&mut self, inside: &[PathSegment]) {
-        if let Some((path, field, default)) = self.build_default(inside) {
+        if !std::mem::replace(&mut self.nulls_written, true) {
+            let fields = self.fields();
             match &mut self.document {
-                Document::Frontmatter { parsed, .. } => {
-                    parsed.doc.set_field(path, &field, &default)
-                }
+                Document::Frontmatter { parsed, .. } => write_nulls(&mut parsed.doc, &fields, &[]),
                 Document::Data {
                     parsed, locator, ..
-                } => {
-                    let full = [locator.path.as_slice(), path].concat();
-                    set_data_value(parsed, &full, &default, SetOptions::default());
-                }
-                Document::Draft { doc } => doc.set_field(path, &field, &default),
-                Document::Props { .. } => {}
+                } => write_nulls(&mut parsed.doc, &fields, &locator.path),
+                Document::Draft { .. } | Document::Props { .. } => {}
             }
         }
-        if self.defaults_applied {
-            return;
-        }
-        self.defaults_applied = true;
-        let fields = self.fields();
-        match &mut self.document {
-            Document::Frontmatter { parsed, .. } => parsed.doc.materialize_defaults(&fields, &[]),
-            Document::Data {
-                parsed, locator, ..
-            } => materialize_data_defaults(parsed, locator, &fields, &[]),
-            Document::Draft { .. } | Document::Props { .. } => {}
-        }
+        self.open_containers(inside);
     }
 
     fn emit(&mut self) -> FormChange {
-        self.values = match &self.document {
-            Document::Frontmatter { parsed, .. } => parsed.doc.plain_values(),
-            Document::Data {
-                parsed, locator, ..
-            } => data_entry_values(parsed, locator).unwrap_or_default(),
-            Document::Draft { doc } => doc.plain_values(),
-            Document::Props { .. } => std::mem::take(&mut self.values),
-        };
-        self.errors = validate_form(&self.fields(), &self.values);
+        self.refresh();
         self.fit_lists();
-        let valid = self.errors.is_empty();
         if let Document::Draft { .. } | Document::Props { .. } = self.document {
             return FormChange {
                 content: String::new(),
-                valid,
             };
         }
         let content = self.content();
         self.last_emitted = Some(content.clone());
-        FormChange { content, valid }
+        FormChange { content }
     }
 
-    /// Sets (or with `None`, removes) the value at `path`, then recomputes
-    /// controlled fields. `None` while the form can't be edited.
+    /// Sets (or with `None`, clears) the value at `path`, then recomputes
+    /// controlled fields. A value the schema rejects stays out of the document:
+    /// see [`Form::unsaved`]. `None` while the form can't be edited.
     pub fn edit(&mut self, path: &[PathSegment], value: Option<Value>) -> Option<FormChange> {
         if !self.editable() {
             return None;
@@ -986,14 +1074,18 @@ impl Form {
         if kind == Some(UNSUPPORTED) {
             return None;
         }
+        let props = matches!(self.document, Document::Props { .. });
+        let value = match props {
+            true => value,
+            false => match self.accept(path, field.as_ref(), value) {
+                Some(value) => value,
+                None => return Some(self.emit()),
+            },
+        };
         self.before_edit(&path[..path.len().saturating_sub(1)]);
         let date_field = plain_date_field(field.as_ref());
-        let props = matches!(self.document, Document::Props { .. });
-        let value = value.or_else(|| {
-            let options = &field.as_ref()?.options;
-            let item = matches!(path.last(), Some(PathSegment::Index(_)));
-            (options.empty_as_null == Some(true) && !props && !item).then_some(Value::Null)
-        });
+        let (shown, given) = (path, value.clone());
+        let path = &self.file_path(path);
         let entry = self.entry.clone();
         // Inferred fields exist only while their key does, so a cleared
         // control writes "" instead of deleting it, or null where text would be
@@ -1014,7 +1106,7 @@ impl Form {
                     None => parsed.doc.delete(path),
                     Some(value) => parsed.doc.set(path, &value, SetOptions { date_field }),
                 }
-                apply_controlled_templates(&mut parsed.doc, entry.as_ref());
+                apply_controlled_templates(&mut parsed.doc, &[], entry.as_ref());
             }
             Document::Data {
                 parsed, locator, ..
@@ -1024,14 +1116,14 @@ impl Form {
                     None => delete_data_value(parsed, &full),
                     Some(value) => set_data_value(parsed, &full, &value, SetOptions { date_field }),
                 }
-                apply_data_templates(parsed, locator, entry.as_ref());
+                apply_controlled_templates(&mut parsed.doc, &locator.path, entry.as_ref());
             }
-            Document::Draft { doc } => {
+            Document::Draft { doc, .. } => {
                 match value {
                     None => doc.delete(path),
                     Some(value) => doc.set(path, &value, SetOptions::default()),
                 }
-                apply_controlled_templates(doc, entry.as_ref());
+                apply_controlled_templates(doc, &[], entry.as_ref());
             }
             Document::Props { .. } => {
                 // A cleared list item keeps an "" placeholder so its row
@@ -1046,12 +1138,15 @@ impl Form {
                 update_prop(&mut self.values, path, |_| leaf);
             }
         }
+        if !props {
+            self.confirm(shown, given.as_ref());
+        }
         Some(self.emit())
     }
 
     /// Text-like input (string, text, a date the picker can't read).
     /// Clearing it removes the key, so optional fields don't leave `key: ""`
-    /// behind.
+    /// behind. A required field keeps an empty value, if it can have one.
     pub fn set_text(&mut self, path: &[PathSegment], text: &str) -> Option<FormChange> {
         let value = (!text.is_empty()).then(|| Value::String(text.to_string()));
         self.edit(path, value)
@@ -1095,20 +1190,29 @@ impl Form {
     /// a referenced field is empty.
     pub fn regenerate(&mut self, path: &[PathSegment], template: &str) -> Option<FormChange> {
         let values = match &self.document {
-            Document::Draft { doc } => doc.plain_values(),
+            Document::Draft { .. } => self.file_values(),
             _ => self.template_values(),
         };
         let expanded = expand_field_template(template, &values)?;
         self.edit(path, Some(Value::String(expanded)))
     }
 
-    /// Adds an item built from the list field's defaults. A new object item
-    /// starts expanded.
+    /// Adds an item built from the list field's defaults, or a row for one the
+    /// user has to give a value first. A new object item starts expanded.
     pub fn list_append(&mut self, path: &[PathSegment]) -> Option<FormChange> {
         let field = self.field(path)?;
         let objects = field.kind == "object";
         let len = self.list_len(path);
-        let change = self.list_append_value(path, new_item_value(&field))?;
+        let value = match new_item_value(&field) {
+            Some(value) => value,
+            None if matches!(self.document, Document::Props { .. }) => "".into(),
+            None => {
+                self.editable().then(|| self.list_rows(path, len))?;
+                self.hold_item(path, len);
+                return Some(self.emit());
+            }
+        };
+        let change = self.list_append_value(path, value)?;
         if objects {
             self.list_rows(path, len).expanded.insert(len);
         }
@@ -1124,6 +1228,7 @@ impl Form {
         self.list_rows(path, len);
         self.before_edit(path);
         let field = self.field(path);
+        let path = &self.file_path(path);
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => match &field {
                 Some(field) => parsed.doc.push_field(path, field, &value),
@@ -1131,8 +1236,14 @@ impl Form {
             },
             Document::Data {
                 parsed, locator, ..
-            } => append_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), &value),
-            Document::Draft { doc } => doc.push(path, &value),
+            } => {
+                let full = [locator.path.as_slice(), path].concat();
+                match &field {
+                    Some(field) => parsed.doc.push_field(&full, field, &value),
+                    None => append_data_list_item(parsed, &full, &value),
+                }
+            }
+            Document::Draft { doc, .. } => doc.push(path, &value),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -1167,18 +1278,28 @@ impl Form {
             })
             .collect();
         let key = key_of(path);
-        self.remap_nested(&key, |item| match item {
+        let remap = |item: usize| match item {
             item if item == index => None,
             item if item > index => Some(item - 1),
             item => Some(item),
-        });
-        self.before_edit(path);
+        };
+        self.remap_nested(&key, remap);
+        let held = self.is_held_item(&joined(path, index));
+        if !held {
+            self.before_edit(path);
+        }
+        let (list, index) = (path, self.file_index(path, index));
+        let path = &self.file_path(path);
+        self.remap_held(list, remap);
+        if held {
+            return Some(self.emit());
+        }
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => parsed.doc.remove_item(path, index),
             Document::Data {
                 parsed, locator, ..
             } => remove_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), index),
-            Document::Draft { doc } => doc.remove_item(path, index),
+            Document::Draft { doc, .. } => doc.remove_item(path, index),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -1227,13 +1348,23 @@ impl Form {
             .collect();
         let key = key_of(path);
         self.remap_nested(&key, remap);
-        self.before_edit(path);
+        let held = self.is_held_item(&joined(path, from));
+        if !held {
+            self.before_edit(path);
+        }
+        let (list, from) = (path, self.file_index(path, from));
+        let path = &self.file_path(path);
+        self.remap_held(list, remap);
+        if held {
+            return Some(self.emit());
+        }
+        let to = self.file_index(list, to);
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => parsed.doc.move_item(path, from, to),
             Document::Data {
                 parsed, locator, ..
             } => move_data_list_item(parsed, &[locator.path.as_slice(), path].concat(), from, to),
-            Document::Draft { doc } => doc.move_item(path, from, to),
+            Document::Draft { doc, .. } => doc.move_item(path, from, to),
             Document::Props { .. } => update_prop(&mut self.values, path, |current| {
                 let mut items = match current {
                     Some(Value::Array(items)) => items,
@@ -1265,7 +1396,6 @@ impl Form {
         if !self.editable() {
             return None;
         }
-        self.before_edit(&[]);
         let Document::Frontmatter {
             parsed,
             body_prefix,
@@ -1283,11 +1413,7 @@ impl Form {
         *body = text;
         let content = serialize_file(parsed);
         self.last_emitted = Some(content.clone());
-        // Validity as of the last field edit, as in the TypeScript.
-        Some(FormChange {
-            content,
-            valid: self.errors.is_empty(),
-        })
+        Some(FormChange { content })
     }
 
     fn list_len(&self, path: &[PathSegment]) -> usize {
@@ -1412,8 +1538,21 @@ impl Form {
                 actions.insert(0, FieldAction::PickImage { media, cdn_source });
             }
         }
+        let value = self.current_value(&path);
+        let text = matches!(field.kind.as_str(), "string" | "text" | "number");
+        let default = field.options.build_default.as_ref().filter(|_| text);
+        let error = self.errors.get(&key).map(str::to_string);
+        let inherited = field.options.inherited.as_ref();
+        let inherited = inherited
+            .filter(|inherited| inherited.joined || value.is_none())
+            .map(inherited_text);
         FieldRow {
-            error: self.errors.get(&key).map(str::to_string),
+            unsaved: self.is_unsaved(&path),
+            hint: hint(field, value.as_ref()).filter(|_| error.is_none()),
+            placeholder: default
+                .map(|default| as_string(Some(default)))
+                .filter(|text| !text.is_empty() && value.is_none()),
+            error,
             key,
             path,
             name: field.name.clone(),
@@ -1421,6 +1560,7 @@ impl Form {
             label,
             required: field.required == Some(true),
             description: field.description.clone().filter(|text| !text.is_empty()),
+            inherited,
             locked: is_locked_field(field),
             actions,
             control,
@@ -1482,11 +1622,13 @@ impl Form {
                     .filter(|schema| schema.edit_behavior == TemplateEditBehavior::Manual)
                     .and_then(|schema| schema.template.clone())
                     .filter(|template| !template.is_empty());
+                let suggestions = self.suggestions(field, &path, &text);
                 Control::Text {
                     value: text,
                     rows: template_schema.and_then(|schema| schema.rows).unwrap_or(1),
                     disabled: locked || controlled,
                     regenerate,
+                    suggestions,
                 }
             }
             "number" => Control::Number {
@@ -1541,50 +1683,40 @@ impl Form {
         self.shell(field, path, control, actions, context)
     }
 
+    fn suggestions(&self, field: &Field, path: &[PathSegment], text: &str) -> Vec<String> {
+        let Some(known) = &field.options.suggestions else {
+            return Vec::new();
+        };
+        let list = match path.split_last() {
+            Some((PathSegment::Index(_), list)) => self.effective_value(list),
+            _ => None,
+        };
+        let items = list.as_ref().and_then(Value::as_array);
+        let taken: Vec<_> = items
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        suggestions(known, text, &taken)
+    }
+
     fn image_control(&self, field: &Field, value: &str, context: &FormContext) -> ImageControl {
         let values = self.template_values();
         let media = resolve_media(context.config, field, Some(&values));
-        let value_media = (!value.is_empty())
-            .then(|| resolve_media_for_value(context.config, field, value, &values))
-            .flatten();
         let preview_path = if value.is_empty() {
             None
         } else if is_remote_media_url(value) {
             Some(value.to_string())
         } else {
-            let library_media = context
-                .config
-                .media_libraries
-                .iter()
-                .flatten()
-                .map(|library| {
-                    let input = library_input(&library.base);
-                    MediaEntry {
-                        name: format!("library:{}", library.collection),
-                        output: format!("/{input}"),
-                        input,
-                        ..MediaEntry::default()
-                    }
-                });
-            let candidates: Vec<MediaEntry> = value_media
-                .iter()
-                .chain(media.iter())
-                .cloned()
-                .chain(context.config.media.iter().cloned())
-                .chain(library_media)
-                .collect();
-            candidates
-                .iter()
-                .find_map(|candidate| {
-                    media_input_path(context.root, candidate, value, self.document_path())
-                })
-                .or_else(|| {
-                    // Malformed percent escapes stay as written.
-                    let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
-                    value
-                        .starts_with('/')
-                        .then(|| format!("{}/public{decoded}", context.root))
-                })
+            Reference {
+                root: context.root,
+                config: context.config,
+                document: self.document_path(),
+                field,
+                values: &values,
+                value,
+            }
+            .file()
         };
         let cdn_source = media
             .as_ref()
@@ -1717,15 +1849,16 @@ impl Form {
         if is_remote_media_url(&value) {
             return Some(value);
         }
-        let values = self.template_values();
-        let media = resolve_media(context.config, image, Some(&values))?;
-        media_input_path(context.root, &media, &value, self.document_path())
+        Reference {
+            root: context.root,
+            config: context.config,
+            document: self.document_path(),
+            field: image,
+            values: &self.template_values(),
+            value: &value,
+        }
+        .file()
     }
-}
-
-fn library_input(base: &str) -> String {
-    let base = base.strip_prefix("./").unwrap_or(base);
-    base.trim_matches('/').to_string()
 }
 
 fn create_reference_action(config: &SiteConfig, field: &Field) -> FieldAction {
@@ -1759,71 +1892,10 @@ fn body_prefix(body: &str) -> String {
     }
 }
 
-/// The data form's version of [`materialize_defaults`]: unlike the
-/// frontmatter one, it also descends into absent objects, so their
-/// children's defaults are written.
-fn materialize_data_defaults(
-    parsed: &mut ParsedDataDocument,
-    locator: &DataEntryLocator,
-    fields: &[Field],
-    base: &[PathSegment],
-) {
-    for field in fields {
-        let path = joined(base, field.name.clone());
-        let current = data_entry_values(parsed, locator).unwrap_or_default();
-        let value = value_in(&current, &path);
-        let empty = Map::new();
-        let record = match base {
-            [] => Some(&current),
-            base => value_in(&current, base).and_then(Value::as_object),
-        };
-        let missing = missing_value(field, record.unwrap_or(&empty))
-            // An object that isn't there takes a default to create.
-            .filter(|missing| record.is_some() || !missing.is_null());
-        match (missing, value) {
-            (Some(missing), None) => {
-                let full = [locator.path.as_slice(), &path].concat();
-                let options = SetOptions {
-                    date_field: plain_date_field(Some(field)),
-                };
-                set_data_value(parsed, &full, &missing, options);
-            }
-            _ if field.kind == "object" && !field.is_list() => {
-                if let Some(children) = &field.fields {
-                    materialize_data_defaults(parsed, locator, children, &path);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn apply_data_templates(
-    parsed: &mut ParsedDataDocument,
-    locator: &DataEntryLocator,
-    entry: Option<&Collection>,
-) {
-    let controlled = controlled_templates(entry);
-    for _ in 0..=controlled.len() {
-        let mut changed = false;
-        for (name, template) in &controlled {
-            let values = data_entry_values(parsed, locator).unwrap_or_default();
-            let Some(expanded) = expand_field_template(template, &values) else {
-                continue;
-            };
-            let path = dotted_path(name);
-            let expanded = Value::String(expanded);
-            if value_in(&values, &path) == Some(&expanded) {
-                continue;
-            }
-            let full = [locator.path.as_slice(), &path].concat();
-            set_data_value(parsed, &full, &expanded, SetOptions::default());
-            changed = true;
-        }
-        if !changed {
-            break;
-        }
-    }
+/// Values as a document to edit.
+fn record_doc(values: &Map<String, Value>) -> EditableDoc {
+    let source = serde_json::to_string(values).unwrap_or_default();
+    EditableDoc::parse(&source, DocumentFormat::Json)
 }
 
 /// Writes a props form edit: `update` gets the value at `path` (the prop
@@ -1942,8 +2014,7 @@ mod tests {
         assert_eq!(
             change,
             FormChange {
-                content: String::new(),
-                valid: true
+                content: String::new()
             }
         );
         // No default for `count` was written; keys keep their order.
@@ -1951,8 +2022,8 @@ mod tests {
         assert_eq!(keys, ["title", "links", "extra"]);
 
         // Clearing removes the key and the form reports it invalid.
-        let change = form.set_text(&[key("title")], "").expect("editable");
-        assert!(!change.valid);
+        form.set_text(&[key("title")], "").expect("editable");
+        assert!(!form.is_valid());
         assert!(!form.values().contains_key("title"));
 
         // A cleared member drops out; a cleared list item keeps "".
@@ -2124,7 +2195,7 @@ mod tests {
             .expect("editable");
         assert_eq!(
             change.content,
-            "---\n# when\ndate: \"Jul 09 2022\"\ndraft: false\n---\n\nBody\n"
+            "---\n# when\ndate: \"Jul 09 2022\"\n---\n\nBody\n"
         );
         form.sync(&change.content);
         let change = form.edit_body("New").expect("editable");
@@ -2190,7 +2261,7 @@ mod tests {
         assert!(form.set_text(&[key("title")], "x").is_none());
     }
 
-    /// A schema whose defaults the first edit writes, even of the body.
+    /// A schema with a default, which edits don't write.
     fn posts() -> Collection {
         serde_json::from_value(json!({
             "name": "posts", "type": "collection", "path": "posts",
@@ -2211,15 +2282,15 @@ mod tests {
         let cases = [
             (
                 "+++\ntitle = 'One' # c\ndate = 2024-02-01\n+++\n\nBody\n",
-                "+++\ntitle = \"Two\" # c\ndate = 2025-01-02\ndraft = false\n\n[[gallery]]\nsrc = \"a.png\"\n+++\n\nNew\n",
+                "+++\ntitle = \"Two\" # c\ndate = 2025-01-02\n\n[[gallery]]\nsrc = \"a.png\"\n+++\n\nNew\n",
             ),
             (
                 "{\n  \"title\": \"One\",\n  \"date\": \"2024-02-01\"\n}\n\nBody\n",
-                "{\n  \"title\": \"Two\",\n  \"date\": \"2025-01-02\",\n  \"draft\": false,\n  \"gallery\": [\n    {\n      \"src\": \"a.png\"\n    }\n  ]\n}\n\nNew\n",
+                "{\n  \"title\": \"Two\",\n  \"date\": \"2025-01-02\",\n  \"gallery\": [\n    {\n      \"src\": \"a.png\"\n    }\n  ]\n}\n\nNew\n",
             ),
             (
                 "\u{feff}--- \r\ntitle: One\r\ndate: 2024-02-01\r\n---\r\n\r\nBody\r\n",
-                "\u{feff}--- \r\ntitle: \"Two\"\r\ndate: 2025-01-02\r\ndraft: false\r\ngallery:\r\n  - src: \"a.png\"\r\n---\r\n\r\nNew\r\n",
+                "\u{feff}--- \r\ntitle: \"Two\"\r\ndate: 2025-01-02\r\ngallery:\r\n  - src: \"a.png\"\r\n---\r\n\r\nNew\r\n",
             ),
         ];
         for (before, after) in cases {
@@ -2237,17 +2308,14 @@ mod tests {
     }
 
     #[test]
-    fn a_body_edit_writes_defaults_into_the_block_there_is() {
+    fn a_body_edit_changes_nothing_else() {
         let mut form = Form::frontmatter(
             "/site/posts/a.md",
             "+++\ntitle = 'One'\n+++\nBody",
             Some(posts()),
         );
         let change = form.edit_body("New").expect("editable");
-        assert_eq!(
-            change.content,
-            "+++\ntitle = 'One'\ndraft = false\n+++\nNew"
-        );
+        assert_eq!(change.content, "+++\ntitle = 'One'\n+++\nNew");
     }
 
     #[test]
@@ -2311,5 +2379,64 @@ mod tests {
         form.set_date(&[key("date")], "2025-03-04")
             .expect("editable");
         assert!(form.content().contains("\ndate: 2025-03-04\n"));
+    }
+
+    /// Values from a folder's data file are shown, and stay out of the file.
+    #[test]
+    fn inherited_values_are_shown_but_not_written() {
+        let entry: Collection = serde_json::from_value(json!({
+            "name": "posts", "type": "collection", "path": "posts",
+            "fields": [
+                {"name": "title", "type": "string"},
+                {"name": "layout", "type": "string"},
+                {"name": "comments", "type": "boolean"},
+                {"name": "permalink", "type": "string"},
+                {"name": "tags", "type": "string", "list": true}
+            ],
+            "inherited": [
+                {"path": "", "source": "_config.yml", "values": {"layout": "base", "tags": ["all"]}, "joined": ["tags"]},
+                {"path": "posts", "source": "posts/posts.json", "joined": ["tags"],
+                 "values": {"layout": "post", "comments": true, "permalink": null, "tags": "post"}},
+                {"path": "posts/old", "source": "posts/old/old.json", "values": {"layout": "old"}}
+            ]
+        }))
+        .expect("entry");
+        let open = |path: &str, content: &str| {
+            let entry = posto_core::schema::inherited::for_file(&entry, "/site", path);
+            Form::frontmatter(path, content, Some(entry))
+        };
+        let config = SiteConfig::default();
+        let shown = |form: &Form| -> Vec<String> {
+            let rows = form.rows(&context(&config)).into_iter();
+            rows.filter_map(|row| Some(format!("{}: {}", row.name, row.inherited?)))
+                .collect()
+        };
+        let content = "---\ntitle: A\ntags: [mine]\n---\n";
+        let mut form = open("/site/posts/a.md", content);
+        assert_eq!(
+            shown(&form),
+            [
+                "layout: From posts/posts.json",
+                "comments: From posts/posts.json",
+                "permalink: Set in posts/posts.json",
+                "tags: Added by posts/posts.json: all, post",
+            ]
+        );
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[1].placeholder.as_deref(), Some("post"));
+        assert_eq!(rows[2].control, Control::Boolean { checked: true });
+        form.set_text(&[key("title")], "B").expect("editable");
+        let change = form.list_append_value(&[key("tags")], "new".into());
+        assert_eq!(
+            change.expect("editable").content,
+            "---\ntitle: \"B\"\ntags: [mine, \"new\"]\n---\n"
+        );
+        // The nearest folder's comes last, and the file's own before that.
+        let form = open("/site/posts/old/a.md", "---\ncomments: false\n---\n");
+        let inherited = shown(&form);
+        assert_eq!(inherited[0], "layout: From posts/old/old.json");
+        assert_eq!(inherited.len(), 3);
+        let rows = form.rows(&context(&config));
+        assert_eq!(rows[2].control, Control::Boolean { checked: false });
     }
 }

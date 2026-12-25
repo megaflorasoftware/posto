@@ -12,7 +12,8 @@ struct FieldSections: View {
     var header: AnyView?
 
     var body: some View {
-        let visible = fields.filter { !$0.hidden }
+        let record = state.values.value(at: base)
+        let visible = fields.filter { $0.isShown(in: record) }
         let simple = visible.filter { !$0.list && $0.type != "object" }
         let grouped = visible.filter { $0.list || $0.type == "object" }
         if !simple.isEmpty || header != nil {
@@ -49,7 +50,8 @@ struct NestedFields: View {
     var document: DocumentModel?
 
     var body: some View {
-        ForEach(fields.filter { !$0.hidden }) { field in
+        let record = state.values.value(at: base)
+        ForEach(fields.filter { $0.isShown(in: record) }) { field in
             let path = base + [.key(field.name)]
             if field.list {
                 NavigationLink {
@@ -82,7 +84,7 @@ extension DocumentView {
         guard let error = form?.parseError?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         if isData { return "Form editing is unavailable: \(error)" }
         let fix = tabs.contains("raw") ? " Fix it in the raw file view." : ""
-        return "Form editing is unavailable: the frontmatter has a YAML syntax error.\(fix)\n\n\(error)"
+        return "Form editing is unavailable: the frontmatter can't be read.\(fix)\n\n\(error)"
     }
 }
 
@@ -191,6 +193,7 @@ struct FieldRow: View {
                     }
                 }
             }
+            .disabled(field.locked)
         case "number":
             LabeledField(label: label) {
                 BufferedTextField(

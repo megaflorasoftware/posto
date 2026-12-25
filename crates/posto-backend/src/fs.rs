@@ -3,9 +3,7 @@
 //! Every function blocks; call them off the UI thread.
 
 use fs2::FileExt;
-use posto_core::frontmatter::{
-    can_have_frontmatter, opens_frontmatter, scalar_frontmatter, FrontmatterFormat,
-};
+use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
 use posto_core::project::detect::detect_project;
 use posto_core::project::folders::is_skipped_folder;
 use posto_core::project::registry::project_adapter;
@@ -18,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use crate::front_matter::front_matter;
 use crate::paths::PathExt as _;
 use crate::{Backend, NativeIo};
 
@@ -37,16 +36,9 @@ fn read_opening(path: &Path) -> Option<String> {
 }
 
 /// A file's top-level scalar frontmatter, for sidebar labels and sort keys.
-/// Only files that start like frontmatter are read whole.
-fn frontmatter_scalars(path: &Path) -> Option<std::collections::BTreeMap<String, String>> {
-    if !can_have_frontmatter(&path.to_text()) {
-        return None;
-    }
-    if !opens_frontmatter(&read_opening(path)?) {
-        return None;
-    }
-    let pairs = scalar_frontmatter(&std::fs::read_to_string(path).ok()?)?;
-    Some(pairs.into_iter().collect())
+fn frontmatter_scalars(path: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let scalars = front_matter(path)?.scalars.clone();
+    (!scalars.is_empty()).then(|| scalars.into_iter().collect())
 }
 
 /// The frontmatter format most of the content files under
@@ -114,7 +106,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .unwrap_or_default();
             // Code (.ts, .css, config files, …) isn't content.
             if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path);
+                let frontmatter = frontmatter_scalars(&path.to_text());
                 files.push(FileEntry {
                     title: frontmatter_title(frontmatter.as_ref()),
                     frontmatter,
@@ -206,6 +198,47 @@ fn collect_dir_files(
             }
         }
     }
+}
+
+/// A file of a site, as [`site_files`] finds it.
+pub struct SiteFile {
+    pub path: String,
+    pub size: u64,
+    /// In a repository of its own inside of the site's, such as a theme.
+    pub separate: bool,
+}
+
+/// Every file of the site at `root` but for hidden folders, installed
+/// packages, and what its framework's builds write. Folders that are links
+/// aren't followed.
+pub fn site_files(root: &str) -> Vec<SiteFile> {
+    fn collect(dir: &Path, output: &[PathBuf], separate: bool, files: &mut Vec<SiteFile>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if !name.starts_with('.') && !is_skipped_folder(&name) && !output.contains(&path) {
+                    let separate = separate || path.join(".git").exists();
+                    collect(&path, output, separate, files);
+                }
+            } else if let Ok(metadata) = std::fs::metadata(&path) {
+                if metadata.is_file() {
+                    files.push(SiteFile {
+                        path: path.to_text(),
+                        size: metadata.len(),
+                        separate,
+                    });
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(Path::new(root), &output_paths(root), false, &mut files);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
 /// Lists files under `dir` recursively, filtered by extension (any file when
@@ -514,6 +547,41 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to create {path}: {e}"))
 }
 
+/// Copies a file to a place where there is none yet.
+pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
+    reject_hidden(to)?;
+    if Path::new(to).exists() {
+        return Err(format!("File already exists: {to}"));
+    }
+    if let Some(dir) = Path::new(to).parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(failed)
+}
+
+/// The names of what's directly in a folder: files and folders. Empty when
+/// there's no such folder.
+pub fn names_in(dir: &str) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Moves a folder with all that's in it, failing when the target exists.
+pub fn rename_folder(from: &str, to: &str) -> Result<(), String> {
+    rename_file(from.to_string(), to.to_string())
+}
+
+/// Deletes the folder that is all of an entry, given the entry's file in it.
+pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
+    if Path::new(file).parent() != Some(Path::new(folder)) || !Path::new(file).is_file() {
+        return Err(format!("{folder} isn't the folder of {file}"));
+    }
+    std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
+}
+
 /// Moves a file, failing when the target already exists — the auto-rename
 /// flow (filenames derived from frontmatter) must never clobber another
 /// entry.
@@ -549,6 +617,30 @@ pub fn create_image_library_directory(
     })
 }
 
+/// Fails for a place that the site's build writes, where the next build would
+/// delete what's put there.
+fn reject_output(repository_root: &str, target: &Path) -> Result<(), String> {
+    let repository = canonical_root(repository_root)?;
+    let output = output_paths(&repository.to_text());
+    match output.iter().find(|folder| target.starts_with(folder)) {
+        Some(folder) => Err(format!(
+            "{} is written by the site's build, which would delete files put there",
+            folder.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Where the site's static files are, for callers that don't say.
+fn static_media_root(repository_root: &str) -> String {
+    let layout = detect_project(repository_root, &NativeIo)
+        .map(|project| project_adapter(project.kind).layout(repository_root, &NativeIo))
+        .unwrap_or_default();
+    let folder = layout.static_folders.first();
+    let folder = folder.map_or("", |folder| folder.path.as_str());
+    Path::new(repository_root).join(folder).to_text()
+}
+
 fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, String> {
     let repository = canonical_root(repository_root)?;
     let requested = Path::new(media_root);
@@ -559,13 +651,14 @@ fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, S
         .strip_prefix(Path::new(repository_root))
         .or_else(|_| requested.strip_prefix(&repository))
         .map_err(|_| "The file media root is outside the repository".to_string())?;
-    if relative.as_os_str().is_empty()
-        || relative.components().any(|part| match part {
-            Component::Normal(name) => name.to_string_lossy().starts_with('.'),
-            _ => true,
-        })
-    {
+    if relative.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        _ => true,
+    }) {
         return Err("Invalid file media root".to_string());
+    }
+    if relative.as_os_str().is_empty() {
+        return Ok(repository);
     }
     let requested = repository.join(relative);
     let target = managed_target(&repository, &requested.to_string_lossy(), true)?;
@@ -591,6 +684,7 @@ pub fn create_file_media_directory(
     }
     let target = media_root.join(directory);
     let target = managed_target(&media_root, &target.to_string_lossy(), false)?;
+    reject_output(&repository_root, &target)?;
     std::fs::create_dir(&target).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             format!("Folder already exists: {}", target.display())
@@ -600,13 +694,13 @@ pub fn create_file_media_directory(
     })
 }
 
-/// Compatibility command for the conventional public media root.
+/// The same in the site's static files, for the mobile apps.
 pub fn create_public_media_directory(
     repository_root: String,
     directory: String,
 ) -> Result<(), String> {
-    let media_root = Path::new(&repository_root).join("public");
-    create_file_media_directory(repository_root, media_root.to_text(), directory)
+    let media_root = static_media_root(&repository_root);
+    create_file_media_directory(repository_root, media_root, directory)
 }
 
 /// Deletes an image-library entry and its image together after verifying that
@@ -933,7 +1027,8 @@ pub struct ImageLibraryImportResult {
     pub metadata_path: String,
 }
 
-/// Copies a file into `<repository_root>/public/<directory>`.
+/// Copies a file into the first folder of static files the site at
+/// `repository_root` has.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicMediaImportRequest {
@@ -1219,6 +1314,7 @@ fn execute_file_media_import(
         .ok_or_else(|| "Invalid source filename".to_string())?;
     let target = media_root.join(&request.directory).join(name);
     reject_hidden(&target.to_string_lossy())?;
+    reject_output(&request.repository_root, &target)?;
     let target = managed_target(&media_root, &target.to_string_lossy(), true)?;
     if target.exists() {
         return Err(format!("File already exists: {}", target.display()));
@@ -1251,16 +1347,16 @@ pub fn import_file_media_item(
     execute_file_media_import(request, &import_lock_directory(backend)?)
 }
 
-/// Compatibility command for the conventional public media root.
+/// Imports into the site's static files, for the mobile apps.
 fn execute_public_media_import(
     request: PublicMediaImportRequest,
     lock_directory: &Path,
 ) -> Result<String, String> {
-    let media_root = Path::new(&request.repository_root).join("public");
+    let media_root = static_media_root(&request.repository_root);
     execute_file_media_import(
         FileMediaImportRequest {
             repository_root: request.repository_root,
-            media_root: media_root.to_text(),
+            media_root,
             source_file_path: request.source_file_path,
             directory: request.directory,
         },
@@ -1376,7 +1472,7 @@ mod tests {
         )
         .unwrap();
 
-        let actual = frontmatter_scalars(&fixture).unwrap();
+        let actual = frontmatter_scalars(&fixture.to_text()).unwrap();
         let expected = std::collections::BTreeMap::from([
             ("decimal".to_string(), "1.5".to_string()),
             ("disabled".to_string(), "false".to_string()),

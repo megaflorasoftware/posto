@@ -3,7 +3,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub trait EntryIdSource: Send + Sync {
+pub trait EntryIdSource: Send + Sync + std::fmt::Debug {
     fn derive(&self, rel_path: &str, slug: Option<&str>) -> String;
 }
 
@@ -22,6 +22,7 @@ pub fn path_entry_id(rel_path: &str, slug: Option<&str>) -> String {
     id.strip_suffix("/index").map_or(id.clone(), str::to_string)
 }
 
+#[derive(Debug)]
 pub struct PathEntryIds;
 
 impl EntryIdSource for PathEntryIds {

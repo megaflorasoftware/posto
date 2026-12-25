@@ -1,3 +1,4 @@
+import { layoutOf, sourceFolder, type SiteLayout } from "@posto/core/media/layout";
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Text } from "@mantine/core";
 import { FolderPlus, MousePointer2, Upload } from "lucide-react";
@@ -28,15 +29,15 @@ import {
   useSourceImageFiles,
 } from "@posto/editor";
 
-function SourceMediaPane(props: { root: string; tabs: ReactNode }) {
-  const state = useSourceImageFiles(props.root);
+function SourceMediaPane(props: { root: string; folder: string; tabs: ReactNode }) {
+  const state = useSourceImageFiles(props.root, props.folder);
   const [currentDirectory, setCurrentDirectory] = useState("");
   return (
     <div className="mobile-media-pane">
       <div className="mobile-media-pane-scroll">
         {state.error && (
           <Alert color="red" m="xs">
-            Could not read src images: {state.error}
+            Could not read source images: {state.error}
           </Alert>
         )}
         <PublicMediaBrowser
@@ -284,12 +285,13 @@ function LibraryMediaPane(props: {
 
 function PublicMediaPane(props: {
   root: string;
+  layout: SiteLayout;
   groups: FileGroup[];
   tabs: ReactNode;
   onBeforeChange: () => Promise<void>;
   onChanged: (options?: { silent?: boolean }) => void;
 }) {
-  const state = usePublicMediaFiles(props.root);
+  const state = usePublicMediaFiles(props.root, props.layout);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -332,7 +334,7 @@ function PublicMediaPane(props: {
       <div className="mobile-media-pane-scroll">
         {(error || state.error) && (
           <Alert color="red" m="xs">
-            {error ?? `Could not read public media: ${state.error}`}
+            {error ?? `Could not read the site's media: ${state.error}`}
           </Alert>
         )}
         <PublicMediaBrowser
@@ -448,6 +450,7 @@ function PublicMediaPane(props: {
       {editing && (
         <FileMediaEditDialog
           root={props.root}
+          layout={props.layout}
           mediaRoot={state.publicRoot}
           groups={props.groups}
           file={editing}
@@ -462,6 +465,7 @@ function PublicMediaPane(props: {
       {moving && (
         <MoveFileMediaItemsDialog
           root={props.root}
+          layout={props.layout}
           mediaRoot={state.publicRoot}
           groups={props.groups}
           directories={state.directories}
@@ -493,7 +497,9 @@ export function MediaLibraryPane(props: {
   onBeforeChange: () => Promise<void>;
   onChanged: (library: MediaLibrary | null, options?: { silent?: boolean }) => void;
 }) {
-  const showSource = props.config.media.some((media) => media.relative && media.input === "src");
+  const layout = layoutOf(props.config);
+  const source = sourceFolder(layout);
+  const showSource = source !== null;
   const [selected, setSelected] = useState(
     props.libraries[0]?.collection ?? (showSource ? SOURCE_MEDIA_TAB : PUBLIC_MEDIA_TAB),
   );
@@ -505,6 +511,7 @@ export function MediaLibraryPane(props: {
       : PUBLIC_MEDIA_TAB;
   const tabs = (
     <MediaLibraryTabs
+      layout={layout}
       libraries={props.libraries}
       showSource={showSource}
       selected={effectiveSelected}
@@ -523,12 +530,13 @@ export function MediaLibraryPane(props: {
       onBeforeChange={props.onBeforeChange}
       onChanged={(changedLibrary, options) => props.onChanged(changedLibrary, options)}
     />
-  ) : effectiveSelected === SOURCE_MEDIA_TAB ? (
-    <SourceMediaPane key={SOURCE_MEDIA_TAB} root={props.root} tabs={tabs} />
+  ) : effectiveSelected === SOURCE_MEDIA_TAB && source !== null ? (
+    <SourceMediaPane key={SOURCE_MEDIA_TAB} root={props.root} folder={source} tabs={tabs} />
   ) : (
     <PublicMediaPane
       key={PUBLIC_MEDIA_TAB}
       root={props.root}
+      layout={layout}
       groups={props.groups}
       tabs={tabs}
       onBeforeChange={props.onBeforeChange}

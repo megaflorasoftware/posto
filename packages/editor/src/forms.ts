@@ -1,0 +1,478 @@
+/**
+ * The form of an open file: its frontmatter, or one entry of a data document.
+ * Both apps draw it. It keeps the parsed document between edits, so comments
+ * and key order survive.
+ *
+ * The document only takes values it can be saved with, as on desktop
+ * (posto_engine::form). One the schema rejects, and a list item that is still
+ * empty, are held here and shown in their place, so they never keep the body or
+ * the other fields from being saved. Opening a file changes nothing, and an edit
+ * writes only what was edited.
+ */
+import {
+  expandFieldTemplate,
+  frontmatterFields,
+  inferFields,
+  plainDateField,
+  UNSUPPORTED,
+  type ContentEntry,
+  type Field,
+} from "@posto/core/pagescms/config";
+import {
+  appendListItem,
+  deleteValue,
+  moveListItem,
+  parseFile,
+  removeListItem,
+  serializeFile,
+  setValue,
+  type ParsedFile,
+  type ValuePath,
+} from "@posto/core/pagescms/frontmatter";
+import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/pagescms/validate";
+import {
+  appendDataListItem,
+  dataDocumentEntries,
+  dataEntryValues,
+  deleteDataValue,
+  moveDataListItem,
+  parseDataDocument,
+  removeDataListItem,
+  serializeDataDocument,
+  setDataValue,
+  type DataDocumentFormat,
+  type DataEntryLocator,
+  type ParsedDataDocument,
+} from "@posto/core/project/dataDocument";
+import { asString, fieldFor, plainValues } from "./formModel";
+
+/** Result of an edit: the file's new text, which can always be saved, and
+ * whether it has everything the form shows. */
+export interface FormEmit {
+  content: string;
+  valid: boolean;
+}
+
+export interface FormStore {
+  readonly fields: Field[];
+  readonly parseError: string | null;
+  /** Why the fields can be seen but not edited. */
+  readonly readOnly: string | null;
+  values(): Record<string, unknown>;
+  errors(): Errors;
+  edit(path: ValuePath, value: unknown): FormEmit;
+  listAppend(path: ValuePath, value: unknown): FormEmit;
+  listRemove(path: ValuePath, index: number): FormEmit;
+  listMove(path: ValuePath, from: number, to: number): FormEmit;
+}
+
+/** What the form shows that the document doesn't have. */
+interface Held {
+  path: ValuePath;
+  /** Undefined when it was cleared, or is an item without a value yet. */
+  value: unknown;
+  /** Why it isn't in the document. Null for an item without a value. */
+  error: string | null;
+  /** The list has no such item. It's always the last one. */
+  item: boolean;
+}
+
+const keyOf = (path: ValuePath) => path.join(".");
+
+const startsWith = (path: ValuePath, prefix: ValuePath) =>
+  path.length > prefix.length && prefix.every((part, index) => path[index] === part);
+
+function valueAt(values: unknown, path: ValuePath): unknown {
+  let current = values;
+  for (const key of path) {
+    if (current === null || typeof current !== "object") return undefined;
+    current = (current as Record<string | number, unknown>)[key];
+  }
+  return current;
+}
+
+/** `root` with another value at `path`, sharing what didn't change. */
+function withValue(root: unknown, path: ValuePath, value: unknown): unknown {
+  if (path.length === 0) return value;
+  const [key, ...rest] = path;
+  const copy = (
+    Array.isArray(root)
+      ? [...(root as unknown[])]
+      : root && typeof root === "object"
+        ? { ...root }
+        : typeof key === "number"
+          ? []
+          : {}
+  ) as Record<string | number, unknown>;
+  const next = withValue(copy[key], rest, value);
+  if (next === undefined && !Array.isArray(copy)) delete copy[key];
+  else copy[key] = next;
+  return copy;
+}
+
+abstract class DocumentForm implements FormStore {
+  abstract readonly fields: Field[];
+  abstract readonly parseError: string | null;
+  abstract readonly readOnly: string | null;
+  private held: Held[] = [];
+  private shown: { values: Record<string, unknown>; errors: Errors } | null = null;
+
+  /** `hasSchema` is false when the fields come from the values themselves.
+   * `currentEntry` is the entry as the config has it now: templates apply from
+   * the next edit on. */
+  protected constructor(
+    private readonly hasSchema: boolean,
+    private readonly currentEntry: () => ContentEntry | null,
+  ) {}
+
+  protected abstract fileValues(): Record<string, unknown>;
+  protected abstract serialize(): string;
+  protected abstract write(path: ValuePath, value: unknown, dateField: boolean): void;
+  protected abstract erase(path: ValuePath): void;
+  protected abstract append(path: ValuePath, value: unknown): void;
+  protected abstract remove(path: ValuePath, index: number): void;
+  protected abstract move(path: ValuePath, from: number, to: number): void;
+  /** Whether the document can say `null`. */
+  protected abstract readonly hasNull: boolean;
+
+  /** The document's values with what's held in place, and what's wrong. */
+  private show() {
+    if (this.shown) return this.shown;
+    let values = this.fileValues();
+    for (const { path, value, item } of this.held) {
+      values = withValue(values, path, value ?? (item ? "" : undefined)) as typeof values;
+    }
+    const errors = this.hasSchema ? validateForm(this.fields, values) : new Map<string, string>();
+    for (const { path, error } of this.held) {
+      if (error === null) errors.delete(keyOf(path));
+      else errors.set(keyOf(path), error);
+    }
+    return (this.shown = { values, errors });
+  }
+
+  values(): Record<string, unknown> {
+    return this.show().values;
+  }
+
+  errors(): Errors {
+    return this.show().errors;
+  }
+
+  protected emit(): FormEmit {
+    this.shown = null;
+    return { content: this.serialize(), valid: this.held.every(({ error }) => error === null) };
+  }
+
+  private heldAt(path: ValuePath): Held | undefined {
+    return this.held.find((held) => keyOf(held.path) === keyOf(path));
+  }
+
+  private release(path: ValuePath) {
+    this.held = this.held.filter((held) => keyOf(held.path) !== keyOf(path));
+  }
+
+  private hold(held: Held) {
+    this.release(held.path);
+    // Items last: they're added to lists that have everything else.
+    this.held = [...this.held, held].sort((a, b) => Number(a.item) - Number(b.item));
+  }
+
+  /** What has to be in the file before something in it can be: the whole
+   * default that the build uses while the key is missing. */
+  private openContainers(inside: ValuePath) {
+    for (let end = 1; end <= inside.length; end += 1) {
+      const path = inside.slice(0, end);
+      if (valueAt(this.fileValues(), path) !== undefined) continue;
+      const field = fieldFor(this.fields, this.values(), path);
+      const value = field?.options?.buildDefault;
+      if (value && typeof value === "object") this.write(path, value, false);
+    }
+  }
+
+  private applyControlledTemplates() {
+    const controlled = Object.entries(this.currentEntry()?.fieldSchemas ?? {}).flatMap(
+      ([name, { template, editBehavior }]) =>
+        name !== "filename" && template && editBehavior === "controlled"
+          ? [{ path: name.split("."), template }]
+          : [],
+    );
+    // Controlled fields can feed one another.
+    for (let pass = 0; pass <= controlled.length; pass += 1) {
+      let changed = false;
+      for (const { path, template } of controlled) {
+        const values = this.fileValues();
+        const expanded = expandFieldTemplate(template, values);
+        if (expanded === null || valueAt(values, path) === expanded) continue;
+        this.write(path, expanded, false);
+        changed = true;
+      }
+      if (!changed) break;
+    }
+  }
+
+  /** What the document says for a value the user gave, or null when it's held
+   * and there is nothing to write. */
+  private accept(path: ValuePath, field: Field | null, value: unknown): { value: unknown } | null {
+    const inList = typeof path[path.length - 1] === "number";
+    const item = this.heldAt(path)?.item ?? false;
+    const inFile = valueAt(this.fileValues(), path) !== undefined;
+    if (value === undefined && inList && field?.type !== "object") {
+      const list = path.slice(0, -1);
+      const last = (valueAt(this.fileValues(), list) as unknown[] | undefined)?.length ?? 0;
+      const index = path[path.length - 1] as number;
+      if (!item && index < last - 1) return { value: undefined };
+      if (!item) this.remove(list, index);
+      this.hold({ path, value: undefined, error: null, item: true });
+      return null;
+    }
+    if (value === undefined && !this.hasSchema) {
+      // The field exists only while its key does.
+      const text = !field || !["date", "number", "boolean"].includes(field.type);
+      return { value: text ? "" : null };
+    }
+    if (value === undefined) {
+      const nullable = field?.options?.emptyAsNull === true;
+      if (nullable && this.hasNull) return { value: null };
+      if (inFile && field && (field.required || nullable)) {
+        const error = `${fieldLabel(field)} is required`;
+        this.hold({ path, value: undefined, error, item: false });
+        return null;
+      }
+      return { value: undefined };
+    }
+    const scalar = value === null || typeof value !== "object";
+    const error = field && this.hasSchema && scalar ? valueError(field, value) : null;
+    if (error === null) return { value };
+    this.hold({ path, value, error, item });
+    return null;
+  }
+
+  edit(path: ValuePath, given: unknown): FormEmit {
+    const field = fieldFor(this.fields, this.values(), path);
+    if (this.readOnly || this.parseError || field?.type === UNSUPPORTED) return this.emit();
+    const item = this.heldAt(path)?.item ?? false;
+    const accepted = this.accept(path, field, choice(field, given));
+    if (accepted) {
+      this.release(path);
+      this.openContainers(path.slice(0, -1));
+      if (accepted.value === undefined) this.erase(path);
+      else if (item) this.append(path.slice(0, -1), accepted.value);
+      else this.write(path, accepted.value, plainDateField(field));
+    }
+    this.applyControlledTemplates();
+    return this.emit();
+  }
+
+  private listField(path: ValuePath): Field | null | false {
+    const field = fieldFor(this.fields, this.values(), path);
+    return !this.readOnly && !this.parseError && field?.type !== UNSUPPORTED && field;
+  }
+
+  listAppend(path: ValuePath, value: unknown): FormEmit {
+    if (this.listField(path) === false) return this.emit();
+    this.openContainers(path);
+    if (value !== undefined && value !== "") {
+      this.held = this.held.filter(({ path: held, item }) => !(item && startsWith(held, path)));
+      this.append(path, value);
+      return this.emit();
+    }
+    // One empty item at a time, which isn't in the file until it's filled in.
+    const items = valueAt(this.fileValues(), path);
+    const index = Array.isArray(items) ? items.length : 0;
+    this.hold({ path: [...path, index], value: undefined, error: null, item: true });
+    return this.emit();
+  }
+
+  /** What's held in a list follows its items. */
+  private remap(list: ValuePath, next: (index: number) => number | null) {
+    this.held = this.held.flatMap((held) => {
+      if (!startsWith(held.path, list)) return [held];
+      const index = next(held.path[list.length] as number);
+      if (index === null) return [];
+      const path = [...held.path];
+      path[list.length] = index;
+      return [{ ...held, path }];
+    });
+  }
+
+  listRemove(path: ValuePath, index: number): FormEmit {
+    if (this.listField(path) === false) return this.emit();
+    if (!this.heldAt([...path, index])?.item) {
+      this.openContainers(path);
+      this.remove(path, index);
+    }
+    this.remap(path, (at) => (at === index ? null : at > index ? at - 1 : at));
+    return this.emit();
+  }
+
+  listMove(path: ValuePath, from: number, to: number): FormEmit {
+    const items = valueAt(this.fileValues(), path);
+    const length = Array.isArray(items) ? items.length : 0;
+    // The empty item stays last.
+    const target = Math.min(to, length - 1);
+    if (this.listField(path) === false || from >= length || target < 0) return this.emit();
+    this.move(path, from, target);
+    this.remap(path, (at) => {
+      if (at === from) return target;
+      if (from < at && at <= target) return at - 1;
+      return target <= at && at < from ? at + 1 : at;
+    });
+    return this.emit();
+  }
+}
+
+/** A select's choice as the schema has it: the control only knows text. */
+function choice(field: Field | null, value: unknown): unknown {
+  if (field?.type !== "select" || typeof value !== "string") return value;
+  if (!Array.isArray(field.options?.values)) return value;
+  for (const option of field.options.values as unknown[]) {
+    const record =
+      option && typeof option === "object" ? (option as Record<string, unknown>) : null;
+    const chosen = record ? (record.value ?? record.name) : option;
+    if (asString(chosen) === value) return chosen;
+  }
+  return value;
+}
+
+export class FrontmatterForm extends DocumentForm {
+  private readonly parsed: ParsedFile;
+  /** The block as it was read, for as long as no field changes. */
+  private block: string | null;
+  private readonly bodyPrefix: string;
+  readonly fields: Field[];
+  readonly hasNull = true;
+
+  constructor(
+    content: string,
+    entry: ContentEntry | null,
+    currentEntry: () => ContentEntry | null = () => entry,
+  ) {
+    const declared = entry ? frontmatterFields(entry) : [];
+    super(declared.length > 0, currentEntry);
+    this.parsed = parseFile(content);
+    this.block = content.slice(0, content.length - this.parsed.body.length);
+    this.bodyPrefix = this.parsed.body.match(/^\r?\n/)?.[0] ?? "";
+    // Without a schema the fields are inferred once per load, so they don't
+    // shift around while the user types.
+    this.fields = declared.length > 0 ? declared : inferFields(plainValues(this.parsed));
+  }
+
+  get parseError(): string | null {
+    return this.parsed.error ?? null;
+  }
+
+  get readOnly(): string | null {
+    const kept = this.parsed.kept;
+    return kept
+      ? `These fields are ${kept.format}, which Posto can't edit on this device yet. Edit them on a computer.`
+      : null;
+  }
+
+  /** The body as the editor shows it: without the frontmatter's blank line. */
+  body(): string {
+    return this.parsed.body.slice(this.bodyPrefix.length);
+  }
+
+  setBody(text: string): FormEmit {
+    this.parsed.body = this.bodyPrefix + text;
+    return this.emit();
+  }
+
+  protected fileValues() {
+    return plainValues(this.parsed);
+  }
+  protected serialize() {
+    return this.block === null ? serializeFile(this.parsed) : this.block + this.parsed.body;
+  }
+  protected write(path: ValuePath, value: unknown, dateField: boolean) {
+    this.block = null;
+    setValue(this.parsed.doc, path, value, { dateField });
+  }
+  protected erase(path: ValuePath) {
+    this.block = null;
+    deleteValue(this.parsed.doc, path);
+  }
+  protected append(path: ValuePath, value: unknown) {
+    this.block = null;
+    appendListItem(this.parsed.doc, path, value);
+  }
+  protected remove(path: ValuePath, index: number) {
+    this.block = null;
+    removeListItem(this.parsed.doc, path, index);
+  }
+  protected move(path: ValuePath, from: number, to: number) {
+    this.block = null;
+    moveListItem(this.parsed.doc, path, from, to);
+  }
+}
+
+export class DataEntryForm extends DocumentForm {
+  private readonly parsed: ParsedDataDocument;
+  /** The document as it was read, for as long as nothing changes. */
+  private source: string | null;
+  private readonly locator: DataEntryLocator;
+  readonly fields: Field[];
+  readonly hasNull: boolean;
+
+  constructor(
+    content: string,
+    entry: ContentEntry,
+    dataEntry: { id: string; path: ValuePath; format: DataDocumentFormat },
+    currentEntry: () => ContentEntry | null = () => entry,
+  ) {
+    super(true, currentEntry);
+    this.parsed = parseDataDocument(content, dataEntry.format);
+    this.source = content;
+    this.hasNull = dataEntry.format !== "toml";
+    const { id, path } = dataEntry;
+    // A file that is one entry has no list to look it up in.
+    const found =
+      path.length > 0 && dataDocumentEntries(this.parsed).find((candidate) => candidate.id === id);
+    this.locator = found || { id, path };
+    this.fields = frontmatterFields(entry);
+  }
+
+  get parseError(): string | null {
+    return this.parsed.error ?? null;
+  }
+
+  get readOnly(): string | null {
+    return this.parsed.readOnly ?? null;
+  }
+
+  /** The entry no longer exists in the document. */
+  get missing(): boolean {
+    return dataEntryValues(this.parsed, this.locator) === null;
+  }
+
+  private full(path: ValuePath): ValuePath {
+    return [...this.locator.path, ...path];
+  }
+
+  protected fileValues() {
+    return dataEntryValues(this.parsed, this.locator) ?? {};
+  }
+  protected serialize() {
+    return this.source ?? serializeDataDocument(this.parsed);
+  }
+  protected write(path: ValuePath, value: unknown, dateField: boolean) {
+    this.source = null;
+    setDataValue(this.parsed, this.full(path), value, { dateField });
+  }
+  protected erase(path: ValuePath) {
+    this.source = null;
+    deleteDataValue(this.parsed, this.full(path));
+  }
+  protected append(path: ValuePath, value: unknown) {
+    this.source = null;
+    appendDataListItem(this.parsed, this.full(path), value);
+  }
+  protected remove(path: ValuePath, index: number) {
+    this.source = null;
+    removeDataListItem(this.parsed, this.full(path), index);
+  }
+  protected move(path: ValuePath, from: number, to: number) {
+    this.source = null;
+    moveDataListItem(this.parsed, this.full(path), from, to);
+  }
+}

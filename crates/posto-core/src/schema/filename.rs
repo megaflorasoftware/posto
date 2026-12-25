@@ -1,7 +1,8 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
-use super::field_applies;
+use super::validate::validate_value;
+use super::values::starting_value;
 use crate::jsext::js_trim;
 use crate::types::{Collection, Field, UNSUPPORTED};
 use regex::{Captures, Regex};
@@ -36,7 +37,7 @@ pub fn collection_extension(entry: &Collection) -> Option<String> {
 }
 
 /// The field new-entry filenames derive from: the one named `title`, else the
-/// first non-object field.
+/// first that can name something, which a switch, an image or a list can't.
 pub fn primary_field(entry: &Collection) -> Option<&Field> {
     entry
         .fields
@@ -44,7 +45,10 @@ pub fn primary_field(entry: &Collection) -> Option<&Field> {
         .find(|field| field.name == "title")
         .or_else(|| {
             let mut fields = entry.fields.iter();
-            fields.find(|field| field.kind != "object" && field.kind != UNSUPPORTED)
+            fields.find(|field| {
+                let unnamed = ["object", "boolean", "image", UNSUPPORTED];
+                !unnamed.contains(&field.kind.as_str()) && !field.is_list()
+            })
         })
 }
 
@@ -215,12 +219,13 @@ pub fn generate_filename(
             let Some(name) = filename_field_name(entry, token, explicit_field) else {
                 return "untitled".to_string(); // `{primary}` with no primary field
             };
+            let alias = !explicit_field && (token == "primary" || token == "slug");
             let text = scalar_string(values.get(&name));
             if text.is_empty() {
-                return String::new();
+                let missing = if alias { "untitled" } else { "" };
+                return missing.to_string();
             }
-            let slugged = captures.get(2).is_some()
-                || (!explicit_field && (token == "primary" || token == "slug"));
+            let slugged = captures.get(2).is_some() || alias;
             if slugged {
                 slugify(&text)
             } else {
@@ -243,46 +248,57 @@ pub fn pattern_fields(pattern: &str, entry: &Collection) -> Vec<String> {
     names
 }
 
-/// Initial frontmatter values for a new entry: field `default`s, today's date for date fields
-/// the filename pattern needs, and "Untitled" for the primary field — so a
-/// new file always has enough to derive a filename from.
+/// The text field an entry is known by: `title` or `name`, as the sidebar
+/// shows it, else the one its filename derives from.
+fn title_field(entry: &Collection) -> Option<&Field> {
+    let text =
+        |field: &&Field| matches!(field.kind.as_str(), "string" | "text") && !field.is_list();
+    ["title", "name"]
+        .iter()
+        .find_map(|name| {
+            let mut fields = entry.fields.iter();
+            fields.find(|field| field.name == *name).filter(text)
+        })
+        .or_else(|| primary_field(entry).filter(text))
+}
+
+/// Today, as a date field holds it.
+fn today(field: &Field) -> Value {
+    let text = if field.options.time == Some(true) {
+        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+    } else {
+        // The day it is here, as in the filename.
+        chrono::Local::now().format("%Y-%m-%d")
+    };
+    Value::String(text.to_string())
+}
+
+/// What a new entry's file starts with: field defaults, "Untitled" for its
+/// title, today for the dates it needs, and empty values for what else is
+/// required and can be empty. The rest is left out for the user to fill in.
 pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value> {
+    let named = pattern_fields(pattern, entry);
+    let title = title_field(entry).map(|field| &field.name);
     let mut values = Map::new();
-    for field in &entry.fields {
-        if field.name == "body" {
-            continue;
+    for field in entry.fields.iter().filter(|field| field.name != "body") {
+        let in_name = named.contains(&field.name);
+        let mut value = starting_value(field, &values);
+        let empty = |value: &Value| value.is_null() || value.as_str() == Some("");
+        if value.as_ref().is_none_or(empty) && !field.is_list() {
+            let untitled = Value::String("Untitled".into());
+            if title == Some(&field.name) && validate_value(field, &untitled).is_none() {
+                value = Some(untitled);
+            } else if field.kind == "date" && (in_name || field.required == Some(true)) {
+                value = Some(today(field));
+            } else if let Some(default) = field.options.build_default.as_ref().filter(|_| in_name) {
+                value = Some(default.clone());
+            }
         }
-        if let Some(default) = &field.default {
-            values.insert(field.name.clone(), default.clone());
-        } else if field.options.empty_as_null == Some(true) && field_applies(field, &values) {
-            values.insert(field.name.clone(), Value::Null);
-        }
-    }
-    // `toISOString` is UTC.
-    let today = Value::String(chrono::Utc::now().format("%Y-%m-%d").to_string());
-    for name in pattern_fields(pattern, entry) {
-        if values.contains_key(&name) {
-            continue;
-        }
-        let Some(field) = entry.fields.iter().find(|field| field.name == name) else {
-            continue;
-        };
-        if field.kind == "date" {
-            values.insert(name, today.clone());
-        } else if let Some(default) = &field.options.build_default {
-            values.insert(name, default.clone());
+        if let Some(value) = value {
+            values.insert(field.name.clone(), value);
         }
     }
-    if let Some(primary) = primary_field(entry) {
-        if !values.contains_key(&primary.name) {
-            let value = if primary.kind == "date" {
-                today
-            } else {
-                Value::String("Untitled".into())
-            };
-            values.insert(primary.name.clone(), value);
-        }
-    } else if entry.fields.is_empty() {
+    if entry.fields.is_empty() {
         values.insert(UNTITLED_FIELD.into(), Value::String("Untitled".into()));
     }
     // JavaScript lists index-like keys first, and the form iterates in order.
@@ -323,6 +339,35 @@ pub fn is_index_file(name: &str) -> bool {
     matches!(name.split_once('.'), Some(("index" | "_index", _)))
 }
 
+/// A filename template as that for a name alone, and the index file it names
+/// in a folder of that name: `{primary}` and `index.md` for
+/// `{primary}/index.md`. Other templates name a file.
+pub fn bundle_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let (folder, file) = pattern.rsplit_once('/')?;
+    let is_bundle = is_index_file(file) && !file.starts_with('_') && !folder.contains('/');
+    is_bundle.then_some((folder, file))
+}
+
+/// What a filename template calls an entry, without the file's type.
+fn stem_pattern(pattern: &str) -> &str {
+    static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[A-Za-z0-9]+$").unwrap());
+    let stem = bundle_pattern(pattern).map(|(folder, _)| folder);
+    stem.unwrap_or_else(|| {
+        let end = EXTENSION.find(pattern).map(|found| found.start());
+        &pattern[..end.unwrap_or(pattern.len())]
+    })
+}
+
+/// [`renamed_filename`] for an entry that is a folder, called `current_name`.
+pub fn renamed_folder(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    current_name: &str,
+) -> Option<String> {
+    renamed(stem_pattern(pattern), entry, values, current_name, None)
+}
+
 /// Filename a file should have after its frontmatter changed, per the
 /// pattern. An index file keeps its name, and a translation its language. Date/time tokens keep the values baked into the current filename
 /// when it still matches the pattern (a title edit must not move an old
@@ -336,10 +381,29 @@ pub fn renamed_filename(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    if is_index_file(current_name) || pattern_fields(pattern, entry).is_empty() {
+    if is_index_file(current_name) {
         return None;
     }
+    // Where new entries are folders, a file is still named like them.
+    let in_folder = bundle_pattern(pattern).map(|(folder, _)| {
+        let extension = current_name.rsplit_once('.').map_or("", |(_, last)| last);
+        format!("{folder}.{extension}")
+    });
+    let pattern = in_folder.as_deref().unwrap_or(pattern);
     let language = language_suffix(current_name);
+    renamed(pattern, entry, values, current_name, language)
+}
+
+fn renamed(
+    pattern: &str,
+    entry: &Collection,
+    values: &Map<String, Value>,
+    current_name: &str,
+    language: Option<&str>,
+) -> Option<String> {
+    if pattern_fields(pattern, entry).is_empty() {
+        return None;
+    }
     let untranslated = match (language, current_name.rsplit_once('.')) {
         (Some(language), Some((stem, extension))) => {
             let stem = stem.strip_suffix(language).unwrap_or(stem);

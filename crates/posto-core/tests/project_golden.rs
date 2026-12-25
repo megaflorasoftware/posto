@@ -1,5 +1,5 @@
-//! Compares the `.posto` ports with output recorded from the TypeScript by
-//! `scripts/golden/project.mjs`, and a synthetic Astro site's config with the
+//! Compares the `.posto` ports with output recorded from the TypeScript, which
+//! is gone, and a synthetic Astro site's config with the
 //! last one recorded here.
 
 mod project_support;

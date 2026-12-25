@@ -192,60 +192,60 @@
       ],
       "results": [
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-01-05\ntags:\n  - a\n  - b\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-01-05\ntags:\n  - a\n  - b\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\n  - \"\"\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\n  - \"c\"\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - a\n  - b\n  - \"c\"\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - a\n  - b\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - a\n  - b\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: false\nrating: 3\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: false\nrating: 3\nlinks:\n  - label: \"\"\n    href: \"https://\"\n---\n\nBody text\n",
-          "valid": false
-        },
-        {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: false\nrating: 3\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"\"\n    href: \"https://\"\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: false\nrating: 3\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: false\nrating: 4.5\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: true\nrating: 4.5\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nrating: 4.5\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: true\nrating: 4.5\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nkind: \"essay\"\n---\n\nBody text\n",
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nrating: 4.5\ndraft: true\n---\n\nBody text\n",
           "valid": true
         },
         {
-          "content": "---\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: true\nrating: 4.5\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nkind: \"essay\"\n---\n\nBody text\n",
-          "valid": false
+          "content": "---\ntitle: \"Hello again\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nrating: 4.5\ndraft: true\nkind: \"essay\"\n---\n\nBody text\n",
+          "valid": true
         },
         {
-          "content": "---\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\ndraft: true\nrating: 4.5\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nkind: \"essay\"\n---\n\nNew body\n",
-          "valid": false
+          "content": "---\ntitle: \"\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nrating: 4.5\ndraft: true\nkind: \"essay\"\n---\n\nBody text\n",
+          "valid": true
+        },
+        {
+          "content": "---\ntitle: \"\"\n\n# When\ndate: 2024-02-29\ntags:\n  - \"c\"\n  - b\nlinks:\n  - label: \"Home\"\n    href: \"https://\"\nseo:\n  description: \"Multi\\nline\"\nrating: 4.5\ndraft: true\nkind: \"essay\"\n---\n\nNew body\n",
+          "valid": true
         }
       ]
     },
@@ -364,15 +364,15 @@
       ],
       "results": [
         {
-          "content": "---\ntitle: Dates\ndate: \"Dec 31 2023\"\ndraft: false\nrating: 3\n---\n",
+          "content": "---\ntitle: Dates\ndate: \"Dec 31 2023\"\n---\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: Dates\ndraft: false\nrating: 3\n---\n",
+          "content": "---\ntitle: Dates\n---\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: Dates\ndraft: false\nrating: 3\ndate: 2020-01-02\n---\n",
+          "content": "---\ntitle: Dates\ndate: 2020-01-02\n---\n",
           "valid": true
         }
       ]
@@ -478,7 +478,7 @@
       ],
       "results": [
         {
-          "content": "---\ntitle: Times\ndate: 2026-10-07T09:05:00+02:00\ndraft: false\nrating: 3\n---\nBody",
+          "content": "---\ntitle: Times\ndate: 2026-10-07T09:05:00+02:00\n---\nBody",
           "valid": true
         }
       ]
@@ -597,12 +597,12 @@
       ],
       "results": [
         {
-          "content": "---\ntitle: \"Second\"\ndraft: false\nrating: 3\nseo:\n  description: \"About Second\"\n---\n",
+          "content": "---\ntitle: \"Second\"\nseo:\n  description: \"About Second\"\n---\n",
           "valid": true
         },
         {
-          "content": "---\ndraft: false\nrating: 3\nseo:\n  description: \"About Second\"\n---\n",
-          "valid": false
+          "content": "---\ntitle: \"\"\nseo:\n  description: \"About Second\"\n---\n",
+          "valid": true
         }
       ]
     },
@@ -722,16 +722,16 @@
       ],
       "results": [
         {
-          "content": "---\ntitle: \"Two\"\ndraft: false\nrating: 3\n---\n",
+          "content": "---\ntitle: \"Two\"\n---\n",
           "valid": true
         },
         null,
         {
-          "content": "---\ntitle: \"Three\"\nrating: 1\ndraft: false\n---\n\nOutside body\n",
+          "content": "---\ntitle: \"Three\"\nrating: 1\n---\n\nOutside body\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"Three\"\nrating: 1\ndraft: false\n---\n\nEdited",
+          "content": "---\ntitle: \"Three\"\nrating: 1\n---\n\nEdited",
           "valid": true
         }
       ]
@@ -866,11 +866,11 @@
           "valid": true
         },
         {
-          "content": "---\ntitle: \"\"\ncount: 3\nflags:\n  - x\n  - \"\"\nnested:\n  a: 1\n---\nText\n",
+          "content": "---\ntitle: \"\"\ncount: 3\nflags:\n  - x\nnested:\n  a: 1\n---\nText\n",
           "valid": true
         },
         {
-          "content": "---\ntitle: \"\"\ncount: 3\nflags:\n  - x\n  - \"\"\nnested:\n  a: \"two\"\n---\nText\n",
+          "content": "---\ntitle: \"\"\ncount: 3\nflags:\n  - x\nnested:\n  a: \"two\"\n---\nText\n",
           "valid": true
         }
       ]
@@ -980,11 +980,11 @@
       ],
       "results": [
         {
-          "content": "---\ndraft: false\nrating: 3\ntitle: \"Bare\"\n---\nJust a body\n",
+          "content": "---\ntitle: \"Bare\"\n---\nJust a body\n",
           "valid": true
         },
         {
-          "content": "---\ndraft: false\nrating: 3\ntitle: \"Bare\"\n---\nJust a body, edited\n",
+          "content": "---\ntitle: \"Bare\"\n---\nJust a body, edited\n",
           "valid": true
         }
       ]
@@ -1109,20 +1109,20 @@
       ],
       "results": [
         {
-          "content": "---\n# The title\ntitle: \"Hello\"\ntags: [ a, b ]\nrating: 7\ndraft: false\n---\n\r\nBody\r\n",
+          "content": "---\r\n# The title\r\ntitle: \"Hello\" # inline\r\ntags: [a, b]\r\nrating: 007\r\n---\r\n\r\nBody\r\n",
           "valid": true
         },
         {
-          "content": "---\n# The title\ntitle: \"Hello\"\ntags: [ a, b, \"c\" ]\nrating: 7\ndraft: false\n---\n\r\nBody\r\n",
+          "content": "---\r\n# The title\r\ntitle: \"Hello\" # inline\r\ntags: [a, b, \"c\"]\r\nrating: 007\r\n---\r\n\r\nBody\r\n",
           "valid": true
         },
         {
-          "content": "---\n# The title\ntitle: \"Hello\"\ntags: [ a, b, \"c\" ]\nrating: 7\ndraft: false\n---\n\r\nEdited\r\n",
+          "content": "---\r\n# The title\r\ntitle: \"Hello\" # inline\r\ntags: [a, b, \"c\"]\r\nrating: 007\r\n---\r\n\r\nEdited\r\n",
           "valid": true
         },
         {
-          "content": "---\ntags: [ a, b, \"c\" ]\nrating: 7\ndraft: false\n---\n\r\nEdited\r\n",
-          "valid": false
+          "content": "---\r\n# The title\r\ntitle: \"\" # inline\r\ntags: [a, b, \"c\"]\r\nrating: 007\r\n---\r\n\r\nEdited\r\n",
+          "valid": true
         }
       ]
     },
@@ -1268,44 +1268,44 @@
       ],
       "results": [
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    }\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\"\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\"\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\"\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\"\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"art\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"art\"\n    ]\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"art\",\n      \"music\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"art\",\n      \"music\"\n    ]\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\",\n      \"art\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\",\n      \"art\"\n    ]\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {\n      \"city\": \"Paris\"\n    },\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": true,\n    \"address\": {},\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"active\": false,\n    \"address\": {},\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"Robert\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ],\n    \"active\": false\n  }\n]\n",
           "valid": true
         },
         {
-          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"active\": false,\n    \"address\": {},\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ]\n  }\n]\n",
-          "valid": false
+          "content": "[\n  {\n    \"id\": \"ada\",\n    \"name\": \"Ada\",\n    \"roles\": [\n      \"math\"\n    ]\n  },\n  {\n    \"id\": \"bob\",\n    \"name\": \"\",\n    \"born\": \"1990-05-06\",\n    \"roles\": [\n      \"music\"\n    ],\n    \"active\": false\n  }\n]\n",
+          "valid": true
         }
       ]
     },
@@ -1451,44 +1451,44 @@
       ],
       "results": [
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n  roles:\n    - \"\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n  roles:\n    - \"art\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"art\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n  roles:\n    - \"art\"\n    - \"music\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"art\"\n    - \"music\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n    - \"art\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n    - \"art\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address:\n    city: \"Paris\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: true\n  address: {}\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  active: false\n  address: {}\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"Robert\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n  active: false\n",
           "valid": true
         },
         {
-          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  active: false\n  address: {}\n  born: 1990-05-06\n  roles:\n    - \"music\"\n",
-          "valid": false
+          "content": "# People\n- id: ada # first\n  name: Ada\n  roles:\n    - math\n- id: bob\n  name: \"\"\n  born: 1990-05-06\n  roles:\n    - \"music\"\n  active: false\n",
+          "valid": true
         }
       ]
     },
@@ -1635,43 +1635,43 @@
       ],
       "results": [
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"\" ]\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"art\" ]\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"art\"]\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"art\", \"music\" ]\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"art\", \"music\"]\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"music\", \"art\" ]\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"music\", \"art\"]\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"music\" ]\n\n[bob.address]\ncity = \"Paris\"\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"music\"]\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = true\nborn = \"1990-05-06\"\nroles = [ \"music\" ]\n\n[bob.address]\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"music\"]\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nname = \"Robert\"\nactive = false\nborn = \"1990-05-06\"\nroles = [ \"music\" ]\n\n[bob.address]\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"Robert\"\nborn = 1990-05-06\nroles = [\"music\"]\nactive = false\n",
           "valid": false
         },
         {
-          "content": "[ada]\nname = \"Ada\"\nroles = [ \"math\" ]\n\n[bob]\nactive = false\nborn = \"1990-05-06\"\nroles = [ \"music\" ]\n\n[bob.address]\n",
+          "content": "[ada]\nname = \"Ada\"\nroles = [\"math\"]\n\n[bob]\nname = \"\"\nborn = 1990-05-06\nroles = [\"music\"]\nactive = false\n",
           "valid": false
         }
       ]

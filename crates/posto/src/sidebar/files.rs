@@ -5,6 +5,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_core::project::layout::SiteLayout;
 use posto_core::{Collection, Diagnostic, FileEntry, FileGroup, SiteConfig};
 use posto_engine::sidebar_tree::{
     can_create_file_in_group, menu_rows, orderable_collections, sidebar_display_tree, tree_cursor,
@@ -30,6 +31,7 @@ pub enum FilesEvent {
 /// The site's files as a tree.
 pub struct FilesSidebar {
     root: String,
+    layout: SiteLayout,
     tree: Vec<DisplayGroupNode>,
     open: OpenFolders,
     rows: Rc<Vec<TreeRow>>,
@@ -65,6 +67,7 @@ impl FilesSidebar {
         .detach();
         Self {
             root: String::new(),
+            layout: SiteLayout::default(),
             tree: Vec::new(),
             open: OpenFolders::default(),
             rows: Rc::default(),
@@ -91,6 +94,9 @@ impl FilesSidebar {
             self.root = root.to_string();
             self.open = OpenFolders::default();
         }
+        self.layout = config
+            .map(|config| config.layout.clone())
+            .unwrap_or_default();
         self.tree = sidebar_display_tree(groups, config, root);
         self.orderable = orderable_collections(config).len();
         self.refresh_rows(cx);
@@ -261,20 +267,23 @@ impl FilesSidebar {
             }))
             .child(row_icon(icon, cx))
             .child(row_label(row, group.label.clone()))
-            .when(can_create_file_in_group(&self.root, group), |row| {
-                let label = format!("New file in {}", group.label);
-                row.child(
-                    row_action("new", IconName::Plus, label, "New file", &line, cx).on_click(
-                        cx.listener({
-                            let display = display.clone();
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(FilesEvent::NewFile(display.group.clone()));
-                            }
-                        }),
-                    ),
-                )
-            })
+            .when(
+                can_create_file_in_group(&self.root, &self.layout, display),
+                |row| {
+                    let label = format!("New file in {}", group.label);
+                    row.child(
+                        row_action("new", IconName::Plus, label, "New file", &line, cx).on_click(
+                            cx.listener({
+                                let display = display.clone();
+                                move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(FilesEvent::NewFile(display.group.clone()));
+                                }
+                            }),
+                        ),
+                    )
+                },
+            )
             .when_some(settings, |row, collection| {
                 let label = format!("Settings for {}", group.label);
                 let action = row_action(

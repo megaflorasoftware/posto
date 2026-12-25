@@ -8,15 +8,13 @@ use crate::form::FormLayout;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
-use posto_core::js::decode_uri_component;
 use posto_core::mdx::MdxProp;
-use posto_core::media::paths::{
-    media_input_path, resolve_media_for_value, resolve_relative_media_path,
-};
+use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::adapter::ComponentFields;
 use posto_core::shortcodes::{inline_component, TagForm};
-use posto_core::{BodySyntax, Field, MediaEntry};
+use posto_core::{BodySyntax, Field};
 use posto_engine::component_props::{split_content, with_content};
+use posto_engine::media::files::Reference;
 use posto_richtext::model::{Node, NodeKind};
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -80,40 +78,20 @@ impl BodyHost {
         if src.is_empty() || src.starts_with("data:") {
             return None;
         }
-        let document = self.document.borrow();
-        if !src.starts_with('/') {
-            return Some(
-                resolve_relative_media_path(&document.path, src).unwrap_or_else(|| src.to_string()),
-            );
+        if is_remote_media_url(src) {
+            return Some(src.to_string());
         }
+        let document = self.document.borrow();
         let site = document.site.read(cx);
-        let root = site.root();
-        // Malformed percent escapes stay as written.
-        let path = decode_uri_component(src).unwrap_or_else(|| src.to_string());
-        let libraries = site
-            .data
-            .schemas
-            .config
-            .media_libraries
-            .iter()
-            .flatten()
-            .map(|library| {
-                let base = library.base.trim_start_matches("./").trim_matches('/');
-                MediaEntry {
-                    name: format!("library:{}", library.collection),
-                    input: base.to_string(),
-                    output: format!("/{base}"),
-                    ..MediaEntry::default()
-                }
-            });
-        let config = &site.data.schemas.config;
-        let folder =
-            resolve_media_for_value(config, &Field::default(), &path, &document.frontmatter);
-        libraries
-            .chain(folder)
-            .find_map(|media| media_input_path(&root, &media, &path, None))
-            // Other paths from the site's root are usually in `public`.
-            .or_else(|| Some(format!("{root}/public{path}")))
+        Reference {
+            root: &site.root(),
+            config: &site.data.schemas.config,
+            document: Some(&document.path),
+            field: &Field::default(),
+            values: &document.frontmatter,
+            value: src,
+        }
+        .file()
     }
 
     fn emit(body: &WeakEntity<BodyEditor>, event: BodyEvent, cx: &mut App) {

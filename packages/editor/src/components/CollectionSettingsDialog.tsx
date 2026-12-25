@@ -3,16 +3,14 @@ import { Alert, Button, TextInput } from "@mantine/core";
 import { Dialog } from "./Dialog";
 import { AdaptiveSelect, AdaptiveTagsInput } from "./AdaptiveSelect";
 
-import { invoke } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
 import type { ContentEntry } from "@posto/core/pagescms/config";
+import { LABEL_SORT } from "@posto/core/posto/config";
 import {
-  LABEL_SORT,
-  POSTO_COLLECTIONS_DIR,
-  parsePostoCollection,
-  updatePostoCollectionSource,
-  type PostoCollectionSettings,
-} from "@posto/core/posto/config";
+  loadCollectionPreferences,
+  saveCollectionPreferences,
+  type CollectionPreferences,
+} from "../project";
 
 /** The select works with full sort tokens: `fields.<name>` for frontmatter
  * fields (normalizing hand-written bare names), LABEL_SORT for the entry
@@ -37,11 +35,7 @@ export function CollectionSettingsDialog(props: {
   onSaved: () => void;
 }) {
   const { collection } = props;
-  const path = `${props.root}/${POSTO_COLLECTIONS_DIR}/${collection.name}.json`;
-
-  // The file's current text, kept for the round-trip: unknown keys in it
-  // must survive a save from this form. Undefined while loading.
-  const [source, setSource] = useState<string | null | undefined>(undefined);
+  const [loaded, setLoaded] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [entryName, setEntryName] = useState("");
   const [sortBy, setSortBy] = useState<string | null>(null);
@@ -53,27 +47,23 @@ export function CollectionSettingsDialog(props: {
   useEffect(() => {
     let active = true;
     void (async () => {
-      let raw: string | null = null;
-      try {
-        raw = await invoke<string>("read_text_file", { path });
-      } catch {
-        // No settings file yet — the form starts from defaults.
-      }
+      // Without a settings file, or one that can't be read, the form starts
+      // from defaults.
+      const settings = await loadCollectionPreferences(props.root, collection.name).catch(
+        () => ({}) as CollectionPreferences,
+      );
       if (!active) return;
-      const settings = raw !== null ? parsePostoCollection(raw) : null;
-      setSource(raw);
-      setDisplayName(settings?.displayName ?? "");
-      setEntryName(settings?.entryName ?? "");
-      setSortBy(settings?.sort ? sortToken(settings.sort.by) : null);
-      setSortDirection(settings?.sort?.direction ?? "desc");
-      setPinned(settings?.pinned ?? []);
+      setLoaded(true);
+      setDisplayName(settings.displayName ?? "");
+      setEntryName(settings.entryName ?? "");
+      setSortBy(settings.sort ? sortToken(settings.sort.by) : null);
+      setSortDirection(settings.sort?.direction ?? "desc");
+      setPinned(settings.pinned ?? []);
     })();
     return () => {
       active = false;
     };
-    // The dialog mounts per collection; path only changes across mounts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, [props.root, collection.name]);
 
   const sortFields = [
     { value: LABEL_SORT, label: "Entry label" },
@@ -91,7 +81,7 @@ export function CollectionSettingsDialog(props: {
 
   async function save() {
     const trimmed = (value: string) => (value.trim() === "" ? undefined : value.trim());
-    const settings: PostoCollectionSettings = {
+    const preferences: CollectionPreferences = {
       displayName: trimmed(displayName),
       entryName: trimmed(entryName),
       sort: sortBy ? { by: sortBy, direction: sortDirection } : undefined,
@@ -100,10 +90,7 @@ export function CollectionSettingsDialog(props: {
     setSaving(true);
     setError(null);
     try {
-      await invoke("write_text_file", {
-        path,
-        content: updatePostoCollectionSource(source ?? null, settings),
-      });
+      await saveCollectionPreferences(props.root, collection.name, preferences);
       props.onSaved();
       props.onClose();
     } catch (e) {
@@ -123,7 +110,7 @@ export function CollectionSettingsDialog(props: {
           {error}
         </Alert>
       )}
-      {source !== undefined && (
+      {loaded && (
         <>
           <TextInput
             size="xs"

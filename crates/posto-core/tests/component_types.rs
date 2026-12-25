@@ -366,3 +366,23 @@ fn braces_can_have_characters_of_more_than_one_byte() {
     let source = "{é /* } 日 */ + '}…'} b";
     assert_eq!(scan_braces(source, 0), Some(source.len() - 2));
 }
+
+#[test]
+fn components_are_in_the_sites_own_source_folder() {
+    let config = "export default { srcDir: new URL('./app', import.meta.url) };";
+    let io = MemoryIo::new([
+        ("/site/astro.config.mjs", config),
+        ("/site/app/components/Card.astro", "<b/>"),
+        ("/site/src/components/Old.astro", "<b/>"),
+        ("/site/components/Shared.astro", "<b/>"),
+    ]);
+    let blocks = ASTRO_ADAPTER.capabilities().component_blocks.unwrap();
+    let listed = blocks.list_components("/site", &io).unwrap();
+    let names: Vec<_> = listed.iter().map(|component| &*component.name).collect();
+    assert_eq!(names, ["Card", "Shared"]);
+
+    let sources = ASTRO_ADAPTER.schema_sources("/site", &io).unwrap();
+    let definitions = sources.definitions;
+    assert!(definitions.contains(&"app/content.config.ts".to_string()));
+    assert!(definitions.iter().all(|path| path.starts_with("app/")));
+}

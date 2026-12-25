@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { MediaLibrary } from "@posto/core/pagescms/config";
 import { MediaLibraryTabs, PUBLIC_MEDIA_TAB } from "../src/components/MediaLibraryTabs";
 import { FileMediaBrowser } from "../src/components/PublicMediaBrowser";
+import { DEFAULT_LAYOUT } from "@posto/core/media/layout";
 import { directoriesContainingFiles, isPublicMediaFile } from "../src/hooks/usePublicMediaFiles";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -43,6 +44,7 @@ describe("public media", () => {
       <MediaLibraryTabs
         libraries={[library("photos"), library("illustrations")]}
         showSource
+        layout={{ ...DEFAULT_LAYOUT, sourceFolders: [{ path: "src" }] }}
         selected={PUBLIC_MEDIA_TAB}
         onSelect={vi.fn()}
       />,

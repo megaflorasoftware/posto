@@ -3,64 +3,16 @@
 mod project_support;
 
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, invalidation_scopes_for_rules, routes_equal, ComponentRef,
-    FileRoute, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter,
+    invalidation_scopes_for_paths, invalidation_scopes_for_rules, ComponentRef, InvalidationRule,
+    InvalidationScope, PathMatcher, ProjectAdapter,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
-use posto_core::project::generic::{ELEVENTY_ADAPTER, GENERIC_ADAPTER};
+use posto_core::project::eleventy::ELEVENTY_ADAPTER;
+use posto_core::project::generic::{GENERIC_ADAPTER, HUGO_ADAPTER};
+use posto_core::project::jekyll::JEKYLL_ADAPTER;
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
-
-fn route(route: &str, certain: bool) -> Option<FileRoute> {
-    Some(FileRoute {
-        route: route.into(),
-        certain,
-    })
-}
-
-#[test]
-fn astro_routes_are_adapter_owned() {
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file("/site", "/site/src/pages/about.mdx", ""),
-        route("/about", true)
-    );
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file("/site", "/site/src/content/posts/hello.md", ""),
-        route("/posts/hello", false)
-    );
-    assert_eq!(
-        GENERIC_ADAPTER.route_for_file("/site", "/site/src/pages/about.mdx", ""),
-        None
-    );
-}
-
-#[test]
-fn astro_content_routes_use_the_frontmatter_slug() {
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file(
-            "/site",
-            "/site/src/content/posts/hello.md",
-            "---\nslug: welcome\n---"
-        ),
-        route("/posts/welcome", false)
-    );
-    assert_eq!(
-        ASTRO_ADAPTER.route_for_file(
-            "/site",
-            "/site/src/content/posts/hello.md",
-            "+++\nslug = 'welcome'\n+++\n"
-        ),
-        route("/posts/welcome", false)
-    );
-}
-
-#[test]
-fn preview_routes_ignore_a_trailing_slash() {
-    assert!(routes_equal("/blog/first-post", "/blog/first-post/"));
-    assert!(routes_equal("/", "/"));
-    assert!(!routes_equal("/blog/first-post", "/blog/second-post/"));
-}
 
 #[test]
 fn astro_owns_its_entry_id_behavior() {
@@ -71,45 +23,6 @@ fn astro_owns_its_entry_id_behavior() {
 }
 
 #[test]
-fn eleventy_supplies_a_conservative_markdown_route() {
-    assert_eq!(
-        ELEVENTY_ADAPTER.route_for_file("/site", "/site/posts/hello.md", ""),
-        route("/posts/hello/", false)
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .route_for_file("/site", "/site/index.md", "")
-            .unwrap()
-            .route,
-        "/"
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .route_for_file("/site", "/site/posts/index.markdown", "")
-            .unwrap()
-            .route,
-        "/posts/"
-    );
-    assert_eq!(
-        ELEVENTY_ADAPTER.route_for_file("/site", "/other/post.md", ""),
-        None
-    );
-}
-
-#[test]
-fn eleventy_proves_the_seam_without_framework_only_capabilities() {
-    let capabilities = ELEVENTY_ADAPTER.capabilities();
-    assert!(!capabilities.derives_collections);
-    assert!(capabilities.entry_ids.is_none());
-    assert_eq!(
-        ELEVENTY_ADAPTER
-            .load_derived_config("/site", &MemoryIo::default())
-            .unwrap(),
-        None
-    );
-}
-
-#[test]
 fn invalidations_return_only_affected_refresh_scopes() {
     use InvalidationScope::*;
     let scopes = |adapter: &dyn ProjectAdapter, path: &str| {
@@ -117,19 +30,45 @@ fn invalidations_return_only_affected_refresh_scopes() {
     };
     assert_eq!(
         scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
-        [DerivedConfig, ComponentSchemas]
+        [DerivedConfig, ComponentSchemas, SiteUrl, Routes]
     );
-    for path in ["src/types.ts", "src/lib/ui/types.ts", "tsconfig.json"] {
+    // Any script can have a constant that the config uses, or a function that
+    // a page's paths come from.
+    for path in [
+        "app/content.config.mjs",
+        "src/lib/ui/types.ts",
+        "tsconfig.json",
+    ] {
         let path = format!("/site/{path}");
-        // Both the content config and components may import it.
-        assert_eq!(
-            scopes(&ASTRO_ADAPTER, &path),
-            [DerivedConfig, ComponentSchemas],
-            "{path}"
-        );
+        let expected = [DerivedConfig, ComponentSchemas, SiteUrl, Routes];
+        assert_eq!(scopes(&ASTRO_ADAPTER, &path), expected, "{path}");
     }
+    assert!(scopes(&ASTRO_ADAPTER, "/site/app/pages/a/[id].astro").contains(&Routes));
+    assert!(scopes(&ASTRO_ADAPTER, "/site/app/components/a.astro").contains(&ComponentSchemas));
+    let adapters: [(&dyn ProjectAdapter, _, _); 3] = [
+        (
+            &ELEVENTY_ADAPTER,
+            "eleventy.config.js",
+            "src/posts/list.njk",
+        ),
+        (
+            &HUGO_ADAPTER,
+            "config/_default/hugo.toml",
+            "layouts/single.html",
+        ),
+        (&JEKYLL_ADAPTER, "_config.yml", "about.html"),
+    ];
+    for (adapter, settings, template) in adapters {
+        let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
+        assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
+        assert_eq!(of(template), [Routes], "{template}");
+        assert_eq!(of("content/a.md"), [], "{settings}");
+    }
+    // A folder's data says what its entries inherit.
+    let data = "/site/src/posts/posts.json";
+    assert_eq!(scopes(&ELEVENTY_ADAPTER, data), [Routes, DerivedConfig]);
     assert_eq!(
-        scopes(&ASTRO_ADAPTER, "/site/app/content.config.mjs"),
+        scopes(&JEKYLL_ADAPTER, "/site/_data/nav.yml"),
         [DerivedConfig]
     );
     assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
@@ -380,6 +319,7 @@ export default function (config) {
   config.addPairedShortcode("highlight", (code, language) => code);
   config.addFilter("notThis", (a) => a);
   config.addShortcode(name, (a) => a);
+  if (process.env.X) config.addShortcode("sometimes", (when) => when);
 }
 "#,
         ),
@@ -411,7 +351,8 @@ export default function (config) {
         [row("level", "string"), row("Parameter 2", "string")]
     );
     assert_eq!(labels(&site, "tabs"), [row("id", "string")]);
-    assert_eq!(site.fields.len(), 7);
+    assert_eq!(labels(&site, "sometimes"), [row("when", "string")]);
+    assert_eq!(site.fields.len(), 8);
     let content = |source: &str| {
         let tag = site.shortcodes.scan(source)?;
         Some((tag.form, tag.content))
@@ -430,13 +371,20 @@ export default function (config) {
         assert!(read.is_none() || source.contains('|'), "{source}");
     }
 
-    let site = load(&[(
-        "/site/.eleventy.js",
-        "module.exports = function (c) { require('./more.js')(c); c.addShortcode('a', (b) => b); };",
-    ), (
-        "/site/more.js",
-        "module.exports = (c) => c.addPairedShortcode('d', (e, f) => e);",
-    )]);
+    let site = load(&[
+        (
+            "/site/.eleventy.js",
+            "const { g } = require('./functions');\n\
+         module.exports = function (c) { require('./more.js')(c); c.addShortcode('a', inner);\n\
+         c.addShortcode('g', g); function inner(b) { return b; } };",
+        ),
+        (
+            "/site/more.js",
+            "module.exports = (c) => c.addPairedShortcode('d', (e, f) => e);",
+        ),
+        ("/site/functions.js", "module.exports = { g: (h) => h };"),
+    ]);
     assert_eq!(labels(&site, "a"), [row("b", "string")]);
     assert_eq!(labels(&site, "d"), [row("f", "string")]);
+    assert_eq!(labels(&site, "g"), [row("h", "string")]);
 }

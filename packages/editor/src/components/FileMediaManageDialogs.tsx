@@ -1,3 +1,4 @@
+import type { SiteLayout } from "@posto/core/media/layout";
 import { useReducer, useState } from "react";
 import { Alert, Button, Group, Stack, Text, TextInput } from "@mantine/core";
 import { Trash2 } from "lucide-react";
@@ -13,28 +14,13 @@ import {
   planMarkdownMediaReferenceUpdates,
 } from "../imageLibraryReferences";
 import { filePathDirname, normalizeFilePath } from "../filePaths";
-import { moveFileMediaItems } from "../mediaMoves";
-import { publicMediaOutputPath } from "../markdownMedia";
+import { markdownReferenceReplacements, moveFileMediaItems } from "../mediaMoves";
 import { Dialog } from "./Dialog";
 import { FileMediaBrowser, FileMediaPreview } from "./PublicMediaBrowser";
 
-function markdownReferenceReplacements(
-  root: string,
-  relocations: Array<{ from: string; to: string }>,
-): Map<string, string> {
-  const replacements = new Map<string, string>();
-  for (const relocation of relocations) {
-    const from = publicMediaOutputPath(root, relocation.from);
-    const to = publicMediaOutputPath(root, relocation.to);
-    if (!from || !to || from === to) continue;
-    replacements.set(from, to);
-    replacements.set(from.replace(/^\//, ""), to.replace(/^\//, ""));
-  }
-  return replacements;
-}
-
 export function FileMediaEditDialog(props: {
   root: string;
+  layout: SiteLayout;
   mediaRoot: string;
   groups: FileGroup[];
   file: FileEntry;
@@ -74,12 +60,15 @@ export function FileMediaEditDialog(props: {
     try {
       await props.onBeforeChange();
       const referencePlan = await planMarkdownMediaReferenceUpdates({
+        layout: props.layout,
         groups: props.groups,
         root: props.root,
         relocations: [{ from: sourcePath, to: targetPath }],
-        replacements: markdownReferenceReplacements(props.root, [
-          { from: sourcePath, to: targetPath },
-        ]),
+        replacements: markdownReferenceReplacements(
+          props.root,
+          [{ from: sourcePath, to: targetPath }],
+          props.layout,
+        ),
       });
       await renameFileMediaItem({
         mediaRoot: props.mediaRoot,
@@ -231,6 +220,7 @@ export function DeleteFileMediaItemsDialog(props: {
 
 export function MoveFileMediaItemsDialog(props: {
   root: string;
+  layout: SiteLayout;
   mediaRoot: string;
   groups: FileGroup[];
   directories: string[];
@@ -256,6 +246,7 @@ export function MoveFileMediaItemsDialog(props: {
     try {
       await moveFileMediaItems({
         root: props.root,
+        layout: props.layout,
         mediaRoot: props.mediaRoot,
         groups: props.groups,
         directories: props.directories,

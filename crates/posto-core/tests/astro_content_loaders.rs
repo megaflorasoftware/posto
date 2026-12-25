@@ -7,9 +7,7 @@ use posto_core::astro::collections::build_astro_config;
 use posto_core::astro::content_config::{ContentConfig, Location, ReferenceField};
 use posto_core::mdx::{astro_prop_field, AstroPropTypeContext, ContentType, PropDef, PropType};
 use posto_core::SiteConfig;
-use project_support::{
-    content_config, content_config_of, field, read_core_fixture, schemas, strings,
-};
+use project_support::{content_config, content_config_of, field, read_fixture, schemas, strings};
 
 fn folder(base: &str, include: &[&str], exclude: &[&str]) -> Location {
     Location::Folder {
@@ -42,9 +40,7 @@ fn reference(path: &[&str], collection: &str) -> ReferenceField {
 }
 
 fn fixture(name: &str) -> ContentConfig {
-    content_config(&read_core_fixture(&format!(
-        "fixtures/content-config/{name}.txt"
-    )))
+    content_config(&read_fixture(&format!("content-config/{name}.txt")))
 }
 
 #[test]

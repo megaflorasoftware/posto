@@ -57,6 +57,19 @@ fn is_literal(segment: &str) -> bool {
     !segment.contains(GLOB_CHARACTERS) && !segment.contains('\\') && !segment.starts_with('!')
 }
 
+/// The folder that is all of an entry, for the one whose file is at `path`,
+/// both relative to the site. Only in a collection that has such entries, and
+/// not for an index file in the collection's own folder, which is its page.
+pub fn bundle_folder<'a>(collection: &Collection, path: &'a str) -> Option<&'a str> {
+    let bundles = matches!(
+        collection.layout,
+        Some(EntryLayout::Bundle | EntryLayout::Mixed)
+    );
+    let (folder, name) = path.rsplit_once('/').filter(|_| bundles)?;
+    let inside = below(&collection.path, folder).is_some_and(|inner| !inner.is_empty());
+    (inside && name.starts_with("index.") && claim(collection, path).is_some()).then_some(folder)
+}
+
 /// Whether a glob says where or what its files are, as `blog/**/*.md` and
 /// `**/index.md` do. `**/*.md` only says which type they have.
 fn is_explicit(glob: &str) -> bool {
@@ -337,6 +350,31 @@ mod tests {
     }
 
     #[test]
+    fn an_index_file_stands_for_its_folder_where_entries_can_be_folders() {
+        let of = |layout| Collection {
+            layout,
+            ..folder("posts", "content/posts")
+        };
+        let mixed = of(Some(EntryLayout::Mixed));
+        for (path, expected) in [
+            ("content/posts/trip/index.md", Some("content/posts/trip")),
+            (
+                "content/posts/2024/trip/index.fr.md",
+                Some("content/posts/2024/trip"),
+            ),
+            ("content/posts/2024/first.md", None),
+            ("content/posts/trip/_index.md", None),
+            ("content/posts/index.md", None),
+            ("content/pages/trip/index.md", None),
+        ] {
+            assert_eq!(bundle_folder(&mixed, path), expected, "{path}");
+        }
+        let path = "content/posts/trip/index.md";
+        assert_eq!(bundle_folder(&of(None), path), None);
+        assert!(bundle_folder(&of(Some(EntryLayout::Bundle)), path).is_some());
+    }
+
+    #[test]
     fn collections_that_share_a_base_are_told_apart_by_their_globs() {
         let config = config(vec![
             including("blog", "src/content", &["blog/**/*.md"]),
@@ -423,6 +461,7 @@ mod tests {
             data_file: Some(DataFile {
                 format: DataFormat::Json,
                 path: "content/posts/authors.json".into(),
+                positional: None,
             }),
             ..folder("authors", "content/posts/authors.json")
         };

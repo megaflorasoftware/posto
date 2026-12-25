@@ -22,9 +22,10 @@ use super::definition::{field_mut, media_folder, parse_definition, Definition, N
 use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::parse_cdn_sources;
+use crate::project::folders::is_within;
 use crate::types::{
-    CdnSource, Collection, CollectionSort, Diagnostic, Field, FieldTemplateSchema, MediaEntry,
-    SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
+    CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
+    MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -358,6 +359,19 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
         }
         diagnostics.append(&mut report.found);
     }
+    let described: Vec<_> = config
+        .content
+        .iter()
+        .filter(|entry| {
+            let settings = posto.collections.get(&entry.name);
+            settings.is_some_and(|settings| settings.definition.place.is_some())
+        })
+        .cloned()
+        .collect();
+    config.content.retain(|entry| {
+        let guessed = entry.guessed == Some(true) && !posto.collections.contains_key(&entry.name);
+        !guessed || !described.iter().any(|other| holds(other, entry))
+    });
     if count > 0 || !diagnostics.is_empty() {
         config.diagnostics = Some(diagnostics);
     }
@@ -409,6 +423,16 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
     config
 }
 
+/// Whether a collection that `.posto` places is where a guessed one is too.
+fn holds(described: &Collection, guessed: &Collection) -> bool {
+    if described.data_file.is_some() || guessed.data_file.is_some() {
+        return described.path == guessed.path;
+    }
+    described.kind == EntryType::Collection
+        && (described.path == guessed.path
+            || (!described.path.is_empty() && is_within(&guessed.path, &described.path)))
+}
+
 /// Templates for fields the collection doesn't have. Without a schema, any
 /// field may be there.
 fn report_unknown_templates(
@@ -416,7 +440,7 @@ fn report_unknown_templates(
     settings: &PostoCollectionSettings,
     report: &mut Report,
 ) {
-    if entry.fields.is_empty() {
+    if entry.fields.is_empty() || entry.guessed == Some(true) {
         return;
     }
     for (name, schema) in settings.fields.iter().flatten() {
@@ -757,21 +781,6 @@ pub fn compare_sort_values(
         SortDirection::Desc => cmp.reverse(),
         SortDirection::Asc => cmp,
     }
-}
-
-/// Comparator over frontmatter scalars for a collection's sort spec.
-pub fn compare_by_sort(
-    a: Option<&BTreeMap<String, String>>,
-    b: Option<&BTreeMap<String, String>>,
-    sort: &PostoSort,
-    mode: Option<SortComparisonMode>,
-) -> Ordering {
-    compare_sort_values(
-        &sort_value(a, sort),
-        &sort_value(b, sort),
-        sort.direction,
-        mode,
-    )
 }
 
 pub fn sort_value(frontmatter: Option<&BTreeMap<String, String>>, sort: &PostoSort) -> String {

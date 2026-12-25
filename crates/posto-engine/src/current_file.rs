@@ -36,6 +36,7 @@
 //! ```
 
 use crate::data_entries::delete_data_document_entry;
+use crate::entry_files::rename_entry;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -50,8 +51,6 @@ pub enum SaveState {
     Saved,
     Saving,
     Error,
-    /// The form doesn't validate, so its edits aren't saved.
-    Invalid,
 }
 
 /// What to open: a path, or a sidebar entry (which may be one of several
@@ -118,7 +117,8 @@ pub enum StepKind {
         from: String,
         to: String,
     },
-    /// A file, or one entry of a data document.
+    /// A file, or the folder that is all of an entry, or one entry of a data
+    /// document.
     Delete {
         file: FileEntry,
     },
@@ -169,13 +169,13 @@ impl Step {
                 fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
             }
             StepKind::Read { path } => fs::read_text_file(path.clone()).map(StepOutput::Text),
-            StepKind::Rename { from, to } => {
-                fs::rename_file(from.clone(), to.clone()).map(|()| StepOutput::Done)
+            StepKind::Rename { from, to } => rename_entry(from, to).map(|()| StepOutput::Done),
+            StepKind::Delete { file } => match (&file.data_entry, &file.folder) {
+                (Some(_), _) => delete_data_document_entry(file),
+                (None, Some(folder)) => fs::delete_entry_folder(folder, &file.path),
+                (None, None) => fs::delete_file(file.path.clone()),
             }
-            StepKind::Delete { file } => match file.data_entry {
-                Some(_) => delete_data_document_entry(file).map(|()| StepOutput::Done),
-                None => fs::delete_file(file.path.clone()).map(|()| StepOutput::Done),
-            },
+            .map(|()| StepOutput::Done),
             StepKind::Exclusive => Ok(StepOutput::Done),
         }
     }
@@ -185,8 +185,7 @@ impl Step {
 #[serde(rename_all = "lowercase")]
 pub enum CloseOutcome {
     Closed,
-    /// Some edits couldn't be saved (an invalid form or a failed write), so
-    /// the file stays open. The caller asks before discarding them with
+    /// Some edits couldn't be saved, as a write failed, so the file stays open. The caller asks before discarding them with
     /// [`CurrentFile::close_file`].
     Unsaved,
     /// Another file was opened, or the file was closed, while saving.
@@ -305,7 +304,6 @@ pub struct CurrentFile {
     /// the open file and any still being saved.
     bases: BTreeMap<String, String>,
     conflicts: BTreeMap<String, Conflict>,
-    invalid: bool,
     save_failed: bool,
     autosave: Option<AutosaveToken>,
     /// Bumped when another file opens or the file closes, never on renames,
@@ -349,8 +347,6 @@ impl CurrentFile {
     pub fn save_state(&self) -> SaveState {
         if self.file_path.is_none() {
             SaveState::Saved
-        } else if self.invalid {
-            SaveState::Invalid
         } else if self.autosave.is_some() || self.saving_current() {
             SaveState::Saving
         } else if self.save_failed {
@@ -415,26 +411,11 @@ impl CurrentFile {
     /// [`AUTOSAVE_DELAY`].
     pub fn on_edit(&mut self, content: String) -> AutosaveToken {
         self.content = content;
-        self.invalid = false;
         self.edits += 1;
         self.next_id += 1;
         let token = AutosaveToken(self.next_id);
         self.autosave = Some(token);
         token
-    }
-
-    /// Form edits only reach disk while the form validates. An invalid state
-    /// is kept in memory (so Raw shows it) but never saved, and it cancels a
-    /// pending autosave of the previous valid state.
-    pub fn on_form_edit(&mut self, content: String, valid: bool) -> Option<AutosaveToken> {
-        if valid {
-            return Some(self.on_edit(content));
-        }
-        self.content = content;
-        self.edits += 1;
-        self.autosave = None;
-        self.invalid = true;
-        None
     }
 
     /// The autosave timer ran out. Tokens from timers a later edit replaced
@@ -459,7 +440,7 @@ impl CurrentFile {
     }
 
     /// The writes that may not have reached disk, in order, for an app that is
-    /// quitting. An invalid form's edits are left out, as ever.
+    /// quitting.
     pub fn unwritten(&mut self) -> Vec<Unwritten> {
         self.flush_timer();
         let writes: Vec<_> = self
@@ -483,7 +464,7 @@ impl CurrentFile {
         // A save that failed earlier gets one more try.
         if let Some(path) = self.file_path.clone() {
             let written = writes.iter().any(|write| write.path == path);
-            if self.has_unsaved_changes() && !self.invalid && !written {
+            if self.has_unsaved_changes() && !written {
                 writes.push(Unwritten {
                     base: bases.remove(&path),
                     path,
@@ -526,7 +507,6 @@ impl CurrentFile {
         self.data_entry = None;
         self.content.clear();
         self.saved_content.clear();
-        self.invalid = false;
         self.save_failed = false;
         self.autosave = None;
         self.forget_bases();
@@ -561,7 +541,6 @@ impl CurrentFile {
                 self.bases.insert(path.to_string(), disk);
                 let content = match current {
                     // Edits may have gone on while the question was open.
-                    true if self.invalid => return,
                     true => {
                         self.autosave = None;
                         self.content.clone()
@@ -608,7 +587,6 @@ impl CurrentFile {
         self.conflicts.remove(&path);
         self.bases.insert(path.clone(), content.clone());
         self.saved_content = content.clone();
-        self.invalid = false;
         self.save_failed = false;
         self.edits += 1;
         if self.content != content {
@@ -639,11 +617,22 @@ impl CurrentFile {
     /// finished. Deleting the open entry drops its pending edit first, so a
     /// late write can't bring it back, and closes it on success.
     pub fn delete_file(&mut self, file: FileEntry) -> RequestId {
-        let open = self.active_key.as_deref() == Some(file.key());
+        let open = self.goes_with(&file);
         if open {
             self.autosave = None;
         }
         self.enqueue(Op::Delete { file, open })
+    }
+
+    /// Whether the open file is the one, or is in the folder that is all of it.
+    fn goes_with(&self, file: &FileEntry) -> bool {
+        let folder = file.folder.as_ref().map(|folder| format!("{folder}/"));
+        let in_folder = |open: &str| {
+            let folder = folder.as_ref();
+            folder.is_some_and(|folder| open.starts_with(folder.as_str()))
+        };
+        self.active_key.as_deref() == Some(file.key())
+            || self.file_path.as_deref().is_some_and(in_folder)
     }
 
     /// Queues the caller's own work on files: [`CurrentFile::poll`] hands
@@ -901,7 +890,6 @@ impl CurrentFile {
         self.forget_bases();
         self.content = content.clone();
         self.saved_content = content.clone();
-        self.invalid = false;
         self.save_failed = false;
         self.edits += 1;
         self.events.push(FileEvent::Opened {
@@ -924,13 +912,16 @@ impl CurrentFile {
 
     fn deleted(&mut self, request: RequestId, file: FileEntry, open: bool, result: StepResult) {
         let result = result.map(|_| ());
-        let still_open = open && self.active_key.as_deref() == Some(file.key());
+        let still_open = open && self.goes_with(&file);
         match &result {
             Ok(()) if still_open => {
                 // Edits typed while the delete ran belong to the deleted
                 // entry; writing them would bring it back.
-                self.queue
-                    .retain(|(_, op)| !matches!(op, Op::Save { path, .. } if *path == file.path));
+                let deleted = self.file_path.clone();
+                self.queue.retain(|(_, op)| {
+                    !matches!(op, Op::Save { path, .. }
+                        if *path == file.path || Some(path) == deleted.as_ref())
+                });
                 self.close_file();
             }
             Ok(()) => {
@@ -939,7 +930,7 @@ impl CurrentFile {
                     self.reload_from_disk();
                 }
             }
-            Err(_) if still_open && !self.invalid && self.content != self.saved_content => {
+            Err(_) if still_open && self.content != self.saved_content => {
                 // The delete dropped the pending edit; the file is still
                 // here, so save it after all.
                 if let Some(path) = self.file_path.clone() {

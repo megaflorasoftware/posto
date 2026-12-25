@@ -1,3 +1,4 @@
+import { layoutOf, type SiteLayout } from "@posto/core/media/layout";
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Alert, Button, Group, Loader, Text, TextInput } from "@mantine/core";
 import { Dropzone, IMAGE_MIME_TYPE } from "@mantine/dropzone";
@@ -33,16 +34,17 @@ function normalizeFolder(folder: string | undefined): string {
 
 function PublicImportLocation(props: {
   root: string;
+  layout: SiteLayout;
   currentDirectory: string;
   toolbar?: ReactNode;
   onDirectoryChange: (directory: string) => void;
 }) {
-  const state = usePublicMediaFiles(props.root);
+  const state = usePublicMediaFiles(props.root, props.layout);
   return (
     <>
       {state.error && (
         <Alert color="red" mb="sm">
-          Could not read public media: {state.error}
+          Could not read the site's media: {state.error}
         </Alert>
       )}
       <PublicMediaBrowser
@@ -210,6 +212,7 @@ export function ImageLibraryImportDialog(props: {
 
   const locationTabs = props.libraries ? (
     <MediaLibraryTabs
+      layout={layoutOf(props.config)}
       libraries={libraries}
       selected={selectedLibrary?.collection ?? PUBLIC_MEDIA_TAB}
       onSelect={selectLibrary}
@@ -262,7 +265,7 @@ export function ImageLibraryImportDialog(props: {
     step === "source"
       ? "Choose images to import"
       : step === "location"
-        ? `Choose a location in ${selectedLibrary?.collection ?? "public"}${countSuffix}`
+        ? `Choose a location in ${selectedLibrary?.collection ?? "the site"}${countSuffix}`
         : `Import into ${importerLibrary.collection}${countSuffix}`;
 
   return (
@@ -340,6 +343,7 @@ export function ImageLibraryImportDialog(props: {
             />
           ) : (
             <PublicImportLocation
+              layout={layoutOf(props.config)}
               root={props.root}
               currentDirectory={currentDirectory}
               toolbar={locationTabs}

@@ -133,7 +133,7 @@ fn declared_names(declaration: &Declaration) -> Vec<String> {
     id.map(|id| id.name.to_string()).into_iter().collect()
 }
 
-fn binding_names(pattern: &ast::BindingPattern, names: &mut Vec<String>) {
+pub(super) fn binding_names(pattern: &ast::BindingPattern, names: &mut Vec<String>) {
     use ast::BindingPattern as Pattern;
     match pattern {
         Pattern::BindingIdentifier(id) => names.push(id.name.to_string()),

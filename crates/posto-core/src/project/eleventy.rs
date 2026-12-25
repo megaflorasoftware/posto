@@ -1,263 +1,815 @@
-//! An Eleventy site's own shortcodes, read from its config: the calls of
-//! `addShortcode("name", …)` and `addPairedShortcode("name", …)` in it and in the
-//! site's files it imports, with the parameters of their functions. Those that a
-//! package adds, or that are named while the config runs, aren't found.
+//! The Eleventy adapter. A site's folders are its collections, with what
+//! their data files give to each file in them. Eleventy itself goes by tags,
+//! which those data files or the config mostly give to a whole folder.
 
-use crate::body_syntax::TemplateSyntax;
-use crate::js::ast::ast::{Argument, CallExpression, Expression, Statement, VariableDeclarator};
-use crate::js::ast::{string_value, walk, Arena, GetSpan, Module, Parameter, Visit};
-use crate::js::eval::{Evaluator, Value};
-use crate::js::modules::Modules;
-use crate::js::JsValue;
-use crate::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use crate::project::detect::{marker_paths, ProjectEvidence};
-use crate::shortcodes::{Content, TagForm};
-use crate::types::{Field, Label, PathKind, ProjectIo, SiteConfig};
-use serde_json::json;
-use std::collections::HashMap;
+use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::js::{glob_match, JsValue};
+use crate::jsext::parse_json;
+use crate::media::paths::normalize_path;
+use crate::project::adapter::{
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, NewEntry,
+    PathMatcher, ProjectAdapter, SchemaSources, StartingContent,
+};
+use crate::project::conventions::{
+    add_apart, capitalized, derived, described, field, like_siblings, link_references, list,
+    merged, name_of, site_files, starting_with, suggesting, Entries,
+};
+use crate::project::data_files::data_collections;
+use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
+use crate::project::dev_server::FrameworkServer;
+use crate::project::folders::is_within;
+use crate::project::generic::project_type_rules;
+use crate::project::jekyll::escaped;
+use crate::project::js_config::{exported_data, text, JsConfig, Query};
+use crate::project::layout::{eleventy_layout, SiteLayout};
+use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::serving::{eleventy_config, eleventy_input, eleventy_output, eleventy_server};
+use crate::project::shortcodes::eleventy::ELEVENTY_SHORTCODES;
+use crate::shortcodes::Shortcodes;
+use crate::types::{Collection, EntryLayout, Field, InheritedValues, Label, ProjectIo, SiteConfig};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
-pub struct EleventyShortcodes;
+pub(crate) const TEMPLATES: [&str; 4] = ["md", "njk", "html", "liquid"];
+const DATA: [&str; 4] = ["json", "mjs", "cjs", "js"];
 
-pub static ELEVENTY_SHORTCODES: EleventyShortcodes = EleventyShortcodes;
-
-/// How many of the site's files are looked through.
-const MAX_FILES: usize = 64;
-
-struct Shortcode {
-    name: String,
-    paired: bool,
-    parameters: Vec<Parameter>,
+/// What the config says about where things are. Folders are relative to the
+/// site.
+pub(crate) struct EleventySite {
+    pub input: String,
+    includes: String,
+    layouts: String,
+    data: String,
+    config: JsConfig,
+    config_file: &'static str,
+    /// What a folder's data file is called, instead of after the folder.
+    data_name: Option<String>,
+    ignores: Vec<String>,
 }
 
-/// What a shortcode's function is given as.
-enum Given {
-    Function(Vec<Parameter>),
-    /// A name, or something in an object.
-    Expression(String),
-}
-
-/// Goes through one file.
-struct Calls<'a> {
-    module: Module<'a>,
-    /// The parameters of the functions in it, wherever those are.
-    functions: HashMap<String, Vec<Parameter>>,
-    added: Vec<(String, bool, Given)>,
-    required: Vec<String>,
-}
-
-/// Whether the shortcodes that a method adds have content between two tags.
-/// `None` if it adds something else.
-fn adds(method: &str) -> Option<bool> {
-    let name = method.strip_prefix("add")?.strip_suffix("Shortcode")?;
-    let kinds = ["", "Async", "Liquid", "Nunjucks", "NunjucksAsync"];
-    match name.strip_prefix("Paired") {
-        Some(kind) => kinds.contains(&kind).then_some(true),
-        None => kinds.contains(&name).then_some(false),
+/// `path` from `folder`, both relative to the site.
+fn below<'p>(folder: &str, path: &'p str) -> Option<&'p str> {
+    match folder {
+        "" => Some(path),
+        folder => path.strip_prefix(folder)?.strip_prefix('/'),
     }
 }
 
-impl<'a> Calls<'a> {
-    fn function(&self, expression: &Expression<'a>) -> Option<Vec<Parameter>> {
-        match expression.get_inner_expression() {
-            Expression::ArrowFunctionExpression(arrow) => {
-                Some(self.module.parameters(&arrow.params))
-            }
-            Expression::FunctionExpression(function) => {
-                Some(self.module.parameters(&function.params))
-            }
-            _ => None,
-        }
-    }
+fn joined(folder: &str, path: &str) -> String {
+    let path = normalize_path(&format!("{folder}/{path}"));
+    path.trim_matches('/').to_string()
 }
 
-impl<'a> Visit<'a> for Calls<'a> {
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let argument = |at: usize| call.arguments.get(at).and_then(Argument::as_expression);
-        let text = argument(0).and_then(|given| match given.get_inner_expression() {
-            Expression::StringLiteral(text) => Some(string_value(text)),
-            _ => None,
-        });
-        match call.callee.get_inner_expression() {
-            Expression::StaticMemberExpression(member) => {
-                let paired = adds(&member.property.name);
-                if let (Some(paired), Some(name), Some(given)) = (paired, text, argument(1)) {
-                    let given = match self.function(given) {
-                        Some(parameters) => Given::Function(parameters),
-                        None => Given::Expression(self.module.text(given.span()).to_string()),
-                    };
-                    self.added.push((name, paired, given));
-                }
-            }
-            Expression::Identifier(id) if id.name == "require" => self.required.extend(text),
-            _ => {}
-        }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_statement(&mut self, statement: &Statement<'a>) {
-        if let Statement::FunctionDeclaration(function) = statement {
-            let parameters = self.module.parameters(&function.params);
-            let name = function.id.as_ref().map(|id| id.name.to_string());
-            self.functions.extend(name.map(|name| (name, parameters)));
-        }
-        walk::walk_statement(self, statement);
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        let function = declarator
-            .init
-            .as_ref()
-            .and_then(|init| self.function(init));
-        let name = declarator.id.get_binding_identifier();
-        if let (Some(name), Some(parameters)) = (name, function) {
-            self.functions.insert(name.name.to_string(), parameters);
-        }
-        walk::walk_variable_declarator(self, declarator);
-    }
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
-fn config(root: &str, io: &dyn ProjectIo) -> Option<String> {
-    let paths = marker_paths(ProjectEvidence::EleventyConfig).into_iter();
-    let mut paths = paths.map(|name| format!("{root}/{name}"));
-    paths.find(|path| io.path_exists(path, Some(PathKind::File)) == Ok(true))
+/// A file's name without its extension.
+fn stem(path: &str) -> &str {
+    let name = name_of(path);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
-/// The shortcodes that the file at `path` adds, and the files it imports.
-fn read(path: &str, modules: &Modules) -> Option<(Vec<Shortcode>, Vec<String>)> {
-    let module = modules.module(path)?;
-    let mut calls = Calls {
-        module,
-        functions: HashMap::new(),
-        added: Vec::new(),
-        required: Vec::new(),
-    };
-    calls.visit_program(module.program);
-    let evaluator = Evaluator::new(modules);
-    let functions = calls.functions;
-    let shortcodes = calls.added.into_iter().map(|(name, paired, given)| {
-        let parameters = match given {
-            Given::Function(parameters) => parameters,
-            Given::Expression(source) => match evaluator.expression(path, &source) {
-                Value::Function(function) => function.parameters(),
-                // One declared inside of the config's function.
-                _ => functions.get(&source).cloned().unwrap_or_default(),
-            },
+impl EleventySite {
+    pub fn read(root: &str, io: &dyn ProjectIo) -> Self {
+        let config = eleventy_config(root, io);
+        let input = eleventy_input(root, io);
+        let folder = |key: &str, method: &str, default: &str| {
+            let configured = config.text(&["dir", key]).or_else(|| config.given(method));
+            joined(&input, configured.as_deref().unwrap_or(default))
         };
-        Shortcode {
-            name,
-            paired,
-            parameters,
+        let includes = folder("includes", "setIncludesDirectory", "_includes");
+        let layouts = match config.text(&["dir", "layouts"]).is_some()
+            || config.given("setLayoutsDirectory").is_some()
+        {
+            true => folder("layouts", "setLayoutsDirectory", ""),
+            false => includes.clone(),
+        };
+        let files = marker_paths(ProjectEvidence::EleventyConfig);
+        let is_there = |path: &&str| io.path_exists(&format!("{root}/{path}"), None) == Ok(true);
+        let mut ignores = Vec::new();
+        for (folder, file) in [
+            ("", ".gitignore"),
+            ("", ".eleventyignore"),
+            (&*input, ".eleventyignore"),
+        ] {
+            let source = io.read_text_file_optional(&format!("{root}/{}", joined(folder, file)));
+            let source = source.ok().flatten().unwrap_or_default();
+            let lines = source.lines().map(str::trim);
+            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with(['#', '!']));
+            ignores.extend(lines.map(|line| joined(folder, line)));
         }
-    });
-    let shortcodes = shortcodes.collect();
-    let imports = module.imports().into_iter().map(|import| import.spec);
-    let files = imports.chain(calls.required);
-    let files = files.filter_map(|spec| modules.resolve(path, &spec));
-    Some((shortcodes, files.collect()))
-}
-
-/// Parameters are given by their position. The function's names for them say
-/// what they are.
-fn field((at, (name, default)): (usize, Parameter)) -> Field {
-    let kind = match &default {
-        Some(JsValue::Bool(_)) => "boolean",
-        Some(JsValue::Number(_)) => "number",
-        _ => "string",
-    };
-    let mut field = Field {
-        name: at.to_string(),
-        kind: kind.into(),
-        label: Some(Label::Text(
-            name.unwrap_or_else(|| format!("Parameter {}", at + 1)),
-        )),
-        ..Field::default()
-    };
-    if let Some(JsValue::Bool(default)) = default {
-        field.default = Some(json!(default));
-        // Whatever comes after it moves up if it's left out.
-        field.options.mdx_explicit = Some(true);
-    }
-    field
-}
-
-impl ComponentSchemaSource for EleventyShortcodes {
-    fn form(&self) -> TagForm {
-        TagForm::Tag
-    }
-
-    fn component_dirs(&self, _: &str) -> Vec<String> {
-        vec!["the Eleventy config".into()]
-    }
-
-    fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
-        let arena = Arena::default();
-        let modules = Modules::new(&arena, io);
-        let mut files: Vec<String> = config(root, io).into_iter().collect();
-        let mut components: Vec<ComponentRef> = Vec::new();
-        let mut at = 0;
-        while let Some(path) = files.get(at).cloned() {
-            at += 1;
-            let (shortcodes, imports) = read(&path, &modules).unwrap_or_default();
-            for Shortcode { name, .. } in shortcodes {
-                if !components.iter().any(|known| known.name == name) {
-                    components.push(ComponentRef {
-                        name,
-                        path: path.clone(),
-                        export: None,
-                    });
-                }
-            }
-            for file in imports {
-                if !files.contains(&file) && files.len() < MAX_FILES {
-                    files.push(file);
-                }
-            }
+        let added = config
+            .calls_of("add")
+            .filter_map(|given| text(given.first()?));
+        ignores.extend(added.map(|path| joined("", path)));
+        Self {
+            data: folder("data", "setDataDirectory", "_data"),
+            config_file: files.iter().copied().find(is_there).unwrap_or(files[0]),
+            data_name: config.given("setDataFileBaseName"),
+            includes,
+            layouts,
+            ignores,
+            input,
+            config,
         }
-        Ok(components)
     }
 
-    fn component_fields(
+    /// Whether a template makes a page, as others are only used by those.
+    pub fn is_page(&self, path: &str) -> bool {
+        let Some(inside) = below(&self.input, path) else {
+            return false;
+        };
+        let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let used = [&self.includes, &self.layouts, &self.data];
+        TEMPLATES.contains(&extension)
+            && !inside.split('/').any(|name| name.starts_with(['_', '.']))
+            && !used
+                .iter()
+                .any(|folder| !folder.is_empty() && is_within(path, folder))
+            && !self.ignores.iter().any(|pattern| {
+                is_within(path, pattern)
+                    || (pattern.contains('*') && glob_match(pattern, path))
+                    // As in .gitignore, a name is one at any depth.
+                    || (!pattern.contains('/') && path.split('/').any(|name| name == pattern))
+            })
+    }
+
+    /// The data files that can be there for a folder or a template, the ones
+    /// that count most last. `base` is without their extension.
+    fn data_paths(base: &str, plain: bool) -> impl Iterator<Item = String> + '_ {
+        let plain = plain.then(|| format!("{base}.json"));
+        let others = DATA
+            .iter()
+            .map(move |extension| format!("{base}.11tydata.{extension}"));
+        plain.into_iter().chain(others)
+    }
+
+    /// What `folder` gives to the files in it, by data file.
+    pub fn folder_data(
         &self,
-        component: &ComponentRef,
+        root: &str,
+        folder: &str,
         io: &dyn ProjectIo,
-        _: Option<&SiteConfig>,
-    ) -> Result<Option<ComponentFields>, String> {
-        let arena = Arena::default();
-        let modules = Modules::new(&arena, io);
-        let found = read(&component.path, &modules).map(|(shortcodes, _)| shortcodes);
-        let mut found = found.into_iter().flatten();
-        let Some(shortcode) = found.find(|shortcode| shortcode.name == component.name) else {
-            return Ok(None);
+    ) -> Vec<InheritedValues> {
+        // The site's own folder has no name.
+        if folder.is_empty() && self.data_name.is_none() {
+            return Vec::new();
+        }
+        let name = self.data_name.as_deref().unwrap_or(name_of(folder));
+        let base = joined(folder, name);
+        let paths = Self::data_paths(&base, self.data_name.is_none());
+        paths
+            .filter_map(|path| self.data(root, &path, folder, io))
+            .collect()
+    }
+
+    fn data(
+        &self,
+        root: &str,
+        source: &str,
+        applies_to: &str,
+        io: &dyn ProjectIo,
+    ) -> Option<InheritedValues> {
+        let path = format!("{root}/{source}");
+        let values = if source.ends_with(".json") {
+            let text = io.read_text_file_optional(&path).ok()??;
+            parse_json(&text).ok()?.as_object()?.clone()
+        } else {
+            values_of(&exported_data(&path, io)?)
         };
-        // The first one is what's between the tags. It's Markdown before the
-        // rest of the page is, unless its name says otherwise.
-        let parameters = shortcode.parameters.into_iter();
-        let parameters = parameters.skip(usize::from(shortcode.paired));
-        let is_code = TemplateSyntax::ELEVENTY
-            .verbatim
-            .contains(&&*shortcode.name);
-        let content = match shortcode.paired {
-            false => Content::None,
-            true if is_code => Content::Verbatim,
-            true => Content::Markdown,
-        };
-        let fields = parameters.enumerate().map(field).collect();
-        Ok(Some(ComponentFields::of_shortcode(fields, content)))
+        Some(self.given(applies_to, source, values))
+    }
+
+    fn given(&self, path: &str, source: &str, values: Map<String, Value>) -> InheritedValues {
+        let merges = self.config.given_false("setDataDeepMerge");
+        let is_joined = |(name, value): &(&String, &Value)| *name == "tags" || value.is_array();
+        let joined = values.iter().filter(is_joined);
+        InheritedValues {
+            path: path.to_string(),
+            source: source.to_string(),
+            joined: match merges {
+                true => Vec::new(),
+                false => joined.map(|(name, _)| name.clone()).collect(),
+            },
+            values,
+        }
+    }
+
+    /// What all of the site's files get from the config.
+    fn global_data(&self) -> Option<InheritedValues> {
+        let values = self.config.calls_of("addGlobalData").filter_map(|given| {
+            let name = text(given.first()?)?;
+            // Others are for templates to use.
+            known_field(name, &Known::default())?;
+            Some((
+                name.to_string(),
+                given.get(1)?.to_json().unwrap_or(Value::Null),
+            ))
+        });
+        let values: Map<_, _> = values.collect();
+        (!values.is_empty()).then(|| self.given("", self.config_file, values))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// `null` for what isn't known.
+fn values_of(exported: &JsValue) -> Map<String, Value> {
+    let JsValue::Object(entries) = exported else {
+        return Map::new();
+    };
+    let values = entries.iter();
+    values
+        .map(|(name, value)| (name.clone(), value.to_json().unwrap_or(Value::Null)))
+        .collect()
+}
 
-    #[test]
-    fn methods_that_add_shortcodes() {
-        assert_eq!(adds("addShortcode"), Some(false));
-        assert_eq!(adds("addPairedShortcode"), Some(true));
-        assert_eq!(adds("addPairedNunjucksAsyncShortcode"), Some(true));
-        assert_eq!(adds("addLiquidShortcode"), Some(false));
-        for other in ["addFilter", "addPairedOtherShortcode", "shortcode"] {
-            assert_eq!(adds(other), None, "{other}");
+/// The values the site has already, to offer for others.
+#[derive(Default)]
+struct Known {
+    layouts: Vec<String>,
+    tags: Vec<String>,
+    pages: Vec<String>,
+}
+
+/// What Eleventy and its usual plugins take from front matter.
+fn known_field(name: &str, known: &Known) -> Option<Field> {
+    let text = |description| described(field(name, "string"), description);
+    let labeled = |field: Field, label: &str| Field {
+        label: Some(Label::Text(label.into())),
+        ..field
+    };
+    Some(match name {
+        "title" | "author" => field(name, "string"),
+        "description" | "excerpt" => field(name, "text"),
+        "authors" => list(field(name, "string")),
+        "layout" => suggesting(
+            text("The template that the page is shown with."),
+            known.layouts.clone(),
+        ),
+        "permalink" => text("Where the page is on the site, such as /about/."),
+        "tags" => suggesting(
+            described(
+                list(field(name, "string")),
+                "The collections in Eleventy that the page is in.",
+            ),
+            known.tags.clone(),
+        ),
+        "date" => described(
+            field(name, "date"),
+            "Without one, it's the date in the file's name, or the day the file was made.",
+        ),
+        "draft" => field(name, "boolean"),
+        "eleventyExcludeFromCollections" => labeled(
+            described(
+                field(name, "boolean"),
+                "Leaves the page out of lists, such as the sitemap.",
+            ),
+            "Exclude from collections",
+        ),
+        "eleventyNavigation" => {
+            let mut navigation = labeled(field(name, "object"), "Navigation");
+            navigation.fields = Some(vec![
+                described(field("key", "string"), "What the menu calls the page."),
+                suggesting(
+                    described(field("parent", "string"), "The key of the page it's under."),
+                    known.pages.clone(),
+                ),
+                field("order", "number"),
+            ]);
+            navigation
+        }
+        _ => return None,
+    })
+}
+
+/// The layouts in the site's folder for them, and other names for them.
+fn layouts(root: &str, site: &EleventySite, io: &dyn ProjectIo) -> Result<Vec<String>, String> {
+    let aliases = site.config.calls_of("addLayoutAlias");
+    let aliases = aliases.filter_map(|given| Some(text(given.first()?)?.to_string()));
+    let mut names: Vec<String> = aliases.collect();
+    let folder = format!("{root}/{}", site.layouts);
+    let listed = io.list_dir_files_optional(&folder, &["njk", "liquid", "html", "webc"])?;
+    let mut files: Vec<String> = listed
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let inside = file.path.strip_prefix(&folder)?.strip_prefix('/')?;
+            Some(inside.to_string())
+        })
+        .collect();
+    // Includes are in the same folder, unless the layouts have one there.
+    if site.layouts == site.includes && files.iter().any(|path| path.starts_with("layouts/")) {
+        files.retain(|path| path.starts_with("layouts/"));
+    }
+    files.sort();
+    names.extend(files);
+    Ok(merged([names]))
+}
+
+/// Which folders are collections: the outermost that have entries themselves.
+/// `content` with only `blog` and `notes` in it isn't one.
+struct Folders<'a> {
+    files: &'a [String],
+    /// Those that a data file gives something to.
+    with_data: &'a HashSet<String>,
+}
+
+impl Folders<'_> {
+    fn inside<'s>(&'s self, folder: &'s str) -> impl Iterator<Item = &'s str> {
+        self.files
+            .iter()
+            .filter_map(move |path| below(folder, path))
+    }
+
+    fn folders_in(&self, folder: &str) -> BTreeSet<String> {
+        let names = self.inside(folder).filter_map(|path| path.split_once('/'));
+        names.map(|(name, _)| joined(folder, name)).collect()
+    }
+
+    /// Whether a folder holds the page of one entry: `trip/index.md`, or
+    /// `trip/trip.md`.
+    fn is_entry(&self, folder: &str) -> bool {
+        let mut inside = self.inside(folder);
+        let page = |path: &str| {
+            !path.contains('/') && (stem(path) == "index" || stem(path) == name_of(folder))
+        };
+        inside.next().is_some_and(page) && inside.next().is_none()
+    }
+
+    fn collections(&self, folder: &str, found: &mut Vec<String>) {
+        let own_page = |path: &str| stem(path) == "index" || stem(path) == name_of(folder);
+        let mut direct = self.inside(folder).filter(|path| !path.contains('/'));
+        let has_entries = direct.any(|path| !own_page(path));
+        let inner = self.folders_in(folder);
+        let is_year = |path: &String| {
+            let name = name_of(path);
+            name.len() == 4 && name.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        let mut all = inner.iter();
+        let of_entries = !inner.is_empty() && all.all(|path| is_year(path) || self.is_entry(path));
+        if has_entries || of_entries || inner.is_empty() || self.with_data.contains(folder) {
+            found.push(folder.to_string());
+            return;
+        }
+        for folder in inner {
+            self.collections(&folder, found);
+        }
+    }
+}
+
+/// The folder that a glob in the config takes everything from.
+fn whole_folder(glob: &str) -> Option<String> {
+    let glob = normalize_path(glob);
+    let glob = glob.trim_start_matches('/');
+    let (folders, name) = glob.rsplit_once('/')?;
+    let folders = folders.strip_suffix("/**").unwrap_or(folders);
+    (name.starts_with('*') && !folders.contains('*')).then(|| folders.to_string())
+}
+
+/// Works out a site's collections.
+struct Derive<'a> {
+    root: &'a str,
+    io: &'a dyn ProjectIo,
+    site: &'a EleventySite,
+    known: Known,
+    /// The data of each folder with files, and of each template.
+    data: BTreeMap<String, Vec<InheritedValues>>,
+}
+
+impl Derive<'_> {
+    /// What a collection's files get, from the site's top down to each.
+    fn inherited(&self, folder: &str, files: &[String]) -> Vec<InheritedValues> {
+        let mut given: Vec<InheritedValues> = self.site.global_data().into_iter().collect();
+        let mut sources: Vec<(&String, &Vec<InheritedValues>)> = self
+            .data
+            .iter()
+            .filter(|(path, _)| {
+                is_within(folder, path)
+                    || path.is_empty()
+                    || files.iter().any(|file| is_within(file, path))
+            })
+            .collect();
+        sources.sort_by_key(|(path, _)| (files.contains(path), path.matches('/').count()));
+        given.extend(sources.into_iter().flat_map(|(_, given)| given.clone()));
+        given
+    }
+
+    fn collection(
+        &self,
+        name: &str,
+        folder: &str,
+        files: Vec<String>,
+        offered: &[&str],
+        also: &[&str],
+    ) -> Collection {
+        let inherited = self.inherited(folder, &files);
+        let mut entries = Entries::read(self.root, files, self.io);
+        let mut known = Known {
+            layouts: merged([
+                self.known.layouts.clone(),
+                entries.usage.used_values("layout"),
+            ]),
+            tags: self.known.tags.clone(),
+            pages: self.known.pages.clone(),
+        };
+        // Those the whole folder has aren't for an entry to add.
+        let shared = inherited
+            .iter()
+            .filter_map(|given| given.values.get("tags"));
+        let shared: Vec<&str> = shared.flat_map(texts).collect();
+        known.tags.retain(|tag| !shared.contains(&tag.as_str()));
+        let people = ["author", "authors"].map(|name| (name, entries.usage.used_values(name)));
+        let known = |name: &str| {
+            let field = known_field(name, &known)?;
+            let used = people.iter().find(|(known, _)| *known == name);
+            Some(match used {
+                Some((_, used)) => suggesting(field, used.clone()),
+                None => field,
+            })
+        };
+        let mut fields = entries.fields(offered, also, &inherited, &known);
+        complete_navigation(&mut fields, &known);
+        Collection {
+            name: name.to_string(),
+            label: Some(capitalized(name)),
+            path: folder.to_string(),
+            fields,
+            filename_fallback: Some(entries.filename(false)),
+            inherited: (!inherited.is_empty()).then_some(inherited),
+            ..Collection::default()
+        }
+    }
+}
+
+/// The parts of a page's navigation that no page has yet.
+fn complete_navigation(fields: &mut [Field], known: &dyn Fn(&str) -> Option<Field>) {
+    let name = "eleventyNavigation";
+    let Some(navigation) = fields.iter_mut().find(|field| field.name == name) else {
+        return;
+    };
+    let children = known(name)
+        .and_then(|field| field.fields)
+        .unwrap_or_default();
+    if navigation.kind != "object" {
+        return;
+    }
+    let found = navigation.fields.get_or_insert_default();
+    for child in children {
+        match found.iter_mut().find(|field| field.name == child.name) {
+            Some(field) if field.kind == child.kind => *field = child,
+            Some(_) => {}
+            None => found.push(child),
+        }
+    }
+}
+
+fn texts(value: &Value) -> Vec<&str> {
+    match value {
+        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+        value => value.as_str().into_iter().collect(),
+    }
+}
+
+pub(crate) fn load_eleventy_config(
+    root: &str,
+    io: &dyn ProjectIo,
+) -> Result<Option<DerivedConfig>, String> {
+    let site = EleventySite::read(root, io);
+    let output = eleventy_output(root, io);
+    let base = format!("{root}/{}", site.input);
+    let base = base.trim_end_matches('/');
+    let at_site = |path: String| joined(&site.input, &path);
+    let written: Vec<String> = output
+        .iter()
+        .filter_map(|path| Some(below(&site.input, path)?.to_string()))
+        .collect();
+    let mut files: Vec<String> = site_files(base, &written, &TEMPLATES, io)?
+        .into_iter()
+        .map(at_site)
+        .filter(|path| site.is_page(path))
+        .collect();
+    files.sort();
+    let front = |path: &str| io.front_matter(&format!("{root}/{path}"));
+    // It's for whoever works on the site.
+    files.retain(|path| !name_of(path).eq_ignore_ascii_case("README.md") || front(path).is_some());
+
+    let mut data = BTreeMap::new();
+    let mut folders: BTreeSet<&str> = BTreeSet::new();
+    for path in &files {
+        let mut folder = folder_of(path);
+        while folders.insert(folder) && folder != site.input && !folder.is_empty() {
+            folder = folder_of(folder);
+        }
+    }
+    folders.insert(&site.input);
+    for folder in folders {
+        let given = site.folder_data(root, folder, io);
+        if !given.is_empty() {
+            data.insert(folder.to_string(), given);
+        }
+    }
+    // A template's own data files, found by their names.
+    let templates: HashMap<String, &String> = files
+        .iter()
+        .map(|path| (joined(folder_of(path), stem(path)), path))
+        .collect();
+    for path in site_files(base, &written, &DATA, io)?
+        .into_iter()
+        .map(at_site)
+    {
+        let base = path.split_once(".11tydata.").map(|(base, _)| base);
+        let base = base.or_else(|| path.strip_suffix(".json"));
+        let Some(template) = base.and_then(|base| templates.get(base)) else {
+            continue;
+        };
+        // `posts/posts.json` is for the folder, also with a page of that name.
+        if !data.contains_key(folder_of(&path)) || stem(template) != name_of(folder_of(&path)) {
+            let given = site.data(root, &path, template, io);
+            data.entry(template.to_string()).or_default().extend(given);
+        }
+    }
+
+    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
+    let mut pages = Vec::new();
+    for found in files.iter().filter_map(|path| front(path)) {
+        for tag in found.values.get("tags").map(texts).unwrap_or_default() {
+            *tags.entry(tag.to_string()).or_default() += 1;
+        }
+        let navigation = found.values.get("eleventyNavigation");
+        let key = navigation.and_then(|navigation| navigation.get("key")?.as_str());
+        pages.extend(key.map(str::to_string));
+    }
+    let mut tags: Vec<_> = tags.into_iter().collect();
+    tags.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let derive = Derive {
+        root,
+        io,
+        known: Known {
+            layouts: layouts(root, &site, io)?,
+            tags: tags.into_iter().map(|(tag, _)| tag).collect(),
+            pages: merged([pages]),
+        },
+        data,
+        site: &site,
+    };
+
+    let with_data = derive.data.iter().filter(|(path, given)| {
+        let mut names = given.iter().flat_map(|given| given.values.keys());
+        !files.contains(path)
+            && names.any(|name| ["tags", "layout", "permalink"].contains(&&**name))
+    });
+    let with_data = with_data.map(|(path, _)| path.clone()).collect();
+    let of_files = Folders {
+        files: &files,
+        with_data: &with_data,
+    };
+    let mut found = Vec::new();
+    for folder in of_files.folders_in(&site.input) {
+        of_files.collections(&folder, &mut found);
+    }
+    // The config can have collections for folders inside of others.
+    let mut names: HashMap<String, &str> = HashMap::new();
+    for (name, query) in site.config.collections() {
+        let Query::Globs(globs) = query else { continue };
+        if let [glob] = globs.as_slice() {
+            let folder = whole_folder(glob).filter(|folder| {
+                below(&site.input, folder).is_some_and(|inside| !inside.is_empty())
+                    && of_files.inside(folder).next().is_some()
+            });
+            if let Some(folder) = folder {
+                let has_it = found.iter().any(|known| is_within(&folder, known));
+                if has_it && !found.contains(&folder) {
+                    found.push(folder.clone());
+                }
+                names.entry(folder).or_insert(name);
+            }
+        }
+    }
+    // By the tag that a folder's data gives to all in it, which is what
+    // Eleventy calls the collection.
+    let tag_of = |folder: &str| -> Option<&str> {
+        let given = derive.data.get(folder)?.iter().rev();
+        let mut tags = given
+            .filter_map(|given| given.values.get("tags"))
+            .map(texts);
+        let tags = tags.next()?;
+        (tags.len() == 1).then(|| tags[0])
+    };
+    let mut content: Vec<Collection> = Vec::new();
+    for folder in &found {
+        let tag = tag_of(folder).filter(|tag| {
+            let mut others = found.iter().filter(|other| *other != folder);
+            !others.any(|other| tag_of(other) == Some(tag))
+        });
+        let name = tag.or_else(|| names.get(folder).copied());
+        let name = name.unwrap_or(name_of(folder));
+        let inside: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                let mut nested = found.iter().filter(|other| below(folder, other).is_some());
+                is_within(path, folder) && !nested.any(|other| is_within(path, other))
+            })
+            .cloned()
+            .collect();
+        let bundles = bundles_in(&of_files, folder);
+        let collection = derive.collection(
+            name,
+            folder,
+            inside,
+            &["title", "date", "tags"],
+            &["layout", "permalink"],
+        );
+        let fallback = match bundles {
+            Some(true) => Some("{primary}/index.md".to_string()),
+            _ => collection.filename_fallback.clone(),
+        };
+        let collection = Collection {
+            layout: bundles.map(|_| EntryLayout::Mixed),
+            filename_fallback: fallback,
+            ..collection
+        };
+        add_apart(&mut content, vec![collection], name_of(folder_of(folder)));
+    }
+
+    // What's left is at the top of the input folder.
+    let top = |path: &&String| folder_of(path) == site.input;
+    let mut single: Vec<String> = files.iter().filter(top).cloned().collect();
+    for (name, query) in site.config.collections() {
+        let Query::Tag(tag) = query else { continue };
+        let tagged = |path: &&String| {
+            let found = front(path);
+            let tags = found.as_ref().and_then(|found| found.values.get("tags"));
+            tags.is_some_and(|tags| texts(tags).contains(&tag.as_str()))
+        };
+        let tagged: Vec<String> = single.iter().filter(tagged).cloned().collect();
+        if tagged.len() < 2 {
+            continue;
+        }
+        single.retain(|path| !tagged.contains(path));
+        let include = tagged.iter().map(|path| escaped(name_of(path))).collect();
+        let offered = ["title", "date", "tags"];
+        let collection = derive.collection(
+            name,
+            &site.input,
+            tagged,
+            &offered,
+            &["layout", "permalink"],
+        );
+        let collection = Collection {
+            include: Some(include),
+            ..collection
+        };
+        add_apart(&mut content, vec![collection], "tagged");
+    }
+    if !single.is_empty() {
+        let mut also = vec!["layout", "permalink"];
+        if site.config.imports("@11ty/eleventy-navigation") {
+            also.push("eleventyNavigation");
+        }
+        also.push("eleventyExcludeFromCollections");
+        let collection = derive.collection("pages", &site.input, single, &["title"], &also);
+        let collection = Collection {
+            subfolders: Some(false),
+            ..collection
+        };
+        add_apart(&mut content, vec![collection], "top");
+    }
+    let mut data = data_collections(root, &site.data, io)?;
+    // Eleventy has no other formats without the site's help, so those that are
+    // there have it.
+    data.retain(|entry| !entry.path.ends_with("eleventyComputed.json"));
+    add_apart(&mut content, data, "data");
+    link_references(root, &mut content, &files, &[], io);
+    Ok(derived(content, Vec::new()))
+}
+
+/// Whether a collection has entries that are a folder with an `index` file,
+/// and if so, whether most are. A folder with more pages in it is a section.
+fn bundles_in(of_files: &Folders, folder: &str) -> Option<bool> {
+    let (mut bundles, mut all) = (0, 0);
+    for path in of_files.inside(folder) {
+        all += 1;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if parent.is_empty() || stem(name) != "index" {
+            continue;
+        }
+        if of_files.inside(&joined(folder, parent)).count() > 1 {
+            return None;
+        }
+        bundles += 1;
+    }
+    (bundles > 0).then_some(bundles * 2 > all)
+}
+
+pub struct EleventyAdapter;
+
+pub static ELEVENTY_ADAPTER: EleventyAdapter = EleventyAdapter;
+
+impl ProjectAdapter for EleventyAdapter {
+    fn kind(&self) -> ProjectType {
+        ProjectType::Eleventy
+    }
+
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        eleventy_layout(root, io, &eleventy_output(root, io))
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        load_eleventy_config(root, io)
+    }
+
+    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
+        BodySyntax::for_markdown(path, TemplateSyntax::ELEVENTY, Some(shortcodes))
+    }
+
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
+        None
+    }
+
+    fn invalidations(&self, root: &str, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let settings = marker_paths(ProjectEvidence::EleventyConfig);
+        let settings: Vec<_> = settings
+            .into_iter()
+            .map(|path| PathMatcher::exact(format!("{root}/{path}")))
+            .collect();
+        let with = |globs: &[&str]| -> Vec<PathMatcher> {
+            let globs = globs.iter();
+            let globs = globs.map(|glob| PathMatcher::glob(format!("{root}/{glob}")));
+            settings.iter().cloned().chain(globs).collect()
+        };
+        // The config and data files can be made of other scripts.
+        let data = [
+            "**.js", "**.cjs", "**.mjs", "**.json", "**.yml", "**.yaml", "**.toml",
+        ];
+        let mut rules: Vec<_> = project_type_rules(root).collect();
+        rules.push(InvalidationRule {
+            paths: with(&["package.json", "**CNAME"]),
+            refresh: InvalidationScope::SiteUrl,
+        });
+        rules.push(InvalidationRule {
+            paths: with(&[&data[..], &["**.njk", "**.liquid", "**.html"]].concat()),
+            refresh: InvalidationScope::Routes,
+        });
+        rules.push(InvalidationRule {
+            paths: with(&[&data[..], &["**ignore", "**_includes/**", "**_layouts/**"]].concat()),
+            refresh: InvalidationScope::DerivedConfig,
+        });
+        rules.push(InvalidationRule {
+            paths: with(&["**.js", "**.cjs", "**.mjs", "**.ts"]),
+            refresh: InvalidationScope::ComponentSchemas,
+        });
+        rules
+    }
+
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
+        eleventy_routes(site)
+    }
+
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
+        Some(eleventy_page_list(root, io))
+    }
+
+    fn site_address(&self, _root: &str, _io: &dyn ProjectIo) -> Option<String> {
+        None
+    }
+
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+        Ok(eleventy_server(root, io))
+    }
+
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        eleventy_output(root, io)
+    }
+
+    fn watch_ignores(&self) -> Vec<IgnoreRule> {
+        Vec::new()
+    }
+
+    /// The layout and tags that the others have themselves. Without its tag, a
+    /// post isn't in the site's list of posts.
+    fn starting_content(
+        &self,
+        entry: &NewEntry,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<StartingContent>, String> {
+        if entry.collection.is_none() {
+            return Ok(None);
+        }
+        let more = like_siblings(entry, &["layout", "tags"], io)?;
+        Ok(Some(starting_with(entry, &more)))
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            derives_collections: true,
+            component_blocks: Some(&ELEVENTY_SHORTCODES),
+            entry_ids: None,
         }
     }
 }

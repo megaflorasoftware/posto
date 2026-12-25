@@ -1,8 +1,10 @@
 //! posto-core's file access, backed by the real file system.
 
+use posto_core::frontmatter::FrontMatter;
 use posto_core::{DirFile, PathKind, ProjectIo};
 
 use crate::fs;
+use std::sync::Arc;
 
 /// [`ProjectIo`] on this machine's files, with the same semantics and error
 /// messages as the `fs` functions it wraps. Calls block.
@@ -20,6 +22,10 @@ impl ProjectIo for NativeIo {
 
     fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String> {
         fs::read_text_file_optional(path.to_string())
+    }
+
+    fn front_matter(&self, path: &str) -> Option<Arc<FrontMatter>> {
+        crate::front_matter::front_matter(path)
     }
 
     fn list_dir_files_optional(

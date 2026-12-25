@@ -3,14 +3,19 @@
 //! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
 
 use crate::body_syntax::BodySyntax;
+use crate::frontmatter::FrontmatterFormat;
 use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
+use crate::project::layout::SiteLayout;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::shortcodes::{Content, Shortcodes, TagForm};
-use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
+use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
+use chrono::{DateTime, FixedOffset};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,33 +25,6 @@ pub type ProjectDiagnostic = Diagnostic;
 pub struct DerivedConfig {
     pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileRoute {
-    pub route: String,
-    pub certain: bool,
-}
-
-/// Astro and other static-site generators commonly serve both `/post` and
-/// `/post/`. Treat those spellings as the same page when syncing preview
-/// navigation back to a source file.
-pub fn routes_equal(left: &str, right: &str) -> bool {
-    let normalized = |route: &str| {
-        if route == "/" {
-            route.to_string()
-        } else {
-            route.trim_end_matches('/').to_string()
-        }
-    };
-    normalized(left) == normalized(right)
-}
-
-/// A file that may name the site's public URL, and how to read it.
-#[derive(Clone, Debug)]
-pub struct SiteUrlSource {
-    pub path: String,
-    pub extract: fn(&str) -> Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +68,8 @@ pub enum InvalidationScope {
     MediaLibraries,
     DataDocuments,
     SiteUrl,
+    /// Which page each file makes.
+    Routes,
     ProjectType,
     WorkspaceLayout,
 }
@@ -192,7 +172,6 @@ impl SiteComponents {
 pub trait ComponentSchemaSource: Send + Sync {
     /// How they're written in a document. Only those in JSX are imported.
     fn form(&self) -> TagForm;
-    fn component_dirs(&self, root: &str) -> Vec<String>;
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
     /// `None` when the framework doesn't own a schema for this component.
     fn component_fields(
@@ -245,18 +224,46 @@ impl std::fmt::Debug for Capabilities {
 }
 
 /// Where a framework keeps a site's collection schemas, relative to the site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaSources {
     /// The files that can define them.
-    pub definitions: &'static [&'static str],
+    pub definitions: Vec<String>,
     /// The folder it generates them in, for a device that can't run it.
     pub generated: &'static str,
 }
 
+/// An entry about to be made. Its name and place are settled, by the
+/// collection's filename template.
+pub struct NewEntry<'a> {
+    pub root: &'a str,
+    pub config: &'a SiteConfig,
+    pub collection: Option<&'a Collection>,
+    /// The entry's file, relative to the site.
+    pub path: &'a str,
+    /// What it's to say: at least a title, or all that the user filled in.
+    pub values: &'a Map<String, Value>,
+    /// The format for its frontmatter, unless a template of the site's has
+    /// another.
+    pub format: FrontmatterFormat,
+    pub now: DateTime<FixedOffset>,
+}
+
+/// What a new entry's file starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartingContent {
+    /// The whole file. Values the user gave are written over its own.
+    pub content: String,
+    /// Files to put beside it: from where, and to where, relative to the site.
+    pub files: Vec<(String, String)>,
+    /// What to tell the user, such as what couldn't be filled in.
+    pub notices: Vec<String>,
+}
+
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when the derived config declares none.
-    fn default_media(&self) -> Vec<MediaEntry>;
+    /// Where the site keeps its static files and images. It has nothing in it
+    /// that the framework's builds write.
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
     fn load_derived_config(
         &self,
         root: &str,
@@ -266,10 +273,16 @@ pub trait ProjectAdapter: Send + Sync {
     /// [`ComponentSchemaSource`].
     fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax;
     /// `None` when the framework has no schemas.
-    fn schema_sources(&self) -> Option<SchemaSources>;
+    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources>;
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
-    fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
-    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
+    /// The pages that the site's files make, as far as the framework's
+    /// conventions and the site's settings tell. For a file with several, the
+    /// likeliest comes first.
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute>;
+    /// How the framework lists its pages itself, if it can.
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList>;
+    /// The site's public address in the framework's config, as written there.
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String>;
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when
@@ -278,6 +291,25 @@ pub trait ProjectAdapter: Send + Sync {
     /// What else the framework writes by itself, such as its state. It's
     /// neither watched nor published.
     fn watch_ignores(&self) -> Vec<IgnoreRule>;
+    /// What the framework, or the site for it, starts new entries with. `None`
+    /// leaves it to the defaults of the collection's fields.
+    fn starting_content(
+        &self,
+        _entry: &NewEntry,
+        _io: &dyn ProjectIo,
+    ) -> Result<Option<StartingContent>, String> {
+        Ok(None)
+    }
+    /// The name an entry gets when the user asks for `wanted`, where part of
+    /// it means something, such as the date of a Jekyll post.
+    fn entry_name(&self, _collection: &Collection, _current: &str, wanted: &str) -> String {
+        wanted.to_string()
+    }
+    /// Folders that hold packages, such as themes: a folder each, relative to
+    /// the site. One that's fetched rather than part of the site isn't listed.
+    fn package_folders(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
+        Vec::new()
+    }
     fn capabilities(&self) -> Capabilities;
 }
 

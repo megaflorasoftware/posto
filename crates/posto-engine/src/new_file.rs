@@ -2,29 +2,60 @@
 //! template over default values, then renamed as the user edits the fields
 //! the template reads. Ported from `newFile.ts`.
 
+use crate::form_model::writable;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
+use posto_core::project::adapter::{NewEntry, ProjectAdapter};
 use posto_core::schema::filename::{
-    collection_extension, entry_filename_pattern, generate_filename, new_entry_values,
-    renamed_filename,
+    bundle_pattern, collection_extension, entry_filename_pattern, generate_filename,
+    new_entry_values, renamed_filename, renamed_folder,
 };
 use posto_core::schema::frontmatter_fields;
 use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
-    belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
+    belongs, bundle_folder, collection_folder, match_collection_for_dir, match_entry,
+    new_entry_folder,
 };
-use posto_core::{Collection, EntryType, Field, FileGroup, SiteConfig, TemplateEditBehavior};
+use posto_core::schema::usage::fields_in;
+use posto_core::{
+    Collection, EntryLayout, EntryType, Field, FileGroup, ProjectIo, SiteConfig,
+    TemplateEditBehavior,
+};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// A file to create.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewFile {
     pub path: String,
     pub content: String,
+    /// Files to copy beside it: from where, and to where.
+    pub files: Vec<(String, String)>,
+    /// What to tell the user.
+    pub notices: Vec<String>,
+}
+
+impl NewFile {
+    /// Writes it. Blocks.
+    pub fn create(&self) -> Result<(), String> {
+        posto_backend::fs::create_text_file(self.path.clone(), self.content.clone())?;
+        for (from, to) in &self.files {
+            posto_backend::fs::copy_new_file(from, to)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where new files are made, and by which rules.
+#[derive(Clone, Copy)]
+pub struct NewFileSite<'a> {
+    pub root: &'a str,
+    pub config: &'a SiteConfig,
+    pub adapter: &'a dyn ProjectAdapter,
+    pub io: &'a dyn ProjectIo,
 }
 
 /// `name.md`, else `name-2.md`, `name-3.md`, ... until no sibling has it.
@@ -76,25 +107,120 @@ fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
     NewFile {
         path: format!("{}/{name}", group.path),
         content: serialize_file(&file),
+        ..NewFile::default()
     }
 }
 
 /// The path and content for a new file in a sidebar folder. In a
-/// collection the name comes from its template over default values
-/// ("Untitled" for the primary field, today for dates the template needs,
-/// schema defaults for the rest), and the content carries those defaults.
-/// Elsewhere it's `untitled.md` titled "Untitled".
+/// collection the name comes from its template over the values a new entry
+/// starts with ([`new_entry_values`]), and the content carries those.
+/// Elsewhere it's `untitled.md` titled "Untitled". A framework or site with a
+/// template for new entries decides what's in it.
 pub fn build_new_file(
-    root: &str,
+    site: NewFileSite,
     group: &FileGroup,
-    config: &SiteConfig,
     format: FrontmatterFormat,
-) -> NewFile {
-    let Some(entry) = match_collection_for_dir(config, root, &group.path) else {
-        return untitled(group, format);
+) -> Result<NewFile, String> {
+    let entry = match_collection_for_dir(site.config, site.root, &group.path);
+    let Some(entry) = entry else {
+        return Ok(untitled(group, format));
     };
     let values = new_entry_values(entry_filename_pattern(entry), entry);
-    new_entry_file(entry, group, &values, format)
+    let file = new_entry_file(entry, group, &values, format);
+    // Only `.posto` gives a collection without a schema of its own defaults.
+    let defaults = entry.fields.iter().filter(|field| field.default.is_some());
+    let defaults: HashSet<_> = defaults.map(|field| field.name.as_str()).collect();
+    start_entry(site, entry, file, &values, format, |name, current| {
+        defaults.contains(name) && current.is_none()
+    })
+}
+
+/// The entry with values that the user filled in, all of which count.
+pub fn build_filled_file(
+    site: NewFileSite,
+    entry: &Collection,
+    group: &FileGroup,
+    values: &Map<String, Value>,
+    format: FrontmatterFormat,
+) -> Result<NewFile, String> {
+    let file = new_entry_file(entry, group, values, format);
+    start_entry(site, entry, file, values, format, |_, _| true)
+}
+
+/// Written like form edits, so date-typed schemas (Astro's `z.date()`) read a
+/// real date.
+fn set_fields(file: &mut ParsedFile, fields: &[Field], values: &Map<String, Value>) {
+    for field in fields {
+        let value = values.get(&field.name);
+        if let Some(value) = value.and_then(|value| writable(field, value, file.doc.format())) {
+            let path = [field.name.as_str().into()];
+            file.doc.set_field(&path, field, &value);
+        }
+    }
+}
+
+/// Starts an entry with what the framework has for it, if anything. `counts`
+/// says whether one of our values goes over what that has for the field.
+fn start_entry(
+    site: NewFileSite,
+    entry: &Collection,
+    file: NewFile,
+    values: &Map<String, Value>,
+    format: FrontmatterFormat,
+    counts: impl Fn(&str, Option<&Value>) -> bool,
+) -> Result<NewFile, String> {
+    let in_site = |path: &str| format!("{}/{path}", site.root);
+    let relative = file.path.strip_prefix(&format!("{}/", site.root));
+    let starting = site.adapter.starting_content(
+        &NewEntry {
+            root: site.root,
+            config: site.config,
+            collection: Some(entry),
+            path: relative.unwrap_or(&file.path),
+            values,
+            format,
+            now: chrono::Local::now().fixed_offset(),
+        },
+        site.io,
+    )?;
+    let Some(starting) = starting else {
+        return Ok(file);
+    };
+    let mut parsed = parse_file(&starting.content);
+    // What `.posto` says of the format counts for templates too.
+    let set = site.config.frontmatter;
+    if let Some(format) = set.filter(|_| parsed.had_frontmatter && parsed.error.is_none()) {
+        if parsed.doc.format() != ParsedFile::with_format(format, "").doc.format() {
+            let mut written = ParsedFile::with_format(format, parsed.body.clone());
+            let own = parsed.doc.plain_values();
+            set_fields(&mut written, &fields_in(&entry.fields, &own), &own);
+            parsed = written;
+        }
+    }
+    let mut changed = set.is_some();
+    if parsed.error.is_none() {
+        let own = parsed.doc.plain_values();
+        let mut fields = fields_in(&entry.fields, values);
+        fields.retain(|field| {
+            field.name != "body"
+                && values.contains_key(&field.name)
+                && counts(&field.name, own.get(&field.name))
+        });
+        changed |= !fields.is_empty();
+        set_fields(&mut parsed, &fields, values);
+    }
+    let files = starting.files.iter();
+    Ok(NewFile {
+        content: match changed {
+            true => serialize_file(&parsed),
+            false => starting.content,
+        },
+        files: files
+            .map(|(from, to)| (in_site(from), in_site(to)))
+            .collect(),
+        notices: starting.notices,
+        ..file
+    })
 }
 
 /// The folder a new file asked for in a sidebar folder goes to. A collection's
@@ -130,20 +256,61 @@ pub fn new_entry_file(
     // A template over empty fields can expand to "", "/" or a bare ".mdx",
     // which the sidebar would hide as a dotfile. Those become an always
     // visible `untitled.<ext>`.
-    let usable = !generated.is_empty() && !generated.contains('/') && !generated.starts_with('.');
+    let bundle = bundle_pattern(pattern);
+    let named = match bundle {
+        Some((_, file)) => generated.strip_suffix(&format!("/{file}")).unwrap_or(""),
+        None => generated,
+    };
+    let usable = !named.is_empty() && !named.contains('/') && !named.starts_with('.');
     let extension = EXTENSION
         .captures(pattern)
         .map(|found| found[1].to_string())
         .or_else(|| collection_extension(entry))
         .unwrap_or_else(|| "md".to_string());
-    let name = if usable {
-        generated.to_string()
-    } else {
-        format!("untitled.{extension}")
+    let name = match (usable, bundle) {
+        (true, _) => named.to_string(),
+        (false, Some(_)) => "untitled".to_string(),
+        (false, None) => format!("untitled.{extension}"),
     };
-    let name = dedupe_filename(&name, &taken(group));
-    // Written like form edits, so date-typed schemas (Astro's `z.date()`)
-    // read a real date.
+    let mut taken = taken(group);
+    // A folder and a file of one name would be the same page.
+    if matches!(entry.layout, Some(EntryLayout::Bundle | EntryLayout::Mixed)) {
+        let stems: Vec<_> = taken.iter().map(|name| stem(name)).collect();
+        match bundle {
+            Some(_) => taken.extend(stems),
+            None => {
+                let files = stems.iter().map(|stem| format!("{stem}.{extension}"));
+                let files: Vec<_> = files.collect();
+                return entry_at(
+                    entry,
+                    group,
+                    dedupe_filename(&name, &files.iter().map(String::as_str).collect()),
+                    values,
+                    format,
+                );
+            }
+        }
+    }
+    let mut name = dedupe_filename(&name, &taken);
+    if let Some((_, file)) = bundle {
+        name = format!("{name}/{file}");
+    }
+    entry_at(entry, group, name, values, format)
+}
+
+/// `trip` of `trip.fr.md`, and of the folder `trip`.
+fn stem(name: &str) -> &str {
+    name.split_once('.')
+        .map_or(name, |(stem, _)| if stem.is_empty() { name } else { stem })
+}
+
+fn entry_at(
+    entry: &Collection,
+    group: &FileGroup,
+    name: String,
+    values: &Map<String, Value>,
+    format: FrontmatterFormat,
+) -> NewFile {
     let mut file = ParsedFile::with_format(format, "");
     let mut fields: Vec<Field> = frontmatter_fields(entry).into_iter().cloned().collect();
     if fields.is_empty() {
@@ -151,17 +318,12 @@ pub fn new_entry_file(
         fields = infer_fields(values);
     }
     if can_have_frontmatter(&name) {
-        for field in &fields {
-            if let Some(value) = values.get(&field.name) {
-                file.doc
-                    .set_field(&[field.name.as_str().into()], field, value);
-            }
-        }
+        set_fields(&mut file, &fields, values);
     }
-    let content = serialize_file(&file);
     NewFile {
         path: format!("{}/{name}", group.path),
-        content,
+        content: serialize_file(&file),
+        ..NewFile::default()
     }
 }
 
@@ -180,7 +342,6 @@ pub fn rename_target_for_content(
     if entry.kind != EntryType::Collection {
         return None;
     }
-    let slash = path.rfind('/').map_or(0, |slash| slash + 1);
     let pattern = entry
         .filename
         .as_deref()
@@ -195,21 +356,92 @@ pub fn rename_target_for_content(
     if parsed.error.is_some() || !parsed.had_frontmatter {
         return None;
     }
-    let Value::Object(values) = parsed.doc.to_value() else {
-        return None;
-    };
-    let next = renamed_filename(pattern, entry, &values, &path[slash..])?;
-    Some(format!("{}{next}", &path[..slash]))
+    let name = template_name(root, path, entry, pattern, &parsed.doc.plain_values())?;
+    Some(EntryName::of(root, path, Some(entry)).renamed(&name))
+}
+
+/// The name a template gives an entry with these values: its folder's when
+/// the entry is a folder. `None` when it's right, or can't be told.
+pub fn template_name(
+    root: &str,
+    path: &str,
+    entry: &Collection,
+    pattern: &str,
+    values: &Map<String, Value>,
+) -> Option<String> {
+    let current = EntryName::of(root, path, Some(entry));
+    match current.is_folder() {
+        true => renamed_folder(pattern, entry, values, current.name),
+        false => renamed_filename(pattern, entry, values, current.name),
+    }
+}
+
+/// What an entry is called on disk: its file, or the folder that is all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryName<'a> {
+    /// The folder the entry is in, with a slash.
+    parent: &'a str,
+    pub name: &'a str,
+    /// For a folder, the slash and the entry's file.
+    file: &'a str,
+}
+
+impl<'a> EntryName<'a> {
+    pub fn of(root: &str, path: &'a str, entry: Option<&Collection>) -> Self {
+        let relative = path
+            .strip_prefix(root)
+            .and_then(|path| path.strip_prefix('/'));
+        let folder = entry
+            .zip(relative)
+            .and_then(|(entry, path)| bundle_folder(entry, path));
+        let end = match folder.zip(relative) {
+            Some((folder, relative)) => path.len() - relative.len() + folder.len(),
+            None => path.len(),
+        };
+        let start = path[..end].rfind('/').map_or(0, |slash| slash + 1);
+        Self {
+            parent: &path[..start],
+            name: &path[start..end],
+            file: &path[end..],
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        !self.file.is_empty()
+    }
+
+    /// The folder that is all of the entry.
+    pub fn folder(&self) -> Option<String> {
+        self.is_folder()
+            .then(|| format!("{}{}", self.parent, self.name))
+    }
+
+    /// The path of the entry's file under another name.
+    pub fn renamed(&self, name: &str) -> String {
+        format!("{}{name}{}", self.parent, self.file)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::project::adapter::StartingContent;
+    use posto_core::project::generic::GENERIC_ADAPTER;
     use posto_core::FileEntry;
     use serde_json::json;
 
     fn config(entry: Value) -> SiteConfig {
         serde_json::from_value(json!({"media": [], "content": [entry]})).expect("config")
+    }
+
+    fn build(group: &FileGroup, config: &SiteConfig) -> NewFile {
+        let site = NewFileSite {
+            root: "/site",
+            config,
+            adapter: &GENERIC_ADAPTER,
+            io: &posto_backend::NativeIo,
+        };
+        build_new_file(site, group, FrontmatterFormat::Yaml).expect("built")
     }
 
     fn group(path: &str, names: &[&str]) -> FileGroup {
@@ -238,17 +470,16 @@ mod tests {
 
     #[test]
     fn folders_without_a_schema_get_an_untitled_markdown_file() {
-        let created = build_new_file(
-            "/site",
+        let created = build(
             &group("/site/notes", &["untitled.md"]),
             &SiteConfig::default(),
-            FrontmatterFormat::Yaml,
         );
         assert_eq!(
             created,
             NewFile {
                 path: "/site/notes/untitled-2.md".into(),
-                content: "---\ntitle: \"Untitled\"\n---\n".into()
+                content: "---\ntitle: \"Untitled\"\n---\n".into(),
+                ..NewFile::default()
             }
         );
     }
@@ -259,12 +490,7 @@ mod tests {
             "name": "posts", "type": "collection", "path": "posts", "filename": "{primary}.md",
             "fields": [{"name": "title", "type": "string"}, {"name": "draft", "type": "boolean", "default": true}]
         }));
-        let created = build_new_file(
-            "/site",
-            &group("/site/posts", &["untitled.md"]),
-            &config,
-            FrontmatterFormat::Yaml,
-        );
+        let created = build(&group("/site/posts", &["untitled.md"]), &config);
         assert_eq!(created.path, "/site/posts/untitled-2.md");
         assert_eq!(
             created.content,
@@ -345,12 +571,7 @@ mod tests {
                 "filename": format!("{{primary}}.{extension}"),
                 "fields": [{"name": "title", "type": "string"}, {"name": "draft", "type": "boolean", "default": true}]
             }));
-            let created = build_new_file(
-                "/site",
-                &group("/site/posts", &[]),
-                &config,
-                FrontmatterFormat::Yaml,
-            );
+            let created = build(&group("/site/posts", &[]), &config);
             assert_eq!(created.path, format!("/site/posts/untitled.{extension}"));
             assert_eq!(
                 created.content,
@@ -432,12 +653,7 @@ mod tests {
             "name": "notes", "type": "collection", "path": "notes", "filename": "{fields.title|slug}.md",
             "fields": []
         }));
-        let created = build_new_file(
-            "/site",
-            &group("/site/notes", &[]),
-            &config,
-            FrontmatterFormat::Yaml,
-        );
+        let created = build(&group("/site/notes", &[]), &config);
         assert_eq!(created.path, "/site/notes/untitled.md");
         assert_eq!(created.content, "---\ntitle: \"Untitled\"\n---\n");
         let content = "---\ntitle: Hello\n---\n";
@@ -458,5 +674,199 @@ mod tests {
         assert_eq!(folder("/site/content/blog"), "/site/content/blog/en");
         assert_eq!(folder("/site/content/blog/fr"), "/site/content/blog/fr");
         assert_eq!(folder("/site/content"), "/site/content");
+    }
+
+    #[test]
+    fn new_entries_can_be_folders() {
+        let collection = |fallback: &str| {
+            config(json!({
+                "name": "posts", "type": "collection", "path": "posts", "layout": "mixed",
+                "filenameFallback": fallback, "fields": [{"name": "title", "type": "string"}]
+            }))
+        };
+        let path = |fallback: &str, names: &[&str]| {
+            build(&group("/site/posts", names), &collection(fallback)).path
+        };
+        let bundle = "{primary}/index.md";
+        assert_eq!(path(bundle, &[]), "/site/posts/untitled/index.md");
+        // A file of that name would be the same page as the folder.
+        assert_eq!(
+            path(bundle, &["untitled.fr.md", "untitled-2"]),
+            "/site/posts/untitled-3/index.md"
+        );
+        assert_eq!(
+            path("{primary}.md", &["untitled"]),
+            "/site/posts/untitled-2.md"
+        );
+        assert_eq!(
+            path("{fields.missing}/index.md", &[]),
+            "/site/posts/untitled/index.md"
+        );
+    }
+
+    #[test]
+    fn templates_rename_the_folder_of_an_entry() {
+        for template in ["{fields.title|slug}.md", "{fields.title|slug}/index.md"] {
+            let config = config(json!({
+                "name": "posts", "type": "collection", "path": "posts", "layout": "mixed",
+                "filename": template, "fields": [{"name": "title", "type": "string"}]
+            }));
+            let content = "---\ntitle: Hello World\n---\n";
+            for (from, to) in [
+                ("untitled/index.md", Some("hello-world/index.md")),
+                ("untitled/index.fr.md", Some("hello-world/index.fr.md")),
+                ("2024/untitled/index.md", Some("2024/hello-world/index.md")),
+                ("hello-world/index.md", None),
+                ("untitled.md", Some("hello-world.md")),
+                ("_index.md", None),
+            ] {
+                let path = format!("/site/posts/{from}");
+                let renamed = rename_target_for_content("/site", &path, content, &config);
+                let to = to.map(|to| format!("/site/posts/{to}"));
+                assert_eq!(renamed, to, "{template} {from}");
+            }
+        }
+    }
+
+    /// An adapter whose site has a template for new entries.
+    struct Templated(&'static str);
+
+    impl ProjectAdapter for Templated {
+        fn starting_content(
+            &self,
+            entry: &NewEntry,
+            _: &dyn ProjectIo,
+        ) -> Result<Option<StartingContent>, String> {
+            assert_eq!(entry.path, "posts/untitled.md");
+            Ok(Some(StartingContent {
+                content: self.0.into(),
+                files: vec![("templates/a.jpg".into(), "posts/a.jpg".into())],
+                notices: vec!["Something was left out.".into()],
+            }))
+        }
+        fn kind(&self) -> posto_core::project::detect::ProjectType {
+            GENERIC_ADAPTER.kind()
+        }
+        fn layout(
+            &self,
+            root: &str,
+            io: &dyn ProjectIo,
+        ) -> posto_core::project::layout::SiteLayout {
+            GENERIC_ADAPTER.layout(root, io)
+        }
+        fn load_derived_config(
+            &self,
+            _: &str,
+            _: &dyn ProjectIo,
+        ) -> Result<Option<posto_core::project::adapter::DerivedConfig>, String> {
+            Ok(None)
+        }
+        fn body_syntax(
+            &self,
+            path: &str,
+            shortcodes: &std::sync::Arc<posto_core::shortcodes::Shortcodes>,
+        ) -> posto_core::BodySyntax {
+            GENERIC_ADAPTER.body_syntax(path, shortcodes)
+        }
+        fn schema_sources(
+            &self,
+            _: &str,
+            _: &dyn ProjectIo,
+        ) -> Option<posto_core::project::adapter::SchemaSources> {
+            None
+        }
+        fn invalidations(
+            &self,
+            _: &str,
+            _: Option<&SiteConfig>,
+        ) -> Vec<posto_core::project::adapter::InvalidationRule> {
+            Vec::new()
+        }
+        fn file_routes(
+            &self,
+            _: &posto_core::project::routes::SiteFiles,
+        ) -> Vec<posto_core::project::routes::FileRoute> {
+            Vec::new()
+        }
+        fn page_list(
+            &self,
+            _: &str,
+            _: &dyn ProjectIo,
+        ) -> Option<posto_core::project::routes::PageList> {
+            None
+        }
+        fn site_address(&self, _: &str, _: &dyn ProjectIo) -> Option<String> {
+            None
+        }
+        fn dev_server(
+            &self,
+            root: &str,
+            io: &dyn ProjectIo,
+        ) -> Result<posto_core::project::dev_server::FrameworkServer, String> {
+            GENERIC_ADAPTER.dev_server(root, io)
+        }
+        fn output_paths(&self, _: &str, _: &dyn ProjectIo) -> Vec<String> {
+            Vec::new()
+        }
+        fn watch_ignores(&self) -> Vec<posto_core::project::adapter::IgnoreRule> {
+            Vec::new()
+        }
+        fn capabilities(&self) -> posto_core::project::adapter::Capabilities {
+            GENERIC_ADAPTER.capabilities()
+        }
+    }
+
+    #[test]
+    fn a_sites_own_template_starts_new_entries() {
+        const TEMPLATE: &str = "+++\n# About\ntitle = 'From the template'\n+++\nText\n";
+        let mut config = config(json!({
+            "name": "posts", "type": "collection", "path": "posts", "filenameFallback": "{primary}.md",
+            "fields": [
+                {"name": "title", "type": "string", "options": {"inferred": true}},
+                {"name": "status", "type": "string", "default": "new"}
+            ]
+        }));
+        let build = |config: &SiteConfig, values: Option<Value>| {
+            let site = NewFileSite {
+                root: "/site",
+                config,
+                adapter: &Templated(TEMPLATE),
+                io: &posto_backend::NativeIo,
+            };
+            let group = group("/site/posts", &[]);
+            let format = FrontmatterFormat::Yaml;
+            match values {
+                None => build_new_file(site, &group, format),
+                Some(values) => {
+                    let values = values.as_object().expect("values");
+                    // The name comes from the title, which the adapter checks.
+                    build_filled_file(site, &config.content[0], &group, values, format)
+                }
+            }
+            .expect("built")
+        };
+        let created = build(&config, None);
+        assert_eq!(
+            created.content,
+            "+++\n# About\ntitle = 'From the template'\nstatus = \"new\"\n+++\nText\n"
+        );
+        assert_eq!(
+            created.files,
+            [("/site/templates/a.jpg".into(), "/site/posts/a.jpg".into())]
+        );
+        assert_eq!(created.notices, ["Something was left out."]);
+
+        let filled = build(&config, Some(json!({ "title": "Untitled" })));
+        assert_eq!(
+            filled.content,
+            "+++\n# About\ntitle = \"Untitled\"\n+++\nText\n"
+        );
+
+        // What `.posto` says of the format goes for templates too.
+        config.frontmatter = Some(FrontmatterFormat::Yaml);
+        assert_eq!(
+            build(&config, None).content,
+            "---\ntitle: \"From the template\"\nstatus: \"new\"\n---\nText\n"
+        );
     }
 }

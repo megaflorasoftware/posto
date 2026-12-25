@@ -1,28 +1,23 @@
-//! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
-//! adapters built on it.
+//! The generic fallback adapter, and the Hugo adapter built on it.
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
-use crate::media::paths::default_media;
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SchemaSources, SiteUrlSource,
+    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
+    ProjectAdapter, SchemaSources,
 };
-use crate::project::detect::{ProjectType, PROJECT_MARKERS};
-use crate::project::dev_server::FrameworkServer;
-use crate::project::eleventy::ELEVENTY_SHORTCODES;
-use crate::project::hugo::HUGO_SHORTCODES;
-use crate::project::serving::{
-    eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
-    plain_server,
-};
+use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
+use crate::project::dev_server::{site_command, FrameworkServer};
+use crate::project::layout::{generic_layout, hugo_layout, SiteLayout};
+use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::serving::{hugo_address, hugo_output, hugo_server, plain_server};
+use crate::project::shortcodes::hugo::HUGO_SHORTCODES;
 use crate::shortcodes::Shortcodes;
-use crate::types::{MediaEntry, ProjectIo, SiteConfig};
-use regex::Regex;
-use std::sync::{Arc, LazyLock};
+use crate::types::{ProjectIo, SiteConfig};
+use std::sync::Arc;
 
 /// Generic behavior under one project type, which decides how the site is
-/// served and what its builds write. Eleventy adds a conservative markdown
-/// route.
+/// served, what its builds write and where its pages are.
 pub struct GenericAdapter {
     kind: ProjectType,
 }
@@ -30,14 +25,8 @@ pub struct GenericAdapter {
 pub static GENERIC_ADAPTER: GenericAdapter = GenericAdapter {
     kind: ProjectType::Generic,
 };
-pub static ELEVENTY_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Eleventy,
-};
 pub static HUGO_ADAPTER: GenericAdapter = GenericAdapter {
     kind: ProjectType::Hugo,
-};
-pub static JEKYLL_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Jekyll,
 };
 
 /// Detection markers changing can change the project type.
@@ -48,28 +37,23 @@ pub(crate) fn project_type_rules(root: &str) -> impl Iterator<Item = Invalidatio
     })
 }
 
-fn eleventy_route(root: &str, path: &str) -> Option<FileRoute> {
-    static MARKDOWN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\.(?:md|markdown)$").unwrap());
-    static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
-    if !MARKDOWN.is_match(path) {
-        return None;
-    }
-    let rel = path.strip_prefix(&format!("{root}/"))?;
-    let mut rel = MARKDOWN.replace(rel, "").into_owned();
-    if rel == "index" || rel.ends_with("/index") {
-        rel.truncate(rel.len() - "index".len());
-    }
-    let route = SLASHES.replace_all(&format!("/{rel}"), "/").into_owned();
-    let route = if route == "/" {
-        route
-    } else {
-        format!("{}/", route.strip_suffix('/').unwrap_or(&route))
-    };
-    Some(FileRoute {
-        route,
-        certain: false,
-    })
+/// A site without a framework is its HTML files. When it has no server of its
+/// own either, Posto serves them, so they're sure to be there.
+fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
+    let command = site_command(site.root, site.io).ok().flatten();
+    let plain = plain_server(site.root, site.io).is_ok_and(|server| server.plain_files);
+    let certain = plain && command.is_none();
+    let pages = site
+        .entries()
+        .filter(|(_, path)| path.ends_with(".html") || path.ends_with(".htm"));
+    pages
+        .map(|(file, path)| {
+            let folder = path.strip_suffix("index.html");
+            let folder = folder.filter(|folder| folder.is_empty() || folder.ends_with('/'));
+            let page = folder.unwrap_or(path);
+            FileRoute::new(file.key(), &format!("/{page}"), certain)
+        })
+        .collect()
 }
 
 impl ProjectAdapter for GenericAdapter {
@@ -77,8 +61,12 @@ impl ProjectAdapter for GenericAdapter {
         self.kind
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        default_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        let output = self.output_paths(root, io);
+        match self.kind {
+            ProjectType::Hugo => hugo_layout(root, io, &output),
+            _ => generic_layout(root, io),
+        }
     }
 
     fn load_derived_config(
@@ -92,15 +80,13 @@ impl ProjectAdapter for GenericAdapter {
     fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
         let templates = match self.kind {
             ProjectType::Hugo => TemplateSyntax::HUGO,
-            ProjectType::Eleventy => TemplateSyntax::ELEVENTY,
-            ProjectType::Jekyll => TemplateSyntax::LIQUID,
             // Whatever it's built with, templates are more than text.
             _ => TemplateSyntax::ANY,
         };
         BodySyntax::for_markdown(path, templates, Some(shortcodes))
     }
 
-    fn schema_sources(&self) -> Option<SchemaSources> {
+    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
         None
     }
 
@@ -109,61 +95,80 @@ impl ProjectAdapter for GenericAdapter {
         rules.push(InvalidationRule {
             paths: vec![
                 PathMatcher::exact(format!("{root}/package.json")),
-                PathMatcher::exact(format!("{root}/public/CNAME")),
+                PathMatcher::glob(format!("{root}/**CNAME")),
             ],
             refresh: InvalidationScope::SiteUrl,
         });
-        if self.kind == ProjectType::Eleventy {
-            // Its config can import any script of the site.
-            let scripts = ["js", "cjs", "mjs", "ts"].iter().flat_map(|extension| {
-                ["", "**/"].map(|dir| PathMatcher::glob(format!("{root}/{dir}*.{extension}")))
-            });
-            rules.push(InvalidationRule {
-                paths: scripts.collect(),
-                refresh: InvalidationScope::ComponentSchemas,
-            });
-        }
-        if self.kind == ProjectType::Hugo {
-            // Its templates, and the config that says which theme has more.
-            let folders = ["layouts", "themes", "_vendor", "config"]
-                .map(|folder| PathMatcher::prefix(format!("{root}/{folder}/")));
-            let configs = ["hugo", "config"].iter().flat_map(|name| {
-                ["toml", "yaml", "yml", "json"]
-                    .map(|extension| PathMatcher::exact(format!("{root}/{name}.{extension}")))
-            });
-            rules.push(InvalidationRule {
-                paths: folders.into_iter().chain(configs).collect(),
-                refresh: InvalidationScope::ComponentSchemas,
-            });
-        }
+        let (evidence, own, templates): (_, &[&str], &[&str]) = match self.kind {
+            ProjectType::Hugo => (
+                ProjectEvidence::HugoConfig,
+                &["config.*", "config/**"],
+                &["**.html"],
+            ),
+            _ => return rules,
+        };
+        let globs = |paths: &[&str]| -> Vec<_> {
+            let paths = paths.iter();
+            paths
+                .map(|path| PathMatcher::glob(format!("{root}/{path}")))
+                .collect()
+        };
+        let settings = [globs(&marker_paths(evidence)), globs(own)].concat();
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::SiteUrl,
+        });
+        // They say where the site keeps its images.
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::DerivedConfig,
+        });
+        // Documents count too, but only when their fields change. Listing the
+        // files finds that out.
+        rules.push(InvalidationRule {
+            paths: [settings.clone(), globs(templates)].concat(),
+            refresh: InvalidationScope::Routes,
+        });
+        // Its shortcodes: templates, and the config that says which theme has
+        // more.
+        rules.push(InvalidationRule {
+            paths: [settings, globs(&["**shortcodes/**", "_vendor/modules.txt"])].concat(),
+            refresh: InvalidationScope::ComponentSchemas,
+        });
         rules
     }
 
-    fn route_for_file(&self, root: &str, path: &str, _content: &str) -> Option<FileRoute> {
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
         match self.kind {
-            ProjectType::Eleventy => eleventy_route(root, path),
+            ProjectType::Hugo => hugo_routes(site),
+            _ => html_routes(site),
+        }
+    }
+
+    fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
+        match self.kind {
+            ProjectType::Hugo => Some(hugo_page_list(root, io)),
             _ => None,
         }
     }
 
-    fn site_url_sources(&self, _root: &str) -> Vec<SiteUrlSource> {
-        Vec::new()
+    fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
+        match self.kind {
+            ProjectType::Hugo => hugo_address(root, io),
+            _ => None,
+        }
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
         match self.kind {
-            ProjectType::Eleventy => Ok(eleventy_server(root, io)),
             ProjectType::Hugo => Ok(hugo_server(root, io)),
-            ProjectType::Jekyll => jekyll_server(root, io),
             _ => plain_server(root, io),
         }
     }
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         match self.kind {
-            ProjectType::Eleventy => eleventy_output(root, io),
             ProjectType::Hugo => hugo_output(root, io),
-            ProjectType::Jekyll => jekyll_output(root, io),
             _ => Vec::new(),
         }
     }
@@ -177,7 +182,6 @@ impl ProjectAdapter for GenericAdapter {
             derives_collections: false,
             component_blocks: match self.kind {
                 ProjectType::Hugo => Some(&HUGO_SHORTCODES),
-                ProjectType::Eleventy => Some(&ELEVENTY_SHORTCODES),
                 _ => None,
             },
             entry_ids: None,

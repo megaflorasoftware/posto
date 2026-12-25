@@ -116,6 +116,53 @@ fn runs(command: &str, program: &str) -> bool {
         .any(|word| word == program)
 }
 
+/// The options in `keep`, with their values, that a command line gives to one
+/// of `programs`: ` --config=a.js`.
+pub(crate) fn options_of(command: &str, programs: &[&str], keep: &[&str]) -> String {
+    let mut options = String::new();
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|word| !programs.contains(word))
+        .skip(1)
+        .take_while(|word| !word.starts_with(['&', '|', ';']))
+        .peekable();
+    while let Some(word) = words.next() {
+        let name = word.split('=').next().unwrap_or(word);
+        if !keep.contains(&name) {
+            continue;
+        }
+        options.push(' ');
+        options.push_str(word);
+        if name == word {
+            options.extend(
+                words
+                    .next_if(|value| !value.starts_with('-'))
+                    .map(|value| format!(" {value}")),
+            );
+        }
+    }
+    options
+}
+
+/// The command that a site configures in `.posto/index.json`, or its `dev` or
+/// `start` script.
+pub(crate) fn site_command(root: &str, io: &dyn ProjectIo) -> Result<Option<String>, String> {
+    let package = package_json(root, io)?;
+    let script = package.as_ref().and_then(PackageJson::dev_script);
+    Ok(configured_command(root, io)?.or_else(|| script.map(str::to_string)))
+}
+
+fn package_json(root: &str, io: &dyn ProjectIo) -> Result<Option<PackageJson>, String> {
+    io.read_text_file_optional(&format!("{root}/package.json"))?
+        .map(|source| PackageJson::parse(&source))
+        .transpose()
+}
+
+fn configured_command(root: &str, io: &dyn ProjectIo) -> Result<Option<String>, String> {
+    let index = io.read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))?;
+    Ok(index.and_then(|source| parse_posto_index(&source).dev_command))
+}
+
 /// The command from `.posto/index.json`, else the site's `dev` or `start`
 /// script, else the framework's own.
 pub fn dev_server(
@@ -123,13 +170,8 @@ pub fn dev_server(
     adapter: &dyn ProjectAdapter,
     io: &dyn ProjectIo,
 ) -> Result<DevServer, String> {
-    let package = io
-        .read_text_file_optional(&format!("{root}/package.json"))?
-        .map(|source| PackageJson::parse(&source))
-        .transpose()?;
-    let configured = io
-        .read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))?
-        .and_then(|source| parse_posto_index(&source).dev_command);
+    let package = package_json(root, io)?;
+    let configured = configured_command(root, io)?;
     let script = package.as_ref().and_then(PackageJson::dev_script);
     let framework = adapter.dev_server(root, io)?;
     let is_script = configured.is_none() && script.is_some();

@@ -157,6 +157,7 @@ mod tests {
             data_file: Some(posto_core::DataFile {
                 path: "pages.yml".into(),
                 format: DataFormat::Yaml,
+                positional: None,
             }),
             ..entry
         };

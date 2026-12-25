@@ -1,3 +1,4 @@
+import type { SiteLayout } from "@posto/core/media/layout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon,
@@ -72,6 +73,7 @@ function nodeProps(node: TreeNodeData): FileTreeNodeProps {
 
 export function FileTree(props: {
   root: string;
+  layout: SiteLayout;
   nodes: DisplayGroupNode[];
   activeKey: string | null;
   variant: "desktop" | "mobile";
@@ -133,7 +135,7 @@ export function FileTree(props: {
           />
         )}
         <span className="file-tree-directory-label">{group.label}</span>
-        {canCreateFileInGroup(props.root, group) &&
+        {canCreateFileInGroup(props.root, props.layout, group) &&
           (props.variant === "mobile" ? (
             <ActionIcon
               className={actionClass}

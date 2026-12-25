@@ -150,10 +150,10 @@ impl BodyEditor {
             let root = root.clone();
             async move { source.list_components(&root, &NativeIo).unwrap_or_default() }
         });
-        let nothing = format!(
-            "No components found in {}",
-            source.component_dirs(&root).join(", ")
-        );
+        let nothing = match source.form() {
+            TagForm::Jsx => "No components found in the site's components folder",
+            _ => "No shortcodes found in the site",
+        };
         let html = || SpotlightItem {
             id: "html".to_string(),
             label: "HTML".to_string(),
@@ -163,7 +163,7 @@ impl BodyEditor {
         let framework = self.site.read(cx).data.project.kind.framework();
         let this = cx.weak_entity();
         // It opens at once, with a spinner until the components are listed.
-        let palette = Palette::build("Search components…", nothing, vec![html()], {
+        let palette = Palette::build("Search components…", nothing.to_string(), vec![html()], {
             move |component: &Option<ComponentRef>, window, cx| {
                 this.update(cx, |this, cx| match component {
                     Some(component) => this.insert_component(component, window, cx),
