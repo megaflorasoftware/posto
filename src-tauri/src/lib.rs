@@ -1,13 +1,14 @@
 //! The Tauri mobile app (apps/mobile), kept for Android and as an iOS Tauri
-//! build. Its commands are thin wrappers over `posto_backend`, with the
-//! names, arguments, results and events the TypeScript in `packages/ipc`
-//! expects.
+//! build. Its commands are thin wrappers over `posto_backend` and
+//! `posto_engine::mobile`, with the names, arguments, results and events the
+//! TypeScript in `packages/ipc` expects.
 
 mod auth;
 mod browser;
 mod fs;
 mod git;
 mod media;
+mod project;
 mod repos;
 mod settings;
 mod workspace;
@@ -114,6 +115,22 @@ pub fn run() {
             git::list_branches,
             git::checkout_branch,
             workspace::scan_projects,
+            project::repository_projects,
+            project::load_project,
+            project::affected_by,
+            project::list_site,
+            project::match_files,
+            project::file_routes,
+            project::reference_entries,
+            project::site_url,
+            project::list_components,
+            project::component_fields,
+            project::plan_new_file,
+            project::plan_new_entry,
+            project::rename_target,
+            project::update_collection_preferences,
+            project::update_field_template,
+            project::update_collection_order,
             repos::clone_repo,
             repos::doctor_repo,
             repos::list_repos,

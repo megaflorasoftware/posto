@@ -17,6 +17,7 @@ pub mod form;
 pub mod form_model;
 pub mod github_session;
 pub mod media;
+pub mod mobile;
 pub mod new_file;
 pub mod publish;
 pub mod reference_entry;

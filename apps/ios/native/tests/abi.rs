@@ -311,6 +311,31 @@ fn scan_projects_finds_markers() {
     );
 }
 
+#[test]
+fn projects_load_with_their_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".posto/collections")).unwrap();
+    std::fs::write(root.join("hugo.toml"), "").unwrap();
+    let posts = r#"{"path":"content/posts","fields":{"title":{"type":"string"}}}"#;
+    std::fs::write(root.join(".posto/collections/posts.json"), posts).unwrap();
+
+    let found = ok("repository_projects", json!({ "root": root }));
+    assert_eq!(found["projects"][0]["type"], "hugo");
+    assert_eq!(found["decision"]["kind"], "open");
+
+    let loaded = ok("load_project", json!({ "root": root }));
+    assert_eq!(loaded["project"]["type"], "hugo");
+    assert_eq!(loaded["config"]["content"][0]["name"], "posts");
+
+    // The config goes back as it came, with a missing argument named.
+    let file = root.join("content/posts/a.md");
+    let args = json!({ "root": root, "config": loaded["config"], "paths": [file] });
+    assert_eq!(ok("match_files", args), json!(["posts"]));
+    let args = json!({ "root": root, "project": "hugo", "config": loaded["config"] });
+    assert!(error("affected_by", args).contains("missing required key paths"));
+}
+
 fn init_repo(root: &Path) -> git2::Repository {
     let repo = git2::Repository::init(root).unwrap();
     std::fs::write(root.join("README.md"), "hello\n").unwrap();

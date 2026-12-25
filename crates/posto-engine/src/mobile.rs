@@ -1,0 +1,494 @@
+//! What the iOS and Android apps ask about a site. Their interface runs in
+//! JavaScript, so each call takes and returns plain JSON, keeps no state, and
+//! answers for a whole list or form at once.
+//!
+//! `src-tauri` and `apps/ios/native` expose these functions as commands of the
+//! same names. All of them block.
+
+use crate::file_groups::{load_data_groups, load_physical_groups};
+use crate::new_file::{
+    build_new_file, collection_format, new_entry_file, new_file_folder, new_file_format,
+    rename_target_for_content,
+};
+use crate::schemas::Schemas;
+use crate::site_url::resolve_site_url;
+use posto_backend::NativeIo;
+use posto_core::frontmatter::FrontmatterFormat;
+use posto_core::posto::config::{
+    update_posto_collection_source, update_posto_field_template_source, update_posto_index_source,
+    PostoCollectionSettings, POSTO_DIR,
+};
+use posto_core::project::adapter::{
+    invalidation_scopes_for_paths, ComponentFields, ComponentRef, FileRoute, InvalidationScope,
+};
+use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
+use posto_core::project::folders::watch_ignores;
+use posto_core::project::registry::project_adapter;
+use posto_core::project::workspace::{
+    decide_workspace, scan_workspace, workspace_files, workspace_projects, ProjectCandidate,
+    WorkspaceDecision,
+};
+use posto_core::schema::matching::{
+    belongs, collection_folder, match_collection_for_dir, match_entry, new_entry_folder,
+    path_in_collection, takes_entries,
+};
+use posto_core::{
+    Collection, CollectionSort, FieldTemplateSchema, FileEntry, FileGroup, MediaEntry, ProjectIo,
+    SiteConfig,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// A site as the apps need it: what it is, and its schemas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedProject {
+    pub project: ProjectInfo,
+    /// The framework's collections with `.posto/` merged on top.
+    pub config: SiteConfig,
+    /// Per collection with a folder, by name.
+    pub folders: BTreeMap<String, CollectionFolder>,
+    /// What couldn't be read. The config lacks it then.
+    pub error: Option<String>,
+    /// Whether the framework's own schemas were found.
+    pub has_derived: bool,
+    pub capabilities: ProjectCapabilities,
+    /// The folder the site serves as it is, and the path it's served at.
+    pub static_folder: Option<MediaEntry>,
+    /// The frontmatter format of new files where nothing else decides.
+    pub frontmatter: FrontmatterFormat,
+    pub watch: WatchRules,
+}
+
+/// Folders of a collection, relative to the site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionFolder {
+    /// The one all of its entries are in.
+    pub folder: String,
+    /// The one a new entry goes to, if it takes any.
+    pub new_entries: Option<String>,
+}
+
+fn collection_folders(config: &SiteConfig) -> BTreeMap<String, CollectionFolder> {
+    let folders = config.content.iter().filter_map(|entry| {
+        let folder = CollectionFolder {
+            folder: collection_folder(entry)?,
+            new_entries: new_entry_folder(entry).filter(|_| takes_entries(entry)),
+        };
+        Some((entry.name.clone(), folder))
+    });
+    folders.collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCapabilities {
+    pub derives_collections: bool,
+    pub component_blocks: bool,
+    pub entry_ids: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchRules {
+    /// Files at the top of the repository that decide which projects it has.
+    pub workspace: Vec<String>,
+    pub ignore: Vec<WatchIgnore>,
+}
+
+/// A file or folder to leave alone, relative to the site, except for some
+/// paths directly in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchIgnore {
+    pub path: String,
+    pub except: Vec<String>,
+}
+
+/// Detects the project at `root` and reads its schemas.
+pub fn load_project(root: String) -> Result<LoadedProject, String> {
+    load_project_from(&root, &NativeIo)
+}
+
+pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject, String> {
+    let project = detect_project(root, io)?;
+    let adapter = project_adapter(project.kind);
+    let schemas = Schemas::load(root, adapter, io, None);
+    let capabilities = adapter.capabilities();
+    let ignore = watch_ignores(adapter, root, io).into_iter();
+    Ok(LoadedProject {
+        has_derived: schemas.has_derived(),
+        capabilities: ProjectCapabilities {
+            derives_collections: capabilities.derives_collections,
+            component_blocks: capabilities.component_blocks.is_some(),
+            entry_ids: capabilities.entry_ids.is_some(),
+        },
+        static_folder: adapter
+            .default_media()
+            .into_iter()
+            .find(|media| media.relative != Some(true)),
+        frontmatter: schemas.config.frontmatter.unwrap_or_default(),
+        watch: WatchRules {
+            workspace: workspace_files().into_iter().map(String::from).collect(),
+            ignore: ignore
+                .map(|rule| WatchIgnore {
+                    path: rule.path,
+                    except: rule.except,
+                })
+                .collect(),
+        },
+        folders: collection_folders(&schemas.config),
+        config: (*schemas.config).clone(),
+        error: schemas.error,
+        project,
+    })
+}
+
+/// The projects in a repository, and which one to open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryProjects {
+    /// The repository's own folder first.
+    pub projects: Vec<ProjectCandidate>,
+    pub decision: WorkspaceDecision,
+}
+
+pub fn repository_projects(root: String) -> Result<RepositoryProjects, String> {
+    let inventory = posto_backend::workspace::scan_projects(root.clone())?;
+    let scan = scan_workspace(&root, &inventory);
+    Ok(RepositoryProjects {
+        projects: workspace_projects(&root, &scan),
+        decision: decide_workspace(&root, &scan),
+    })
+}
+
+/// What has to be read again after `paths` changed.
+pub fn affected_by(
+    root: String,
+    project: ProjectType,
+    config: SiteConfig,
+    paths: Vec<String>,
+) -> Vec<InvalidationScope> {
+    let mut scopes =
+        invalidation_scopes_for_paths(project_adapter(project), &root, &paths, Some(&config));
+    let preferences = format!("{root}/{POSTO_DIR}/");
+    if !scopes.contains(&InvalidationScope::DerivedConfig)
+        && paths.iter().any(|path| path.starts_with(&preferences))
+    {
+        scopes.push(InvalidationScope::DerivedConfig);
+    }
+    scopes
+}
+
+/// A folder in the sidebar, or a data file with its entries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteGroup {
+    pub label: String,
+    pub path: String,
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_collection: Option<String>,
+    /// The collection a new file in it would join, by name.
+    pub collection: Option<String>,
+    pub files: Vec<SiteEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SiteEntry {
+    #[serde(flatten)]
+    pub file: FileEntry,
+    /// The collection it belongs to, by name.
+    pub collection: Option<String>,
+}
+
+fn name_of(collection: Option<&Collection>) -> Option<String> {
+    collection.map(|entry| entry.name.clone())
+}
+
+/// The site's files and the entries of its data files, each with the
+/// collection it belongs to.
+pub fn list_site(root: String, config: SiteConfig) -> Result<Vec<SiteGroup>, String> {
+    let mut groups = load_physical_groups(&root)?;
+    groups.extend(load_data_groups(&root, Some(&config)));
+    let group = |group: FileGroup| {
+        // One data file can hold several collections' entries, one group each.
+        let data = group.data_collection.clone();
+        let owner = |path: &str| {
+            data.clone()
+                .or_else(|| name_of(match_entry(&config, &root, path)))
+        };
+        SiteGroup {
+            collection: data
+                .clone()
+                .or_else(|| name_of(match_collection_for_dir(&config, &root, &group.path))),
+            files: group
+                .files
+                .into_iter()
+                .map(|file| SiteEntry {
+                    collection: owner(&file.path),
+                    file,
+                })
+                .collect(),
+            label: group.label,
+            path: group.path,
+            kind: group.kind,
+            data_collection: group.data_collection,
+        }
+    };
+    Ok(groups.into_iter().map(group).collect())
+}
+
+/// The names of the collections that files belong to, in the order they were
+/// asked for.
+pub fn match_files(root: String, config: SiteConfig, paths: Vec<String>) -> Vec<Option<String>> {
+    paths
+        .iter()
+        .map(|path| name_of(match_entry(&config, &root, path)))
+        .collect()
+}
+
+/// A file with what an adapter may read from it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteFile {
+    pub path: String,
+    pub content: String,
+    pub slug: Option<String>,
+}
+
+/// The page each file makes, if it makes one.
+pub fn file_routes(
+    root: String,
+    project: ProjectType,
+    files: Vec<SiteFile>,
+) -> Vec<Option<FileRoute>> {
+    let adapter = project_adapter(project);
+    files
+        .iter()
+        .map(|file| adapter.route_for_file(&root, &file.path, &file.content))
+        .collect()
+}
+
+/// A file a reference to a collection can name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceEntry {
+    pub path: String,
+    /// The ID the framework gives it, where it gives one.
+    pub id: Option<String>,
+}
+
+/// The files among `files` that a reference to `collection` can name.
+pub fn reference_entries(
+    root: String,
+    project: ProjectType,
+    collection: Collection,
+    files: Vec<SiteFile>,
+) -> Vec<ReferenceEntry> {
+    let ids = project_adapter(project)
+        .capabilities()
+        .entry_ids
+        .filter(|_| collection.opaque_entry_ids != Some(true));
+    files
+        .into_iter()
+        .filter(|file| belongs(&collection, &root, &file.path))
+        .map(|file| ReferenceEntry {
+            id: ids.and_then(|ids| {
+                let inner = path_in_collection(&collection, &root, &file.path)?;
+                Some(ids.derive(inner, file.slug.as_deref()))
+            }),
+            path: file.path,
+        })
+        .collect()
+}
+
+/// The site's address, as its own files give it.
+pub fn site_url(root: String, project: ProjectType) -> Result<Option<String>, String> {
+    resolve_site_url(&root, project_adapter(project), &NativeIo)
+}
+
+/// The components that can be inserted into a document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ComponentList {
+    pub components: Vec<InsertableComponent>,
+    /// The folders that were looked in.
+    pub directories: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InsertableComponent {
+    #[serde(flatten)]
+    pub component: ComponentRef,
+    /// The statement that imports it into the document.
+    pub import: String,
+}
+
+pub fn list_components(
+    root: String,
+    project: ProjectType,
+    document_path: String,
+) -> Result<ComponentList, String> {
+    list_components_from(&root, project, &document_path, &NativeIo)
+}
+
+pub fn list_components_from(
+    root: &str,
+    project: ProjectType,
+    document_path: &str,
+    io: &dyn ProjectIo,
+) -> Result<ComponentList, String> {
+    let Some(source) = project_adapter(project).capabilities().component_blocks else {
+        return Ok(ComponentList::default());
+    };
+    let components = source.list_components(root, io)?.into_iter();
+    Ok(ComponentList {
+        components: components
+            .map(|component| InsertableComponent {
+                import: source.import_for(&component, document_path, &component.name),
+                component,
+            })
+            .collect(),
+        directories: source.component_dirs(root),
+    })
+}
+
+/// The editable props of several components. `null` for one whose schema the
+/// framework doesn't own, or whose source can't be read.
+pub fn component_fields(
+    project: ProjectType,
+    config: SiteConfig,
+    components: Vec<ComponentRef>,
+) -> Vec<Option<ComponentFields>> {
+    component_fields_from(project, &config, &components, &NativeIo)
+}
+
+pub fn component_fields_from(
+    project: ProjectType,
+    config: &SiteConfig,
+    components: &[ComponentRef],
+    io: &dyn ProjectIo,
+) -> Vec<Option<ComponentFields>> {
+    let source = project_adapter(project).capabilities().component_blocks;
+    components
+        .iter()
+        .map(|component| {
+            source?
+                .component_fields(component, io, Some(config))
+                .ok()
+                .flatten()
+        })
+        .collect()
+}
+
+/// A file to create.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// The file "New file" makes in a sidebar folder, in the format the ones
+/// beside it have.
+pub fn plan_new_file(root: String, config: SiteConfig, group: FileGroup) -> PlannedFile {
+    let folder = new_file_folder(&root, &group.path, &config);
+    let group = match folder == group.path {
+        true => group,
+        false => listed_group(folder),
+    };
+    let format = new_file_format(&root, &group.path, &config);
+    let file = build_new_file(&root, &group, &config, format);
+    PlannedFile {
+        path: file.path,
+        content: file.content,
+    }
+}
+
+/// A new entry of `collection` with the values the user gave it.
+pub fn plan_new_entry(
+    root: String,
+    config: SiteConfig,
+    collection: String,
+    values: Map<String, Value>,
+) -> Result<PlannedFile, String> {
+    let entry = config
+        .content
+        .iter()
+        .find(|entry| entry.name == collection)
+        .filter(|entry| entry.data_file.is_none() && takes_entries(entry))
+        .ok_or_else(|| format!("{collection} takes no new files"))?;
+    let folder = new_entry_folder(entry).unwrap_or_default();
+    let group = listed_group(format!("{root}/{folder}").trim_end_matches('/').to_string());
+    let format = collection_format(&root, entry, &config);
+    let file = new_entry_file(entry, &group, &values, format);
+    Ok(PlannedFile {
+        path: file.path,
+        content: file.content,
+    })
+}
+
+/// A folder with the files in it, which a new name has to differ from.
+fn listed_group(path: String) -> FileGroup {
+    let files = posto_backend::fs::list_dir_files(path.clone(), Vec::new()).unwrap_or_default();
+    FileGroup {
+        files: files
+            .into_iter()
+            .filter(|file| file.path == format!("{path}/{}", file.name))
+            .map(|file| FileEntry {
+                name: file.name,
+                path: file.path,
+                ..FileEntry::default()
+            })
+            .collect(),
+        path,
+        ..FileGroup::default()
+    }
+}
+
+/// Where a saved file moves to when its name follows its fields.
+pub fn rename_target(
+    root: String,
+    config: SiteConfig,
+    path: String,
+    content: String,
+) -> Option<String> {
+    rename_target_for_content(&root, &path, &content, &config)
+}
+
+/// The settings that the collection dialog owns.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CollectionPreferences {
+    pub display_name: Option<String>,
+    pub entry_name: Option<String>,
+    pub sort: Option<CollectionSort>,
+    pub pinned: Option<Vec<String>>,
+}
+
+/// A `.posto` collection file with other preferences. The rest of it stays.
+pub fn update_collection_preferences(
+    source: Option<String>,
+    preferences: CollectionPreferences,
+) -> String {
+    let settings = PostoCollectionSettings {
+        display_name: preferences.display_name,
+        entry_name: preferences.entry_name,
+        sort: preferences.sort,
+        pinned: preferences.pinned,
+        ..PostoCollectionSettings::default()
+    };
+    update_posto_collection_source(source.as_deref(), &settings)
+}
+
+/// A `.posto` collection file with another template for the field at `path`,
+/// or without one. The rest of the field's definition stays.
+pub fn update_field_template(
+    source: Option<String>,
+    path: String,
+    schema: Option<FieldTemplateSchema>,
+) -> String {
+    update_posto_field_template_source(source.as_deref(), &path, schema.as_ref())
+}
+
+/// `.posto/index.json` with another order of collections.
+pub fn update_collection_order(source: Option<String>, order: Vec<String>) -> String {
+    update_posto_index_source(source.as_deref(), &order)
+}

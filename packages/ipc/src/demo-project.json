@@ -1,0 +1,598 @@
+{
+  "project": {
+    "project": {
+      "type": "astro",
+      "signals": [
+        "astro.config.mjs",
+        ".astro directory"
+      ],
+      "hasPostoDir": true
+    },
+    "config": {
+      "media": [
+        {
+          "name": "src",
+          "input": "src",
+          "output": "src",
+          "relative": true
+        },
+        {
+          "name": "default",
+          "input": "public/images",
+          "output": "/images"
+        }
+      ],
+      "content": [
+        {
+          "name": "media",
+          "label": "Media",
+          "type": "collection",
+          "path": "media",
+          "include": [
+            "**/*.{yaml,yml,json}"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "label": "Posts",
+          "type": "collection",
+          "path": "posts",
+          "include": [
+            "**/*.md"
+          ],
+          "filenameFallback": "{primary}.md",
+          "extension": "md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 3
+              }
+            },
+            {
+              "name": "hero",
+              "type": "reference",
+              "options": {
+                "collection": "media",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "published",
+              "type": "boolean",
+              "options": {
+                "buildDefault": false
+              }
+            },
+            {
+              "name": "count",
+              "type": "number",
+              "options": {
+                "min": 0,
+                "max": 10
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1.0
+              }
+            },
+            {
+              "name": "status",
+              "type": "select",
+              "options": {
+                "values": [
+                  "draft",
+                  "review",
+                  "published"
+                ]
+              }
+            },
+            {
+              "name": "pubDate",
+              "type": "date"
+            },
+            {
+              "name": "author",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "name",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "email",
+                  "type": "string",
+                  "pattern": {
+                    "regex": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                    "message": "Must be an email address"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "list": true,
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "relatedAuthor",
+              "type": "string"
+            },
+            {
+              "name": "misc",
+              "type": "unsupported"
+            }
+          ]
+        },
+        {
+          "name": "blog",
+          "label": "Writing",
+          "type": "collection",
+          "path": "src/blog",
+          "filename": "{fields.title}.mdx",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "label": "Title",
+              "required": true
+            },
+            {
+              "name": "slug",
+              "type": "string",
+              "label": "Slug",
+              "pattern": "^[a-z0-9-]+$"
+            },
+            {
+              "name": "publish_date",
+              "type": "date",
+              "label": "Publish Date"
+            },
+            {
+              "name": "draft",
+              "type": "boolean",
+              "label": "Draft"
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "label": "Tags",
+              "list": true
+            },
+            {
+              "name": "cover",
+              "type": "image",
+              "label": "Cover"
+            },
+            {
+              "name": "images",
+              "type": "object",
+              "label": "Images",
+              "list": true,
+              "fields": [
+                {
+                  "name": "src",
+                  "type": "image",
+                  "label": "Image"
+                },
+                {
+                  "name": "alt",
+                  "type": "string",
+                  "label": "Description"
+                }
+              ]
+            },
+            {
+              "name": "related",
+              "type": "reference",
+              "label": "Related post",
+              "options": {
+                "collection": "blog"
+              }
+            },
+            {
+              "name": "see_also",
+              "type": "reference",
+              "label": "See also",
+              "list": true,
+              "options": {
+                "collection": "blog"
+              }
+            },
+            {
+              "name": "works",
+              "type": "object",
+              "label": "Works (in descending order)",
+              "list": true,
+              "fields": [
+                {
+                  "name": "src",
+                  "type": "reference",
+                  "label": "Work",
+                  "options": {
+                    "collection": "blog"
+                  }
+                }
+              ]
+            }
+          ],
+          "order": 1.0,
+          "entryName": "{fields.title}",
+          "sort": {
+            "by": "fields.publish_date",
+            "direction": "desc"
+          }
+        },
+        {
+          "name": "pages",
+          "label": "Pages",
+          "type": "collection",
+          "path": "src/pages",
+          "filename": "{title}.mdx",
+          "filenameFallback": "{primary}.md",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "label": "Title",
+              "required": true
+            },
+            {
+              "name": "layout",
+              "type": "string",
+              "label": "Layout"
+            }
+          ],
+          "order": 0.0,
+          "pinned": [
+            "index.mdx"
+          ]
+        }
+      ],
+      "collectionSchemas": [
+        {
+          "name": "media",
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "posts",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true,
+              "options": {
+                "minlength": 3
+              }
+            },
+            {
+              "name": "hero",
+              "type": "reference",
+              "options": {
+                "collection": "media",
+                "idScheme": "framework"
+              }
+            },
+            {
+              "name": "published",
+              "type": "boolean",
+              "options": {
+                "buildDefault": false
+              }
+            },
+            {
+              "name": "count",
+              "type": "number",
+              "options": {
+                "min": 0,
+                "max": 10
+              }
+            },
+            {
+              "name": "tags",
+              "type": "string",
+              "required": true,
+              "list": {
+                "min": 1.0
+              }
+            },
+            {
+              "name": "status",
+              "type": "select",
+              "options": {
+                "values": [
+                  "draft",
+                  "review",
+                  "published"
+                ]
+              }
+            },
+            {
+              "name": "pubDate",
+              "type": "date"
+            },
+            {
+              "name": "author",
+              "type": "object",
+              "required": true,
+              "fields": [
+                {
+                  "name": "name",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "email",
+                  "type": "string",
+                  "pattern": {
+                    "regex": "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                    "message": "Must be an email address"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "links",
+              "type": "object",
+              "list": true,
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string",
+                  "required": true
+                },
+                {
+                  "name": "url",
+                  "type": "string",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "relatedAuthor",
+              "type": "string"
+            },
+            {
+              "name": "misc",
+              "type": "unsupported"
+            }
+          ]
+        }
+      ],
+      "mediaLibraries": [
+        {
+          "collection": "media",
+          "base": "media",
+          "patterns": [
+            "**/*.{yaml,yml,json}"
+          ],
+          "metadataExtensions": [
+            "yaml",
+            "yml",
+            "json"
+          ],
+          "imageFieldPath": [
+            "image"
+          ],
+          "fields": [
+            {
+              "name": "image",
+              "type": "image",
+              "required": true
+            },
+            {
+              "name": "alt",
+              "type": "string",
+              "required": true
+            }
+          ]
+        }
+      ],
+      "diagnostics": [
+        {
+          "feature": "derived-config",
+          "collection": "posts",
+          "code": "unresolved-reference",
+          "message": "Posto can't tell which collection relatedAuthor in posts refers to, so it's edited as text."
+        }
+      ]
+    },
+    "folders": {
+      "blog": {
+        "folder": "src/blog",
+        "newEntries": "src/blog"
+      },
+      "media": {
+        "folder": "media",
+        "newEntries": null
+      },
+      "pages": {
+        "folder": "src/pages",
+        "newEntries": "src/pages"
+      },
+      "posts": {
+        "folder": "posts",
+        "newEntries": "posts"
+      }
+    },
+    "error": null,
+    "hasDerived": true,
+    "capabilities": {
+      "derivesCollections": true,
+      "componentBlocks": true,
+      "entryIds": true
+    },
+    "staticFolder": {
+      "name": "default",
+      "input": "public",
+      "output": "/"
+    },
+    "frontmatter": "yaml",
+    "watch": {
+      "workspace": [
+        "package.json",
+        "pnpm-workspace.yaml",
+        "lerna.json",
+        "turbo.json"
+      ],
+      "ignore": [
+        {
+          "path": ".astro",
+          "except": [
+            ".astro/collections"
+          ]
+        },
+        {
+          "path": "dist",
+          "except": []
+        }
+      ]
+    }
+  },
+  "components": {
+    "components": [
+      {
+        "name": "Callout",
+        "path": "/mock/site/src/components/Callout.astro",
+        "import": "import Callout from '../components/Callout.astro';"
+      },
+      {
+        "name": "CaptionedImage",
+        "path": "/mock/site/src/components/CaptionedImage.astro",
+        "import": "import CaptionedImage from '../components/CaptionedImage.astro';"
+      },
+      {
+        "name": "PullQuote",
+        "path": "/mock/site/src/components/pull-quote.astro",
+        "import": "import PullQuote from '../components/pull-quote.astro';"
+      }
+    ],
+    "directories": [
+      "/mock/site/src/components",
+      "/mock/site/components"
+    ]
+  },
+  "componentFields": {
+    "/mock/site/src/components/Callout.astro": {
+      "fields": [
+        {
+          "name": "kind",
+          "type": "select",
+          "required": true,
+          "options": {
+            "values": [
+              "tip",
+              "warning"
+            ],
+            "mdxDeclaredType": "'tip' | 'warning'"
+          }
+        }
+      ],
+      "diagnostics": [],
+      "slots": [],
+      "hasDefaultSlot": true
+    },
+    "/mock/site/src/components/CaptionedImage.astro": {
+      "fields": [
+        {
+          "name": "src",
+          "type": "string",
+          "required": true,
+          "options": {
+            "mdxDeclaredType": "string"
+          }
+        },
+        {
+          "name": "alt",
+          "type": "string",
+          "options": {
+            "mdxDeclaredType": "string"
+          }
+        },
+        {
+          "name": "width",
+          "type": "number",
+          "options": {
+            "mdxDeclaredType": "number"
+          }
+        },
+        {
+          "name": "caption",
+          "type": "string",
+          "options": {
+            "mdxDeclaredType": "string"
+          }
+        }
+      ],
+      "diagnostics": [],
+      "slots": [],
+      "hasDefaultSlot": false
+    },
+    "/mock/site/src/components/pull-quote.astro": {
+      "fields": [
+        {
+          "name": "author",
+          "type": "string",
+          "required": true,
+          "options": {
+            "mdxDeclaredType": "string"
+          }
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "options": {
+            "mdxDeclaredType": "string"
+          }
+        }
+      ],
+      "diagnostics": [],
+      "slots": [],
+      "hasDefaultSlot": true
+    }
+  }
+}
