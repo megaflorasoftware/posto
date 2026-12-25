@@ -13,7 +13,8 @@ use crate::mdx::prop_fields::{astro_prop_field, AstroPropTypeContext};
 use crate::pagescms::frontmatter_scalars::scalar_frontmatter;
 use crate::project::adapter::{
     Capabilities, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, FileRoute,
-    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SiteUrlSource,
+    IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher, ProjectAdapter, SchemaSources,
+    SiteUrlSource,
 };
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
@@ -270,6 +271,19 @@ pub fn load_astro_derived_config(
     }))
 }
 
+const GENERATED_SCHEMAS: &str = ".astro/collections";
+
+static CONTENT_CONFIGS: [&str; 8] = [
+    "src/content.config.ts",
+    "src/content.config.mts",
+    "src/content.config.js",
+    "src/content.config.mjs",
+    "src/content/config.ts",
+    "src/content/config.mts",
+    "src/content/config.js",
+    "src/content/config.mjs",
+];
+
 const CONFIG_EXTENSIONS: [&str; 5] = ["mjs", "ts", "js", "mts", "cjs"];
 
 fn site_field(source: &str) -> Option<String> {
@@ -301,6 +315,13 @@ impl ProjectAdapter for AstroAdapter {
         io: &dyn ProjectIo,
     ) -> Result<Option<DerivedConfig>, String> {
         load_astro_derived_config(root, io)
+    }
+
+    fn schema_sources(&self) -> Option<SchemaSources> {
+        Some(SchemaSources {
+            definitions: &CONTENT_CONFIGS,
+            generated: GENERATED_SCHEMAS,
+        })
     }
 
     fn invalidations(&self, root: &str, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -423,10 +444,11 @@ impl ProjectAdapter for AstroAdapter {
     }
 
     fn watch_ignores(&self) -> Vec<IgnoreRule> {
-        // The dev server rewrites most of it all the time.
+        // The dev server rewrites most of it all the time. The schemas are
+        // committed for the mobile app, which can't generate them.
         vec![IgnoreRule {
             path: ".astro".into(),
-            except: vec![".astro/collections".into()],
+            except: vec![GENERATED_SCHEMAS.into()],
         }]
     }
 

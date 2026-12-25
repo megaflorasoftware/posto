@@ -2,6 +2,7 @@
 //! (commit and push), and branches. Every function blocks.
 
 pub mod creds;
+mod left_out;
 
 use fs2::FileExt;
 use git2::build::CheckoutBuilder;
@@ -16,12 +17,21 @@ use std::path::{Path, PathBuf};
 use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
+pub use left_out::LeftOut;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedFile {
     /// Porcelain XY status collapsed to one code: "M", "A", "D", "R", "??", ...
     pub status: String,
     pub path: String,
+}
+
+/// What a publish commits, and what it leaves out because the site's tools
+/// wrote it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkingChanges {
+    pub changed: Vec<ChangedFile>,
+    pub left_out: Vec<LeftOut>,
 }
 
 /// `owner/name` parsed from a repository's GitHub remote.
@@ -159,6 +169,7 @@ impl Client {
     fn repo_status_options() -> StatusOptions {
         let mut opts = StatusOptions::new();
         opts.include_untracked(true)
+            .include_ignored(false)
             .recurse_untracked_dirs(true)
             // Mobile repositories can contain large vendored submodules and
             // media trees. Publishing only needs the changed paths; expensive
@@ -178,6 +189,11 @@ impl Client {
     }
 
     pub fn changed_files(&self) -> Result<Vec<ChangedFile>, String> {
+        Ok(self.working_changes()?.changed)
+    }
+
+    pub fn working_changes(&self) -> Result<WorkingChanges, String> {
+        let left_out = self.leave_out_generated()?;
         let statuses = self
             .repo
             .statuses(Some(&mut self.scoped_status_options()))
@@ -207,7 +223,10 @@ impl Client {
             };
             out.push(ChangedFile { status: code, path });
         }
-        Ok(out)
+        Ok(WorkingChanges {
+            changed: out,
+            left_out,
+        })
     }
 
     /// The `owner/name` of the `origin` remote when it points at GitHub.
@@ -276,7 +295,8 @@ impl Client {
         }
         // Restores both index and working tree from HEAD (checkout HEAD -- path).
         let mut checkout = CheckoutBuilder::new();
-        checkout.force().path(path);
+        // A name such as `[slug].astro` isn't a pattern.
+        checkout.force().disable_pathspec_match(true).path(path);
         self.repo
             .checkout_tree(tree.as_object(), Some(&mut checkout))
             .map_err(err_str)
@@ -421,6 +441,7 @@ impl Client {
     /// Pulls the upstream with "server wins" semantics; see the command doc.
     pub fn pull(&mut self) -> Result<String, String> {
         let _lock = self.lock()?;
+        self.leave_out_generated()?;
         self.fetch()?;
         let first = match self.merge_upstream() {
             Ok(()) => return Ok("Updated from server.".to_string()),
@@ -456,6 +477,39 @@ impl Client {
         Ok("Updated from server.".to_string())
     }
 
+    /// Stashed new files that the merged version has as well. Applying the
+    /// stash merges the two without counting it as a conflict.
+    fn new_on_both_sides(&mut self) -> Result<Vec<String>, String> {
+        let mut stash = None;
+        self.repo
+            .stash_foreach(|_, _, oid| {
+                stash = Some(*oid);
+                false
+            })
+            .map_err(err_str)?;
+        // The stash's third parent holds the new files.
+        let new_files = stash
+            .and_then(|oid| self.repo.find_commit(oid).ok())
+            .and_then(|stash| stash.parent(2).ok())
+            .and_then(|files| files.tree().ok());
+        let mut found = Vec::new();
+        if let Some(new_files) = new_files {
+            new_files
+                .walk(git2::TreeWalkMode::PreOrder, |folder, entry| {
+                    let name = String::from_utf8_lossy(entry.name_bytes());
+                    let path = format!("{folder}{name}");
+                    if entry.kind() == Some(git2::ObjectType::Blob)
+                        && self.head_contains(Path::new(&path))
+                    {
+                        found.push(path);
+                    }
+                    git2::TreeWalkResult::Ok
+                })
+                .map_err(err_str)?;
+        }
+        Ok(found)
+    }
+
     /// `git stash pop`, where conflicts resolve to the merged (server)
     /// version and the stash is dropped regardless — local edits that
     /// collide with the server's changes are deliberately discarded.
@@ -464,8 +518,14 @@ impl Client {
         let mut checkout = CheckoutBuilder::new();
         checkout.allow_conflicts(true);
         opts.checkout_options(checkout);
-        let _ = self.repo.stash_apply(0, Some(&mut opts));
-        let mut conflicted: Vec<String> = Vec::new();
+        self.repo.stash_apply(0, Some(&mut opts)).map_err(|error| {
+            format!(
+                "The site was updated, but your unpublished changes couldn't be put back: \
+                     {}. They're kept in git's stash.",
+                error.message()
+            )
+        })?;
+        let mut conflicted = self.new_on_both_sides()?;
         {
             let index = self.repo.index().map_err(err_str)?;
             let conflict_iter = index.conflicts();
@@ -491,7 +551,7 @@ impl Client {
                 .and_then(|h| h.peel_to_tree())
                 .map_err(err_str)?;
             let mut checkout = CheckoutBuilder::new();
-            checkout.force();
+            checkout.force().disable_pathspec_match(true);
             for path in &conflicted {
                 checkout.path(path);
             }
@@ -602,6 +662,7 @@ impl Client {
         force: bool,
     ) -> Result<CheckoutOutcome, String> {
         let _lock = self.lock()?;
+        self.leave_out_generated()?;
         let refname = format!("refs/heads/{name}");
         if create {
             let head = self
@@ -779,6 +840,8 @@ impl Client {
                 .and_then(|entry| self.repo.find_blob(entry.id()).ok());
             let status = match (committed, content) {
                 (None, None) => continue,
+                // It won't be committed.
+                (None, Some(_)) if self.repo.is_path_ignored(&path).unwrap_or(false) => continue,
                 (None, Some(_)) => current
                     .iter()
                     .find(|file| file.path == path)
@@ -793,10 +856,12 @@ impl Client {
         Ok(files)
     }
 
-    /// The given files that git ignores. They never reach the published site,
-    /// so nothing in them can still need an image. Paths outside the
-    /// repository count as not ignored.
+    /// The given files that git ignores or a publish leaves out. They never
+    /// reach the published site, so nothing in them can still need an image.
+    /// Paths outside the repository count as not ignored.
     pub fn ignored_paths(&self, paths: Vec<String>) -> Result<Vec<String>, String> {
+        self.leave_out_generated()?;
+        let index = self.repo.index().map_err(err_str)?;
         let workdir = self
             .workdir()?
             .canonical()
@@ -806,11 +871,10 @@ impl Client {
             .filter(|path| {
                 let path = Path::new(path);
                 let resolved = path.canonical().unwrap_or_else(|_| path.to_path_buf());
-                resolved
-                    .strip_prefix(&workdir)
-                    .ok()
-                    .and_then(|relative| self.repo.is_path_ignored(relative).ok())
-                    .unwrap_or(false)
+                resolved.strip_prefix(&workdir).is_ok_and(|relative| {
+                    index.get_path(relative, 0).is_none()
+                        && self.repo.is_path_ignored(relative).unwrap_or(false)
+                })
             })
             .collect())
     }
@@ -826,6 +890,7 @@ impl Client {
     /// Stages the selected scope and commits it, leaving the push to the
     /// caller. The working tree is never touched.
     pub(crate) fn commit_scoped(&self, message: &str) -> Result<ScopedCommit, String> {
+        self.leave_out_generated()?;
         let mut index = self.repo.index().map_err(err_str)?;
         // add_all picks up new/modified files, update_all staged deletions —
         // together they are `git add -A`.
@@ -1174,7 +1239,7 @@ pub struct PreviewWrite {
     pub content: String,
 }
 
-/// Which of `paths` git ignores.
+/// Which of `paths` git ignores or a publish leaves out.
 pub fn ignored_paths(root: String, paths: Vec<String>) -> Result<Vec<String>, String> {
     Client::open(&root)?.ignored_paths(paths)
 }
@@ -1182,6 +1247,16 @@ pub fn ignored_paths(root: String, paths: Vec<String>) -> Result<Vec<String>, St
 /// Uncommitted changes in the work directory, as porcelain statuses.
 pub fn changed_files(root: String) -> Result<Vec<ChangedFile>, String> {
     Client::open(&root)?.changed_files()
+}
+
+/// Uncommitted changes in the work directory, and what's left out of them.
+pub fn working_changes(root: String) -> Result<WorkingChanges, String> {
+    Client::open(&root)?.working_changes()
+}
+
+/// Adds what a publish leaves out to the work directory's `.gitignore`.
+pub fn ignore_left_out(root: String) -> Result<(), String> {
+    Client::open(&root)?.ignore_left_out()
 }
 
 /// The GitHub `owner/name` of the repository containing `root`, or `None` when

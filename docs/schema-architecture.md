@@ -105,8 +105,8 @@ Beyond detection, derived config, routes, invalidation, site URL sources,
 components and entry IDs, which exist today:
 
 - **Layout:** the static folder and its public URL (Astro `public/`, Hugo
-  `static/`), folders the build writes (skipped when listing and watching), and
-  source media folders.
+  `static/`), folders the build writes (skipped when listing and watching, and
+  not published unless the site commits them), and source media folders.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
 - **Frontmatter:** the formats the framework reads and its default for new
