@@ -948,10 +948,17 @@ impl Form {
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => {
                 // Inferred fields exist only while their key does, so a
-                // cleared control writes "" instead of deleting it.
-                let value = match value {
-                    None if entry.is_none() => Some(Value::String(String::new())),
-                    value => value,
+                // cleared control writes "" instead of deleting it, or null
+                // where text would be the wrong kind.
+                let value = match (value, field_at(&fields, path)) {
+                    (None, Some(field))
+                        if entry.is_none()
+                            && matches!(field.kind.as_str(), "date" | "number" | "boolean") =>
+                    {
+                        Some(Value::Null)
+                    }
+                    (None, _) if entry.is_none() => Some(Value::String(String::new())),
+                    (value, _) => value,
                 };
                 match value {
                     None => parsed.doc.delete(path),
@@ -2240,5 +2247,38 @@ mod tests {
             assert_eq!(form.edit_body("x"), None);
             assert_eq!(form.content(), content);
         }
+    }
+
+    #[test]
+    fn values_without_a_schema_keep_their_kind() {
+        let content = "---\ndate: 2024-02-01 10:00:00\nzoned: 2024-02-01 10:00:00 +0200\nquoted: '2024-02-01'\ncount: 2\n---\n";
+        let mut form = Form::frontmatter("/site/a.md", content, None);
+        for name in ["date", "zoned"] {
+            assert_eq!(
+                form.fields()
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.kind.as_str()),
+                Some("date")
+            );
+            form.set_date(&[key(name)], "2025-03-04T11:30:00")
+                .expect("editable");
+        }
+        form.set_date(&[key("quoted")], "2025-03-04")
+            .expect("editable");
+        form.set_number(&[key("count")], Some(3.0))
+            .expect("editable");
+        assert_eq!(
+            form.content(),
+            "---\ndate: 2025-03-04 11:30:00\nzoned: 2025-03-04 11:30:00 +0200\nquoted: \"2025-03-04\"\ncount: 3\n---\n"
+        );
+        form.set_number(&[key("count")], None).expect("editable");
+        form.set_date(&[key("date")], "").expect("editable");
+        assert_eq!(form.value(&[key("count")]), Some(Value::Null));
+        assert_eq!(form.value(&[key("date")]), Some(Value::Null));
+        // The date's row is still there, and still writes a date.
+        form.set_date(&[key("date")], "2025-03-04")
+            .expect("editable");
+        assert!(form.content().contains("\ndate: 2025-03-04\n"));
     }
 }

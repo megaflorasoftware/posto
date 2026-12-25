@@ -3,6 +3,7 @@
 //! modeled: media sources, content entries (collection/file/group), and field
 //! definitions with component reuse. The shared types live in `crate::types`.
 
+use crate::document::is_date_text;
 use crate::jsext::{as_object, js_trim};
 use crate::media::sources::is_remote_media_url;
 use crate::types::{
@@ -838,6 +839,7 @@ fn infer_field(name: &str, value: Option<&Value>) -> Field {
         Some(Value::Bool(_)) => field(name, "boolean"),
         Some(Value::Number(_)) => field(name, "number"),
         Some(Value::String(text)) if text.contains('\n') => field(name, "text"),
+        Some(Value::String(text)) if is_date_text(text) => field(name, "date"),
         _ => field(name, "string"),
     }
 }
