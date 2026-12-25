@@ -8,7 +8,7 @@ use posto_richtext::markdown::media::{
     MediaPick,
 };
 use posto_richtext::markdown::{
-    ensure_trailing_paragraph, round_trip, serialize, would_lose_content, MarkdownOptions,
+    ensure_trailing_paragraph, round_trip, serialize, would_lose_content, BodySyntax,
 };
 use posto_richtext::model::{Attrs, Node, NodeKind};
 use serde_json::json;
@@ -32,7 +32,7 @@ fn render_pick(pick: &MediaPick) -> String {
     } else {
         Arc::new(Node::new(NodeKind::Doc, Attrs::new(), vec![node]))
     };
-    serialize(&ensure_trailing_paragraph(&doc), MarkdownOptions::MARKDOWN)
+    serialize(&ensure_trailing_paragraph(&doc), BodySyntax::MARKDOWN)
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn media_paths() {
 #[test]
 fn managed_imports() {
     let value = "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n";
-    let mut loaded = LoadedBody::load(value, MarkdownOptions::MDX);
+    let mut loaded = LoadedBody::load(value, BodySyntax::MDX);
     assert_eq!(loaded.body, "<Card />\n");
     assert_eq!(loaded.imports.list().len(), 3);
     // Unused imports stay pinned; used ones and side-effect ones are kept.
@@ -167,7 +167,7 @@ fn managed_imports() {
         .add("import Card from \"../Card.astro\";", "Card");
     assert!(loaded.imports.imports("Card"));
 
-    let mut plain = ManagedImports::new(&[], "", MarkdownOptions::MARKDOWN);
+    let mut plain = ManagedImports::new(&[], "", BodySyntax::MARKDOWN);
     assert_eq!(plain.compose("import x"), "import x");
     let names: Vec<String> = body_component_names("<A.B x/> <C> <d> <E\n")
         .into_iter()
@@ -177,7 +177,7 @@ fn managed_imports() {
 
 #[test]
 fn round_trip_report() {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = BodySyntax::MARKDOWN;
     let clean = round_trip("# Title\n\nSome *text* and [a link](/x).", options);
     assert!(clean.unchanged && !clean.loses_content);
 
@@ -190,16 +190,13 @@ fn round_trip_report() {
     assert!(would_lose_content("**`code` in bold**", options));
 
     // MDX cards come back verbatim.
-    let mdx = round_trip(
-        "<Card title=\"x\">\n\nHello\n\n</Card>",
-        MarkdownOptions::MDX,
-    );
+    let mdx = round_trip("<Card title=\"x\">\n\nHello\n\n</Card>", BodySyntax::MDX);
     assert!(!mdx.loses_content, "{:?}", mdx.reasons);
 }
 
 #[test]
 fn images_side_by_side_stay_separate() {
-    let options = MarkdownOptions::for_path("post.mdx");
+    let options = BodySyntax::for_path("post.mdx");
     let markdown = "![b](b.png)![a](a.png)\n\nText";
     let doc = LoadedBody::load(markdown, options).doc;
     let kinds: Vec<_> = doc.content[0]

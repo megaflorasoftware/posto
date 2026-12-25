@@ -32,7 +32,6 @@ use posto_engine::current_file::FileEvent;
 use posto_engine::editor_pane::{config_error_notice, editor_header, EditorHeader, PaneContent};
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
 use posto_engine::form::{Form, FormChange};
-use posto_richtext::markdown::MarkdownOptions;
 use props::DocumentContext;
 use std::time::{Duration, Instant};
 
@@ -323,7 +322,7 @@ impl EditorPane {
             .detach();
 
         let body = body.map(|body| {
-            if MarkdownOptions::for_path(path).mdx || is_markdown(path) {
+            if is_markdown(path) {
                 let document = DocumentContext {
                     site,
                     path: path.to_string(),

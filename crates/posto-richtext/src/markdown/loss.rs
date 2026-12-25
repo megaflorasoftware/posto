@@ -13,7 +13,7 @@ use super::braces::MdxBraces;
 use super::extensions::Footnote;
 use super::js::is_js_space;
 use super::marked::{Lexer, TableCell, Token, TokenizerExtension};
-use super::{ensure_trailing_paragraph, parse, serialize_with, Entities, MarkdownOptions};
+use super::{ensure_trailing_paragraph, parse, serialize_with, BodySyntax, Entities};
 use crate::model::check;
 use posto_core::seo::head::decode_html;
 use std::sync::Arc;
@@ -33,18 +33,18 @@ pub struct RoundTrip {
 }
 
 /// Loads `markdown` the way the editor does and saves it again.
-pub fn round_trip(markdown: &str, options: MarkdownOptions) -> RoundTrip {
-    let doc = parse(markdown, options);
+pub fn round_trip(markdown: &str, syntax: BodySyntax) -> RoundTrip {
+    let doc = parse(markdown, syntax);
     let mut reasons = Vec::new();
     if let Err(error) = check(&doc) {
         reasons.push(format!("the editor's document is invalid: {}", error.0));
     }
     let entities = Entities::of(markdown);
-    let output = serialize_with(&ensure_trailing_paragraph(&doc), options, &entities);
+    let output = serialize_with(&ensure_trailing_paragraph(&doc), syntax, &entities);
     let unchanged = output.trim_end() == markdown.trim_end();
     if !unchanged {
-        let before = outline(markdown, options);
-        let after = outline(&output, options);
+        let before = outline(markdown, syntax);
+        let after = outline(&output, syntax);
         if before != after {
             let at = before
                 .iter()
@@ -68,15 +68,15 @@ pub fn round_trip(markdown: &str, options: MarkdownOptions) -> RoundTrip {
     }
 }
 
-/// Shorthand for `round_trip(markdown, options).loses_content`.
-pub fn would_lose_content(markdown: &str, options: MarkdownOptions) -> bool {
-    round_trip(markdown, options).loses_content
+/// Shorthand for `round_trip(markdown, syntax).loses_content`.
+pub fn would_lose_content(markdown: &str, syntax: BodySyntax) -> bool {
+    round_trip(markdown, syntax).loses_content
 }
 
 /// What a reader sees, one line per block or inline element.
-fn outline(markdown: &str, options: MarkdownOptions) -> Vec<String> {
+fn outline(markdown: &str, syntax: BodySyntax) -> Vec<String> {
     let mut extensions: Vec<Arc<dyn TokenizerExtension>> = vec![Arc::new(Footnote)];
-    if options.mdx {
+    if syntax.is_mdx() {
         extensions.push(Arc::new(MdxBraces));
     }
     let mut lexer = Lexer::new(extensions);

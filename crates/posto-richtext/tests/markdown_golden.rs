@@ -3,8 +3,8 @@
 
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::{
-    clear_component_raw, ensure_trailing_paragraph, round_trip, serialize, sync_slots,
-    ComponentSchemas, MarkdownOptions, SlotSchema,
+    clear_component_raw, ensure_trailing_paragraph, round_trip, serialize, sync_slots, BodySyntax,
+    ComponentSchemas, SlotSchema,
 };
 use posto_richtext::model::{check, Node};
 use serde_json::Value;
@@ -155,7 +155,7 @@ impl Checker {
         what: &str,
         doc: &Arc<Node>,
         imports: &mut ManagedImports,
-        options: MarkdownOptions,
+        options: BodySyntax,
         expected: &Value,
     ) {
         let json = serde_json::to_value(doc.as_ref()).expect("doc JSON");
@@ -184,13 +184,13 @@ fn run(label: &str, records: &[Value]) {
     };
     for record in records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = MarkdownOptions { mdx: mode == "mdx" };
+        let options = BodySyntax::for_path(&format!("a.{mode}"));
         let name = record["name"].as_str().unwrap_or("?");
-        if INTENTIONAL.contains(&name) || options.mdx && INTENTIONAL_IN_MDX.contains(&name) {
+        if INTENTIONAL.contains(&name) || options.is_mdx() && INTENTIONAL_IN_MDX.contains(&name) {
             continue;
         }
         let input = record["input"].as_str().unwrap_or("");
-        if KEPT.contains(&name) || options.mdx && KEPT_IN_MDX.contains(&name) {
+        if KEPT.contains(&name) || options.is_mdx() && KEPT_IN_MDX.contains(&name) {
             let report = round_trip(input, options);
             checker.expect(
                 name,
@@ -343,7 +343,7 @@ fn site_copy() {
     let mut lossy = Vec::new();
     for record in &records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = MarkdownOptions { mdx: mode == "mdx" };
+        let options = BodySyntax::for_path(&format!("a.{mode}"));
         let body = record["body"].as_str().unwrap_or("");
         let report = round_trip(body, options);
         if report.unchanged {

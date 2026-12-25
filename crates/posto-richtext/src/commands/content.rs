@@ -82,7 +82,7 @@ pub(crate) fn insert_content_at(
     if !cx.dispatch {
         return true;
     }
-    let nodes = create_nodes(content, cx.state.config.mdx);
+    let nodes = create_nodes(content, cx.state.config.syntax.is_mdx());
     let (mut from, mut to) = (from, to);
     let mut only_text = true;
     let mut only_block = true;

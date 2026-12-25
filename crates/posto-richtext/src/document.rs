@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{parse, serialize_with, Entities, MarkdownOptions};
+use crate::markdown::{parse, serialize_with, BodySyntax, Entities};
 use crate::model::Node;
 use posto_core::mdx::{import_info, split_leading_imports};
 use std::collections::BTreeSet;
@@ -31,7 +31,7 @@ pub struct ManagedImports {
 
 impl ManagedImports {
     /// `toManagedImports(statements, body)`.
-    pub fn new(statements: &[String], body: &str, options: MarkdownOptions) -> Self {
+    pub fn new(statements: &[String], body: &str, syntax: BodySyntax) -> Self {
         let used = body_component_names(body);
         let list = statements
             .iter()
@@ -46,7 +46,7 @@ impl ManagedImports {
             })
             .collect();
         ManagedImports {
-            mdx: options.mdx,
+            mdx: syntax.is_mdx(),
             list,
         }
     }
@@ -121,30 +121,30 @@ pub struct LoadedBody {
     pub imports: ManagedImports,
     /// The entities to write characters as.
     pub entities: Entities,
-    pub options: MarkdownOptions,
+    pub syntax: BodySyntax,
 }
 
 impl LoadedBody {
     /// Loads a body (the file content after its frontmatter).
-    pub fn load(value: &str, options: MarkdownOptions) -> Self {
-        let (statements, body) = if options.mdx {
+    pub fn load(value: &str, syntax: BodySyntax) -> Self {
+        let (statements, body) = if syntax.is_mdx() {
             let split = split_leading_imports(value);
             (split.imports, split.body)
         } else {
             (Vec::new(), value.to_string())
         };
         LoadedBody {
-            doc: parse(&body, options),
-            imports: ManagedImports::new(&statements, &body, options),
+            doc: parse(&body, syntax),
+            imports: ManagedImports::new(&statements, &body, syntax),
             entities: Entities::of(&body),
             body,
-            options,
+            syntax,
         }
     }
 
     /// The markdown to save for `doc`, imports included.
     pub fn compose(&mut self, doc: &Node) -> String {
-        let markdown = serialize_with(doc, self.options, &self.entities);
+        let markdown = serialize_with(doc, self.syntax, &self.entities);
         self.imports.compose(&markdown)
     }
 }

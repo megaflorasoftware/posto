@@ -3,6 +3,7 @@
 //! The release build must stay well under a millisecond per keystroke.
 
 use posto_richtext::input_rules;
+use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{node_from_json, Node};
 use posto_richtext::state::{EditorConfig, EditorState, Selection};
 use serde_json::{json, Value};
@@ -64,14 +65,14 @@ fn caret_in_middle(doc: &Arc<Node>) -> Selection {
     Selection::near(&resolved, 1)
 }
 
-fn measure(mdx: bool) -> f64 {
+fn measure(syntax: BodySyntax) -> f64 {
     let doc = long_document(5000);
     let selection = caret_in_middle(&doc);
     let mut state = EditorState::with_selection(
         doc,
         selection,
         EditorConfig {
-            mdx,
+            syntax,
             ..EditorConfig::default()
         },
     );
@@ -88,8 +89,8 @@ fn measure(mdx: bool) -> f64 {
 
 #[test]
 fn typing_in_a_5000_block_document() {
-    let markdown = measure(false);
-    let mdx = measure(true);
+    let markdown = measure(BodySyntax::MARKDOWN);
+    let mdx = measure(BodySyntax::MDX);
     eprintln!(
         "typing, 5,000 blocks: {markdown:.3} ms per key (Markdown), {mdx:.3} ms per key (MDX)"
     );

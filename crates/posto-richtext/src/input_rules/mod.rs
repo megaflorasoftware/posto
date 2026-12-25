@@ -289,7 +289,13 @@ pub fn run_group(
     to: usize,
     text: &str,
 ) -> Option<Transaction> {
-    run(state, &group.rules(state.config.mdx), from, to, text)
+    run(
+        state,
+        &group.rules(state.config.syntax.is_mdx()),
+        from,
+        to,
+        text,
+    )
 }
 
 /// `handleTextInput` across every rule group in plugin order.

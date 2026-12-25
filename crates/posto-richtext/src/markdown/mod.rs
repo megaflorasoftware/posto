@@ -32,27 +32,8 @@ pub use loss::{round_trip, would_lose_content, RoundTrip};
 pub use normalize::{
     clear_component_raw, ensure_trailing_paragraph, sync_slots, ComponentSchemas, SlotSchema,
 };
+pub use posto_core::BodySyntax;
 pub use table::{read_table, ColumnAlign, Table};
-
-/// Which file type the body belongs to. MDX adds imports, exports,
-/// expressions and component cards.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct MarkdownOptions {
-    pub mdx: bool,
-}
-
-impl MarkdownOptions {
-    pub const MARKDOWN: MarkdownOptions = MarkdownOptions { mdx: false };
-    pub const MDX: MarkdownOptions = MarkdownOptions { mdx: true };
-
-    /// MDX for `.mdx` files, plain markdown for anything else.
-    pub fn for_path(path: &str) -> MarkdownOptions {
-        let mdx = path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mdx"));
-        MarkdownOptions { mdx }
-    }
-}
 
 /// The document the editor holds right after loading `markdown` (a body
 /// without frontmatter; for MDX, without the leading imports, see
@@ -61,8 +42,8 @@ impl MarkdownOptions {
 /// Like TipTap, this can return a document the schema rejects (a heading
 /// inside a list item, a paragraph inside a paragraph); [`round_trip`]
 /// reports those.
-pub fn parse(markdown: &str, options: MarkdownOptions) -> Arc<Node> {
-    let mut lexer = marked::Lexer::new(extensions::registered(options.mdx));
+pub fn parse(markdown: &str, syntax: BodySyntax) -> Arc<Node> {
+    let mut lexer = marked::Lexer::new(extensions::registered(syntax.is_mdx()));
     let tokens = lexer.lex(markdown);
     let doc = parse::Parser.parse_document(&tokens);
     let doc = if doc.content.as_ref().is_some_and(|c| !c.is_empty()) {
@@ -78,18 +59,18 @@ pub fn parse(markdown: &str, options: MarkdownOptions) -> Arc<Node> {
 }
 
 /// The markdown `editor.getMarkdown()` returns for `doc`.
-pub fn serialize(doc: &Node, options: MarkdownOptions) -> String {
-    serialize_with(doc, options, &Entities::default())
+pub fn serialize(doc: &Node, syntax: BodySyntax) -> String {
+    serialize_with(doc, syntax, &Entities::default())
 }
 
 /// [`serialize`], with the entities the file was using.
-pub fn serialize_with(doc: &Node, options: MarkdownOptions, entities: &Entities) -> String {
-    serialize::serialize_doc(doc, options, entities)
+pub fn serialize_with(doc: &Node, syntax: BodySyntax, entities: &Entities) -> String {
+    serialize::serialize_doc(doc, syntax, entities)
 }
 
 /// What the app saves after loading `markdown` and making its first
 /// transaction (which adds the trailing paragraph): parse, then serialize.
-pub fn normalize(markdown: &str, options: MarkdownOptions) -> String {
-    let doc = ensure_trailing_paragraph(&parse(markdown, options));
-    serialize_with(&doc, options, &Entities::of(markdown))
+pub fn normalize(markdown: &str, syntax: BodySyntax) -> String {
+    let doc = ensure_trailing_paragraph(&parse(markdown, syntax));
+    serialize_with(&doc, syntax, &Entities::of(markdown))
 }

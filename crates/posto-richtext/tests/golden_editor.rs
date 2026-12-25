@@ -11,6 +11,7 @@ use posto_richtext::clipboard::{self, PasteInput};
 use posto_richtext::commands::{self, active::active_state, Command};
 use posto_richtext::history;
 use posto_richtext::input_rules;
+use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{node_from_json, Node};
 use posto_richtext::state::{
     ComponentSchemas, ComponentSlots, EditorConfig, EditorState, Selection, Transaction,
@@ -20,6 +21,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const KNOWN_DIFFERENCES: &str = include_str!("golden/editor-known-differences.txt");
+
+fn syntax(mdx: bool) -> BodySyntax {
+    if mdx {
+        BodySyntax::MDX
+    } else {
+        BodySyntax::MARKDOWN
+    }
+}
 
 fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
@@ -337,7 +346,7 @@ fn run_case(case: &Value) -> Result<(), String> {
     let selection =
         selection_from_json(&doc, case.get("selection").ok_or("case without selection")?)?;
     let config = EditorConfig {
-        mdx,
+        syntax: syntax(mdx),
         ..EditorConfig::default()
     };
     let mut state = EditorState::with_selection(doc.clone(), selection, config);

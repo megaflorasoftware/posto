@@ -310,7 +310,7 @@ fn parse_from_clipboard(
             preserve_whitespace: Some(preserve),
             context: Some(context),
             ignore_trailing_br: true,
-            mdx: state.config.mdx,
+            mdx: state.config.syntax.is_mdx(),
         },
     );
     let slice = match slice_data {

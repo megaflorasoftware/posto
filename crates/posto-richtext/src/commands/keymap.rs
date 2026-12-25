@@ -856,7 +856,7 @@ pub fn handle_key_in(state: &EditorState, key: &str, view: &dyn KeyView) -> KeyR
         view,
     };
     let mut handled = false;
-    for (binding, handler) in bindings(state.config.mdx) {
+    for (binding, handler) in bindings(state.config.syntax.is_mdx()) {
         let applies = match binding {
             Some(binding) => parse_key(binding) == pressed,
             None => pressed.base == "Enter",

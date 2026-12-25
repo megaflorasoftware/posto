@@ -1,14 +1,14 @@
 //! Markdown that the TypeScript editor damages on save and this one keeps.
 
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::{normalize, round_trip, serialize, MarkdownOptions};
+use posto_richtext::markdown::{normalize, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, MarkKind, NodeKind};
 
-const MARKDOWN: MarkdownOptions = MarkdownOptions::MARKDOWN;
+const MARKDOWN: BodySyntax = BodySyntax::MARKDOWN;
 
 #[track_caller]
 fn keeps(markdown: &str) {
-    for options in [MARKDOWN, MarkdownOptions::MDX] {
+    for options in [MARKDOWN, BodySyntax::MDX] {
         let report = round_trip(markdown, options);
         assert_eq!(report.output.trim_end(), markdown);
         assert!(!report.loses_content, "{:?}", report.reasons);
@@ -178,7 +178,7 @@ fn text_that_looks_like_other_blocks() {
 
 #[track_caller]
 fn keeps_mdx(markdown: &str) {
-    let report = round_trip(markdown, MarkdownOptions::MDX);
+    let report = round_trip(markdown, BodySyntax::MDX);
     assert_eq!(report.output.trim_end(), markdown);
     assert!(!report.loses_content, "{:?}", report.reasons);
 }
@@ -209,8 +209,8 @@ fn expressions() {
     // Markdown has text there.
     becomes("{a_b} {c < d}", "{a\\_b} {c &lt; d}");
     // Braces that don't close are text, for the page being typed in.
-    assert_eq!(normalize("a { b_c", MarkdownOptions::MDX), "a { b\\_c");
+    assert_eq!(normalize("a { b_c", BodySyntax::MDX), "a { b\\_c");
 
-    let doc = LoadedBody::load("- {a}\n\n1. {b}", MarkdownOptions::MDX).doc;
+    let doc = LoadedBody::load("- {a}\n\n1. {b}", BodySyntax::MDX).doc;
     check(&doc).unwrap();
 }

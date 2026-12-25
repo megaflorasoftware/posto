@@ -2,6 +2,7 @@
 //! `packages/core`. No UI, no async runtime and no platform code.
 
 pub mod astro;
+pub mod body_syntax;
 pub mod github;
 pub mod js;
 pub(crate) mod jsext;
@@ -14,4 +15,5 @@ pub mod seo;
 pub mod types;
 pub mod yaml;
 
+pub use body_syntax::{BodySyntax, ComponentSyntax, TemplateSyntax};
 pub use types::*;

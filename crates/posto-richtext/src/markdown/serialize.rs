@@ -8,7 +8,7 @@ use super::entities::{self, Entities};
 use super::extensions::list_marker;
 use super::js::{js_re, js_trim};
 use super::parse::attrs_equal;
-use super::MarkdownOptions;
+use super::BodySyntax;
 use crate::model::{Attrs, Mark, MarkKind, Node, NodeKind};
 use posto_core::mdx::{scan_any_element, serialize_jsx, slot_attr, MdxProp};
 use serde_json::{Map, Value};
@@ -16,9 +16,13 @@ use std::sync::Arc;
 
 const EMPTY_PARAGRAPH_MARKDOWN: &str = "&nbsp;";
 
-pub(crate) fn serialize_doc(doc: &Node, options: MarkdownOptions, entities: &Entities) -> String {
+pub(crate) fn serialize_doc(doc: &Node, syntax: BodySyntax, entities: &Entities) -> String {
     let mut sources = Sources::default();
-    let without_braces = if options.mdx { sources.mask(doc) } else { None };
+    let without_braces = if syntax.is_mdx() {
+        sources.mask(doc)
+    } else {
+        None
+    };
     let doc = without_braces.as_ref().unwrap_or(doc);
     let masked = entities.mask(doc);
     let result = entities.unmask(render_node(masked.as_ref().unwrap_or(doc), None, 0, 0));
