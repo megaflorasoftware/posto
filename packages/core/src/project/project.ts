@@ -103,6 +103,46 @@ export interface FormFields {
   fields: Field[];
   /** Why the file can't be read. */
   error: string | null;
+  /** The entry of a data file, as it is in the content. */
+  dataEntry?: DataEntryRef | null;
+  /** Why that can't be found. Nothing may be edited then. */
+  missing?: string | null;
+}
+
+/** One of the entries of a data file. Others can move, change or remove it, so
+ * only Rust says where it is, for each text of the file. */
+export interface DataEntryRef {
+  collection: string;
+  id: string;
+  path: (string | number)[];
+  format: "json" | "yaml" | "toml";
+  /** What tells it from the file's other entries. */
+  identity?: {
+    positional: boolean;
+    id: string | null;
+    content: string;
+    shared: boolean;
+    list: string;
+  };
+}
+
+export interface KnownEntry {
+  entry: DataEntryRef;
+  /** The text that has it there. Null for one as it was listed or made. */
+  text: string | null;
+  /** The file only differs from that text by what was edited here. */
+  edited: boolean;
+}
+
+/** A data file after an edit was saved. */
+export interface SavedDataFile {
+  /** What it has now, with changes from elsewhere if there were any. */
+  content: string;
+  dataEntry: DataEntryRef | null;
+  /** The entry in the content that was given. */
+  givenEntry: DataEntryRef | null;
+  /** Why the entry can't be found any more. */
+  problem: string | null;
 }
 
 /** Where a file belongs. */
@@ -115,8 +155,8 @@ export interface EntryPlace {
 
 export interface CreatedEntry {
   path: string;
-  /** The ID of an entry in a data file. */
-  id: string | null;
+  /** The entry in a data file. */
+  dataEntry: DataEntryRef | null;
   /** What to tell the user about it. */
   notices: string[];
 }

@@ -11,24 +11,33 @@ import type {
   PagesConfig,
 } from "@posto/core/pagescms/config";
 import { applyCollectionPrefs } from "./collectionPrefs";
-import { referenceOptions, referenceValue, type SelectValue } from "./formModel";
+import {
+  namesByTitle,
+  referenceOptions,
+  referenceTemplate,
+  referenceValue,
+  type SelectValue,
+} from "./formModel";
 import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
 import {
   EMPTY_PROJECT,
   type ComponentFields,
   type ComponentRef,
   type CreatedEntry,
+  type DataEntryRef,
   type EntryDeletion,
   type EntryPlace,
   type FormFields,
   type ImportedComponent,
   type InsertableComponent,
   type InvalidationScope,
+  type KnownEntry,
   type LoadedProject,
   type Page,
   type ProjectType,
   type RenamedEntry,
   type RepositoryProjects,
+  type SavedDataFile,
 } from "@posto/core/project/project";
 
 export function repositoryProjects(root: string): Promise<RepositoryProjects> {
@@ -92,11 +101,23 @@ export function formFields(input: {
   collection: ContentEntry | null;
   path: string;
   content: string;
-  dataEntry?: FileEntry["dataEntry"];
+  dataEntry?: KnownEntry | null;
 }): Promise<FormFields> {
   return invoke<FormFields>("form_fields", { ...input, dataEntry: input.dataEntry ?? null }).catch(
     (error: unknown) => ({ fields: [], error: String(error) }),
   );
+}
+
+/** Saves a data file with an edit of an entry. What changed elsewhere stays, but
+ * the user's edit wins in the values that both changed. */
+export function saveDataEntry(input: {
+  path: string;
+  /** The text that the content was made from, which has the entry. */
+  base: string;
+  content: string;
+  entry: DataEntryRef;
+}): Promise<SavedDataFile> {
+  return invoke("save_data_entry", input);
 }
 
 /** The page a file makes, by the key it's listed with, if it makes one. */
@@ -183,8 +204,12 @@ export async function createReferencedEntry(input: {
   values: Record<string, unknown>;
 }): Promise<{ value: string; notices: string[] }> {
   const { root, project, collection, field, values } = input;
+  const template = typeof field?.options?.value === "string" ? field.options.value : null;
+  const byId = field?.options?.idScheme === "framework";
+  if (collection.dataFile?.positional && (byId || !namesByTitle(template))) {
+    throw new Error(`Entries of ${collection.label ?? collection.name} have no ID to refer to.`);
+  }
   const created = await createEntry(root, project, collection.name, values);
-  if (created.id !== null) return { value: created.id, notices: created.notices };
   const scalars = Object.entries(values).flatMap(([key, value]) =>
     ["string", "number", "boolean"].includes(typeof value) ? [[key, String(value)]] : [],
   );
@@ -195,11 +220,17 @@ export async function createReferencedEntry(input: {
     title: frontmatter.title ?? frontmatter.name ?? null,
     frontmatter,
   };
-  const [entry] =
-    field?.options?.idScheme === "framework"
-      ? await referenceEntries(root, project.project.type, collection, [file])
-      : [];
-  const template = typeof field?.options?.value === "string" ? field.options.value : null;
+  if (created.dataEntry) {
+    const { id } = created.dataEntry;
+    const value =
+      byId || !template
+        ? id
+        : referenceTemplate(template, root, { ...file, name: id, dataEntry: created.dataEntry });
+    return { value, notices: created.notices };
+  }
+  const [entry] = byId
+    ? await referenceEntries(root, project.project.type, collection, [file])
+    : [];
   const value = referenceValue({ id: entry?.id ?? null, template, root, file });
   return { value, notices: created.notices };
 }

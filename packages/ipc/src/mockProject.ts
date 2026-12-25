@@ -32,11 +32,14 @@ import {
   EMPTY_PROJECT,
   type ComponentFields,
   type CreatedEntry,
+  type DataEntryRef,
   type EntryPlace,
   type FormFields,
   type InsertableComponent,
+  type KnownEntry,
   type LoadedProject,
   type RenamedEntry,
+  type SavedDataFile,
 } from "@posto/core/project/project";
 import recorded from "./demo-project.json";
 import type { FileEntry, FileGroup } from "./index";
@@ -216,13 +219,37 @@ function inferField(name: string, value: unknown): Field {
 }
 
 /** A collection's fields are what they are here: none is a guess. */
-function formFields(entry: ContentEntry | null, content: string): FormFields {
+function formFields(
+  entry: ContentEntry | null,
+  content: string,
+  known: KnownEntry | null,
+): FormFields {
+  const dataEntry = known && findDataEntry(content, known.entry);
+  const missing = known && !dataEntry ? gone(known.entry) : null;
   const declared = entry ? frontmatterFields(entry) : [];
-  if (declared.length > 0) return { fields: declared, error: null };
+  if (known || declared.length > 0) return { fields: declared, error: null, dataEntry, missing };
   const parsed = parseFile(content);
   const values = (parsed.doc.toJS() ?? {}) as Json;
   const fields = Object.entries(values).map(([name, value]) => inferField(name, value));
   return { fields, error: parsed.error ?? null };
+}
+
+/** The demo's entries all have an ID, so that is all that's compared. */
+function findDataEntry(content: string, entry: DataEntryRef): DataEntryRef | null {
+  const parsed = parseDataDocument(content, entry.format);
+  const found = dataDocumentEntries(parsed).find((candidate) => candidate.id === entry.id);
+  return found ? { ...entry, path: found.path } : null;
+}
+
+const gone = (entry: DataEntryRef) => `“${entry.id}” is no longer in the file as it was.`;
+
+function saveDataEntry(args: Json, files: MockFiles): SavedDataFile {
+  const content = args.content as string;
+  const entry = args.entry as DataEntryRef;
+  files.write(args.path as string, content);
+  const dataEntry = findDataEntry(content, entry);
+  const problem = dataEntry ? null : gone(entry);
+  return { content, dataEntry, givenEntry: dataEntry, problem };
 }
 
 function createEntry(
@@ -245,7 +272,7 @@ function createEntry(
     setValue(doc, [key], value, { dateField: plainDateField(field) });
   }
   files.write(path, serializeFile({ doc, body: "", hadFrontmatter: true }));
-  return { path, id: null, notices: [] };
+  return { path, dataEntry: null, notices: [] };
 }
 
 function createDataEntry(
@@ -265,7 +292,8 @@ function createDataEntry(
     throw new Error("Unsupported data document shape");
   }
   files.write(path, serializeDataDocument(parsed));
-  return { path, id, notices: [] };
+  const dataEntry = dataGroup(root, entry, files)[0]?.files.find((file) => file.name === id);
+  return { path, dataEntry: dataEntry?.dataEntry ?? null, notices: [] };
 }
 
 function deleteEntry({ path, dataEntry }: FileEntry, files: MockFiles): void {
@@ -273,8 +301,11 @@ function deleteEntry({ path, dataEntry }: FileEntry, files: MockFiles): void {
     files.remove(path);
     return;
   }
-  const parsed = parseDataDocument(files.read(path) ?? "", dataEntry.format);
-  removeDataEntry(parsed, dataEntry);
+  const content = files.read(path) ?? "";
+  const found = findDataEntry(content, dataEntry);
+  if (!found) throw new Error(`${gone(dataEntry)} Nothing was deleted.`);
+  const parsed = parseDataDocument(content, dataEntry.format);
+  removeDataEntry(parsed, found);
   files.write(path, serializeDataDocument(parsed));
 }
 
@@ -404,7 +435,13 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
         componentSchema(path, files),
       );
     case "form_fields":
-      return formFields(args.collection as ContentEntry | null, args.content as string);
+      return formFields(
+        args.collection as ContentEntry | null,
+        args.content as string,
+        args.dataEntry as KnownEntry | null,
+      );
+    case "save_data_entry":
+      return saveDataEntry(args, files);
     case "create_file": {
       const group = args.group as FileGroup;
       const wanted = group.dataCollection ?? group.collection;

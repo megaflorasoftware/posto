@@ -6,8 +6,9 @@ use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::astro::config_source::load_content_config;
 use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::{
-    Collection, DataEntryRef, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
+    Collection, DataFile, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
 };
+use posto_engine::file_groups::data_group;
 use posto_engine::form::{Control, FieldAction, FieldRow, Form, FormContext};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -350,14 +351,15 @@ fn data_form(format: DataFormat, content: &str) -> Form {
     let collection = Collection {
         name: "people".into(),
         fields: schema_fields(&schema.to_string(), true).unwrap(),
+        data_file: Some(DataFile {
+            path: "people".into(),
+            format,
+            positional: None,
+        }),
         ..Collection::default()
     };
-    let entry = DataEntryRef {
-        collection: "people".into(),
-        id: "ada".into(),
-        path: path("ada"),
-        format,
-    };
+    let group = data_group("/site", &collection, content).unwrap();
+    let entry = group.files[0].data_entry.clone().unwrap();
     Form::data("/site/people", content, collection, entry)
 }
 

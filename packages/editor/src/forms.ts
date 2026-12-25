@@ -32,7 +32,6 @@ import {
 import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/pagescms/validate";
 import {
   appendDataListItem,
-  dataDocumentEntries,
   dataEntryValues,
   deleteDataValue,
   moveDataListItem,
@@ -41,7 +40,6 @@ import {
   serializeDataDocument,
   setDataValue,
   type DataDocumentFormat,
-  type DataEntryLocator,
   type ParsedDataDocument,
 } from "@posto/core/project/dataDocument";
 import type { FormFields } from "@posto/core/project/project";
@@ -437,24 +435,31 @@ export class DataEntryForm extends DocumentForm {
   private readonly parsed: ParsedDataDocument;
   /** The document as it was read, for as long as nothing changes. */
   private source: string | null;
-  private readonly locator: DataEntryLocator;
+  /** Null when the entry isn't in the document. */
+  private readonly entryPath: ValuePath | null;
+  /** Why the entry can't be edited any more. */
+  private lost: string | null;
   readonly hasNull: boolean;
 
   constructor(
     content: string,
     given: FormFields,
-    dataEntry: { id: string; path: ValuePath; format: DataDocumentFormat },
+    format: DataDocumentFormat,
     currentEntry: () => ContentEntry | null,
   ) {
     super(given, currentEntry);
-    this.parsed = parseDataDocument(content, dataEntry.format);
+    this.parsed = parseDataDocument(content, format);
     this.source = content;
-    this.hasNull = dataEntry.format !== "toml";
-    const { id, path } = dataEntry;
-    // A file that is one entry has no list to look it up in.
-    const found =
-      path.length > 0 && dataDocumentEntries(this.parsed).find((candidate) => candidate.id === id);
-    this.locator = found || { id, path };
+    this.hasNull = format !== "toml";
+    this.entryPath = given.dataEntry?.path ?? null;
+    this.lost = given.missing ?? null;
+  }
+
+  /** The entry isn't in the document any more, which has this content. What the
+   * form shows stays, for the user to read. */
+  lose(message: string, content: string): void {
+    this.lost = message;
+    this.source = content;
   }
 
   protected get documentError() {
@@ -462,20 +467,16 @@ export class DataEntryForm extends DocumentForm {
   }
 
   get readOnly(): string | null {
-    return this.parsed.readOnly ?? null;
-  }
-
-  /** The entry no longer exists in the document. */
-  get missing(): boolean {
-    return dataEntryValues(this.parsed, this.locator) === null;
+    return this.lost ?? this.parsed.readOnly ?? null;
   }
 
   private full(path: ValuePath): ValuePath {
-    return [...this.locator.path, ...path];
+    return [...(this.entryPath ?? []), ...path];
   }
 
   protected fileValues() {
-    return dataEntryValues(this.parsed, this.locator) ?? {};
+    const path = this.entryPath;
+    return (path && dataEntryValues(this.parsed, { id: "", path })) ?? {};
   }
   protected serialize() {
     return this.source ?? serializeDataDocument(this.parsed);

@@ -27,7 +27,7 @@ use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::schema::matching::match_entry;
-use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
+use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
 
 /// What "New file" made.
@@ -43,7 +43,7 @@ pub enum CreatedFile {
     },
     /// An entry in a data document: refresh the data groups, then open it
     /// with [`find_data_entry`].
-    DataEntry { collection: String, id: String },
+    DataEntry(DataEntryRef),
 }
 
 /// "New file" in a sidebar group: an "Untitled" entry with the collection's
@@ -63,11 +63,8 @@ pub fn create_new_file(
         let Some(collection) = config.content.iter().find(|entry| entry.name == *name) else {
             return Ok(None);
         };
-        let id = create_data_document_entry(group, collection, None)?;
-        return Ok(Some(CreatedFile::DataEntry {
-            collection: name.clone(),
-            id,
-        }));
+        let created = create_data_document_entry(&group.path, collection, None)?;
+        return Ok(Some(CreatedFile::DataEntry(created)));
     }
     let path = new_file_folder(root, &group.path, config);
     let folder = folder_on_disk(path);
@@ -106,15 +103,19 @@ pub(crate) fn folder_on_disk(path: String) -> FileGroup {
     }
 }
 
-/// A data entry in the refreshed sidebar groups.
-pub fn find_data_entry(groups: &[FileGroup], collection: &str, id: &str) -> Option<FileEntry> {
-    groups
+/// A data entry in the refreshed sidebar groups, if it's sure to be the same.
+pub fn find_data_entry(groups: &[FileGroup], entry: &DataEntryRef) -> Option<FileEntry> {
+    let group = groups
         .iter()
-        .find(|group| group.data_collection.as_deref() == Some(collection))?
-        .files
-        .iter()
-        .find(|file| file.data_entry.as_ref().is_some_and(|entry| entry.id == id))
-        .cloned()
+        .find(|group| group.data_collection.as_deref() == Some(&entry.collection))?;
+    let listed = |file: &&FileEntry| file.data_entry.as_ref() == Some(entry);
+    let same = |file: &&FileEntry| {
+        let other = file.data_entry.as_ref();
+        other.is_some_and(|other| other.identity.is_same(&entry.identity))
+    };
+    let mut others = group.files.iter().filter(same);
+    let one = others.next().filter(|_| others.next().is_none());
+    group.files.iter().find(listed).or(one).cloned()
 }
 
 /// Whether an entry's new path is another's. A folder is taken by anything in
@@ -463,13 +464,10 @@ mod tests {
             ..FileGroup::default()
         };
         let created = create_new_file(&root, &authors, &config, &GENERIC_ADAPTER).expect("created");
-        assert_eq!(
-            created,
-            Some(CreatedFile::DataEntry {
-                collection: "authors".into(),
-                id: "untitled".into()
-            })
-        );
+        let Some(CreatedFile::DataEntry(entry)) = created else {
+            panic!("not an entry: {created:?}");
+        };
+        assert_eq!((&*entry.collection, &*entry.id), ("authors", "untitled"));
         let written =
             std::fs::read_to_string(format!("{root}/data/authors.json")).expect("data file");
         assert!(written.contains("\"id\": \"untitled\""), "{written}");

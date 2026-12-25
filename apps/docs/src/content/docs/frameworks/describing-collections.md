@@ -104,7 +104,7 @@ A collection is in one place, named by one of these keys. All paths are relative
 | `dataFile` | One JSON, YAML, or TOML file with many entries.                                          |
 | `file`     | One file and nothing else, such as a home page, `src/_data/site.json`, or `_config.yml`. |
 
-A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key.
+See [data files](#data-files) for what one can hold.
 
 These narrow down a `path`:
 
@@ -115,6 +115,14 @@ These narrow down a `path`:
 Files in no collection stay in the sidebar, in their folder.
 
 When a file fits several collections, it belongs to the most specific one: a `file` or `dataFile` first, then a glob that names a folder or a file, such as `blog/**/*.md`, then the longest `path`. A glob like `**/*.md` only names a type, so it doesn't count.
+
+## Data files
+
+A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key. The files that Posto finds by itself in the data folder of an Eleventy or Jekyll site can also be plain lists, such as the links of a menu.
+
+An edit changes only the text of what you edit. Comments, formatting, and the other entries stay as they are. When a YAML value has an anchor (`&cover`), its aliases (`*cover`) keep the value they had: editing or deleting the original writes that value out in their place.
+
+Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file. An entry of a plain list has none of these, so Posto goes by all of its content. When someone else changed or removed such an entry, or the list has two that are the same, an edit or a delete could reach the wrong one. Posto then refuses and tells you, and you can open the entry again from the sidebar. References can't name such an entry either, unless their `value` is `{primary}`. Give the entries of a list an `id` to avoid all of this.
 
 ## Fields
 

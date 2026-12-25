@@ -462,7 +462,9 @@ export class RepoSession {
   /** After each save: sidebar titles, invalidated schemas, template renames. */
   private afterSave(path: string, content: string): void {
     this.files.updateTitle(path, content);
-    void this.refreshAffected([path]);
+    // The entries of a data file are listed as they were in it.
+    const isData = Boolean(this.document?.dataEntry && this.document.path === path);
+    void this.refreshAffected([path], isData);
     void this.renameForTemplate(path, content);
     // No filesystem watcher here (the desktop app has one): keep Publish's
     // state current as saves land, since iPad shows it beside the editor.
@@ -518,11 +520,18 @@ export class RepoSession {
   }
 
   private async openFileNow(key: string): Promise<DocumentView> {
-    if (this.document?.key === key) return this.document.view();
+    const listed = this.files.find(key)?.file;
+    const { document } = this;
+    if (document && (listed ? document.isOf(listed) : document.key === key)) return document.view();
     await this.closeDocument();
-    const found = this.files.find(key);
-    const file: FileEntry = found?.file ?? { name: key.slice(key.lastIndexOf("/") + 1), path: key };
-    this.document = await DocumentSession.open(this.documentHost(), file);
+    const file: FileEntry = listed ?? { name: key.slice(key.lastIndexOf("/") + 1), path: key };
+    try {
+      this.document = await DocumentSession.open(this.documentHost(), file);
+    } catch (error) {
+      // An entry can have been changed or removed since it was listed.
+      if (file.dataEntry) void this.listFiles();
+      throw error;
+    }
     this.changed();
     return this.document.view();
   }
@@ -561,7 +570,10 @@ export class RepoSession {
     const created = await createFile(this.root, this.project, group as FileGroup);
     this.warn(created.notices);
     await this.refreshMoved(created.path);
-    const listed = this.files.findEntry(dataCollection, created);
+    const listed = this.files.findEntry(created);
+    if (created.dataEntry && !listed) {
+      throw new Error("The new entry changed right away. Open it from the list.");
+    }
     return this.openFile(listed?.key ?? created.path);
   }
 
@@ -581,9 +593,12 @@ export class RepoSession {
   private fileOf(key: string): FileEntry {
     const { document } = this;
     const listed = this.files.find(key)?.file;
+    const { name, path, dataEntry } = document ?? {};
+    // The open one knows best where it is by now.
+    if (document && listed?.dataEntry && document.isOf(listed)) return { ...listed, dataEntry };
     if (listed) return listed;
-    if (document?.key !== key) throw new Error("That file no longer exists.");
-    return { name: document.name, path: document.path, key, dataEntry: document.dataEntry };
+    if (!name || !path || document?.key !== key) throw new Error("That file no longer exists.");
+    return { name, path, key, dataEntry };
   }
 
   /** Deletes a sidebar file or data-document entry: closes it when it's the
@@ -596,11 +611,13 @@ export class RepoSession {
 
   private async deleteFileNow(key: string, folder: string | null): Promise<void> {
     const document = this.document;
-    const isNamed = document?.key === key;
+    const listed = this.fileOf(key);
+    const isNamed =
+      document?.key === key ? !listed.dataEntry || document.isOf(listed) : document?.isOf(listed);
     // Another file of the folder goes as well.
     const isOpen = isNamed || (folder !== null && document?.path.startsWith(`${folder}/`));
-    const file = this.fileOf(key);
-    const sharesOpenDocument = !isOpen && Boolean(file.dataEntry) && document?.path === file.path;
+    const sharesOpenDocument =
+      !isOpen && Boolean(listed.dataEntry) && document?.path === listed.path;
     if (document && isOpen) {
       // A pending autosave would write the file back; one already running
       // finishes first.
@@ -610,9 +627,21 @@ export class RepoSession {
       // The open entry saves its whole data file, deleted entry included.
       await document.flushPendingSave();
     }
-    // It can have been renamed just now, after its template.
-    const path = document && isNamed ? document.path : file.path;
-    await deleteEntry({ ...file, path }, folder);
+    // It can have been renamed just now, after its template, or saved.
+    const file =
+      document && isNamed
+        ? { ...listed, path: document.path, dataEntry: document.dataEntry }
+        : listed;
+    try {
+      await deleteEntry(file, folder);
+    } catch (error) {
+      if (file.dataEntry) {
+        if (isOpen) document?.keepEdits();
+        else if (await document?.reloadFromDisk()) this.documentChanged();
+        void this.listFiles();
+      }
+      throw error;
+    }
     if (document && isOpen) {
       document.closed = true;
       if (this.document === document) this.document = null;

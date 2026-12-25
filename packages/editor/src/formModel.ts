@@ -165,6 +165,12 @@ export function referenceTemplate(template: string, root: string, file: FileEntr
   return template.replace(/\{([^}]+)\}/g, (_, token: string) => data[token] ?? "");
 }
 
+/** Whether a reference's `value` can name an entry of a list without IDs. Its
+ * place, which is all the name it has, is another's once the list changes. */
+export function namesByTitle(template: string | null): boolean {
+  return template !== null && template.includes("{primary}") && !template.includes("name}");
+}
+
 /** The choices a file reference field offers, in sidebar order, deduped by
  * stored value. `files` should already carry titles and `.posto` ordering;
  * `entries` are the ones among them that a reference can name. */
@@ -184,6 +190,8 @@ export function referenceOptions(input: {
   return input.files.flatMap((file) => {
     const entry = entries.get(file.path);
     if (!entry && !file.dataEntry) return [];
+    const byPlace = file.dataEntry?.identity?.positional === true;
+    if (byPlace && (byId || !namesByTitle(valueTemplate))) return [];
     const option = {
       value: referenceValue({
         id: byId ? (file.dataEntry?.id ?? entry?.id ?? null) : null,

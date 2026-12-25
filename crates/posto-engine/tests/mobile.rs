@@ -9,7 +9,7 @@ use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
-use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile};
+use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile, KnownEntry};
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::with_folder_entries;
 use serde_json::{json, Value};
@@ -582,7 +582,11 @@ fn a_form_for_an_entry_of_a_data_file_has_its_collections_fields() {
         Some(collection.expect("collection")),
         "/site/people.yml".into(),
         "ada:\n  name: Ada\n".into(),
-        Some(serde_json::from_value(entry).expect("entry")),
+        Some(KnownEntry {
+            entry: serde_json::from_value(entry).expect("entry"),
+            text: Some("ada:\n  name: A\n".into()),
+            edited: true,
+        }),
     );
     assert_eq!(shown(&form.fields), ["name: string", "born: date"]);
 }
@@ -662,19 +666,16 @@ fn entries_of_data_files_are_made_and_deleted_in_place() {
     };
     let kind = ProjectType::Jekyll;
     let made = mobile::create_file(site.root.clone(), kind, config.clone(), asked);
-    let id = made.expect("made").id;
+    let made = made.expect("made").data_entry.expect("an entry");
     let read = || std::fs::read_to_string(site.at("_data/people.yml")).expect("people");
     let added = read();
     let added = added.strip_prefix(people).expect("the others stay");
-    assert!(
-        added.contains("Untitled") && !added.contains("id:"),
-        "{added}"
-    );
+    assert!(added == "- name: \"Untitled\"\n", "{added}");
     let after = groups();
     let mut files = after.iter().flat_map(|group| &group.files);
     let made = files.find(|entry| {
         let entry = entry.file.data_entry.as_ref();
-        entry.is_some_and(|entry| Some(&entry.id) == id.as_ref())
+        entry == Some(&made)
     });
     mobile::delete_entry(made.expect("listed").file.clone(), None).expect("deleted");
     assert_eq!(read(), people);
@@ -825,4 +826,83 @@ fn a_template_leaves_the_fields_definition() {
     assert_eq!(updated["path"], "content/posts");
     let updated = mobile::update_collection_order(None, vec!["posts".into()]);
     assert!(updated.contains("\"order\""));
+}
+
+/// Entries come back from JavaScript as they were listed, after the file changed.
+#[test]
+fn data_entries_are_found_where_they_are_by_now() {
+    let nav =
+        "- label: Home\n  url: /\n- label: About\n  url: /about\n- label: Blog\n  url: /blog\n";
+    let site = Site::new(&[("nav.yml", nav)]);
+    let config: SiteConfig = serde_json::from_value(json!({
+        "content": [{
+            "name": "nav", "path": "nav.yml", "fields": [{"name": "label", "type": "string"}],
+            "dataFile": {"path": "nav.yml", "format": "yaml", "positional": true}
+        }]
+    }))
+    .expect("config");
+    let listed = mobile::list_site(site.root.clone(), config.clone()).expect("listed");
+    let group = listed
+        .into_iter()
+        .find(|group| group.data_collection.is_some());
+    let files = serde_json::to_value(group.expect("a data file").files).expect("json");
+    // JavaScript only has doubles.
+    let file = |index: usize| -> FileEntry {
+        fn no_big_numbers(value: &Value) -> bool {
+            match value {
+                Value::Number(number) => number.as_u64().is_some_and(|number| number < 1 << 53),
+                Value::Array(items) => items.iter().all(no_big_numbers),
+                Value::Object(map) => map.values().all(no_big_numbers),
+                _ => true,
+            }
+        }
+        assert!(no_big_numbers(&files[index]));
+        serde_json::from_value(files[index].clone()).expect("a file")
+    };
+    let path = site.at("nav.yml");
+    let read = || std::fs::read_to_string(&path).expect("read");
+    let about = |text: Option<&str>, edited| KnownEntry {
+        entry: file(1).data_entry.expect("an entry"),
+        text: text.map(str::to_string),
+        edited,
+    };
+    let form = |content: &str, known: KnownEntry| {
+        let collection = Some(config.content[0].clone());
+        let (root, path) = (site.root.clone(), path.clone());
+        mobile::form_fields(root, collection, path, content.into(), Some(known))
+    };
+
+    // The same one twice, as with a list that's behind.
+    mobile::delete_entry(file(0), None).expect("deleted");
+    assert!(mobile::delete_entry(file(0), None).is_err());
+    let base = read();
+    assert_eq!(base, nav.replace("- label: Home\n  url: /\n", ""));
+    let found = form(&base, about(None, false)).data_entry.expect("found");
+    assert_eq!(found.path, [0.into()]);
+
+    // Its name is all that tells it from another, unless it was typed here.
+    let renamed = nav.replace("About", "Us");
+    assert!(form(&renamed, about(Some(nav), false)).missing.is_some());
+    let edited = form(&renamed, about(Some(nav), true));
+    assert_eq!(edited.data_entry.expect("the same").path, [1.into()]);
+
+    let save = |content: &str| {
+        let (path, content) = (path.clone(), content.to_string());
+        mobile::save_data_entry(path, base.clone(), content, found.clone()).expect("saved")
+    };
+    // Something was added before it, and its other value changed, too.
+    let theirs = format!("- label: New\n{}", base.replace("/about", "/en/about"));
+    std::fs::write(&path, &theirs).expect("written");
+    let saved = save(&base.replace("About", "Us"));
+    assert_eq!(saved.problem, None);
+    assert_eq!(saved.data_entry.expect("found").path, [1.into()]);
+    assert_eq!(saved.content, theirs.replace("About", "\"Us\""));
+    assert_eq!(read(), saved.content);
+
+    // It was removed: the edit doesn't bring it back, and goes to no other.
+    let theirs = "- label: Blog\n  url: /blog\n";
+    std::fs::write(&path, theirs).expect("written");
+    let saved = save(&base.replace("/about", "/us"));
+    assert!(saved.problem.is_some() && saved.data_entry.is_none());
+    assert_eq!((saved.content.as_str(), read().as_str()), (theirs, theirs));
 }

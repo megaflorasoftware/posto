@@ -117,7 +117,7 @@ impl Editor<'_> {
         self.text[..pos].rfind('\n').map_or(0, |at| at + 1)
     }
 
-    fn column(&self, pos: usize) -> usize {
+    pub fn column(&self, pos: usize) -> usize {
         self.text[self.line_start(pos)..pos].chars().count()
     }
 

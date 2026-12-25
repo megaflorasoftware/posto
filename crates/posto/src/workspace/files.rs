@@ -59,7 +59,7 @@ impl Workspace {
             let open = self.session.read(cx).file();
             self.file_over_library = true;
             // It's there already, if behind a library.
-            if !open.is_opening() && open.active_key() == Some(file.key()) {
+            if !open.is_opening() && open.is_open(&file) {
                 self.leave_library(cx);
                 self.show_open_page(window, cx);
                 self.visit_file(cx);
@@ -74,6 +74,16 @@ impl Workspace {
     fn open_entry(&self, cx: &App) -> Option<FileEntry> {
         let file = self.session.read(cx).file();
         let (path, key) = (file.file_path()?, file.active_key());
+        // The sidebar can be behind, and an entry isn't any other of its file.
+        if let Some(entry) = file.data_entry() {
+            return Some(FileEntry {
+                name: entry.id.clone(),
+                path: path.to_string(),
+                key: key.map(str::to_string),
+                data_entry: Some(entry.clone()),
+                ..FileEntry::default()
+            });
+        }
         let site = self.site.as_ref()?.read(cx);
         let mut files = site.data.groups.iter().flat_map(|group| &group.files);
         let listed = files.find(|file| Some(file.key()) == key).cloned();
@@ -124,12 +134,20 @@ impl Workspace {
                     self.followed = Some((key.to_string(), self.pages_of(key, cx)));
                 }
             }
-            FileEvent::OpenFailed { path, error } => {
+            FileEvent::OpenFailed { path, error, file } => {
                 self.file_over_library = false;
+                // An entry that isn't there any more is only listed until then.
+                if file.as_ref().is_some_and(|file| file.data_entry.is_some()) {
+                    if let Some(site) = &self.site {
+                        site.update(cx, |site, cx| site.refresh([path.clone()], cx));
+                    }
+                    self.reload_open_file(cx);
+                }
                 // It's there, unless it's the open file that wouldn't close.
                 if !session.read(cx).file().could_not_save() {
-                    self.history
-                        .remove(&Place::File(self.listed_file(path, cx)));
+                    let file = file.clone();
+                    let file = file.unwrap_or_else(|| self.listed_file(path, cx));
+                    self.history.remove(&Place::File(file));
                 }
                 let editor = self.editor.read(cx);
                 let shown = editor.library_place(cx);
@@ -195,11 +213,28 @@ impl Workspace {
                         self.reload_open_file(cx);
                     }
                 }
-                Err(error) => notify_error(error.clone(), window, cx),
+                Err(error) => {
+                    notify_error(error.clone(), window, cx);
+                    // It may have been changed or removed by someone else.
+                    if file.data_entry.is_some() {
+                        if let Some(site) = &self.site {
+                            site.update(cx, |site, cx| site.refresh([file.path.clone()], cx));
+                        }
+                        self.reload_open_file(cx);
+                    }
+                }
             },
             FileEvent::CloseFinished { .. }
             | FileEvent::Flushed { .. }
             | FileEvent::Reloaded { .. } => {}
+        }
+        if let FileEvent::Saved { path, .. } | FileEvent::Reloaded { path, .. } = event {
+            let file = session.read(cx).file();
+            if file.file_path() == Some(path) && file.data_entry().is_some() {
+                if let Some(entry) = self.open_entry(cx) {
+                    self.history.entry_changed(&entry);
+                }
+            }
         }
         self.follow_open_file(cx);
     }
@@ -490,9 +525,9 @@ impl Workspace {
                     let file = this.listed_file(&path, cx);
                     this.open_file(file, true, window, cx);
                 }
-                CreatedFile::DataEntry { collection, id } => {
+                CreatedFile::DataEntry(entry) => {
                     let groups = site.read(cx).data.groups.clone();
-                    if let Some(file) = find_data_entry(&groups, &collection, &id) {
+                    if let Some(file) = find_data_entry(&groups, &entry) {
                         this.open_file(file, true, window, cx);
                     }
                 }

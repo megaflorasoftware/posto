@@ -182,13 +182,18 @@ describe("files this can't write back", () => {
 
   test("TOML data with comments can be seen but not edited", () => {
     const people = { ...entry([title]), dataFile: { format: "toml" as const, path: "a.toml" } };
-    const at = { id: "ada", path: ["ada"], format: "toml" as const };
+    const at = {
+      id: "ada",
+      path: ["ada"] as string[],
+      format: "toml" as const,
+      collection: "people",
+    };
     const commented = '# People\n[ada]\ntitle = "Ada"\n';
-    const given = { fields: [title], error: null };
-    const kept = new DataEntryForm(commented, given, at, () => people);
+    const given = { fields: [title], error: null, dataEntry: at };
+    const kept = new DataEntryForm(commented, given, at.format, () => people);
     expect(kept.values()).toEqual({ title: "Ada" });
     expect(kept.readOnly).not.toBeNull();
-    const plain = new DataEntryForm('[ada]\ntitle = "Ada"\n', given, at, () => people);
+    const plain = new DataEntryForm('[ada]\ntitle = "Ada"\n', given, at.format, () => people);
     expect(plain.readOnly).toBeNull();
   });
 
@@ -198,6 +203,22 @@ describe("files this can't write back", () => {
     expect(post.parseError).toBe("Duplicate key");
     expect(post.edit(["title"], "x").content).toBe("---\ntitle: Hi\n---\n");
   });
+});
+
+test("an entry that's gone from its file is only shown", () => {
+  const people = { ...entry([title]), dataFile: { format: "json" as const, path: "people.json" } };
+  const dataEntry = { collection: "people", id: "bob", path: [1], format: "json" as const };
+  const given = { fields: [title], error: null, dataEntry };
+  const content = '[{"id": "ada", "title": "Ada"}, {"id": "bob", "title": "Bob"}]';
+  const bob = new DataEntryForm(content, given, "json", () => people);
+  bob.edit(["title"], "Bobby");
+  const without = '[{"id": "ada", "title": "Ada"}]';
+  bob.lose("Bob is gone.", without);
+  expect(bob.readOnly).toBe("Bob is gone.");
+  expect(bob.values().title).toBe("Bobby");
+  // Whatever is still asked of it leaves the file as it is.
+  expect(bob.edit(["title"], "Robert").content).toBe(without);
+  expect(bob.values().title).toBe("Bobby");
 });
 
 describe("Windows line endings", () => {
@@ -224,10 +245,15 @@ describe("Windows line endings", () => {
       windows('+++\ntitle = "Hi"\n+++\nTwo\nThree\n'),
     );
     const people = { ...entry([title]), dataFile: { format: "yaml" as const, path: "a.yml" } };
-    const at = { id: "ada", path: ["ada"], format: "yaml" as const };
+    const at = {
+      id: "ada",
+      path: ["ada"] as string[],
+      format: "yaml" as const,
+      collection: "people",
+    };
     const data = windows("ada:\n  title: Ada\nbob:\n  title: Bob\n");
-    const given = { fields: [title], error: null };
-    const ada = new DataEntryForm(data, given, at, () => people);
+    const given = { fields: [title], error: null, dataEntry: at };
+    const ada = new DataEntryForm(data, given, at.format, () => people);
     expect(ada.edit(["title"], "A").content).toBe(
       windows('ada:\n  title: "A"\nbob:\n  title: Bob\n'),
     );

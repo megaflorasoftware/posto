@@ -107,9 +107,7 @@ impl Form {
     fn doc(&self) -> Option<(&EditableDoc, &[PathSegment])> {
         match &self.document {
             Document::Frontmatter { parsed, .. } => Some((&parsed.doc, &[])),
-            Document::Data {
-                parsed, locator, ..
-            } => Some((&parsed.doc, &locator.path)),
+            Document::Data { parsed, entry, .. } => Some((&parsed.doc, &entry.path)),
             Document::Draft { doc, .. } => Some((doc, &[])),
             Document::Props { .. } => None,
         }
@@ -118,9 +116,7 @@ impl Form {
     fn doc_mut(&mut self) -> Option<(&mut EditableDoc, &[PathSegment])> {
         match &mut self.document {
             Document::Frontmatter { parsed, .. } => Some((&mut parsed.doc, &[])),
-            Document::Data {
-                parsed, locator, ..
-            } => Some((&mut parsed.doc, &locator.path)),
+            Document::Data { parsed, entry, .. } => Some((&mut parsed.doc, &entry.path)),
             Document::Draft { doc, .. } => Some((doc, &[])),
             Document::Props { .. } => None,
         }
@@ -483,7 +479,6 @@ impl Form {
                 self.edit(&held.path, held.value);
             }
         }
-        let content = self.content();
-        (content != before).then_some(FormChange { content })
+        (self.content() != before).then(|| self.change())
     }
 }

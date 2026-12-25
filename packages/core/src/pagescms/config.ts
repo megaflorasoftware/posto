@@ -101,6 +101,8 @@ export interface ContentEntry {
     format: "json" | "yaml" | "toml";
     /** Repo-root-relative backing file. */
     path: string;
+    /** A list whose entries have no ID, only a place. */
+    positional?: boolean;
   };
 }
 

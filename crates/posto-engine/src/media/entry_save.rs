@@ -11,6 +11,7 @@ use posto_core::project::data_document::{
     data_document_format, delete_data_value, parse_data_document, serialize_data_document,
     set_data_value,
 };
+pub use posto_core::project::entry_merge::Both;
 use posto_core::project::media_library::parse_image_library_metadata;
 use posto_core::yaml::StringStyle;
 use posto_core::PathSegment;
@@ -23,13 +24,6 @@ pub enum EntrySaved {
     Conflict,
     /// The entry was deleted. Writing it would bring back one without an image.
     Gone,
-}
-
-/// What to do about a value that was changed here and elsewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Both {
-    Ask,
-    KeepOurs,
 }
 
 /// Values that were edited, by their path. `None` is one that was removed.

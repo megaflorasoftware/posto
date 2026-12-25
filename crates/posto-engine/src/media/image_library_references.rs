@@ -10,6 +10,7 @@ use super::mentions::has_value;
 use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
 use crate::current_file::FileChanges;
+use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
 use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
@@ -700,7 +701,7 @@ impl Planner<'_> {
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
         }
-        // Writing it from its values would lay all of it out anew.
+        // As text, so that keys that are addresses follow too.
         if entry.is_none() && format == DocumentFormat::Json {
             return self.update_text(path, previous, Syntax::Code);
         }
@@ -984,6 +985,9 @@ pub(crate) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
 
 /// Replaces a file's text, unless it isn't what was planned for any more.
 fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
+    if data_document_format(path).is_some() {
+        return replace_document(path, before, after);
+    }
     match save_text_file(path, before, after)? {
         SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
         SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
@@ -1014,6 +1018,37 @@ mod tests {
             .iter()
             .map(|(old, new)| (old.to_string(), new.to_string()))
             .collect()
+    }
+
+    /// Planned for one entry, the text could end up in another.
+    #[test]
+    fn a_file_that_changed_since_it_was_read_is_left_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, on_disk: &str| {
+            let path = dir.path().join(name).to_string_lossy().into_owned();
+            std::fs::write(&path, on_disk).expect("written");
+            PlannedWrite {
+                path,
+                previous: "- src: /a.png\n- src: /b.png\n".into(),
+                content: "- src: /a.png\n- src: /c.png\n".into(),
+            }
+        };
+        let same = write("same.yml", "- src: /a.png\n- src: /b.png\n");
+        let changed = write("nav.yml", "- src: /b.png\n");
+        let plan = ImageLibraryReferenceUpdatePlan {
+            writes: vec![same.clone(), changed.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_image_library_reference_updates(&plan),
+            Err(format!(
+                "{} changed in the meantime. Try again.",
+                changed.path
+            ))
+        );
+        let read = |write: &PlannedWrite| std::fs::read_to_string(&write.path).expect("read");
+        assert_eq!(read(&changed), "- src: /b.png\n");
+        assert_eq!(read(&same), same.previous);
     }
 
     #[test]

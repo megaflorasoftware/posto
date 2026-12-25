@@ -254,6 +254,7 @@ commands! {
     sync project::imported_components(project, config, document_path, statements);
     sync project::component_fields(project, config, components);
     sync project::form_fields(root, collection, path, content, data_entry);
+    sync project::save_data_entry(path, base, content, entry);
     sync project::create_file(root, project, config, group);
     sync project::create_entry(root, project, config, collection, values);
     sync project::follow_filename_template(root, config, path, content);

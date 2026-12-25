@@ -804,6 +804,52 @@ describe("repository home", () => {
     }
   });
 
+  it("keeps to the open entry when another goes, and says when it's gone itself", async () => {
+    const dataPath = "/mock/site/src/data/team.json";
+    const person = (id: string) => ({ id, name: id.toUpperCase() });
+    type View = {
+      key: string;
+      session: number;
+      form: { readOnly: string | null; values: Record<string, unknown> };
+    };
+    const list = async () => {
+      const view = await call<HomeView>("repo.refresh");
+      return allFiles(view.tree).filter(({ key }) => key.startsWith(`${dataPath}#`));
+    };
+    const read = async () =>
+      JSON.parse(
+        await call<string>("backend.invoke", {
+          command: "read_text_file",
+          args: { path: dataPath },
+        }),
+      ) as unknown;
+    try {
+      defineInDemo([teamCollection([{ name: "name", type: "string" }])]);
+      await writeFile(dataPath, JSON.stringify(["ada", "bob", "cy"].map(person)));
+      const rows = await list();
+      const bob = await call<View>("doc.open", { key: rows[1].key });
+      await call("repo.deleteFile", { key: rows[0].key, folder: null });
+      const moved = await call<View>("doc.view");
+      expect(moved.form.values.name).toBe("BOB");
+      expect(moved.key).toBe(rows[0].key);
+      await call("form.edit", { session: bob.session, path: ["name"], value: "Bobby" });
+      await call("doc.flush");
+      expect(await read()).toEqual([{ id: "bob", name: "Bobby" }, person("cy")]);
+
+      // Listed before it went, it can't be deleted twice.
+      await writeFile(dataPath, JSON.stringify([person("cy")]));
+      await expect(call("repo.deleteFile", { key: rows[0].key, folder: null })).rejects.toThrow(
+        /no longer/,
+      );
+      expect(await read()).toEqual([person("cy")]);
+    } finally {
+      await call("doc.close");
+      forgetInDemo("team");
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path: dataPath } } });
+      await call("repo.refresh");
+    }
+  });
+
   it("adds an entry to a data file and opens it", async () => {
     const dataPath = "/mock/site/src/data/team.json";
     try {

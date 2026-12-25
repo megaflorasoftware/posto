@@ -283,6 +283,13 @@ pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> Strin
         .into_owned()
 }
 
+/// Whether a field that stores `template`, or else the entry's ID, can refer to
+/// the entries of a list without IDs. Their place, which is all the name they
+/// have, is another's once the list changes.
+pub(crate) fn can_name_positional(template: Option<&String>) -> bool {
+    template.is_some_and(|template| template.contains("{primary}") && !template.contains("name}"))
+}
+
 /// The choices a file reference field offers, in sidebar order, without
 /// repeated values. `files` should already carry titles and `.posto`
 /// ordering.
@@ -301,7 +308,12 @@ pub fn reference_options(
     };
     let mut seen = HashSet::new();
     let mut options = Vec::new();
+    let names_positional = can_name_positional(field.options.value.as_ref());
     for file in files {
+        let entry = file.data_entry.as_ref();
+        if entry.is_some_and(|entry| entry.identity.is_positional()) && !names_positional {
+            continue;
+        }
         let value = match (&framework, &field.options.value, &file.data_entry) {
             (None, Some(template), _) => reference_template(template, root, file),
             // Its path is the whole document's.
