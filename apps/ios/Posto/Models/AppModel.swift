@@ -543,6 +543,12 @@ enum LaunchOptions {
     /// linked Rust bridge.
     static var backendSocket: String? { value(after: "-PostoBackendSocket") }
 
+    /// `-PostoTourOpen <file,file>`: what the tour opens instead of its usual
+    /// screens.
+    static var tourFiles: [String]? {
+        value(after: "-PostoTourOpen")?.split(separator: ",").map(String.init)
+    }
+
     /// `-PostoOpenRepo <root> -PostoRepo <owner/name> [-PostoBranch <name>]`:
     /// open a downloaded repository without signing in.
     static var openRepository: (root: String, owner: String, name: String, branch: String)? {

@@ -104,6 +104,17 @@ export function sidebarDisplayGroups(
       }
       const collection =
         (group.label && config.content.find((entry) => entry.name === group.collection)) || null;
+      // A collection that is one file is listed with the loose files.
+      if (collection?.type === "file") {
+        return {
+          display: { group: { ...group, label: "" }, collection, exact: true },
+          tier: 1,
+          order: collection.order ?? Infinity,
+          collectionLabel: collection.label ?? collection.name,
+          exact: true,
+          original,
+        };
+      }
       const exact =
         collection !== null &&
         normalizedPath(group.path) === collectionPath(root, collection, folders);

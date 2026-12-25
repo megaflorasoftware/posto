@@ -675,15 +675,31 @@ export class DocumentSession {
     return file && `${this.host.root}/${file}`;
   }
 
+  /** The first of these files inside the site that's there, else where the
+   * first would be. */
+  private async firstExisting(candidates: string[]): Promise<string | null> {
+    const inside = candidates.flatMap((path) => {
+      const normal = normalizeAbsolute(path);
+      return normal !== null && normal.startsWith(`${this.host.root}/`) ? [normal] : [];
+    });
+    if (inside.length < 2) return inside[0] ?? null;
+    const there = await Promise.all(
+      inside.map((path) =>
+        invoke<boolean>("path_exists", { path, kind: "file" }).catch(() => false),
+      ),
+    );
+    return inside[Math.max(there.indexOf(true), 0)];
+  }
+
   /** Where an image value can be previewed: a local absolute path or URL.
    * `field` is the field at `path` in another form (a component's props),
    * resolved against this document's entry as on desktop. */
-  imagePreview(
+  async imagePreview(
     path: ValuePath,
     value: string,
     field: Field | null = this.fieldAtPath(path),
     scope: FieldScope = this.ownScope(),
-  ): { path: string | null; url: string | null } {
+  ): Promise<{ path: string | null; url: string | null }> {
     if (!value) return { path: null, url: null };
     if (isRemoteMediaUrl(value)) return { path: null, url: value };
     const config = this.config;
@@ -700,12 +716,18 @@ export class DocumentSession {
     } catch {
       // Keep malformed escapes resolvable as their literal filename.
     }
-    const resolved =
-      [valueMedia, media, ...config.media, ...libraryMedia]
-        .filter((candidate): candidate is MediaEntry => candidate !== null)
-        .map((candidate) => mediaInputPath(this.host.root, candidate, value, scope.documentPath))
-        .find((candidate): candidate is string => candidate !== null) ?? this.servedFile(decoded);
-    return { path: resolved, url: null };
+    const { documentPath } = scope;
+    const beside = documentPath ? resolveRelativeMediaPath(documentPath, value) : null;
+    const isOfPage = value.startsWith(".") || layoutOf(this.host.project().config).pageFiles;
+    const candidates = [
+      isOfPage ? beside : null,
+      ...[valueMedia, media, ...config.media, ...libraryMedia].map((candidate) =>
+        candidate ? mediaInputPath(this.host.root, candidate, value, documentPath) : null,
+      ),
+      this.servedFile(`/${decoded.replace(/^\/+/, "")}`),
+      beside,
+    ].filter((candidate): candidate is string => candidate !== null);
+    return { path: await this.firstExisting(candidates), url: null };
   }
 
   /** The images an image field can pick from its media folder (`field`

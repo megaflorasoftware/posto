@@ -364,6 +364,30 @@ describe("repository session", () => {
     expect(preview.path).toMatch(/public\/images\/photo\.jpg$/);
   });
 
+  it("previews an image that is named as it is beside the page", async () => {
+    const view = await call<{ tree: TreeNode[] }>("repo.view");
+    const file = allFiles(view.tree).find((candidate) => candidate.name.endsWith(".md"))!;
+    await call("doc.open", { key: file.key });
+    const folder = file.key.slice(0, file.key.lastIndexOf("/"));
+    const image = `${folder}/beside.png`;
+    await call("backend.invoke", {
+      command: "write_text_file",
+      args: { path: image, content: "" },
+    });
+    for (const value of ["beside.png", "./beside.png"]) {
+      const preview = await call<{ path: string | null }>("doc.imagePreview", {
+        path: ["cover"],
+        value,
+      });
+      expect(preview.path).toBe(image);
+    }
+    const outside = await call<{ path: string | null }>("doc.imagePreview", {
+      path: ["cover"],
+      value: "../../../../../beside.png",
+    });
+    expect(outside.path ?? "/mock/site/").toMatch(/^\/mock\/site\//);
+  });
+
   it("gives a component's image-library props the library picker", async () => {
     const view = await call<{ tree: TreeNode[] }>("repo.view");
     const file = allFiles(view.tree).find((candidate) =>

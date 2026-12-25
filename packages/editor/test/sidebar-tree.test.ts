@@ -50,6 +50,29 @@ describe("sidebarDisplayTree", () => {
     expect(sidebarFileLabel(named(false), null)).toBe("1");
   });
 
+  test("lists a collection that is one file with the loose files, by its label", () => {
+    const settings = {
+      name: "settings",
+      label: "Site settings",
+      type: "file" as const,
+      path: "_config.yml",
+      fields: [],
+    };
+    const config: PagesConfig = { media: [], content: [settings] };
+    const groups: FileGroup[] = [
+      { label: "", path: "/repo", files: [file("/repo/about.md")] },
+      {
+        label: "Site settings",
+        path: "/repo",
+        files: [file("/repo/_config.yml")],
+        collection: "settings",
+      },
+    ];
+    const nodes = sidebarDisplayTree(groups, config, "/repo");
+    expect(nodes.map((node) => node.group.label)).toEqual(["", ""]);
+    expect(sidebarFileLabel(nodes[1].group.files[0], nodes[1].collection)).toBe("Site settings");
+  });
+
   test("models the docs app as one open collection with closed nested folders", () => {
     const root = "/repo/apps/docs";
     const directory = `${root}/src/content/docs`;
