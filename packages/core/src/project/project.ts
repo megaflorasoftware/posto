@@ -37,6 +37,8 @@ export interface LoadedProject {
   hasDerived: boolean;
   capabilities: ProjectCapabilities;
   frontmatter: "yaml" | "toml" | "json" | "fenced-json";
+  /** Those with media, for people to browse. New files go in the first. */
+  staticFolders: Array<{ path: string; label: string }>;
   watch: { workspace: string[]; ignore: Array<{ path: string; except: string[] }> };
 }
 
@@ -186,5 +188,6 @@ export const EMPTY_PROJECT: LoadedProject = {
   hasDerived: false,
   capabilities: { derivesCollections: false, componentBlocks: false, entryIds: false },
   frontmatter: "yaml",
+  staticFolders: [{ path: "public", label: "public" }],
   watch: { workspace: [], ignore: [] },
 };

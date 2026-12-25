@@ -6,8 +6,10 @@
 //! same names. All of them block.
 
 mod entries;
+mod media;
 
 pub use entries::*;
+pub use media::*;
 
 use crate::changes;
 use crate::file_groups::{load_data_groups, load_physical_groups};
@@ -61,6 +63,8 @@ pub struct LoadedProject {
     pub capabilities: ProjectCapabilities,
     /// The frontmatter format of new files where nothing else decides.
     pub frontmatter: FrontmatterFormat,
+    /// Those with media, for people to browse. New files go in the first.
+    pub static_folders: Vec<StaticMediaFolder>,
     pub watch: WatchRules,
 }
 
@@ -138,6 +142,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
                 })
                 .collect(),
         },
+        static_folders: static_media_folders(&schemas.config),
         folders: collection_folders(&schemas.config),
         config: (*schemas.config).clone(),
         error: schemas.error,

@@ -9,6 +9,7 @@ use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
+use posto_engine::media::image_library_assets::load_library;
 use posto_engine::mobile::{self, CollectionPreferences, CreatedEntry, EntryFile, KnownEntry};
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::with_folder_entries;
@@ -905,4 +906,256 @@ fn data_entries_are_found_where_they_are_by_now() {
     let saved = save(&base.replace("/about", "/us"));
     assert!(saved.problem.is_some() && saved.data_entry.is_none());
     assert_eq!((saved.content.as_str(), read().as_str()), (theirs, theirs));
+}
+
+/// A site with an image that its content, data, templates and styles mention.
+fn site_with_media() -> Site {
+    Site::new(&[
+        ("hugo.toml", "baseURL = 'https://x.dev/'\n"),
+        ("static/img/x.png", "x"),
+        ("static/img/deep/z.png", "z"),
+        ("static/keep/.gitkeep", ""),
+        (
+            "content/a.md",
+            "---\nimage: /img/x.png\n---\n![](/img/x.png)\n",
+        ),
+        ("content/t.md", "+++\nimage = '/img/x.png'\n+++\n"),
+        ("data/team.yaml", "- photo: /img/x.png\n"),
+        ("layouts/baseof.html", "<img src=\"/img/x.png\">\n"),
+        ("static/site.css", "a { background: url(img/x.png) }\n"),
+    ])
+}
+
+fn text_of(site: &Site) -> String {
+    let files = [
+        "content/a.md",
+        "content/t.md",
+        "data/team.yaml",
+        "layouts/baseof.html",
+        "static/site.css",
+    ];
+    let read = |file: &&str| std::fs::read_to_string(site.at(file)).expect("file");
+    files.iter().map(read).collect()
+}
+
+#[test]
+fn a_site_comes_with_every_static_folder_that_has_media() {
+    let folders = |files: &[(&str, &str)]| -> Vec<String> {
+        let loaded = mobile::load_project(Site::new(files).root.clone()).unwrap();
+        let folders = loaded.static_folders.into_iter();
+        folders.map(|folder| folder.label).collect()
+    };
+    assert_eq!(folders(&[("astro.config.mjs", "")]), ["public"]);
+    let copies = "export default (c) => { c.addPassthroughCopy('img'); c.addPassthroughCopy('css'); c.addPassthroughCopy('files'); }";
+    let eleventy = [
+        ("eleventy.config.js", copies),
+        ("img/a.png", ""),
+        ("css/a.css", ""),
+        ("files/a.pdf", ""),
+    ];
+    assert_eq!(folders(&eleventy), ["img", "files"]);
+}
+
+#[test]
+fn everything_that_mentions_media_follows_it() {
+    let site = site_with_media();
+    let config = || mobile::load_project(site.root.clone()).unwrap().config;
+    let rename = |from: &str, to: &str| {
+        let (root, media_root) = (site.root.clone(), site.at("static"));
+        mobile::rename_media(root, config(), media_root, site.at(from), to.into(), false)
+    };
+    let before = text_of(&site);
+    assert_eq!(rename("static/img/x.png", "y.png"), Ok(None));
+    assert_eq!(text_of(&site).matches("img/y.png").count(), 6);
+    assert!(!text_of(&site).contains("x.png"));
+    assert!(rename("static/img/y.png", "y.jpg").is_err());
+    assert_eq!(rename("static/img/y.png", "x.png"), Ok(None));
+    assert_eq!(
+        text_of(&site).replace(['"', '\''], ""),
+        before.replace(['"', '\''], "")
+    );
+
+    let shift = |files: Vec<String>, folders: Vec<String>, to: &str| {
+        let (root, media_root) = (site.root.clone(), site.at("static"));
+        mobile::move_media(
+            root,
+            config(),
+            media_root,
+            files,
+            folders,
+            site.at(to),
+            false,
+        )
+    };
+    let (image, folder) = (site.at("static/img/x.png"), site.at("static/img/deep"));
+    let gone = shift(vec![site.at("static/img/gone.png")], vec![], "static/keep");
+    assert!(gone.unwrap_err().contains("aren't there any more"));
+    assert!(shift(vec![image.clone()], vec![], "static/img").is_err());
+    assert_eq!(shift(vec![image], vec![folder], "static/keep"), Ok(None));
+    assert!(Path::new(&site.at("static/keep/deep/z.png")).exists());
+    assert_eq!(text_of(&site).matches("keep/x.png").count(), 6);
+}
+
+#[test]
+fn what_cannot_follow_media_is_asked_about_first() {
+    let site = site_with_media();
+    let template = "<img src=\"{{ $folder }}/x.png\">\n";
+    std::fs::write(site.at("layouts/list.html"), template).expect("written");
+    let config = mobile::load_project(site.root.clone()).unwrap().config;
+    let before = text_of(&site);
+    let rename = |agreed| {
+        let (root, media_root) = (site.root.clone(), site.at("static"));
+        let path = site.at("static/img/x.png");
+        mobile::rename_media(
+            root,
+            config.clone(),
+            media_root,
+            path,
+            "y.png".into(),
+            agreed,
+        )
+    };
+    let question = rename(false).expect("asked").expect("question");
+    assert!(question.message.ends_with("\n\nlayouts/list.html"));
+    assert_eq!(text_of(&site), before);
+    assert!(Path::new(&site.at("static/img/x.png")).exists());
+
+    assert_eq!(rename(true), Ok(None));
+    assert!(Path::new(&site.at("static/img/y.png")).exists());
+    assert!(!text_of(&site).contains("x.png"));
+}
+
+/// An Astro site with a library of photos, whose schema `.posto/` gives.
+fn site_with_library() -> (Site, SiteConfig) {
+    let site = Site::new(&[
+        ("astro.config.mjs", "export default {};\n"),
+        ("src/photos/harbor.jpg", "IMAGE"),
+        (
+            "src/photos/harbor.yaml",
+            "src: ./harbor.jpg\nalt: Boats # shown\n",
+        ),
+        ("src/photos/old/.gitkeep", ""),
+        (
+            "src/content/posts/a.md",
+            "---\nphoto: harbor\n---\n![Boats](../../photos/harbor.jpg)\n",
+        ),
+        (
+            "src/pages/index.astro",
+            "---\nimport h from \"../photos/harbor.jpg\";\n---\n",
+        ),
+    ]);
+    let mut config = mobile::load_project(site.root.clone()).unwrap().config;
+    let library = json!([{
+        "collection": "photos",
+        "base": "src/photos",
+        "patterns": ["**/*.yaml"],
+        "metadataExtensions": ["yaml"],
+        "imageFieldPath": ["src"],
+        "mediaSource": "cdn",
+        "fields": [{ "name": "src", "type": "image" }, { "name": "alt", "type": "string" }],
+    }]);
+    config.media_libraries = serde_json::from_value(library).expect("library");
+    config.content = serde_json::from_value(json!([{
+        "name": "posts",
+        "type": "collection",
+        "path": "src/content/posts",
+        "fields": [{ "name": "photo", "type": "reference", "options": { "collection": "photos" } }],
+    }]))
+    .expect("collection");
+    (site, config)
+}
+
+#[test]
+fn a_librarys_images_are_saved_and_moved_with_what_refers_to_them() {
+    let (site, config) = site_with_library();
+    let read = |path: &str| std::fs::read_to_string(site.at(path)).expect("file");
+    let assets = || {
+        let library = &config.media_libraries.as_ref().unwrap()[0];
+        load_library(&site.root, library).expect("library").0
+    };
+    let save = |alt: &str, filename: Option<&str>| {
+        let (root, library) = (site.root.clone(), "photos".to_string());
+        let asset = assets().remove(0);
+        let mut values = asset.metadata.clone();
+        values.insert("alt".into(), json!(alt));
+        let filename = filename.map(String::from);
+        let kind = ProjectType::Astro;
+        mobile::save_library_image(
+            root,
+            kind,
+            config.clone(),
+            library,
+            asset,
+            values,
+            filename,
+            false,
+        )
+    };
+    assert_eq!(save("Dawn", None), Ok(None));
+    assert_eq!(
+        read("src/photos/harbor.yaml"),
+        "src: ./harbor.jpg\nalt: Dawn # shown\n"
+    );
+    assert!(read("src/content/posts/a.md").contains("![Dawn](../../photos/harbor.jpg)"));
+
+    assert_eq!(save("Dawn", Some("port.jpg")), Ok(None));
+    assert!(read("src/photos/port.yaml").contains("./port.jpg"));
+    let post = read("src/content/posts/a.md");
+    assert!(
+        post.contains("port\n") || post.contains("\"port\""),
+        "{post}"
+    );
+    assert!(post.contains("(../../photos/port.jpg)"), "{post}");
+    assert!(read("src/pages/index.astro").contains("../photos/port.jpg"));
+
+    let moved = mobile::move_library_images(
+        site.root.clone(),
+        ProjectType::Astro,
+        config.clone(),
+        "photos".into(),
+        vec![site.at("src/photos/port.yaml")],
+        Vec::new(),
+        site.at("src/photos/old"),
+        false,
+    );
+    assert_eq!(moved, Ok(None));
+    let post = read("src/content/posts/a.md");
+    assert!(post.contains("old/port"), "{post}");
+    assert!(post.contains("(../../photos/old/port.jpg)"), "{post}");
+    assert!(read("src/pages/index.astro").contains("../photos/old/port.jpg"));
+}
+
+#[test]
+fn an_image_that_anything_mentions_keeps_its_local_copy() {
+    let (site, mut config) = site_with_library();
+    let source = json!([{
+        "name": "cdn",
+        "label": "Media CDN",
+        "provider": "bunny",
+        "bucket": "site-media",
+        "publicUrl": "https://media.example.com",
+    }]);
+    config.cdn_sources = serde_json::from_value(source).expect("source");
+    git2::Repository::init(&site.root).expect("repository");
+    let plan = || mobile::plan_media_publish(site.root.clone(), config.clone()).expect("plan");
+    let count = mobile::count_pending_media(site.root.clone(), config.clone());
+    assert_eq!(count, Ok(1));
+
+    std::fs::remove_file(site.at("src/pages/index.astro")).expect("removed");
+    let planned = plan();
+    assert_eq!(
+        planned.upload_notes,
+        ["1 image will be uploaded to Media CDN"]
+    );
+    assert_eq!(planned.plan.removals, [site.at("src/photos/harbor.jpg")]);
+    assert_eq!(planned.kept_notes, Vec::<String>::new());
+
+    let manifest = r#"{ "icons": [{ "src": "/harbor.jpg" }] }"#;
+    std::fs::write(site.at("src/app.webmanifest"), manifest).expect("written");
+    let planned = plan();
+    assert!(planned.plan.removals.is_empty());
+    assert!(planned.kept_notes[0].contains("src/app.webmanifest still mentions it"));
+    // As the phones get it: the plan, with its notes beside it.
+    let json = serde_json::to_value(&planned).expect("json");
+    assert!(json["uploads"][0]["sourceName"] == "cdn" && json["keptNotes"].is_array());
 }
