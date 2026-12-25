@@ -3,7 +3,13 @@
  * decisions FieldEditor makes inline (locks, templates, select values, the
  * "choose image" affordance) so SwiftUI can render without re-deriving them.
  */
-import type { ContentEntry, Field, PagesConfig } from "@posto/core/pagescms/config";
+import { stringify } from "yaml";
+import {
+  UNSUPPORTED,
+  type ContentEntry,
+  type Field,
+  type PagesConfig,
+} from "@posto/core/pagescms/config";
 import { isLockedField } from "@posto/core/posto/annotations";
 import { selectValues, type SelectValue } from "../../../../packages/editor/src/formModel";
 
@@ -16,6 +22,9 @@ export interface FieldView {
   description: string | null;
   required: boolean;
   hidden: boolean;
+  /** Only shown while the field beside it has one of these values: it belongs
+   * to one branch of a union. */
+  when: { field: string; values: unknown[] } | null;
   list: boolean;
   listMin: number | null;
   listMax: number | null;
@@ -51,6 +60,25 @@ function numberOption(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** Values as the fields show them: one the form can't edit as its YAML text, and
+ * a switch without one as the site's build has it. Edits never write these. */
+export function shownValues(fields: Field[], values: unknown): unknown {
+  if (Array.isArray(values)) return values.map((item) => shownValues(fields, item));
+  if (!values || typeof values !== "object") return values;
+  const shown: Record<string, unknown> = { ...values };
+  for (const field of fields) {
+    const value = shown[field.name];
+    if (field.type === UNSUPPORTED) {
+      if (value !== undefined && value !== null) shown[field.name] = stringify(value).trimEnd();
+    } else if (field.fields) {
+      if (value !== undefined) shown[field.name] = shownValues(field.fields, value);
+    } else if (field.type === "boolean" && !field.list && value === undefined) {
+      if (field.options?.buildDefault === true) shown[field.name] = true;
+    }
+  }
+  return shown;
+}
+
 /** As many as selectValues returns, without building them. */
 function selectCount(field: Field): number {
   return field.type === "select" && Array.isArray(field.options?.values)
@@ -77,6 +105,7 @@ export function fieldViews(
           ? field.options.collection
           : null;
       const options = selectCount(field);
+      const unsupported = field.type === UNSUPPORTED;
       const library =
         referenceCollection && field.options?.idScheme === "framework" && hasEntryIds
           ? (config.mediaLibraries?.find(
@@ -85,18 +114,19 @@ export function fieldViews(
           : null;
       return {
         name: field.name,
-        type: field.type,
+        type: unsupported ? "text" : field.type,
         label: typeof field.label === "string" ? field.label : field.name,
         showLabel: field.label !== false,
         description: field.description ?? null,
         required: field.required === true,
         hidden: field.hidden === true,
-        list: Boolean(field.list),
+        when: (field.options?.when as FieldView["when"] | undefined) ?? null,
+        list: Boolean(field.list) && !unsupported,
         listMin: numberOption(limits?.min),
         listMax: numberOption(limits?.max),
         schemaPath,
         fields: field.fields ? fieldViews(field.fields, entry, config, hasEntryIds, path) : [],
-        locked: isLockedField(field),
+        locked: unsupported || isLockedField(field),
         template: schema
           ? {
               template: schema.template ?? null,

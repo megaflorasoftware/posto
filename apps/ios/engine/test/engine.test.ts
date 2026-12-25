@@ -1,6 +1,8 @@
 // End-to-end engine flows against the in-memory demo backend: the same
 // methods Swift calls, with the same JSON envelopes.
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { ContentEntry, Field, MediaEntry } from "@posto/core/pagescms/config";
+import { changeDemoProject, defineDemoComponent } from "../../../../packages/ipc/src/mockProject";
 import { scanBodyEmbeds } from "../src/bodyEmbeds";
 
 const scope = globalThis as unknown as Record<string, unknown>;
@@ -16,6 +18,43 @@ async function settledPath(): Promise<string> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   await call("doc.flush");
   return (await call<{ path: string }>("doc.view")).path;
+}
+
+/** Adds to what Rust would say of the demo site: collections (or more fields
+ * for one that's there), and media folders. */
+function defineInDemo(content: ContentEntry[], media: MediaEntry[] = []) {
+  changeDemoProject((project) => {
+    const { config } = project;
+    for (const entry of content) {
+      const known = config.content.find((candidate) => candidate.name === entry.name);
+      if (known) known.fields.push(...entry.fields);
+      else config.content.push(entry);
+    }
+    config.media.push(...media);
+    return project;
+  });
+}
+
+function forgetInDemo(collection: string) {
+  changeDemoProject((project) => ({
+    ...project,
+    config: {
+      ...project.config,
+      content: project.config.content.filter((entry) => entry.name !== collection),
+    },
+  }));
+}
+
+function teamCollection(fields: Field[]): ContentEntry {
+  const path = "src/data/team.json";
+  return {
+    name: "team",
+    label: "Team",
+    type: "collection",
+    path: "src/data",
+    dataFile: { format: "json", path },
+    fields,
+  };
 }
 
 async function call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -335,18 +374,18 @@ describe("repository session", () => {
       command: "write_text_file",
       args: {
         path: "/mock/site/src/components/Pictured.astro",
-        content: [
-          "---",
-          "import type { CollectionEntry } from 'astro:content';",
-          "export interface Props {",
-          "  media: CollectionEntry<'media'>['id'];",
-          "  caption?: string;",
-          "}",
-          "---",
-          "<figure />",
-        ].join("\n"),
+        content: "<slot />",
       },
     });
+    defineDemoComponent("/mock/site/src/components/Pictured.astro", [
+      {
+        name: "media",
+        type: "reference",
+        required: true,
+        options: { collection: "media", idScheme: "framework" },
+      },
+      { name: "caption", type: "string" },
+    ]);
     const form = await call<{
       fields: Array<{ name: string; type: string; imageLibrary: string | null }>;
     }>("components.open", { name: "Pictured", path: "/mock/site/src/components/Pictured.astro" });
@@ -369,31 +408,29 @@ describe("repository session", () => {
       /^mdx[ -]demo\.mdx$/i.test(candidate.name),
     )!;
     await call("doc.open", { key: file.key });
-    // A src whose type has no control (the site's ResponsiveVideo src).
-    await call("backend.invoke", {
-      command: "write_text_file",
-      args: {
-        path: "/mock/site/src/components/Video.astro",
-        content: "---\nexport type VideoPath = `/src/media/videos/${string}.mp4`;\n---\n<video />",
-      },
-    });
     await call("backend.invoke", {
       command: "write_text_file",
       args: {
         path: "/mock/site/src/components/Timeline.astro",
-        content: [
-          "---",
-          "interface VideoPath { url: string; poster: Poster }",
-          "export type Props = {",
-          "  name: string;",
-          "  roles: { title: string }[];",
-          "  src?: VideoPath;",
-          "};",
-          "---",
-          "<li />",
-        ].join("\n"),
+        content: "<slot />",
       },
     });
+    defineDemoComponent("/mock/site/src/components/Timeline.astro", [
+      { name: "name", type: "string", required: true },
+      {
+        name: "roles",
+        type: "object",
+        list: true,
+        required: true,
+        fields: [{ name: "title", type: "string", required: true }],
+      },
+      // A src whose type has no control (the site's ResponsiveVideo src).
+      {
+        name: "src",
+        type: "text",
+        options: { mdxRawType: "VideoPath", mdxDeclaredType: "VideoPath" },
+      },
+    ]);
     // Inserting it once adds the import the props schema is found through.
     await call("components.open", {
       name: "Timeline",
@@ -552,9 +589,10 @@ describe("repository session", () => {
       command: "write_text_file",
       args: {
         path,
-        content: "---\nexport interface Props {\n  tone?: string;\n}\n---\n<span><slot /></span>\n",
+        content: "<slot />",
       },
     });
+    defineDemoComponent(path, [{ name: "tone", type: "string" }]);
     type Done = { snippet: string; range: null };
     await call("components.open", { name: "Badge", path });
     expect(await call<Done>("components.finish", { inline: true })).toEqual({
@@ -710,13 +748,7 @@ describe("repository home", () => {
   });
 
   it("deletes data-document entries, reloading an open sibling", async () => {
-    const configPath = "/mock/site/src/content.config.ts";
-    const schemaPath = "/mock/site/.astro/collections/team.schema.json";
     const dataPath = "/mock/site/src/data/team.json";
-    const originalConfig = await call<string>("backend.invoke", {
-      command: "read_text_file",
-      args: { path: configPath },
-    });
     const readData = async () =>
       JSON.parse(
         await call<string>("backend.invoke", {
@@ -725,33 +757,7 @@ describe("repository home", () => {
         }),
       ) as Record<string, { name: string }>;
     try {
-      await writeFile(
-        configPath,
-        originalConfig.replace(
-          "export const collections = { posts, media };",
-          [
-            "const team = defineCollection({",
-            '  loader: file("src/data/team.json"),',
-            "  schema: z.object({ name: z.string() }),",
-            "});",
-            "",
-            "export const collections = { posts, media, team };",
-          ].join("\n"),
-        ),
-      );
-      await writeFile(
-        schemaPath,
-        JSON.stringify({
-          $ref: "#/definitions/team",
-          definitions: {
-            team: {
-              type: "object",
-              properties: { name: { type: "string" } },
-              required: ["name"],
-            },
-          },
-        }),
-      );
+      defineInDemo([teamCollection([{ name: "name", type: "string", required: true }])]);
       await writeFile(dataPath, JSON.stringify({ ada: { name: "Ada" }, bob: { name: "Bob" } }));
       const view = await call<HomeView>("repo.refresh");
       const team = view.tree.find((node) => node.label === "Team")!;
@@ -776,8 +782,7 @@ describe("repository home", () => {
       expect(afterAda.documentKey).toBeNull();
       expect(await readData()).toEqual({});
     } finally {
-      await writeFile(configPath, originalConfig);
-      await call("backend.invoke", { command: "delete_file", args: { path: schemaPath } });
+      forgetInDemo("team");
       await call("backend.invoke", { command: "delete_file", args: { path: dataPath } });
       await call("repo.refresh");
     }
@@ -1103,79 +1108,56 @@ describe("form fields", () => {
     call<string>("backend.invoke", { command: "read_text_file", args: { path } });
 
   beforeAll(async () => {
-    const pages = await read("/mock/site/.pages.yml");
-    await write(
-      "/mock/site/.pages.yml",
-      pages
-        .replace(
-          "media: public/images",
-          [
-            "media:",
-            "  - { name: images, input: public/images, output: /images }",
-            "  - { name: people, input: 'public/people/{fields.slug}', output: '/people/{fields.slug}' }",
-          ].join("\n"),
-        )
-        .replace(
-          "      - { name: body, label: Body, type: rich-text }",
-          [
-            "      - { name: author, label: Author, type: reference, options: { collection: authors } }",
-            "      - { name: body, label: Body, type: rich-text }",
-          ].join("\n"),
-        ) +
-        [
-          "  - name: authors",
-          "    label: Authors",
-          "    type: collection",
-          "    path: src/authors",
-          "    fields:",
-          "      - { name: name, label: Name, type: string, required: true }",
-          "      - { name: slug, label: Slug, type: string }",
-          "      - { name: photo, label: Photo, type: image, options: { media: people } }",
-          "      - { name: mentor, label: Mentor, type: reference, options: { collection: blog } }",
-          "",
-        ].join("\n"),
-    );
-    const astro = await read("/mock/site/src/content.config.ts");
-    await write(
-      "/mock/site/src/content.config.ts",
-      astro
-        .replace(
-          'import { glob } from "astro/loaders";',
-          'import { file, glob } from "astro/loaders";',
-        )
-        .replace(
-          "export const collections = { posts, media };",
-          [
-            "const team = defineCollection({",
-            '  loader: file("src/data/team.json"),',
-            "  schema: z.object({ name: z.string(), role: z.string() }),",
-            "});",
-            "",
-            "export const collections = { posts, media, team };",
-          ].join("\n"),
-        ),
-    );
-    await write(
-      "/mock/site/.astro/collections/team.schema.json",
-      JSON.stringify({
-        type: "object",
-        properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string" } },
-        required: ["id", "name", "role"],
-      }),
+    defineInDemo(
+      [
+        {
+          name: "blog",
+          type: "collection",
+          path: "src/blog",
+          fields: [{ name: "author", type: "reference", options: { collection: "authors" } }],
+        },
+        {
+          name: "authors",
+          label: "Authors",
+          type: "collection",
+          path: "src/authors",
+          fields: [
+            { name: "name", label: "Name", type: "string", required: true },
+            { name: "slug", label: "Slug", type: "string" },
+            { name: "photo", label: "Photo", type: "image", options: { media: "people" } },
+            { name: "mentor", type: "reference", options: { collection: "blog" } },
+          ],
+        },
+        teamCollection([
+          { name: "name", type: "string", required: true },
+          { name: "role", type: "string", required: true },
+        ]),
+        {
+          name: "posts",
+          type: "collection",
+          path: "posts",
+          // An enum as long as an icon set's names (the Lucide one has ~2,400).
+          fields: [
+            {
+              name: "icon",
+              type: "select",
+              options: { values: Array.from({ length: 3000 }, (_, n) => `icon-${n}`) },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          name: "people",
+          input: "public/people/{fields.slug}",
+          output: "/people/{fields.slug}",
+        },
+      ],
     );
     await write(
       "/mock/site/src/data/team.json",
       JSON.stringify([{ id: "ada", name: "Ada", role: "Engineer" }], null, 2),
     );
-    // An enum as long as an icon set's names (the Lucide one has ~2,400).
-    const posts = JSON.parse(await read("/mock/site/.astro/collections/posts.schema.json")) as {
-      definitions: { posts: { properties: Record<string, unknown> } };
-    };
-    posts.definitions.posts.properties.icon = {
-      type: "string",
-      enum: Array.from({ length: 3000 }, (_, n) => `icon-${n}`),
-    };
-    await write("/mock/site/.astro/collections/posts.schema.json", JSON.stringify(posts));
     await call("repo.open", { repoRoot: "/mock/site", repo: null, developerMode: true });
   });
 
@@ -1214,19 +1196,14 @@ describe("form fields", () => {
     await call("doc.open", { key: blog.files[0].key });
   }
 
-  it("builds a new list item in its schema's key order", async () => {
+  it("adds a list item without values nobody gave it", async () => {
     await openBlogPost();
     type Values = { form: { values: { images?: Array<Record<string, unknown>> } } };
     const before = (await call<Values>("doc.view")).form.values.images?.length ?? 0;
     // Swift sends no item: its dictionaries would reorder the keys.
     const appended = await call<Values>("form.listAppend", { path: ["images"] });
-    const images = appended.form.values.images!;
-    expect(images).toHaveLength(before + 1);
-    expect(Object.keys(images[before])).toEqual(["src", "alt"]);
-    const raw = await read(await settledPath());
-    expect(raw.indexOf("src:", raw.lastIndexOf("images:"))).toBeLessThan(
-      raw.indexOf("alt:", raw.lastIndexOf("images:")),
-    );
+    expect(appended.form.values.images).toHaveLength(before + 1);
+    expect(appended.form.values.images![before]).toEqual({});
     // A given item is used as it is.
     const given = await call<Values>("form.listAppend", {
       path: ["images"],
@@ -1236,6 +1213,7 @@ describe("form fields", () => {
       alt: "Given",
       src: "/images/given.jpg",
     });
+    expect(await read(await settledPath())).not.toContain('""');
   });
 
   it("resolves a new referenced entry's fields against its own collection", async () => {

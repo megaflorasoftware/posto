@@ -10,7 +10,7 @@ differs, the code is what's left to change.
   and from `.posto/`. There is no `.pages.yml` support.
 - **Rust is the specification.** Schemas, detection and adapters live in
   `posto-core`. Desktop is the primary client. iOS and Android ask Rust for the
-  resolved project instead of deriving it again in TypeScript.
+  resolved project (`posto_engine::mobile`) and derive nothing in TypeScript.
 - **Say "unknown" instead of guessing.** When a folder, reference target or
   value shape can't be determined, the model records that, a diagnostic explains
   it, and nothing is written on the strength of a guess.
@@ -31,7 +31,8 @@ differs, the code is what's left to change.
 ## The model
 
 `SiteConfig` (formerly `PagesConfig`) holds `Collection`s (formerly
-`ContentEntry`). Their JSON keys stay as they are where mobile reads them.
+`ContentEntry`). Mobile reads their JSON, so a renamed key has to change in
+`packages/core/src/pagescms/config.ts` too.
 
 **Membership.** A collection is a base folder plus rules, not only a folder:
 

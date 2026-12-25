@@ -1,7 +1,7 @@
 //! Runs a command by name with the JSON arguments the frontend would pass
 //! to Tauri's `invoke`, and serializes its result the way Tauri does. The
 //! names and arguments are the Tauri mobile app's (src-tauri); the work is
-//! `posto_backend`'s.
+//! `posto_backend`'s and `posto_engine`'s.
 
 use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
 use serde::Serialize;
@@ -92,8 +92,8 @@ mod settings {
     pub use posto_backend::settings::*;
 }
 
-mod workspace {
-    pub use posto_backend::workspace::*;
+mod project {
+    pub use posto_engine::mobile::*;
 }
 
 /// A command `posto_invoke` accepts, as declared in src-tauri.
@@ -244,7 +244,25 @@ commands! {
     sync git::current_branch(root);
     sync git::list_branches(root);
     sync git::checkout_branch(app, root, name, create, force);
-    sync workspace::scan_projects(root);
+    sync project::repository_projects(root);
+    sync project::load_project(root);
+    sync project::affected_by(root, project, config, paths);
+    sync project::list_site(root, config);
+    sync project::match_files(root, config, paths);
+    sync project::page_of_file(root, project, config, file);
+    sync project::file_of_page(root, project, config, route);
+    sync project::reference_entries(root, project, collection, files);
+    sync project::site_url(root, project);
+    sync project::list_components(root, project, document_path);
+    sync project::imported_components(project, config, document_path, statements);
+    sync project::component_fields(project, config, components);
+    sync project::plan_new_file(root, config, group);
+    sync project::plan_new_entry(root, config, collection, values);
+    sync project::rename_target(root, config, path, content);
+    sync project::collection_preferences(source);
+    sync project::update_collection_preferences(source, preferences);
+    sync project::update_field_template(source, path, schema);
+    sync project::update_collection_order(source, order);
     sync repos::clone_repo(app, backend, url);
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);

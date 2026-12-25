@@ -184,7 +184,7 @@ struct ComponentPickerView: View {
                         ContentUnavailableView(
                             "No components found",
                             systemImage: "square.on.square.dashed",
-                            description: Text("Components in \(list?.directories.joined(separator: " or ") ?? "the components folder") appear here.")
+                            description: Text("Components in the site's components folder appear here.")
                         )
                     }
                 }
@@ -208,7 +208,7 @@ struct ComponentPickerView: View {
                     list = try await engine.call("components.list")
                 } catch {
                     self.error = error.localizedDescription
-                    list = ComponentList(components: [], directories: [])
+                    list = ComponentList(components: [])
                 }
             }
             .errorAlert($error)

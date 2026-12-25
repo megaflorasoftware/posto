@@ -3,14 +3,16 @@
  * with the same edit/list API as the document forms so SwiftUI renders both
  * through one field renderer.
  */
-import type { Field } from "@posto/core/pagescms/config";
+import { UNSUPPORTED, type Field } from "@posto/core/pagescms/config";
 import type { ValuePath } from "@posto/core/pagescms/frontmatter";
 import { validateForm, type Errors } from "@posto/core/pagescms/validate";
 import { editValueAtPath, valueAtPath } from "../../../../packages/editor/src/imageLibraryMetadata";
-import type { FormEmit, FormStore } from "./forms";
+import { fieldFor } from "../../../../packages/editor/src/formModel";
+import type { FormEmit, FormStore } from "../../../../packages/editor/src/forms";
 
 export class MetadataForm implements FormStore {
   readonly parseError = null;
+  readonly readOnly = null;
   private currentErrors: Errors;
 
   constructor(
@@ -43,6 +45,7 @@ export class MetadataForm implements FormStore {
   }
 
   edit(path: ValuePath, value: unknown): FormEmit {
+    if (fieldFor(this.fields, this.metadata, path)?.type === UNSUPPORTED) return this.emit();
     this.metadata = editValueAtPath(this.metadata, path, value);
     return this.emit();
   }

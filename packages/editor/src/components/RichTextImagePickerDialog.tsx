@@ -1,3 +1,4 @@
+import { layoutOf, sourceFolder, type SiteLayout } from "@posto/core/media/layout";
 import { useState, type ReactNode } from "react";
 import { Alert, Button } from "@mantine/core";
 import {
@@ -18,7 +19,7 @@ import {
   usePublicMediaFiles,
   useSourceImageFiles,
 } from "../hooks/usePublicMediaFiles";
-import { markdownMediaKind, publicMediaOutputPath, type MarkdownMediaPick } from "../markdownMedia";
+import { markdownMediaKind, staticOutputPath, type MarkdownMediaPick } from "../markdownMedia";
 import { Dialog } from "./Dialog";
 import { ImageLibraryImportDialog } from "./ImageLibraryImportDialog";
 import { ImageLibraryPickerDialog } from "./ImageLibraryPickerDialog";
@@ -80,7 +81,7 @@ function LibraryGrid(props: {
         }
       }}
       onPublicImported={(path) => {
-        const outputPath = publicMediaOutputPath(props.root, path);
+        const outputPath = staticOutputPath(props.root, path, layoutOf(props.config));
         if (!outputPath) return;
         props.onPick({
           outputPath,
@@ -121,11 +122,12 @@ function LibraryGrid(props: {
 
 function PublicGrid(props: {
   root: string;
+  layout: SiteLayout;
   toolbar: ReactNode;
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
-  const state = usePublicMediaFiles(props.root);
+  const state = usePublicMediaFiles(props.root, props.layout);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,7 +136,7 @@ function PublicGrid(props: {
     : state.publicRoot;
 
   const pick = (path: string, name: string) => {
-    const outputPath = publicMediaOutputPath(props.root, path);
+    const outputPath = staticOutputPath(props.root, path, props.layout);
     if (!outputPath) return;
     props.onPick({ outputPath, sourcePath: path, label: name, kind: markdownMediaKind(path) });
   };
@@ -158,10 +160,15 @@ function PublicGrid(props: {
   };
 
   return (
-    <Dialog opened onClose={props.onClose} title="Choose from public" size="xl">
+    <Dialog
+      opened
+      onClose={props.onClose}
+      title={`Choose from ${props.layout.staticFolders[0].path || "the site"}`}
+      size="xl"
+    >
       {(error || state.error) && (
         <Alert color="red" mb="sm">
-          {error ?? `Could not read public media: ${state.error}`}
+          {error ?? `Could not read the site's media: ${state.error}`}
         </Alert>
       )}
       <PublicMediaBrowser
@@ -175,7 +182,7 @@ function PublicGrid(props: {
       />
       <div className="image-library-picker-actions">
         <Button fullWidth variant="outline" onClick={() => void openPath(openDirectory)}>
-          Open public folder
+          Open folder
         </Button>
         <Button fullWidth loading={importing} onClick={() => void importFile()}>
           Import file
@@ -193,7 +200,7 @@ function SourceGrid(props: {
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
-  const state = useSourceImageFiles(props.root);
+  const state = useSourceImageFiles(props.root, props.media.input);
   const [currentDirectory, setCurrentDirectory] = useState("");
   const pick = (path: string, name: string) => {
     const outputPath = mediaOutputPath(props.root, props.media, path, props.documentPath);
@@ -201,10 +208,10 @@ function SourceGrid(props: {
     props.onPick({ outputPath, sourcePath: path, label: name, kind: "image" });
   };
   return (
-    <Dialog opened onClose={props.onClose} title="Choose from src" size="xl">
+    <Dialog opened onClose={props.onClose} title={`Choose from ${props.media.input}`} size="xl">
       {state.error && (
         <Alert color="red" mb="sm">
-          Could not read src images: {state.error}
+          Could not read source images: {state.error}
         </Alert>
       )}
       <PublicMediaBrowser
@@ -234,9 +241,11 @@ export function RichTextImagePickerDialog(props: {
   onClose: () => void;
   onPick: (media: MarkdownMediaPick) => void;
 }) {
+  const layout = layoutOf(props.config);
   const libraries = props.config.mediaLibraries ?? [];
   const sourceMedia =
-    props.config.media.find((media) => media.relative && media.input === "src") ?? null;
+    props.config.media.find((media) => media.relative && media.input === sourceFolder(layout)) ??
+    null;
   const expandedMedia = props.configuredMedia
     ? expandMediaEntry(props.configuredMedia, props.templateValues)
     : null;
@@ -259,6 +268,7 @@ export function RichTextImagePickerDialog(props: {
       : PUBLIC_MEDIA_TAB;
   const toolbar = (
     <MediaLibraryTabs
+      layout={layout}
       libraries={libraries}
       showSource={!!sourceMedia}
       selected={effectiveSelection}
@@ -301,6 +311,12 @@ export function RichTextImagePickerDialog(props: {
   }
 
   return (
-    <PublicGrid root={props.root} toolbar={toolbar} onClose={props.onClose} onPick={props.onPick} />
+    <PublicGrid
+      layout={layout}
+      root={props.root}
+      toolbar={toolbar}
+      onClose={props.onClose}
+      onPick={props.onPick}
+    />
   );
 }

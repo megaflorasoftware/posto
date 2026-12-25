@@ -315,6 +315,9 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     let description: String?
     let required: Bool
     let hidden: Bool
+    /// The field belongs to one branch of a union: it's only there while the
+    /// one beside it has one of these values.
+    var when: FieldCondition? = nil
     let list: Bool
     let listMin: Int?
     let listMax: Int?
@@ -340,6 +343,18 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     var fetchesSelectValues: Bool { (selectCount ?? 0) > selectValues.count }
     var controlled: Bool { template?.controlled == true && template?.template != nil }
     var disabled: Bool { locked || controlled }
+
+    /// Whether the field is shown in `record`, the object it's in.
+    func isShown(in record: JSONValue?) -> Bool {
+        guard !hidden else { return false }
+        guard let when else { return true }
+        return record?[when.field].map(when.values.contains) ?? false
+    }
+}
+
+struct FieldCondition: Codable, Hashable, Sendable {
+    let field: String
+    let values: [JSONValue]
 }
 
 /// Date controls for each date value, keyed by dotted path.
@@ -351,6 +366,8 @@ struct DateControl: Codable, Hashable, Sendable {
 
 struct FormState: Codable, Hashable, Sendable {
     var parseError: String?
+    /// Why the fields can be seen but not edited.
+    var readOnly: String? = nil
     var missing: Bool?
     var fields: [FieldView]
     var values: JSONValue
@@ -643,7 +660,6 @@ struct ComponentRef: Codable, Hashable, Identifiable, Sendable {
 
 struct ComponentList: Codable, Sendable {
     let components: [ComponentRef]
-    let directories: [String]
 }
 
 struct ComponentFormView: Codable, Sendable {

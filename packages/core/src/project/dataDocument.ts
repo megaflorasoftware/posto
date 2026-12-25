@@ -23,6 +23,16 @@ export interface ParsedDataDocument {
   value: unknown;
   yaml?: Document;
   error?: string;
+  /** Why the document can be read but not written. */
+  readOnly?: string;
+}
+
+/** Rust edits TOML in place. The writer here would drop its comments. */
+const TOML_COMMENTS =
+  "This file has comments, which editing it on this device would remove. Edit it on a computer.";
+
+function requireWritable(parsed: ParsedDataDocument): void {
+  if (parsed.readOnly) throw new Error(parsed.readOnly);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,6 +65,7 @@ export function parseDataDocument(source: string, format: DataDocumentFormat): P
     return {
       format,
       value: format === "json" ? JSON.parse(source) : parseToml(source),
+      ...(format === "toml" && source.includes("#") ? { readOnly: TOML_COMMENTS } : {}),
     };
   } catch (error) {
     return {
@@ -153,6 +164,7 @@ export function setDataValue(
   value: unknown,
   options?: { dateField?: boolean },
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) setValue(parsed.yaml, path, value, options);
   else {
     const target = ensureParent(parsed.value, path);
@@ -161,6 +173,7 @@ export function setDataValue(
 }
 
 export function deleteDataValue(parsed: ParsedDataDocument, path: ValuePath): void {
+  requireWritable(parsed);
   if (parsed.yaml) deleteValue(parsed.yaml, path);
   else {
     const target = parentAt(parsed.value, path);
@@ -173,6 +186,7 @@ export function appendDataListItem(
   path: ValuePath,
   value: unknown,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) appendListItem(parsed.yaml, path, value);
   else {
     const current = plainAt(parsed, path);
@@ -186,6 +200,7 @@ export function removeDataListItem(
   path: ValuePath,
   index: number,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) removeListItem(parsed.yaml, path, index);
   else {
     const current = plainAt(parsed, path);
@@ -199,6 +214,7 @@ export function moveDataListItem(
   from: number,
   to: number,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) moveListItem(parsed.yaml, path, from, to);
   else {
     const current = plainAt(parsed, path);
@@ -215,6 +231,7 @@ export function serializeDataDocument(parsed: ParsedDataDocument): string {
 }
 
 export function removeDataEntry(parsed: ParsedDataDocument, locator: DataEntryLocator): void {
+  requireWritable(parsed);
   const target = parentAt(parsed.yaml ? parsed.yaml.toJS() : parsed.value, locator.path);
   if (parsed.yaml) {
     const parentPath = locator.path.slice(0, -1);

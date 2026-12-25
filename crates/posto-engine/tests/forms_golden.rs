@@ -1,6 +1,6 @@
 //! Replays edits through `Form` and `new_file`, and checks every write byte for
 //! byte. `POSTO_RECORD=1` records what the form writes now; the cases came from
-//! the TypeScript editors.
+//! the TypeScript editors, which are gone.
 
 use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::schema::matching::match_collection_for_dir;
