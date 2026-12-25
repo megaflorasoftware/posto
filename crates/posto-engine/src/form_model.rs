@@ -247,24 +247,20 @@ pub fn reference_options(
     let mut seen = HashSet::new();
     let mut options = Vec::new();
     for file in files {
-        let value = match &framework {
-            Some((ids, collection)) => match &file.data_entry {
-                Some(entry) => entry.id.clone(),
-                None => {
-                    let slug = file
-                        .frontmatter
-                        .as_ref()
-                        .and_then(|frontmatter| frontmatter.get("slug"))
-                        .map(String::as_str);
-                    let path = path_in_collection(collection, root, &file.path);
-                    ids.derive(path.unwrap_or(&file.path), slug)
-                }
-            },
-            // Without a template, the path from the site root.
-            None => match &field.options.value {
-                Some(template) => reference_template(template, root, file),
-                None => root_relative(root, &file.path),
-            },
+        let value = match (&framework, &field.options.value, &file.data_entry) {
+            (None, Some(template), _) => reference_template(template, root, file),
+            // Its path is the whole document's.
+            (_, _, Some(entry)) => entry.id.clone(),
+            (Some((ids, collection)), _, None) => {
+                let slug = file
+                    .frontmatter
+                    .as_ref()
+                    .and_then(|frontmatter| frontmatter.get("slug"))
+                    .map(String::as_str);
+                let path = path_in_collection(collection, root, &file.path);
+                ids.derive(path.unwrap_or(&file.path), slug)
+            }
+            (None, None, None) => root_relative(root, &file.path),
         };
         let label = match &field.options.label {
             Some(template) => reference_template(template, root, file),

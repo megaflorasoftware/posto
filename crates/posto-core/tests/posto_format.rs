@@ -570,3 +570,25 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         folder.as_object().unwrap().len()
     );
 }
+
+/// The documentation's examples, as someone would paste them.
+#[test]
+fn the_documented_examples_are_right() {
+    let page = "../../apps/docs/src/content/docs/frameworks/describing-collections.md";
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(page);
+    let text = std::fs::read_to_string(page).unwrap();
+    let examples: Vec<_> = text
+        .split("```json\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert_eq!(examples.len(), 5);
+    for example in examples {
+        let found = if example.contains("\"version\"") {
+            check_posto_index(example)
+        } else {
+            check_posto_collection("posts", example)
+        };
+        assert_eq!(found, [], "{example}");
+    }
+}

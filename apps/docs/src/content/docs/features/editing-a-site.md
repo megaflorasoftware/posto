@@ -3,7 +3,7 @@ title: Editing a site
 description: Navigate the desktop workspace, edit structured content, use rich-text tools, and open the raw source when needed.
 ---
 
-Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from the site's [Astro content collections](/frameworks/astro/getting-started/). For files in no collection, Posto infers them from the frontmatter already there.
+Posto edits files in the site's repository and saves changes automatically. For Markdown and MDX files, frontmatter fields and body content appear in one continuous editor. The controls come from the site's [Astro content collections](/frameworks/astro/getting-started/), or from [descriptions in its `.posto` folder](/frameworks/describing-collections/). For files in no collection, Posto infers them from the frontmatter already there.
 
 ## The desktop workspace
 
@@ -44,7 +44,7 @@ A file you have open can also be changed by a pull, a branch switch, another win
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
 
-For Astro sites, these controls come from [content collections](https://docs.astro.build/en/guides/content-collections/). Posto reads the existing definitions; no duplicate schema is required.
+For Astro sites, these controls come from [content collections](https://docs.astro.build/en/guides/content-collections/). Posto reads the existing definitions; no duplicate schema is required. Other sites can [describe their collections](/frameworks/describing-collections/) for Posto.
 
 ## Typed components
 

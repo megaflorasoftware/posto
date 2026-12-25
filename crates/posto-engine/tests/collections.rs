@@ -2,13 +2,18 @@
 //! the references that point at them.
 
 use posto_backend::paths::PathExt as _;
+use posto_backend::NativeIo;
+use posto_core::project::detect::ProjectType;
 use posto_core::project::entry_ids::PATH_ENTRY_IDS;
+use posto_core::project::registry::project_adapter;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileGroup, SiteConfig};
 use posto_engine::file_actions::{create_new_file, CreatedFile};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::form::{Control, Form, FormContext};
+use posto_engine::new_file::rename_target_for_content;
 use posto_engine::reference_entry::create_reference_entry;
+use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::{sidebar_display_tree, visible_rows, OpenFolders};
 use serde_json::{json, Value};
 
@@ -261,4 +266,89 @@ fn a_collection_without_fields_infers_them() {
         "{}",
         change.content
     );
+}
+
+/// `.posto/` alone describes a site whose framework says nothing.
+#[test]
+fn posto_describes_a_site_of_any_framework() {
+    for kind in [
+        ProjectType::Hugo,
+        ProjectType::Eleventy,
+        ProjectType::Generic,
+    ] {
+        let mut site = Site::new(
+            json!({}),
+            &[
+                (
+                    ".posto/index.json",
+                    r#"{ "collections": { "order": ["posts", "home"] } }"#,
+                ),
+                (
+                    ".posto/collections/posts.json",
+                    r#"{ "path": "content/posts", "exclude": ["**/_index.md"], "layout": "bundle",
+                         "filename": "{fields.title|slug}.md",
+                         "fields": { "title": { "type": "string" },
+                                     "author": { "type": "reference", "options": { "collection": "authors" } } } }"#,
+                ),
+                (
+                    ".posto/collections/authors.json",
+                    r#"{ "dataFile": "data/authors.yaml" }"#,
+                ),
+                (
+                    ".posto/collections/home.json",
+                    r#"{ "file": "content/_index.md" }"#,
+                ),
+                ("content/_index.md", "---\ntitle: Hi\n---\n"),
+                ("content/posts/_index.md", "---\ntitle: Posts\n---\n"),
+                (
+                    "content/posts/trip/index.md",
+                    "---\ntitle: Trip\nauthor: ada\n---\n",
+                ),
+                ("content/posts/trip/notes.md", "Notes\n"),
+                ("data/authors.yaml", "- id: ada\n  name: Ada\n- id: bob\n"),
+            ],
+        );
+        let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
+        assert_eq!(schemas.config.diagnostics, None);
+        site.config = (*schemas.config).clone();
+        assert_eq!(
+            site.sidebar(),
+            [
+                "Posts",
+                "  trip",
+                "    index.md",
+                "Home",
+                "Authors",
+                "  ada",
+                "  bob",
+                "content",
+                "  posts",
+                "    _index.md",
+                "    trip",
+                "      notes.md",
+            ]
+        );
+
+        // An entry of a document goes by its ID; the path is the document's.
+        let groups = site.groups();
+        let mut context = context(&site, &groups);
+        context.entry_ids = project_adapter(kind).capabilities().entry_ids;
+        let form = site.form("content/posts/trip/index.md");
+        let Control::Reference { options, .. } = &form.rows(&context)[1].control else {
+            panic!("a reference")
+        };
+        let options: Vec<_> = options
+            .iter()
+            .map(|option| (option.value.as_str(), option.label.as_str()))
+            .collect();
+        assert_eq!(options, [("ada", "Ada"), ("bob", "bob")]);
+
+        // The folder names a bundle, so its index file keeps its name.
+        let path = format!("{}/content/posts/trip/index.md", site.root);
+        let content = site.read("content/posts/trip/index.md");
+        assert_eq!(
+            rename_target_for_content(&site.root, &path, &content, &site.config),
+            None
+        );
+    }
 }

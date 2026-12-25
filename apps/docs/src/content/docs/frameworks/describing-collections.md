@@ -1,0 +1,182 @@
+---
+title: Describing collections
+description: Tell Posto what a Hugo, Eleventy or other site contains with files in its .posto folder.
+---
+
+Posto reads an Astro site's collections from its [content config](/frameworks/astro/typed-collections/). For any other site, describe them in a `.posto` folder at the root of the site. Without it, every Markdown file still opens, with fields guessed from its frontmatter.
+
+- `.posto/collections/<name>.json` describes one collection.
+- `.posto/index.json` holds settings for the whole site.
+
+Commit both, so everyone who edits the site gets the same forms.
+
+## An example
+
+A Hugo site has posts, a home page, and a data file of authors:
+
+```
+content/
+  _index.md
+  posts/
+    _index.md
+    hello.md
+    trip/
+      index.md
+      harbor.jpg
+data/
+  authors.yaml
+static/
+  images/
+```
+
+`.posto/collections/posts.json` makes the posts a collection, with a form for their frontmatter:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/megaflorasoftware/posto/main/crates/posto-core/schemas/posto-collection.schema.json",
+  "displayName": "Posts",
+  "path": "content/posts",
+  "exclude": ["**/_index.md"],
+  "layout": "bundle",
+  "entryName": "{fields.title}",
+  "sort": { "by": "fields.date", "direction": "desc" },
+  "fields": {
+    "title": { "type": "string", "label": "Title", "required": true },
+    "date": { "type": "date" },
+    "draft": { "type": "boolean", "default": true },
+    "tags": { "type": "string", "list": true },
+    "author": { "type": "reference", "options": { "collection": "authors" } },
+    "cover": { "type": "image", "options": { "media": "images" } }
+  }
+}
+```
+
+`.posto/collections/authors.json` lists each author in the data file as an entry:
+
+```json
+{
+  "dataFile": "data/authors.yaml",
+  "fields": {
+    "name": { "type": "string", "required": true },
+    "bio": { "type": "text" }
+  }
+}
+```
+
+`.posto/collections/home.json` puts one page in the sidebar by itself:
+
+```json
+{
+  "displayName": "Home page",
+  "file": "content/_index.md"
+}
+```
+
+`.posto/index.json` orders them and says where images are:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/megaflorasoftware/posto/main/crates/posto-core/schemas/posto-index.schema.json",
+  "version": 0,
+  "collections": { "order": ["home", "posts", "authors"] },
+  "frontmatter": "yaml",
+  "media": {
+    "folders": [
+      { "name": "images", "input": "static/images", "output": "/images" }
+    ]
+  }
+}
+```
+
+An Eleventy site is described the same way. Paths start at the root of the site, so with `src` as the input folder they're `src/posts` and `src/_data/authors.json`.
+
+`$schema` is optional. With it, editors such as VS Code complete keys and mark mistakes. Posto also lists mistakes at the top of the sidebar, with the file and key. A key with a mistake is left out, and the rest of the file still counts.
+
+## Where the entries are
+
+A collection is in one place, named by one of these keys. All paths are relative to the site.
+
+| Key        | The collection is                                                             |
+| ---------- | ----------------------------------------------------------------------------- |
+| `path`     | A folder of Markdown or other text files, one per entry. `"."` is the site.   |
+| `dataFile` | One JSON, YAML, or TOML file with many entries.                               |
+| `file`     | One file and nothing else, such as a home page or `src/_data/site.json`.      |
+
+A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key.
+
+These narrow down a `path`:
+
+- **`include`** — globs for the files that belong, relative to `path`. Without it, every text file in the folder and its subfolders does. Use `["*.md"]` to leave out subfolders.
+- **`exclude`** — globs for files that don't belong.
+- **`layout`** — `"bundle"` when an entry can be a folder with an `index.md` and its images. Other files in such a folder aren't entries. The default, `"file"`, makes each file an entry.
+
+Files in no collection stay in the sidebar, in their folder.
+
+When a file fits several collections, it belongs to the most specific one: a `file` or `dataFile` first, then a glob that names a folder or a file, such as `blog/**/*.md`, then the longest `path`. A glob like `**/*.md` only names a type, so it doesn't count.
+
+## Fields
+
+`fields` lists what the form shows, in order. Leave it out to have Posto infer fields from each entry's frontmatter. Values in a file that `fields` doesn't mention are kept.
+
+| Type        | Control                   | Options                                                 |
+| ----------- | ------------------------- | ------------------------------------------------------- |
+| `string`    | One line of text          | `minlength`, `maxlength`                                |
+| `text`      | Several lines             | `minlength`, `maxlength`                                |
+| `number`    | Number                    | `min`, `max`                                            |
+| `boolean`   | Switch                    |                                                         |
+| `date`      | Date picker               | `time` to add a time, `quoted` to save it as text       |
+| `select`    | Dropdown                  | `values`: plain values, or `{ "value", "label" }`       |
+| `image`     | Image picker              | `media`, a folder by name; `mediaSource`, a CDN source  |
+| `reference` | Entry of another collection | `collection`; `value` and `label` templates           |
+| `object`    | Group of its own `fields` |                                                         |
+
+A reference stores the entry's path from the root of the site, or its ID for an entry of a data file. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
+
+Any field also takes:
+
+- **`label`**, **`description`**, and **`hidden`**. A `label` of `false` shows none.
+- **`required`**, **`default`**, and **`pattern`**. A pattern is a regular expression, or `{ "regex", "message" }`.
+- **`list`** — `true` for a list of values, or `{ "min", "max" }` to limit its length.
+- **`template`** and **`editBehavior`** — fill a string from other fields, such as `{fields.title|slug}`. `"controlled"` keeps it in step, and `"manual"` waits for the refresh button.
+- **`rows`** — lines the text box shows.
+
+`fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change.
+
+## Collections that the framework defines
+
+A file with the name of an Astro collection adjusts it. It can change how fields look: `label`, `description`, `hidden`, `template`, `rows`, a select's labels, and an image's `media` folder. Astro's schema still decides types and validation, so other keys on its fields have no effect, and Posto says so.
+
+```json
+{
+  "displayName": "Blog",
+  "fields": {
+    "pubDate": { "label": "Published" },
+    "layout": { "hidden": true },
+    "category": {
+      "options": { "values": [{ "value": "howto", "label": "How-to" }] }
+    }
+  }
+}
+```
+
+Two things can be added to Astro's schema:
+
+- A field it doesn't have, by giving a `type`.
+- A `type` for a field Posto can't edit otherwise.
+
+`path` and the other location keys replace what Posto worked out from the loader. Use them when it couldn't tell where a collection's files are.
+
+## Site settings
+
+| Key                 | Meaning                                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `project`           | `astro`, `eleventy`, `hugo`, or `generic`, for a site Posto doesn't recognize.                              |
+| `collections.order` | Collection names in sidebar order.                                                                          |
+| `frontmatter`       | `yaml`, `toml`, or `json`, for new files.                                                                   |
+| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                                          |
+| `media.folders`     | Folders that images are picked from. The first is the default.                                              |
+| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                            |
+
+Each of `media.folders` has a `name` for fields to use, the folder as `input`, and the address its files have on the site as `output`. With `"relative": true` content stores paths relative to the document instead, and `output` isn't needed.
+
+Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change.
