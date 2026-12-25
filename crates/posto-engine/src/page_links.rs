@@ -1,35 +1,38 @@
-//! Links between pages, which follow a page that's renamed.
+//! Links between pages and references to entries, which follow one that's
+//! renamed.
 //!
 //! A page is linked to by the path of its file, by a name that the framework
-//! has for it (`ref "posts/first"` in Hugo), or by its address. What names the
-//! page exactly is changed along with it. What only might, or leads to an
+//! has for it (`ref "posts/first"` in Hugo), or by its address, and an entry
+//! is referred to by its ID. What names it exactly is changed along with it. What only might, or leads to an
 //! address that nobody can tell beforehand, is reported.
 
 use crate::entry_files::moves_with;
+use crate::entry_references::{DataEntry, MovedEntry, References};
 use crate::media::addresses::Rewritten;
 use crate::media::image_library_references::{
     apply_image_library_reference_updates, plan_reference_updates, protected_ranges,
-    ImageLibraryReferenceUpdatePlan, MediaChange, MediaRelocation,
+    ImageLibraryReferenceUpdatePlan, MediaChange, MediaRelocation, Mentions,
 };
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::page_names::PageNames;
 use posto_core::project::routes::{readable_route, routes_equal, FileRoute, RouteIndex, SiteFiles};
-use posto_core::{DirFile, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
+use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
+use serde_json::Map;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Entries that are about to be renamed.
-pub struct PageRename<'a> {
+/// A site with links in it.
+#[derive(Clone, Copy)]
+pub struct LinkedSite<'a> {
     pub root: &'a str,
     pub config: &'a SiteConfig,
     pub adapter: &'a dyn ProjectAdapter,
-    /// The site's files, from before.
+    /// The site's files, from before any change.
     pub groups: &'a [FileGroup],
     pub routes: &'a RouteIndex,
     pub io: &'a dyn ProjectIo,
-    /// Each entry's file, from where and to where.
-    pub renames: &'a [(String, String)],
 }
 
 /// The changes that keep the site's links right.
@@ -83,33 +86,114 @@ pub fn broken_links_text(files: &[String]) -> String {
     )
 }
 
-/// Reads the site's text for links to the entries. Blocks.
-pub fn plan_link_updates(rename: &PageRename) -> LinkPlan {
-    let files = moved_files(rename.renames);
-    let folders = rename.renames.iter().map(|(from, to)| {
+/// Reads the site's text for links to entries that are to be renamed, given by
+/// their files from before and after. Blocks.
+pub fn plan_link_updates(site: &LinkedSite, renames: &[(String, String)]) -> LinkPlan {
+    LinkPlan {
+        updates: plan(site, renames, None, false),
+    }
+}
+
+/// The files, relative to the site, that link or refer to an entry, and would
+/// do so in vain without it. Blocks.
+pub fn linked_from(site: &LinkedSite, file: &FileEntry) -> Vec<String> {
+    let deleted = file.data_entry.as_ref().map(|entry| DataEntry {
+        collection: entry.collection.clone(),
+        id: entry.id.clone(),
+    });
+    // Whatever would change if it had another name.
+    let other_name = |path: &str| match path.rsplit_once('.') {
+        Some((path, extension)) if !extension.contains('/') => {
+            format!("{path}-deleted.{extension}")
+        }
+        _ => format!("{path}-deleted"),
+    };
+    let own = file.folder.as_ref().unwrap_or(&file.path);
+    let renames = match (&deleted, &file.folder) {
+        (Some(_), _) => Vec::new(),
+        (None, None) => vec![(file.path.clone(), other_name(&file.path))],
+        (None, Some(folder)) => {
+            let inside = file.path.strip_prefix(folder.as_str()).unwrap_or_default();
+            vec![(file.path.clone(), format!("{folder}-deleted{inside}"))]
+        }
+    };
+    let is_data = deleted.is_some();
+    let found = plan(site, &renames, deleted, true);
+    let relative = |path: &str| {
+        let path = path.strip_prefix(site.root).unwrap_or(path);
+        path.trim_start_matches('/').to_string()
+    };
+    // Its own links go with it.
+    let goes = |path: &str| {
+        let rest = path.strip_prefix(relative(own).as_str());
+        let is_moved = renames.iter().any(|(_, to)| path == relative(to));
+        !is_data && (is_moved || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    };
+    let folder = file
+        .folder
+        .as_ref()
+        .map(|folder| relative(folder) + "-deleted/");
+    let changed = found.writes.iter().map(|write| relative(&write.path));
+    let files: BTreeSet<_> = changed.chain(found.left_behind.iter().cloned()).collect();
+    let in_folder = |path: &str| {
+        folder
+            .as_ref()
+            .is_some_and(|folder| path.starts_with(folder))
+    };
+    let others = files.into_iter();
+    others
+        .filter(|path| !goes(path) && !in_folder(path))
+        .collect()
+}
+
+fn plan(
+    site: &LinkedSite,
+    renames: &[(String, String)],
+    deleted: Option<DataEntry>,
+    gone: bool,
+) -> ImageLibraryReferenceUpdatePlan {
+    let files = moved_files(renames);
+    let folders = renames.iter().map(|(from, to)| {
         let (from, to) = moves_with(from, to);
         MediaRelocation {
             from: from.to_string(),
             to: to.to_string(),
         }
     });
+    let entries = files.iter().filter(|file| can_have_frontmatter(&file.from));
+    let entries = entries.map(|file| MovedEntry {
+        from: file.from.clone(),
+        to: file.to.clone(),
+        values: match site.io.front_matter(&file.from) {
+            Some(found) => found.values.clone(),
+            None => Map::new(),
+        },
+    });
     let links = Links {
-        root: rename.root,
-        base: &rename.config.layout.base,
-        routes: rename.routes,
-        named: named_pages(rename, &files),
-        moved: moved_pages(rename, &files),
+        root: site.root,
+        base: &site.config.layout.base,
+        routes: site.routes,
+        named: named_pages(site, &files),
+        moved: moved_pages(site, &files, gone),
+        references: References::new(
+            site.root,
+            site.config,
+            site.adapter,
+            site.io,
+            entries.collect(),
+            deleted,
+            gone,
+        ),
     };
-    let updates = plan_reference_updates(&MediaChange {
-        root: rename.root,
-        config: rename.config,
-        groups: rename.groups,
+    plan_reference_updates(&MediaChange {
+        root: site.root,
+        config: site.config,
+        groups: site.groups,
         moved: files,
         folders: folders.collect(),
         library: None,
-        links: Some(&|path, text| links.rewrite(path, text)),
-    });
-    LinkPlan { updates }
+        mentions: Some(&links),
+    })
 }
 
 /// Every file that moves, with those in the folder that is all of an entry.
@@ -140,7 +224,7 @@ struct NamedPages {
     others: Vec<Vec<String>>,
 }
 
-fn named_pages(rename: &PageRename, files: &[MediaRelocation]) -> Option<NamedPages> {
+fn named_pages(rename: &LinkedSite, files: &[MediaRelocation]) -> Option<NamedPages> {
     let names = rename.adapter.page_names(rename.root, rename.io)?;
     let inside = |path: &str| {
         let path = path.strip_prefix(rename.root)?.trim_start_matches('/');
@@ -276,7 +360,7 @@ impl ProjectIo for Renamed<'_> {
     }
 }
 
-fn moved_pages(rename: &PageRename, files: &[MediaRelocation]) -> Vec<MovedPage> {
+fn moved_pages(rename: &LinkedSite, files: &[MediaRelocation], gone: bool) -> Vec<MovedPage> {
     let listed = rename.groups.iter().filter(|group| group.kind.is_none());
     let listed = listed.flat_map(|group| &group.files);
     let old: Vec<(&FileEntry, &str)> = listed
@@ -324,6 +408,10 @@ fn moved_pages(rename: &PageRename, files: &[MediaRelocation]) -> Vec<MovedPage>
         if from.is_empty() {
             return None;
         }
+        if gone {
+            let to = Some(format!("{from}-deleted"));
+            return Some(MovedPage { from, to });
+        }
         // The framework's rules only tell where it goes if they told where it
         // was.
         let known = first(&before, &entry.path)
@@ -341,13 +429,28 @@ struct Links<'a> {
     routes: &'a RouteIndex,
     named: Option<NamedPages>,
     moved: Vec<MovedPage>,
+    references: References<'a>,
 }
 
-impl Links<'_> {
+impl Mentions for Links<'_> {
+    fn concerns(&self, text: &str) -> bool {
+        self.references.concerns(text)
+    }
+
+    fn reference(&self, field: &Field, value: &str) -> Option<String> {
+        self.references.renamed(field, value)
+    }
+
     fn rewrite(&self, path: &str, text: &str) -> Rewritten {
+        // The parts of a Markdown file that show code as it is.
+        let examples = match path.rsplit_once('.') {
+            Some((_, "md" | "mdx" | "markdown")) => protected_ranges(text),
+            _ => Vec::new(),
+        };
         let mut found: Vec<(Range<usize>, Option<String>)> = Vec::new();
         self.find_names(text, &mut found);
-        self.find_addresses(path, text, &mut found);
+        self.find_addresses(path, text, &examples, &mut found);
+        self.references.find(path, text, &examples, &mut found);
         found.sort_by_key(|(range, _)| range.start);
         let mut rewritten = Rewritten::default();
         let mut done = 0;
@@ -369,7 +472,9 @@ impl Links<'_> {
         rewritten.text.push_str(&text[done..]);
         rewritten
     }
+}
 
+impl Links<'_> {
     fn find_names(&self, text: &str, found: &mut Vec<(Range<usize>, Option<String>)>) {
         let Some(named) = &self.named else { return };
         for link in named.names.links.captures_iter(text) {
@@ -390,6 +495,7 @@ impl Links<'_> {
         &self,
         path: &str,
         text: &str,
+        examples: &[Range<usize>],
         found: &mut Vec<(Range<usize>, Option<String>)>,
     ) {
         if self.moved.is_empty() {
@@ -400,10 +506,6 @@ impl Links<'_> {
         let fields = match is_document {
             true => text.len() - parse_file(text).body.len(),
             false => text.len(),
-        };
-        let examples = match path.rsplit_once('.') {
-            Some((_, "md" | "mdx" | "markdown")) => protected_ranges(text),
-            _ => Vec::new(),
         };
         for page in &self.moved {
             let readable = readable_route(&page.from);
@@ -429,7 +531,7 @@ impl Links<'_> {
                 }
             }
         }
-        self.find_relative(path, text, &examples, found);
+        self.find_relative(path, text, examples, found);
     }
 
     /// `../first/`, from the address of the document's own page.

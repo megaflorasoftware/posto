@@ -186,7 +186,7 @@ pub fn rename_file_media_item(
         }],
         folders: Vec::new(),
         library: None,
-        links: None,
+        mentions: None,
     });
     if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
         return Ok(MediaOutcome::Asks(plan.left_behind));
@@ -468,7 +468,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
                 entry_ids,
                 relocations: &[relocation],
             }),
-            links: None,
+            mentions: None,
         })
     };
     if let Some(error) = library_filename_error(asset, filename) {

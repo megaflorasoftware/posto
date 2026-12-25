@@ -21,7 +21,9 @@ use posto_engine::file_actions::{
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
 use posto_engine::file_paths::moved_path;
-use posto_engine::page_links::{broken_links_text, plan_link_updates, LinkPlan, PageRename};
+use posto_engine::page_links::{
+    broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite,
+};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -394,15 +396,17 @@ impl Workspace {
         ));
         let planned = self.session.update(cx, |session, cx| {
             session.change_files(cx, move |_| {
-                plan_link_updates(&PageRename {
-                    root: &root,
-                    config: &config,
-                    adapter: data.adapter(),
-                    groups: &data.groups,
-                    routes: &data.routes,
-                    io: &NativeIo,
-                    renames: &renames,
-                })
+                plan_link_updates(
+                    &LinkedSite {
+                        root: &root,
+                        config: &config,
+                        adapter: data.adapter(),
+                        groups: &data.groups,
+                        routes: &data.routes,
+                        io: &NativeIo,
+                    },
+                    &renames,
+                )
             })
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -579,14 +583,25 @@ impl Workspace {
     }
 
     /// The row in the sidebar has already asked, but not about a folder that
-    /// goes with the file.
+    /// goes with the file, or about what refers to it.
     fn delete_file(&mut self, file: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         let Some(site) = &self.site else { return };
         let site = site.read(cx);
-        let (root, config, file) = (site.root(), site.data.schemas.config.clone(), file.clone());
-        let found = cx
-            .background_executor()
-            .spawn(async move { deletion(&root, &config, &file) });
+        let (root, data, file) = (site.root(), site.data.clone(), file.clone());
+        let found = cx.background_executor().spawn(async move {
+            let config = &data.schemas.config;
+            let mut found = deletion(&root, config, &file);
+            let site = LinkedSite {
+                root: &root,
+                config,
+                adapter: data.adapter(),
+                groups: &data.groups,
+                routes: &data.routes,
+                io: &NativeIo,
+            };
+            found.linked_from = linked_from(&site, &found.file);
+            found
+        });
         cx.spawn_in(window, async move |this, cx| {
             let deletion = found.await;
             this.update_in(cx, |this, window, cx| {

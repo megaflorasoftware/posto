@@ -109,11 +109,15 @@ A page's file name is mostly part of its address, so links to it have to change 
 - Links by the framework's own name for a page: `ref` and `relref` in Hugo, `post_url` and `link` in Jekyll, and `@/` paths in Zola.
 - Links by the page's address, such as `/blog/first/`, when Posto knows both the old and the new one.
 
+References to an entry follow it too: the values of `reference()` fields in an Astro site, and of reference fields that you [describe](/frameworks/describing-collections/) for any other. Posto changes them in frontmatter, data files, and component props, and in an Astro site's `getEntry()` calls that name the entry. It goes by the field's collection, so the same word elsewhere stays. Fields that Posto only guesses to be references, such as `author` in a Jekyll site, hold names and stay as they are.
+
 If a link seems to be to the page but Posto can't be sure, it leaves the link alone. It lists the files with such links before it renames the page, so that you can cancel. When a filename template renames the page as you type its title, and on phones, it tells you afterwards instead.
 
 An address on another site isn't changed, nor are links that others have to yours.
 
 ## Deleting an entry
+
+If others link or refer to the entry, Posto says in which files before it deletes the entry. It doesn't change those files, and some frameworks don't build a site with a reference to something that's gone.
 
 Deleting an entry that is a folder deletes everything in it. Posto counts the other files first, including hidden ones and folders such as `build`, and asks.
 

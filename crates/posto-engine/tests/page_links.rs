@@ -6,10 +6,22 @@ use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
+use posto_core::FileEntry;
 use posto_engine::entry_files::rename_entries;
-use posto_engine::file_groups::load_physical_groups;
-use posto_engine::page_links::{broken_links_text, plan_link_updates, PageRename};
+use posto_engine::file_groups::{load_data_groups, load_physical_groups};
+use posto_engine::page_links::{broken_links_text, linked_from, plan_link_updates, LinkedSite};
 use posto_engine::schemas::Schemas;
+
+fn written(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for (path, content) in files {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        std::fs::write(path, content).expect("file");
+    }
+    let root = dir.path().canonicalize().expect("root").to_text();
+    (dir, root)
+}
 
 /// Renames an entry of a site. The files whose links it changed, and those with
 /// links that stayed.
@@ -24,15 +36,17 @@ fn rename_in(root: &str, from: &str, to: &str) -> (Vec<String>, Vec<String>) {
         io: &NativeIo,
     });
     let renames = [(format!("{root}/{from}"), format!("{root}/{to}"))];
-    let plan = plan_link_updates(&PageRename {
-        root,
-        config: &config,
-        adapter,
-        groups: &groups,
-        routes: &RouteIndex::new(routes, &[]),
-        io: &NativeIo,
-        renames: &renames,
-    });
+    let plan = plan_link_updates(
+        &LinkedSite {
+            root,
+            config: &config,
+            adapter,
+            groups: &groups,
+            routes: &RouteIndex::new(routes, &[]),
+            io: &NativeIo,
+        },
+        &renames,
+    );
     let left_behind = plan.left_behind().to_vec();
     let changed = plan.changed().map(str::to_string).collect();
     rename_entries(&renames).0.expect("renamed");
@@ -43,13 +57,7 @@ fn rename_in(root: &str, from: &str, to: &str) -> (Vec<String>, Vec<String>) {
 /// Renames an entry in a site of these files. The files as they are after it,
 /// and those with links that stayed.
 fn renamed(files: &[(&str, &str)], from: &str, to: &str) -> (Vec<(String, String)>, Vec<String>) {
-    let dir = tempfile::tempdir().expect("temp dir");
-    for (path, content) in files {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
-        std::fs::write(path, content).expect("file");
-    }
-    let root = dir.path().canonicalize().expect("root").to_text();
+    let (_dir, root) = written(files);
     let (_, left_behind) = rename_in(&root, from, to);
     let read = |path: String| {
         let text = std::fs::read_to_string(format!("{root}/{path}")).expect(&path);
@@ -248,6 +256,239 @@ fn astro_and_eleventy_links_go_by_path_and_address() {
     let expected = "---\n---\n[a](./second.md) [b](/first/) [c](/first/#more) `/first/`\n";
     assert_eq!(text(&after, "index.md"), expected);
     assert_eq!(left, ["index.md"]);
+}
+
+/// An Astro site with a reference in every place that can have one. Astro 7.5
+/// doesn't build one with a reference to an entry that isn't there.
+fn astro() -> Vec<(&'static str, &'static str)> {
+    const REFERENCE: &str = r#"{ "anyOf": [ { "type": "string" },
+        { "type": "object", "properties": { "id": { "type": "string" }, "collection": { "type": "string" } }, "required": ["id", "collection"] },
+        { "type": "object", "properties": { "slug": { "type": "string" }, "collection": { "type": "string" } }, "required": ["slug", "collection"] } ] }"#;
+    let schema = |fields: &str| -> &'static str {
+        let fields = fields.replace("REF", REFERENCE);
+        String::leak(format!(
+            r#"{{ "type": "object", "properties": {{ {fields} }} }}"#
+        ))
+    };
+    vec![
+        ("astro.config.mjs", "export default {};"),
+        (
+            "src/content.config.ts",
+            "import { defineCollection, reference, z } from 'astro:content';\n\
+             import { file, glob } from 'astro/loaders';\n\
+             const at = (base, pattern) => glob({ pattern, base: `./src/content/${base}` });\n\
+             const people = defineCollection({ loader: at('people', '**/*.md'), schema: z.object({ name: z.string(), boss: reference('people') }) });\n\
+             const teams = defineCollection({ loader: at('teams', '**/*.json'), schema: z.object({ lead: reference('people'), name: z.string() }) });\n\
+             const links = defineCollection({ loader: file('src/links.yaml'), schema: z.object({ by: reference('people'), label: z.string() }) });\n\
+             const posts = defineCollection({ loader: at('posts', '**/*.{md,mdx}'), schema: z.object({ title: z.string(), editors: z.array(reference('people')),\n\
+               credits: z.array(z.object({ who: reference('people'), role: z.string() })), link: reference('links') }) });\n\
+             export const collections = { people, teams, links, posts };",
+        ),
+        (
+            ".astro/collections/people.schema.json",
+            schema(r#""name": { "type": "string" }, "boss": REF"#),
+        ),
+        (
+            ".astro/collections/teams.schema.json",
+            schema(r#""lead": REF, "name": { "type": "string" }"#),
+        ),
+        (
+            ".astro/collections/links.schema.json",
+            schema(r#""by": REF, "label": { "type": "string" }"#),
+        ),
+        (
+            ".astro/collections/posts.schema.json",
+            schema(
+                r#""title": { "type": "string" }, "editors": { "type": "array", "items": REF },
+                "credits": { "type": "array", "items": { "type": "object", "properties": { "who": REF, "role": { "type": "string" } } } },
+                "link": REF"#,
+            ),
+        ),
+        ("src/content/people/ada.md", "---\nname: Ada\n---\n"),
+        ("src/content/people/ada-l.md", "---\nname: ada\nboss: ada # the boss\n---\n"),
+        ("src/content/teams/core.json", "{ \"name\": \"ada\",  \"lead\": \"ada\" }\n"),
+        ("src/links.yaml", "- id: one\n  label: ada\n  by: ada\n"),
+        (
+            "src/content/posts/one.md",
+            "---\ntitle: ada\neditors: [ada-l, ada]\ncredits:\n  - role: ada\n    who: ada\nlink: one\n---\nada\n",
+        ),
+        (
+            "src/content/posts/two.mdx",
+            "---\ntitle: Two\n---\nimport Person from '../../components/Person.astro';\n\n\
+             <Person id=\"ada\" note=\"ada\" others={['ada', 'ada-l']} />\n\n\
+             A <Person note='id=\"ada\"' id={\"ada\"}/> and `<Person id=\"ada\"/>`.\n",
+        ),
+        (
+            "src/components/Person.astro",
+            "---\nimport { getEntry, type CollectionEntry } from 'astro:content';\n\
+             interface Props { id: CollectionEntry<'people'>['id']; others?: CollectionEntry<'people'>['id'][]; note?: string }\n---\n",
+        ),
+        (
+            "src/pages/index.astro",
+            "---\nimport { getEntry } from 'astro:content';\nimport Person from '../components/Person.astro';\n\
+             const ada = await getEntry('people', 'ada');\nconst one = await getEntry('links', 'ada');\n---\n\
+             <Person id=\"ada\" note=\"ada\" />\n",
+        ),
+    ]
+}
+
+#[test]
+fn references_follow_a_renamed_entry() {
+    let files = astro();
+    let (after, left) = renamed(
+        &files,
+        "src/content/people/ada.md",
+        "src/content/people/Ada Lovelace.md",
+    );
+    assert_eq!(left, Vec::<String>::new());
+    // Only what names the entry, by the ID that Astro makes of its name.
+    for (path, expected) in [
+        ("src/content/people/ada-l.md", "---\nname: ada\nboss: \"ada-lovelace\" # the boss\n---\n"),
+        (
+            "src/content/teams/core.json",
+            "{ \"name\": \"ada\",  \"lead\": \"ada-lovelace\" }\n",
+        ),
+        ("src/links.yaml", "- id: one\n  label: ada\n  by: \"ada-lovelace\"\n"),
+        (
+            "src/content/posts/one.md",
+            "---\ntitle: ada\neditors: [ada-l, \"ada-lovelace\"]\ncredits:\n  - role: ada\n    who: \"ada-lovelace\"\nlink: one\n---\nada\n",
+        ),
+        (
+            "src/content/posts/two.mdx",
+            "---\ntitle: Two\n---\nimport Person from '../../components/Person.astro';\n\n\
+             <Person id=\"ada-lovelace\" note=\"ada\" others={['ada-lovelace', 'ada-l']} />\n\n\
+             A <Person note='id=\"ada\"' id={\"ada-lovelace\"}/> and `<Person id=\"ada\"/>`.\n",
+        ),
+        (
+            "src/pages/index.astro",
+            "---\nimport { getEntry } from 'astro:content';\nimport Person from '../components/Person.astro';\n\
+             const ada = await getEntry('people', 'ada-lovelace');\nconst one = await getEntry('links', 'ada');\n---\n\
+             <Person id=\"ada-lovelace\" note=\"ada\" />\n",
+        ),
+    ] {
+        assert_eq!(text(&after, path), expected, "{path}");
+    }
+}
+
+/// An ID that the entry gives itself stays when its file is renamed.
+#[test]
+fn an_entry_with_an_id_of_its_own_keeps_it() {
+    let mut files = astro();
+    for (path, text) in &mut files {
+        if *path == "src/content/people/ada.md" {
+            *text = "---\nname: Ada\nslug: ada\n---\n";
+        }
+    }
+    let to = "src/content/people/other.md";
+    let (after, _) = renamed(&files, "src/content/people/ada.md", to);
+    assert!(text(&after, "src/links.yaml").contains("by: ada\n"));
+}
+
+/// `.posto/` can have references in any framework. What Posto guesses are names.
+#[test]
+fn references_from_posto_follow_and_guesses_do_not() {
+    let posts = r#"{ "path": "content/posts", "fields": { "title": { "type": "string" },
+        "next": { "type": "reference", "options": { "collection": "posts" } },
+        "maps": { "type": "reference", "list": true, "options": { "collection": "places", "value": "{filename}" } } } }"#;
+    let files = [
+        ("hugo.toml", ""),
+        (".posto/collections/posts.json", posts),
+        (".posto/collections/places.json", r#"{ "path": "places" }"#),
+        ("content/posts/trip/index.md", PAGE),
+        ("places/trip.md", PAGE),
+        (
+            "content/posts/one.md",
+            "---\ntitle: trip\nnext: trip\nmaps: [trip]\ntags: [trip]\n---\n",
+        ),
+    ];
+    let to = "content/posts/journey/index.md";
+    let (after, _) = renamed(&files, "content/posts/trip/index.md", to);
+    assert_eq!(
+        text(&after, "content/posts/one.md"),
+        "---\ntitle: trip\nnext: \"journey\"\nmaps: [trip]\ntags: [trip]\n---\n"
+    );
+    let (after, _) = renamed(&files, "places/trip.md", "places/town.md");
+    assert_eq!(
+        text(&after, "content/posts/one.md"),
+        "---\ntitle: trip\nnext: trip\nmaps: [\"town\"]\ntags: [trip]\n---\n"
+    );
+
+    let post = "---\nauthor: ada\n---\n";
+    let files = [
+        ("_config.yml", "collections: [authors]\n"),
+        ("Gemfile", ""),
+        ("_authors/ada.md", PAGE),
+        ("_posts/2024-01-05-a.md", post),
+    ];
+    let (after, _) = renamed(&files, "_authors/ada.md", "_authors/bob.md");
+    assert_eq!(text(&after, "_posts/2024-01-05-a.md"), post);
+}
+
+/// The files that refer to an entry, which is what's asked about before it's
+/// deleted.
+fn linked(files: &[(&str, &str)], path: &str, folder: Option<&str>, id: Option<&str>) -> String {
+    let (_dir, root) = written(files);
+    let adapter = project_adapter(detect_project(&root, &NativeIo).expect("project").kind);
+    let config = Schemas::load(&root, adapter, &NativeIo, None).config;
+    let mut groups = load_physical_groups(&root).expect("listed");
+    groups.extend(load_data_groups(&root, Some(&config)));
+    let mut all = groups.iter().flat_map(|group| &group.files);
+    let file = all.find(|file| {
+        let entry = file.data_entry.as_ref().map(|entry| entry.id.as_str());
+        file.path == format!("{root}/{path}") && entry == id
+    });
+    let file = FileEntry {
+        folder: folder.map(|folder| format!("{root}/{folder}")),
+        ..file.expect(path).clone()
+    };
+    let routes = adapter.file_routes(&SiteFiles {
+        root: &root,
+        config: &config,
+        groups: &groups,
+        io: &NativeIo,
+    });
+    let site = LinkedSite {
+        root: &root,
+        config: &config,
+        adapter,
+        groups: &groups,
+        routes: &RouteIndex::new(routes, &[]),
+        io: &NativeIo,
+    };
+    linked_from(&site, &file).join(" ")
+}
+
+#[test]
+fn says_who_refers_to_an_entry() {
+    let files = astro();
+    let everyone = "src/content/people/ada-l.md src/content/posts/one.md \
+                    src/content/posts/two.mdx src/content/teams/core.json src/links.yaml \
+                    src/pages/index.astro";
+    assert_eq!(
+        linked(&files, "src/content/people/ada.md", None, None),
+        everyone
+    );
+    let link = linked(&files, "src/links.yaml", None, Some("one"));
+    assert_eq!(link, "src/content/posts/one.md");
+    assert_eq!(linked(&files, "src/content/posts/one.md", None, None), "");
+
+    // Also by an ID or an address of its own, but not from its own folder.
+    let files = [
+        ("zola.toml", "base_url = \"https://example.org\"\n"),
+        (
+            "content/blog/trip/index.md",
+            "+++\npath = \"start\"\n+++\n[me](/start/)",
+        ),
+        ("content/blog/trip/more.md", "+++\n+++\n[up](/start/)"),
+        ("content/a.md", "+++\n+++\n[a](/start/)"),
+        ("content/b.md", "+++\n+++\n[b](@/blog/trip/index.md)"),
+        ("content/c.md", "+++\n+++\n![c](./blog/trip/a.jpg)"),
+        ("content/d.md", "+++\n+++\n[d](/started/)"),
+        ("content/blog/trip/a.jpg", ""),
+    ];
+    let trip = "content/blog/trip/index.md";
+    let found = linked(&files, trip, Some("content/blog/trip"), None);
+    assert_eq!(found, "content/a.md content/b.md content/c.md");
 }
 
 /// Renames the entry `POSTO_FROM` of a copy of a real site to `POSTO_TO`, for

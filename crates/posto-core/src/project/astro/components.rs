@@ -115,6 +115,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
                     .map(|entry| CollectionSchema {
                         name: entry.name.clone(),
                         fields: entry.fields.clone(),
+                        files: None,
                     })
                     .collect()
             }),

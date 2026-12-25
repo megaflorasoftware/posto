@@ -37,6 +37,8 @@ When the upstream branch has new commits—because another person published or y
 
 Pulling updates the local repository, then refreshes project detection, the file list, schemas, and the open file. Your unpublished edits stay. If you and someone else changed the same part of a file, the file has the published version, and yours is kept beside it as `post (yours).md`, also when you both added a file of that name. Posto says which files those are. Copy over what you need, then delete the extra file, because it would be published like any other. A file that you edited and someone else deleted stays where it is. A pull is blocked if unpublished changes outside the selected project conflict with incoming changes; resolve those repository changes with Git before trying again.
 
+While Posto pulls, your unpublished edits can be in Git's stash for a moment. If Posto is closed or stops right then, it puts them back the next time you open the project, and tells you so. Stashes that you made yourself stay as they are.
+
 Files that Posto [leaves out](#what-posto-leaves-out), or that `.gitignore` lists, aren't in Git, so yours may be the only copy. If a pull or another branch has a different version of one, nothing changes and Posto names the file. Before a pull, move or delete yours. When you switch branches, Posto asks whether to replace it.
 
 Pull before starting a new edit so your work begins from the latest published version.

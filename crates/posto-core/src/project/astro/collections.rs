@@ -12,8 +12,8 @@ use crate::project::astro::content_config::{
 };
 use crate::schema::matching::takes_entries;
 use crate::types::{
-    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, IdScheme,
-    MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
+    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryFiles, EntryType, Field,
+    IdScheme, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -373,6 +373,22 @@ fn collection_entry(
     })
 }
 
+/// The files of a collection that has no entry in the config.
+fn data_files(name: &str, source: &CollectionSource) -> Option<EntryFiles> {
+    match &source.location {
+        Location::Folder {
+            base,
+            include,
+            exclude,
+        } if collection_entry(name, source, Vec::new()).is_none() => Some(EntryFiles {
+            path: base.clone(),
+            include: include.clone(),
+            exclude: exclude.clone(),
+        }),
+        _ => None,
+    }
+}
+
 /// A reference whose entries can't be listed is edited as its ID. Those that
 /// can are of the collections Posto lists files of, and of image libraries. The
 /// site's own IDs can't be worked out.
@@ -435,6 +451,7 @@ pub fn build_astro_config(
                 collection_schemas.push(CollectionSchema {
                     name: name.clone(),
                     fields: fields.clone(),
+                    files: source.and_then(|source| data_files(name, source)),
                 });
                 fields
             }

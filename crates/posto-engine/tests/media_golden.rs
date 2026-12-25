@@ -333,7 +333,7 @@ fn run(case: &Case) -> Result<Value, String> {
                     entry_ids: &PATH_ENTRY_IDS,
                     relocations: &relocations,
                 }),
-                links: None,
+                mentions: None,
             });
             apply_image_library_reference_updates(&plan)?;
             Ok(json!(plan))
