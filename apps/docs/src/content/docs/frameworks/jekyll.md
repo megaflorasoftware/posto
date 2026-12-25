@@ -14,11 +14,11 @@ Posto opens a [Jekyll](https://jekyllrb.com/) site without any setup, including 
 - Data files in `_data`. A list, or a map of similar items, has an entry for each. Any other file is one form. Files in a folder with more than twelve of them, and files more than one folder deep, aren't listed.
 - **Site settings**, which is `_config.yml` itself. Jekyll reads it only when it starts, so restart the preview after changing it.
 
-`collections_dir`, `source`, `data_dir`, `layouts_dir`, `include`, and `exclude` all count.
+`collections_dir`, `source`, `data_dir`, `layouts_dir`, `markdown_ext`, `include`, and `exclude` all count.
 
 ## Post file names
 
-Jekyll takes a post's date from its file name and leaves out a post without one. A new post gets today's date, and keeps its date when you rename it. Posto lists posts without a date in the site's notices.
+Jekyll takes a post's date from its file name and leaves out a post without one. A new post gets today's date, and keeps its date when you rename it. That goes for every file in a `_posts` folder, also when you [describe the collection](/frameworks/describing-collections/) yourself or give it another name. Posto lists posts without a date in the site's notices.
 
 ## Fields
 

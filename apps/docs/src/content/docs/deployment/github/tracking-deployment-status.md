@@ -25,8 +25,8 @@ If you are not signed in, choose **Continue with GitHub**, enter the one-time de
 
 On desktop, Posto looks for the address in this order, and skips placeholders such as `localhost` and `example.org`:
 
-1. The framework's config: Astro's `site` with `base`, Hugo's `baseURL`, or Jekyll's `url` with `baseurl`. The value has to be written out in the config, or in a constant that it uses.
-2. A `CNAME` file in the folder of static files (`public` for Astro, `static` for Hugo) or at the top of the site.
+1. The framework's config: Astro's `site` with `base`, Hugo's `baseURL`, Jekyll's `url` with `baseurl`, or Zola's `base_url`. The value has to be written out in the config, or in a constant that it uses.
+2. A `CNAME` file in the folder of static files (`public` for Astro, `static` for Hugo and Zola) or at the top of the site.
 3. `homepage` in `package.json`, unless it's the page of a repository.
 4. GitHub Pages.
 

@@ -25,9 +25,10 @@ Some servers don't start while a file has a mistake. Hugo's doesn't when a page'
 ### How Posto finds a file's page
 
 - **Astro**: pages are the files in `src/pages` (or `pages` in your `srcDir`). An entry of a content collection is where a dynamic page puts it: Posto reads which collection a page such as `src/pages/blog/[...slug].astro` passes to `getCollection()`, and whether its `params` use the entry's ID or a field. It follows functions in the site's own files, but not in packages. Starlight's docs are at the top of the site.
-- **Eleventy**: Posto runs `eleventy --to=json` in the background once the preview is up, and again after changes. Its output goes to a temporary folder. Until it has answered, and for drafts it leaves out, Posto goes by the file's path and any `permalink` that isn't a template.
+- **Eleventy**: Posto runs `eleventy --to=json` in the background once the preview is up, and again after changes. Its output goes to a temporary folder. Until it has answered, for drafts it leaves out, and for templates in JavaScript, Posto goes by the file's path and any `permalink` that isn't a template.
 - **Hugo**: the same, with `hugo list all`.
 - **Jekyll**: Posto applies the `permalink`, `collections`, `defaults` and `exclude` settings in `_config.yml` and in front matter.
+- **Zola**: Posto applies `slug`, `path`, and `render` in front matter, and leaves the date out of a file's name.
 - **HTML**: a page is at its file's path, and an `index.html` at its folder's.
 
 Unless a page is sure to exist, Posto asks the running site for it before the preview goes there.

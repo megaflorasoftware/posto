@@ -14,7 +14,7 @@ When you open a site, Posto:
 3. **Installs the project's dependencies** with its package manager: the one in `packageManager` in `package.json`, or else the one whose lockfile the project has (npm, pnpm, Yarn, or Bun).
 4. **Starts the development server** and connects the preview pane to it.
 
-Posto doesn't install Bun, Hugo, or Ruby. If one is missing, the preview says where to get it; select **Retry** once it's installed.
+Posto doesn't install Bun, Hugo, Ruby, or Zola. If one is missing, the preview says where to get it; select **Retry** once it's installed.
 
 Posto shows each setup step as it runs. The first setup takes the longest; later sessions reuse the installed toolchain and dependencies.
 
@@ -26,7 +26,7 @@ Posto uses the first of these that the site has:
 
 1. The command in `.posto/index.json`.
 2. The `dev` script in `package.json`, or else its `start` script. Posto adds `--port` with a free port.
-3. The framework's own command, for Astro, Eleventy, Hugo, and Jekyll. Hugo and Jekyll also show drafts and future posts this way. Posto's command for Hugo needs version 0.123 or later.
+3. The framework's own command, for Astro, Eleventy, Hugo, Jekyll, and Zola. Hugo and Jekyll also show drafts and future posts this way, and Zola drafts. Posto's command for Hugo needs version 0.123 or later.
 4. Its own server for plain HTML, if there is an `index.html` at the top of the site. It needs nothing installed, and reloads the page when a file changes. It serves only files inside the site's folder, and none whose name starts with a dot, except in `.well-known`.
 
 Set a command if a site needs something else. `{port}` stands for the port to serve on, which is also in the `PORT` environment variable:
