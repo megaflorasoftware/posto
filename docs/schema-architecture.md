@@ -143,9 +143,14 @@ parser reads every key they offer.
 Beyond detection, derived config, invalidation, components and entry IDs, which
 exist today:
 
-- **Layout:** the static folder and its public URL (Astro `public/`, Hugo
-  `static/`), folders the build writes (skipped when listing and watching, and
-  not published unless the site commits them), and source media folders.
+- **Layout** (`SiteLayout`): the static folders and the public URL of each
+  (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
+  source media folders, the base path that references need, and whether a page
+  has the files beside its `index`. `reference` turns a file into what a
+  document writes for it, and `files_at` turns an address into the files it can
+  be. No layout has a folder the build writes. Those are listed apart: they're
+  skipped when listing and watching, and not published unless the site commits
+  them.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
 - **Frontmatter:** the formats the framework reads and its default for new

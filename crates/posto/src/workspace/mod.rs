@@ -467,7 +467,7 @@ impl Workspace {
         let developer_mode = crate::preferences::developer_mode(cx);
         self.files.update(cx, |files, cx| {
             files.set_developer_mode(developer_mode, cx);
-            files.set_files(&root, &data.groups, Some(config), cx);
+            files.set_files(&root, &data.groups, Some(&**config), cx);
             files.set_notices(data.notices(), cx)
         });
         self.show_seo_site(cx);
@@ -479,7 +479,7 @@ impl Workspace {
         let config = &site.read(cx).data.schemas.config;
         let seo = SeoSite {
             root: site.read(cx).root(),
-            media: config.media.first().cloned(),
+            config: config.clone(),
             cdn_public_urls: config
                 .cdn_sources
                 .iter()

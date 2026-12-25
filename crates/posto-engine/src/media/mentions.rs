@@ -4,12 +4,13 @@
 //! a component, only show it once they're rendered.
 
 use posto_core::frontmatter::{can_have_frontmatter, parse_file};
+use posto_core::project::layout::SiteLayout;
 use posto_core::project::routes::{FileRoute, RouteIndex};
 use posto_core::FileGroup;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-use super::image_library_references::group_paths;
+use super::site_text::list_site;
 
 /// An image, by everything that can refer to it.
 #[derive(Clone, Debug, Default)]
@@ -18,6 +19,8 @@ pub struct MentionedImage {
     pub root: String,
     /// Its file, if it's one of the site's.
     pub path: Option<String>,
+    /// Where the site serves its files from.
+    pub layout: SiteLayout,
     /// Its entry in an image library.
     pub entry_id: Option<String>,
     /// Where it was published.
@@ -62,9 +65,13 @@ impl MentionedImage {
         if reference.starts_with('.') {
             return false;
         }
-        // From the top of `public`, or through an alias of a folder.
+        // From the top of the site, or through an alias of a folder.
         let absolute = reference.trim_start_matches('/');
-        if *path == format!("{}/public/{absolute}", self.root) {
+        let mut files = self
+            .layout
+            .files_at(&self.root, &format!("/{absolute}"))
+            .into_iter();
+        if files.any(|file| file == *path) {
             return true;
         }
         let aliased = match absolute.split_once('/') {
@@ -76,9 +83,11 @@ impl MentionedImage {
 
     /// Whether a page, as [`decoded`], shows it.
     pub fn in_page(&self, page: &str) -> bool {
-        let below_root = |path: &String| {
-            let path = path.strip_prefix(&self.root)?;
-            Some(path.strip_prefix("/public").unwrap_or(path).to_string())
+        // One the site doesn't serve as it is keeps its path while it's edited,
+        // or its name.
+        let below_root = |path: &String| match self.layout.url_of(&self.root, path) {
+            Some(url) => Some(decoded(&url)),
+            None => Some(path.strip_prefix(&self.root)?.to_string()),
         };
         let file = self.path.as_ref().and_then(below_root);
         if file.is_some_and(|file| page.contains(&file)) {
@@ -97,7 +106,7 @@ impl MentionedImage {
 
 /// Whether `id` is a value in the document: in quotes, or a whole value of its
 /// fields. As a mere word it could be about anything.
-fn has_value(document: &str, text: &str, id: &str) -> bool {
+pub(super) fn has_value(document: &str, text: &str, id: &str) -> bool {
     let quoted = text.match_indices(id).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         before.is_some_and(|c| "\"'`".contains(c))
@@ -177,7 +186,9 @@ pub fn document_routes(
             Vec::new()
         }
     };
-    group_paths(groups).into_iter().flat_map(pages).collect()
+    let site = list_site(&image.root, groups);
+    let paths = site.text.into_iter().map(|text| text.path);
+    paths.flat_map(pages).collect()
 }
 
 /// Pages that are worth rendering to look for an image in them.
@@ -200,7 +211,7 @@ mod tests {
             root: "/site".into(),
             path: Some("/site/src/media/north/fjord.png".into()),
             entry_id: Some("north/fjord".into()),
-            url: None,
+            ..MentionedImage::default()
         }
     }
 

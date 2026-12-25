@@ -8,27 +8,9 @@ use posto_engine::current_file::AUTOSAVE_DELAY;
 use posto_engine::media::image_library_assets::{
     load_library, store_key, LibrarySnapshot, LibraryStores,
 };
-use posto_engine::media::public_media_files::{public_media_files, source_image_files};
+use posto_engine::media::public_media_files::MediaFolder;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Media that isn't in a library.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MediaFolder {
-    /// Any file in `public`.
-    Public,
-    /// The images in `src`.
-    Source,
-}
-
-impl MediaFolder {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Public => "public",
-            Self::Source => "src",
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct FolderListing {
@@ -148,32 +130,30 @@ impl MediaIndex {
     }
 
     /// A folder's files, which start being read the first time.
-    pub fn folder(this: &Entity<Self>, folder: MediaFolder, cx: &mut App) -> Arc<FolderListing> {
-        if let Some(state) = this.read(cx).folders.get(&folder) {
+    pub fn folder(this: &Entity<Self>, folder: &MediaFolder, cx: &mut App) -> Arc<FolderListing> {
+        if let Some(state) = this.read(cx).folders.get(folder) {
             return state.listing.clone();
         }
         this.update(cx, |this, cx| this.load_folder(folder, cx));
         Arc::default()
     }
 
-    fn load_folder(&mut self, folder: MediaFolder, cx: &mut Context<Self>) {
-        let state = self.folders.entry(folder).or_default();
+    fn load_folder(&mut self, folder: &MediaFolder, cx: &mut Context<Self>) {
+        let state = self.folders.entry(folder.clone()).or_default();
         if state.loading {
             state.stale = true;
             return;
         }
         state.loading = true;
-        let root = self.root.clone();
-        let list = cx.background_executor().spawn(async move {
-            match folder {
-                MediaFolder::Public => public_media_files(&root),
-                MediaFolder::Source => source_image_files(&root),
-            }
+        let (root, folder) = (self.root.clone(), folder.clone());
+        let list = cx.background_executor().spawn({
+            let folder = folder.clone();
+            async move { folder.list(&root) }
         });
         cx.spawn(async move |this, cx| {
             let listed = list.await;
             this.update(cx, |this, cx| {
-                let state = this.folders.entry(folder).or_default();
+                let state = this.folders.entry(folder.clone()).or_default();
                 state.loading = false;
                 state.listing = Arc::new(match listed {
                     Ok(listed) => FolderListing {
@@ -190,7 +170,7 @@ impl MediaIndex {
                     },
                 });
                 if std::mem::take(&mut state.stale) {
-                    this.load_folder(folder, cx);
+                    this.load_folder(&folder, cx);
                 }
                 cx.notify();
             })
@@ -208,7 +188,7 @@ impl MediaIndex {
         self.reload(
             |root, library| LibraryStores::touches(root, library, paths),
             |root, folder| {
-                let inside = format!("{root}/{}", folder.name());
+                let inside = folder.root(root);
                 paths.iter().any(|path| path.starts_with(&inside))
             },
             cx,
@@ -218,7 +198,7 @@ impl MediaIndex {
     fn reload(
         &mut self,
         library_changed: impl Fn(&str, &MediaLibrary) -> bool,
-        folder_changed: impl Fn(&str, MediaFolder) -> bool,
+        folder_changed: impl Fn(&str, &MediaFolder) -> bool,
         cx: &mut Context<Self>,
     ) {
         let libraries = self.libraries.values().map(|state| state.library.clone());
@@ -227,9 +207,9 @@ impl MediaIndex {
                 self.load_library(&library, cx);
             }
         }
-        for folder in self.folders.keys().copied().collect::<Vec<_>>() {
-            if folder_changed(&self.root, folder) {
-                self.load_folder(folder, cx);
+        for folder in self.folders.keys().cloned().collect::<Vec<_>>() {
+            if folder_changed(&self.root, &folder) {
+                self.load_folder(&folder, cx);
             }
         }
     }

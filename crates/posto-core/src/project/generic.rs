@@ -1,22 +1,24 @@
 //! The generic fallback adapter, and the Eleventy, Hugo and Jekyll
 //! adapters built on it.
 
-use crate::media::paths::default_media;
 use crate::project::adapter::{
     Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, PathMatcher,
     ProjectAdapter, SchemaSources,
 };
 use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::{site_command, FrameworkServer};
+use crate::project::layout::{
+    eleventy_layout, generic_layout, hugo_layout, jekyll_layout, SiteLayout,
+};
 use crate::project::routes::eleventy::{eleventy_page_list, eleventy_routes};
 use crate::project::routes::hugo::{hugo_page_list, hugo_routes};
 use crate::project::routes::jekyll::jekyll_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
-    eleventy_output, eleventy_server, eleventy_static_folders, hugo_address, hugo_output,
-    hugo_server, hugo_static_folder, jekyll_output, jekyll_server, jekyll_setting, plain_server,
+    eleventy_output, eleventy_server, hugo_address, hugo_output, hugo_server, jekyll_output,
+    jekyll_server, jekyll_setting, plain_server,
 };
-use crate::types::{MediaEntry, ProjectIo, SiteConfig};
+use crate::types::{ProjectIo, SiteConfig};
 
 /// Generic behavior under one project type, which decides how the site is
 /// served, what its builds write and where its pages are.
@@ -69,8 +71,14 @@ impl ProjectAdapter for GenericAdapter {
         self.kind
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        default_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        let output = self.output_paths(root, io);
+        match self.kind {
+            ProjectType::Eleventy => eleventy_layout(root, io, &output),
+            ProjectType::Hugo => hugo_layout(root, io, &output),
+            ProjectType::Jekyll => jekyll_layout(root, io, &output),
+            _ => generic_layout(root, io),
+        }
     }
 
     fn load_derived_config(
@@ -119,6 +127,11 @@ impl ProjectAdapter for GenericAdapter {
             paths: settings.clone(),
             refresh: InvalidationScope::SiteUrl,
         });
+        // They say where the site keeps its images.
+        rules.push(InvalidationRule {
+            paths: settings.clone(),
+            refresh: InvalidationScope::DerivedConfig,
+        });
         // Documents count too, but only when their fields change. Listing the
         // files finds that out.
         rules.push(InvalidationRule {
@@ -150,15 +163,6 @@ impl ProjectAdapter for GenericAdapter {
             ProjectType::Hugo => hugo_address(root, io),
             ProjectType::Jekyll => jekyll_setting(root, "url", io),
             _ => None,
-        }
-    }
-
-    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
-        match self.kind {
-            ProjectType::Eleventy => eleventy_static_folders(root, io),
-            ProjectType::Hugo => vec![hugo_static_folder(root, io)],
-            ProjectType::Jekyll => vec![String::new()],
-            _ => vec!["public".into()],
         }
     }
 

@@ -6,8 +6,9 @@ use crate::js::ast::Import;
 use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::EntryIdSource;
+use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::types::{Diagnostic, Field, MediaEntry, ProjectIo, SiteConfig};
+use crate::types::{Diagnostic, Field, ProjectIo, SiteConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -160,8 +161,9 @@ pub struct SchemaSources {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when the derived config declares none.
-    fn default_media(&self) -> Vec<MediaEntry>;
+    /// Where the site keeps its static files and images. It has nothing in it
+    /// that the framework's builds write.
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
     fn load_derived_config(
         &self,
         root: &str,
@@ -178,9 +180,6 @@ pub trait ProjectAdapter: Send + Sync {
     fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList>;
     /// The site's public address in the framework's config, as written there.
     fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String>;
-    /// Folders whose files are served at the top of the site as they are,
-    /// relative to the site.
-    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
     /// Files and folders that the framework's builds and installs write,
     /// relative to the site. They aren't source: they're left out when

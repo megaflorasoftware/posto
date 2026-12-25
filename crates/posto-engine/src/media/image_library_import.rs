@@ -8,7 +8,7 @@ use crate::form::{named_error, Unsaved};
 use crate::form_model::field_at;
 use posto_backend::fs::{ImageLibraryImportPlan, ImageLibraryImportResult};
 use posto_backend::Backend;
-use posto_core::project::entry_ids::path_entry_id;
+use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::media_library::{
     imported_metadata, matches_image_library_path, plan_media_import, uses_image_details,
     uses_placeholder, with_image_details, ImageDetails, MediaImportPlan, PlanMediaImportInput,
@@ -141,6 +141,8 @@ pub fn details_for(
 pub struct ImageLibraryImport {
     pub root: String,
     pub library: MediaLibrary,
+    /// How the framework names the library's entries.
+    pub entry_ids: &'static dyn EntryIdSource,
     /// The folder inside the library every image goes to.
     pub folder: String,
     pub drafts: Vec<ImageLibraryImportDraft>,
@@ -156,6 +158,7 @@ impl ImageLibraryImport {
     pub fn new(
         root: &str,
         library: MediaLibrary,
+        entry_ids: &'static dyn EntryIdSource,
         initial_sources: &[String],
         initial_folder: Option<&str>,
     ) -> Self {
@@ -166,6 +169,7 @@ impl ImageLibraryImport {
                 .map(|path| make_draft(path, &library))
                 .collect(),
             library,
+            entry_ids,
             folder: initial_folder.unwrap_or_default().to_string(),
             index: 0,
             error: None,
@@ -243,7 +247,7 @@ impl ImageLibraryImport {
                 let extension = file.name.rsplit('.').next().unwrap_or("").to_lowercase();
                 (extensions.contains(&extension)
                     && matches_image_library_path(&self.library, relative))
-                .then(|| path_entry_id(relative, None))
+                .then(|| self.entry_ids.derive(relative, None))
             })
             .collect();
         // The form normally shows these values already; this covers an

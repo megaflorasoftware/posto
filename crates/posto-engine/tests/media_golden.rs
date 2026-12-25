@@ -7,18 +7,19 @@ mod media_common;
 use media_common::{rooted, unrooted, FakeMedia, Site};
 use posto_core::frontmatter::parse_file;
 use posto_core::project::data_document::{data_document_format, parse_data_document};
+use posto_core::project::entry_ids::PATH_ENTRY_IDS;
+use posto_core::project::layout::{SiteLayout, SourceFolder};
 use posto_core::project::media_library::{discover_image_library_assets, ImageLibraryMetadataFile};
 use posto_core::{FileEntry, FileGroup, MediaLibrary, SiteConfig};
 use posto_engine::media::image_library_references::{
-    apply_image_library_reference_updates, plan_image_library_reference_updates,
-    plan_markdown_media_reference_updates, ImageLibraryRelocation, MediaRelocation,
+    apply_image_library_reference_updates, plan_reference_updates, ImageLibraryRelocation,
+    LeftBehind, LibraryChange, MediaChange, MediaOutcome,
 };
 use posto_engine::media::image_library_validation::validate_image_library_assets;
 use posto_engine::media::media_manage::{rename_file_media_item, save_library_edit, LibraryEdit};
 use posto_engine::media::media_moves::{
     prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
 };
-use posto_engine::media::ordered_map::OrderedMap;
 use posto_engine::publish::cdn_plan::{count_pending_cdn_media, plan_cdn_publish};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -162,10 +163,7 @@ const FOLLOWED: &[(&str, &str, &str, &str)] = &[
 
 /// Cases whose error comes from the YAML parser, whose wording differs from
 /// npm `yaml`'s. The text before the parser's message must match.
-const PARSER_ERRORS: &[&str] = &[
-    "a file that can't be parsed stops the plan",
-    "content that can't be parsed blocks",
-];
+const PARSER_ERRORS: &[&str] = &["content that can't be parsed blocks"];
 
 fn parse<T: DeserializeOwned>(value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{error}: {value}"))
@@ -181,10 +179,20 @@ struct Case {
     input: Value,
 }
 
+/// Cases where Posto knowingly does something else than the TypeScript, which
+/// tests/media_references.rs covers: references are followed in every file, and
+/// one that can't be parsed doesn't stop a change.
+const REPLACED: &[&str] = &[
+    "public media rewrites in md and mdx only",
+    "document-relative rewrites for media outside public",
+    "a file that can't be parsed stops the plan",
+];
+
 fn cases() -> Vec<Case> {
     let records: Vec<Value> = serde_json::from_str(GOLDEN).expect("golden json");
     records
         .into_iter()
+        .filter(|recorded| !REPLACED.contains(&recorded["name"].as_str().unwrap_or_default()))
         .map(|recorded| {
             let site = Site::new();
             let files = recorded["site"]["files"]
@@ -201,7 +209,16 @@ fn cases() -> Vec<Case> {
             Case {
                 name: recorded["name"].as_str().unwrap_or_default().to_string(),
                 kind: recorded["kind"].as_str().unwrap_or_default().to_string(),
-                config: parse(&recorded["config"]),
+                config: SiteConfig {
+                    layout: SiteLayout {
+                        source_folders: vec![SourceFolder {
+                            path: "src".into(),
+                            url: None,
+                        }],
+                        ..SiteLayout::default()
+                    },
+                    ..parse(&recorded["config"])
+                },
                 groups: parse(&rooted(&recorded["groups"], &root)),
                 input: rooted(&recorded["input"], &root),
                 site,
@@ -295,27 +312,18 @@ fn run(case: &Case) -> Result<Value, String> {
         "references" => {
             let library: MediaLibrary = parse(&input["library"]);
             let relocations: Vec<ImageLibraryRelocation> = parse(&input["relocations"]);
-            let plan = plan_image_library_reference_updates(
+            let plan = plan_reference_updates(&MediaChange {
                 root,
-                &case.config,
-                &case.groups,
-                &library,
-                &relocations,
-            )?;
-            apply_image_library_reference_updates(&plan)?;
-            Ok(json!(plan))
-        }
-        "markdownReferences" => {
-            let pairs: Vec<(String, String)> = parse(&input["replacements"]);
-            let replacements: OrderedMap<String> = pairs.into_iter().collect();
-            let relocations: Vec<MediaRelocation> = parse(&input["relocations"]);
-            let with_root = input["withRoot"].as_bool().unwrap_or(false);
-            let plan = plan_markdown_media_reference_updates(
-                &case.groups,
-                &replacements,
-                with_root.then_some(root),
-                if with_root { &relocations } else { &[] },
-            )?;
+                config: &case.config,
+                groups: &case.groups,
+                moved: Vec::new(),
+                folders: Vec::new(),
+                library: Some(LibraryChange {
+                    library: &library,
+                    entry_ids: &PATH_ENTRY_IDS,
+                    relocations: &relocations,
+                }),
+            });
             apply_image_library_reference_updates(&plan)?;
             Ok(json!(plan))
         }
@@ -333,7 +341,7 @@ fn run(case: &Case) -> Result<Value, String> {
                 moving_directories: parse(&input["movingDirectories"]),
                 destination_directory: parse(&input["destinationDirectory"]),
             })?;
-            prepared.execute()?;
+            prepared.execute(LeftBehind::Leave)?;
             Ok(Value::Null)
         }
         "moveLibrary" => {
@@ -354,6 +362,7 @@ fn run(case: &Case) -> Result<Value, String> {
             let prepared = prepare_image_library_move(ImageLibraryMoveInput {
                 root: root.to_string(),
                 library: library.clone(),
+                entry_ids: &PATH_ENTRY_IDS,
                 config: case.config.clone(),
                 groups: case.groups.clone(),
                 library_root: parse(&input["libraryRoot"]),
@@ -367,7 +376,7 @@ fn run(case: &Case) -> Result<Value, String> {
                 moving_directories: parse(&input["movingDirectories"]),
                 destination_directory: parse(&input["destinationDirectory"]),
             })?;
-            prepared.execute()?;
+            prepared.execute(LeftBehind::Leave)?;
             Ok(Value::Null)
         }
         "renameFile" => {
@@ -378,6 +387,7 @@ fn run(case: &Case) -> Result<Value, String> {
                 &case.groups,
                 input["file"].as_str().unwrap_or_default(),
                 input["filename"].as_str().unwrap_or_default(),
+                LeftBehind::Leave,
             )?;
             Ok(Value::Null)
         }
@@ -385,15 +395,20 @@ fn run(case: &Case) -> Result<Value, String> {
             let library: MediaLibrary = parse(&input["library"]);
             let asset = parse(&input["asset"]);
             let metadata = input["metadata"].as_object().cloned().unwrap_or_default();
-            let plan = save_library_edit(LibraryEdit {
+            let saved = save_library_edit(LibraryEdit {
                 root,
                 config: &case.config,
                 groups: &case.groups,
                 library: &library,
+                entry_ids: &PATH_ENTRY_IDS,
                 asset: &asset,
                 metadata: &metadata,
                 filename: input["filename"].as_str().unwrap_or_default(),
+                left_behind: LeftBehind::Leave,
             })?;
+            let MediaOutcome::Done(plan) = saved else {
+                return Err("nothing was saved".to_string());
+            };
             Ok(if plan.writes.is_empty() && plan.replacements == 0 {
                 Value::Null
             } else {
@@ -489,9 +504,46 @@ fn known_difference(case: &str, path: &str) -> bool {
     })
 }
 
+/// Addresses the TypeScript gives a leading slash when their file moves, and
+/// the port writes as they were.
+const SPELLED: &[(&str, &str)] = &[(
+    "src: \"/images/archive/deeper/gull.jpg\"",
+    "src: \"images/archive/deeper/gull.jpg\"",
+)];
+
 /// Has the references of [`FOLLOWED`] follow in what was recorded, so all the
-/// rest still has to match.
+/// rest still has to match. Files that the TypeScript only laid out anew are
+/// left alone.
 fn follow(case: &mut Case) {
+    let spelled = |content: &mut Value| {
+        let mut text = content.as_str().unwrap_or_default().to_string();
+        for (theirs, ours) in SPELLED {
+            text = text.replace(theirs, ours);
+        }
+        *content = json!(text);
+    };
+    if ["references", "moveLibrary", "editLibrary"].contains(&case.kind.as_str()) {
+        let mut same = Vec::new();
+        let site = case.recorded["site"]["files"].clone();
+        for (path, content) in case.recorded["files"].as_object_mut().expect("files") {
+            spelled(content);
+            let before = &site[path];
+            let (Some(before), Some(after)) = (before.as_str(), content.as_str()) else {
+                continue;
+            };
+            if before != after && meaning(path, before) == meaning(path, after) {
+                same.push(format!("/site/{path}"));
+                *content = json!(before);
+            }
+        }
+        let writes = case.recorded.pointer_mut("/result/writes");
+        if let Some(writes) = writes.and_then(Value::as_array_mut) {
+            writes.retain(|write| !same.iter().any(|path| write["path"] == *path));
+            writes
+                .iter_mut()
+                .for_each(|write| spelled(&mut write["content"]));
+        }
+    }
     for (_, file, theirs, ours) in FOLLOWED.iter().filter(|(name, ..)| *name == case.name) {
         let content = &mut case.recorded["files"][*file];
         let before = content.as_str().unwrap_or_default().to_string();

@@ -116,10 +116,9 @@ pub fn resolve_site_url(
     }
 
     let base_path = base_path(root, adapter, io);
-    let mut folders = adapter.static_folders(root, io);
-    folders.push(String::new());
-    for folder in folders {
-        let path = format!("{root}/{folder}/CNAME").replace("//", "/");
+    let layout = adapter.layout(root, io);
+    let served = layout.files_at(root, "/CNAME");
+    for path in served.into_iter().chain([format!("{root}/CNAME")]) {
         let Some(cname) = io.read_text_file_optional(&path)? else {
             continue;
         };

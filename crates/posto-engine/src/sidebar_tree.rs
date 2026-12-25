@@ -4,6 +4,7 @@
 use crate::collection_prefs::apply_collection_prefs;
 use posto_core::js::{locale_compare_with, CompareOptions, Sensitivity};
 use posto_core::posto::config::expand_entry_name;
+use posto_core::project::layout::{SiteLayout, StaticFolder};
 use posto_core::schema::matching::{collection_folder, match_collection_for_dir, match_entry};
 use posto_core::{Collection, EntryType, FileEntry, FileGroup, SiteConfig};
 use std::cmp::Ordering;
@@ -333,10 +334,14 @@ pub fn orderable_collections(config: Option<&SiteConfig>) -> Vec<&Collection> {
     entries
 }
 
-/// Public media is managed in the media library, not in this list of text files.
-pub fn can_create_file_in_group(root: &str, group: &FileGroup) -> bool {
-    group.kind.as_deref() != Some("styles")
-        && normalized_path(&group.path) != format!("{}/public", normalized_path(root))
+/// Static files are managed in the media library, not in this list of text
+/// files, unless pages are among them.
+pub fn can_create_file_in_group(root: &str, layout: &SiteLayout, group: &FileGroup) -> bool {
+    let is_static = |folder: &StaticFolder| {
+        !folder.path.is_empty()
+            && normalized_path(&group.path) == format!("{}/{}", normalized_path(root), folder.path)
+    };
+    group.kind.as_deref() != Some("styles") && !layout.static_folders.iter().any(is_static)
 }
 
 /// The collection's entry label template when it gives one, else the filename.
@@ -719,9 +724,10 @@ mod tests {
         assert_eq!(labels(&tree), ["public", "src", "Styles"]);
         assert_eq!(labels(&tree[1].children), ["pages"]);
         assert_eq!(labels(&tree[1].children[0].children), ["blog"]);
-        assert!(!can_create_file_in_group("/site/", &groups[0]));
-        assert!(!can_create_file_in_group("/site", &groups[3]));
-        assert!(can_create_file_in_group("/site", &groups[1]));
+        let layout = SiteLayout::default();
+        assert!(!can_create_file_in_group("/site/", &layout, &groups[0]));
+        assert!(!can_create_file_in_group("/site", &layout, &groups[3]));
+        assert!(can_create_file_in_group("/site", &layout, &groups[1]));
     }
 
     #[test]

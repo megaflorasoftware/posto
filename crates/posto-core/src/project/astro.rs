@@ -1,7 +1,7 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 
-use crate::astro::collections::{astro_media, build_astro_config};
+use crate::astro::collections::build_astro_config;
 use crate::astro::config_source::{load_content_config, source_folder, CONTENT_CONFIGS};
 use crate::astro::content_config::Location;
 use crate::astro::json_schema::schema_fields;
@@ -22,12 +22,11 @@ use crate::project::detect::ProjectType;
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::generic::project_type_rules;
+use crate::project::layout::{astro_layout, SiteLayout};
 use crate::project::routes::astro::astro_routes;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::project::serving::{astro_config, astro_output, astro_server, astro_static_folder};
-use crate::types::{
-    CollectionSchema, Diagnostic, Field, FieldOptions, MediaEntry, ProjectIo, SiteConfig,
-};
+use crate::project::serving::{astro_config, astro_output, astro_server};
+use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -337,10 +336,11 @@ pub fn load_astro_derived_config(
             .is_some_and(|source| matches!(source.location, Location::File { .. }));
         schemas.insert(name.to_string(), schema_fields(&source, items));
     }
-    let config = build_astro_config(&schemas, &content_config);
+    let mut config = build_astro_config(&schemas, &content_config);
     if config.content.is_empty() && config.collection_schemas.iter().flatten().next().is_none() {
         return Ok(None);
     }
+    config.media = ASTRO_ADAPTER.layout(root, io).media();
     let diagnostics = config.diagnostics.clone().unwrap_or_default();
     Ok(Some(DerivedConfig {
         config,
@@ -370,8 +370,8 @@ impl ProjectAdapter for AstroAdapter {
         ProjectType::Astro
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        astro_media()
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        astro_layout(root, io, &self.output_paths(root, io))
     }
 
     fn load_derived_config(
@@ -461,10 +461,6 @@ impl ProjectAdapter for AstroAdapter {
 
     fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
         astro_config(root, io).text(&["site"])
-    }
-
-    fn static_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
-        vec![astro_static_folder(root, io)]
     }
 
     fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {

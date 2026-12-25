@@ -3,7 +3,7 @@
 //! left out, as if it weren't there.
 
 use crate::js::ast::ast::{Argument, CallExpression, Expression};
-use crate::js::ast::{walk, Arena, ExportName, Module, Visit};
+use crate::js::ast::{walk, Arena, ExportName, GetSpan, Module, Visit};
 use crate::js::eval::{Evaluator, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
@@ -13,7 +13,9 @@ use crate::types::ProjectIo;
 pub(crate) struct JsConfig {
     settings: JsValue,
     /// What methods were given: `config.setInputDirectory('src')`.
-    calls: Vec<(String, String)>,
+    calls: Vec<(String, JsValue)>,
+    /// What `addPlugin` was given, as it's written.
+    plugins: Vec<String>,
     packages: Vec<String>,
 }
 
@@ -96,14 +98,20 @@ impl JsConfig {
         let mut config = Self {
             settings: known_object(&evaluator, &options),
             calls: Vec::new(),
+            plugins: Vec::new(),
             packages: Vec::new(),
         };
         let mut files = files.into_iter();
         if let Some(module) = files.find_map(|name| modules.module(&format!("{root}/{name}"))) {
             let imports = module.imports().into_iter();
             config.packages = imports.map(|import| import.spec).collect();
-            let found = &mut config.calls;
-            Calls { module, found }.visit_program(module.program);
+            let (found, plugins) = (&mut config.calls, &mut config.plugins);
+            let mut calls = Calls {
+                module,
+                found,
+                plugins,
+            };
+            calls.visit_program(module.program);
         }
         config
     }
@@ -120,8 +128,18 @@ impl JsConfig {
 
     /// The text that a method of this name was given.
     pub(crate) fn given(&self, method: &str) -> Option<String> {
-        let (_, given) = self.calls.iter().find(|(name, _)| name == method)?;
-        Some(given.clone())
+        self.all_given(method)
+            .find_map(|given| text(given).map(str::to_string))
+    }
+
+    /// What each call of this method was given first, in order.
+    pub(crate) fn all_given<'a>(&'a self, method: &'a str) -> impl Iterator<Item = &'a JsValue> {
+        let calls = self.calls.iter().filter(move |(name, _)| name == method);
+        calls.map(|(_, given)| given)
+    }
+
+    pub(crate) fn has_plugin(&self, name: &str) -> bool {
+        self.plugins.iter().any(|plugin| plugin.ends_with(name))
     }
 
     pub(crate) fn imports(&self, package: &str) -> bool {
@@ -138,19 +156,26 @@ pub(crate) fn text(value: &JsValue) -> Option<&str> {
 
 struct Calls<'a, 'c> {
     module: Module<'a>,
-    found: &'c mut Vec<(String, String)>,
+    found: &'c mut Vec<(String, JsValue)>,
+    plugins: &'c mut Vec<String>,
 }
 
 impl<'a> Visit<'a> for Calls<'a, '_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        let given = call.arguments.first().and_then(Argument::as_expression);
-        let given = given.and_then(|given| self.module.literal(given));
-        if let (Expression::StaticMemberExpression(method), Some(JsValue::String(given))) =
-            (&call.callee, given)
-        {
-            self.found.push((method.property.name.to_string(), given));
-        }
+        // The calls before it in a chain are inside of it.
         walk::walk_call_expression(self, call);
+        let given = call.arguments.first().and_then(Argument::as_expression);
+        let (Expression::StaticMemberExpression(method), Some(given)) = (&call.callee, given)
+        else {
+            return;
+        };
+        if method.property.name == "addPlugin" {
+            let plugin = self.module.text(given.span());
+            self.plugins.push(plugin.to_string());
+        }
+        if let Some(value) = self.module.literal(given) {
+            self.found.push((method.property.name.to_string(), value));
+        }
     }
 }
 
