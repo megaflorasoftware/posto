@@ -71,9 +71,11 @@ impl PropsForm {
     ) {
         let rows = prop_rows(schema, props);
         let values = prop_values(&rows, props);
+        // An expression that isn't complete yet is in the form alone.
+        let same_props = self.props == props;
         self.props = props.to_vec();
         let same_fields = self.rows == rows;
-        if same_fields && self.values == values {
+        if same_fields && (self.values == values || same_props) {
             return;
         }
         let fields: Vec<Field> = rows.iter().map(|row| row.field.clone()).collect();
@@ -108,6 +110,9 @@ impl PropsForm {
         let values = self.form.read(cx).form().values().clone();
         let props = edited_props(&self.rows, &self.props, &self.values, &values);
         self.values = values;
+        if self.props == props {
+            return;
+        }
         self.props = props.clone();
         cx.emit(PropsEvent::Changed(props));
     }
