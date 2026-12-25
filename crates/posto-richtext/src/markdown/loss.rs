@@ -250,10 +250,7 @@ impl Outline {
                 }
                 "list" => {
                     let kind = match token.ordered {
-                        Some(true) => {
-                            let marker = token.type_marker.as_deref().unwrap_or("");
-                            format!("ordered {} {marker}", token.start.unwrap_or(1))
-                        }
+                        Some(true) => format!("ordered {}", token.start.unwrap_or(1)),
                         _ => "bullet".into(),
                     };
                     self.block(format!("list {kind}"));

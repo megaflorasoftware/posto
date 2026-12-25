@@ -20,6 +20,12 @@ const VIEW_ARTIFACTS: &[(&str, &str)] = &[("mdx", "mdx-component-in-quote")];
 /// Records the TypeScript editor damages. This port saves them as they were,
 /// which is what's checked instead.
 const KEPT: &[&str] = &[
+    // Addresses in the text were written twice, as `[a](a)`.
+    "autolink-bare-url",
+    "autolink-bare-www",
+    "autolink-bare-email",
+    "autolink-bare-trailing-punct",
+    "autolink-bare-in-parens",
     // Two images with nothing between them became one.
     "image-two-adjacent",
     // A linked image lost its link.
@@ -162,6 +168,9 @@ const KEPT: &[&str] = &[
 /// `ordered-with-code` is indented properly here, without the blank line it
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
+    // Lists beside each other became one.
+    "bullet-mixed-markers",
+    "bullet-changing-marker-splits",
     // Space at the start of a paragraph isn't part of it.
     "paragraph-leading-spaces",
     "image-leading-spaces",
@@ -195,6 +204,8 @@ const KEPT_IN_MDX: &[&str] = &[
 
 /// The same for what's special in MDX.
 const KEPT_IN_MARKDOWN: &[&str] = &[
+    "autolink-angle",
+    "autolink-angle-email",
     "special-braces",
     "html-lt-not-tag",
     "html-lt-number",
@@ -242,6 +253,9 @@ const UNESCAPED: &[&str] = &[
 
 /// Has `\{` among escapes that aren't needed.
 const INTENTIONAL_IN_MDX: &[&str] = &[
+    // MDX has no `<https://example.com>`.
+    "autolink-angle",
+    "autolink-angle-email",
     // Space at the start of a paragraph isn't part of it.
     "mdx-export-multiline",
     "escape-all-punctuation",

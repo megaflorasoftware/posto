@@ -327,17 +327,6 @@ fn change(doc: &Arc<Node>, kind: u8, at: usize, to: usize) -> Arc<Node> {
     Arc::new(doc)
 }
 
-/// Markdown can't have a list right below another like it.
-fn has_adjacent_lists(node: &Node) -> bool {
-    let is_shown = |node: &&Arc<Node>| !node.content.is_empty() || node.is_atom();
-    let shown: Vec<_> = node.content.iter().filter(is_shown).collect();
-    let is_list = |node: &Node| node.kind.is_list();
-    shown
-        .windows(2)
-        .any(|pair| is_list(pair[0]) && is_list(pair[1]))
-        || shown.iter().any(|node| has_adjacent_lists(node))
-}
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1500, ..ProptestConfig::default() })]
 
@@ -366,7 +355,6 @@ proptest! {
         for (kind, at, to) in changes {
             doc = change(&doc, kind, at, to);
         }
-        prop_assume!(!has_adjacent_lists(&doc));
         let saved = body.compose(&doc);
         let style = body.original.style().clone();
         let anew = |doc: &Node| {
@@ -389,4 +377,59 @@ proptest! {
             "file:\n{markdown}\n\nsaved:\n{saved}\n\nreads:\n{read}\n\nexpected:\n{expected}"
         );
     }
+}
+
+/// Two lists of a kind right below each other are one, unless their markers
+/// differ.
+#[test]
+fn lists_beside_each_other_stay_two() {
+    let without = |markdown: &str, at: usize| {
+        let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+        editor.set_blocks(|blocks| drop(blocks.remove(at)));
+        let saved = editor.save();
+        let kinds = |doc: &Node| {
+            doc.content
+                .iter()
+                .map(|n| (n.kind, n.child_count()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(&parse(&saved, BodySyntax::MARKDOWN)),
+            kinds(&editor.state.doc),
+            "{saved}"
+        );
+        saved
+    };
+    assert_eq!(without("- a\n- b\n\ntext\n\n- c\n", 1), "- a\n- b\n\n* c\n");
+    assert_eq!(without("* a\n\ntext\n\n*  c\n", 1), "* a\n\n-  c\n");
+    assert_eq!(
+        without("- a\n\ntext\n\n- b\n\ntext\n\n* c\n", 1),
+        "- a\n\n+ b\n\ntext\n\n* c\n"
+    );
+    assert_eq!(
+        without("1. a\n\ntext\n\n1. c\n2. d\n", 1),
+        "1. a\n\n1) c\n2) d\n"
+    );
+    assert_eq!(without("- a\n\ntext\n\n1. c\n", 1), "- a\n\n1. c\n");
+    // Inside of other blocks too.
+    let list = parse("- a\n\ntext\n\n- b", BodySyntax::MARKDOWN);
+    let mut quote = Node::clone(&parse("> x", BodySyntax::MARKDOWN).content[0]);
+    quote.content = vec![list.content[0].clone(), list.content[2].clone()];
+    let mut editor = Editor::open("x\n", BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| *blocks = vec![Arc::new(quote.clone())]);
+    assert_eq!(editor.save(), "> - a\n>\n> * b\n");
+}
+
+/// The definition is one for the whole document, so it doesn't go with the
+/// quote that it's in.
+#[test]
+fn definitions_inside_other_blocks_stay() {
+    let markdown = "[a][r]\n\n> quote\n>\n> [r]: /u 'v'\n\nend\n";
+    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| drop(blocks.remove(1)));
+    assert_eq!(editor.save(), "[a][r]\n\nend\n\n[r]: /u 'v'\n");
+    // Unless nothing uses it any more.
+    let mut editor = Editor::open(markdown, BodySyntax::MARKDOWN);
+    editor.set_blocks(|blocks| drop(blocks.drain(..2)));
+    assert_eq!(editor.save(), "end\n");
 }

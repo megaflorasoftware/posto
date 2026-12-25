@@ -51,24 +51,20 @@ pub struct Style {
     entities: Entities,
     /// The names of its link definitions, `[name]: /address`.
     labels: BTreeSet<String>,
+    /// It has addresses that are links without any brackets.
+    bare_addresses: bool,
 }
 
 impl Style {
-    pub fn of(markdown: &str) -> Self {
-        // One with a template in it is only known once that's been read.
-        let labels = js::js_re!(
-            r"(?m)^[ >	]*\[((?:\.|[^\[\]\
-])+)\]:([^
-]*)"
-        )
-        .captures_iter(markdown)
-        .filter(|found| !found[2].contains("{{") && !found[2].contains("{%"))
-        .map(|found| label(&found[1]))
-        .filter(|label| !label.starts_with('^'))
-        .collect();
+    fn of(markdown: &str, links: impl Iterator<Item = String>) -> Self {
+        let bare = |line: &str| {
+            !line.trim_start().starts_with('[')
+                && js::js_re!(r"(?:^\(?|\s\(?)(?:https?://|[\w.+-]+@[\w-]+\.\w)").is_match(line)
+        };
         Self {
             entities: Entities::of(markdown),
-            labels,
+            labels: links.collect(),
+            bare_addresses: markdown.lines().any(bare),
         }
     }
 
@@ -122,6 +118,6 @@ pub fn serialize_with(doc: &Node, syntax: BodySyntax, style: &Style) -> String {
 /// What the app saves after loading `markdown` and making its first
 /// transaction (which adds the trailing paragraph): parse, then serialize.
 pub fn normalize(markdown: &str, syntax: BodySyntax) -> String {
-    let doc = ensure_trailing_paragraph(&parse(markdown, syntax));
-    serialize_with(&doc, syntax, &Style::of(markdown))
+    let (doc, original) = Original::read(markdown, syntax);
+    serialize_with(&ensure_trailing_paragraph(&doc), syntax, original.style())
 }

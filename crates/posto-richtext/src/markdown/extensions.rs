@@ -8,8 +8,8 @@ use super::marked::{Level, Lexer, Token, TokenizerExtension};
 use super::sources::Sources;
 use super::templates::{self, TemplateBlock};
 use posto_core::mdx::{
-    dedent, is_block_html_tag, scan_html_element, scan_jsx_block, split_slots, JsxBlock,
-    SlotPieceKind,
+    dedent, import_length, is_block_html_tag, scan_html_element, scan_jsx_block, split_slots,
+    JsxBlock, SlotPieceKind,
 };
 use posto_core::{BodySyntax, TemplateSyntax};
 use std::sync::Arc;
@@ -230,11 +230,8 @@ impl TokenizerExtension for MdxImport {
         line_start(src, |rest| keyword_then_space(rest, "import"))
     }
     fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
-        let first = keyword_line(src, "import")?;
-        // Multi-line named imports: extend until braces balance.
-        let raw = extend_lines(src, first.len(), |raw| {
-            raw.matches('{').count() > raw.matches('}').count()
-        });
+        keyword_line(src, "import")?;
+        let raw = &src[..import_length(src)];
         Some(custom_token("mdxImport", raw))
     }
 }
@@ -362,27 +359,9 @@ impl TokenizerExtension for MdxComponent {
     }
 }
 
-/// `\d+|[ivxlcdmIVXLCDM]+|[a-zA-Z]{1,2}` from `@tiptap/extension-list`.
-const MARKER: &str = r"\d+|[ivxlcdmIVXLCDM]+|[a-zA-Z]{1,2}";
-
-fn ordered_item_regex() -> &'static regex::Regex {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        super::js::js_regex(&format!(r"^(\s*)({MARKER})([.)])\s+(.*)$"))
-    });
-    &RE
-}
-
-/// TipTap's ordered list values travel on the token: the list's start
-/// (a JavaScript number) and its marker type (`a`, `A`, `i`, `I`).
-#[derive(Clone, Debug)]
-pub(crate) struct OrderedListData {
-    pub start: f64,
-    pub type_marker: Option<String>,
-}
-
 /// Ordered lists. Like TipTap's tokenizer it claims any run of lines that
-/// start with a number, a roman numeral or one or two letters followed by `.`
-/// or `)`, before marked's own list rule sees them.
+/// start with a number followed by `.` or `)`, before marked's own list rule
+/// sees them.
 ///
 /// It differs in how it finds what belongs to an item, where TipTap lost or
 /// moved content:
@@ -390,7 +369,9 @@ pub(crate) struct OrderedListData {
 /// - Code keeps its own indentation, however far the item is indented.
 /// - A bullet, quote, heading or code at the start of a line ends the list,
 ///   as it does on the published page.
-/// - Words like "Mr." don't start a list.
+/// - Letters and roman numerals don't start a list, as they don't on the page:
+///   "A. Smith" is a name.
+/// - One with the other marker is another list.
 ///
 /// Files saved by the TypeScript editor have nested content two spaces in,
 /// which is too little for Markdown but still read as nested here.
@@ -412,7 +393,8 @@ impl TokenizerExtension for OrderedList {
         let lines: Vec<&str> = src.split('\n').collect();
         let mut items = Vec::new();
         let mut at = 0;
-        while let Some(marker) = lines.get(at).copied().and_then(OrderedMarker::read) {
+        let next = |at: usize| lines.get(at).copied().and_then(OrderedMarker::read);
+        while let Some(marker) = next(at).filter(|marker| marker.closes == first.closes) {
             let end = at + 1 + item_body_length(&marker, &lines[at + 1..], lexer.templates);
             let raw = lines[at..end].join("\n");
             let checkbox = js_re!(r"^\[([ xX])\] +(\S.*)$").captures(marker.text);
@@ -434,23 +416,13 @@ impl TokenizerExtension for OrderedList {
             });
             at = end;
         }
-        let start = if first.number.is_nan() {
-            1.0
-        } else {
-            first.number
-        };
         Some(Token {
             kind: "list".into(),
             raw: lines[..at].join("\n"),
             ordered: Some(true),
-            start: Some(start as u64),
-            type_marker: first.kind.clone(),
+            start: Some(first.number),
             items: Some(items),
             tokens: Some(Vec::new()),
-            custom: Some(Arc::new(OrderedListData {
-                start,
-                type_marker: first.kind,
-            })),
             ..Token::default()
         })
     }
@@ -521,29 +493,21 @@ struct OrderedMarker<'a> {
     indent: usize,
     /// Columns from the marker to the text.
     width: usize,
-    number: f64,
-    kind: Option<String>,
+    number: u64,
+    /// `.` or `)`
+    closes: &'a str,
     text: &'a str,
 }
 
 impl<'a> OrderedMarker<'a> {
     fn read(line: &'a str) -> Option<Self> {
-        let caps = ordered_item_regex().captures(line)?;
-        let marker = caps.get(2)?;
-        let text = caps.get(4)?;
-        let digits = marker.as_str().bytes().all(|b| b.is_ascii_digit());
-        let (number, kind) = if digits {
-            (parse_int(marker.as_str()), None)
-        } else {
-            // "Mr.", "Dr." and the like start a sentence.
-            let kind = detect_marker_type(marker.as_str())?;
-            (marker_to_start(marker.as_str()), Some(kind))
-        };
+        let caps = js_re!(r"^(\s*)(\d{1,9})([.)])\s+(.*)$").captures(line)?;
+        let (marker, text) = (caps.get(2)?, caps.get(4)?);
         Some(Self {
             indent: columns(&line[..marker.start()]),
             width: columns(&line[..text.start()]) - columns(&line[..marker.start()]),
-            number,
-            kind,
+            number: marker.as_str().parse().ok()?,
+            closes: caps.get(3)?.as_str(),
             text: text.as_str(),
         })
     }
@@ -709,185 +673,4 @@ fn item_tokens(marker: &OrderedMarker, body: &[&str], lexer: &mut Lexer) -> Vec<
         tokens.extend(lexer.block_tokens(rest));
     }
     tokens
-}
-
-/// `parseInt(digits, 10)` as a JavaScript number.
-fn parse_int(digits: &str) -> f64 {
-    digits.parse::<f64>().unwrap_or(f64::NAN)
-}
-
-const ROMAN: &[(u32, &str)] = &[
-    (1000, "m"),
-    (900, "cm"),
-    (500, "d"),
-    (400, "cd"),
-    (100, "c"),
-    (90, "xc"),
-    (50, "l"),
-    (40, "xl"),
-    (10, "x"),
-    (9, "ix"),
-    (5, "v"),
-    (4, "iv"),
-    (1, "i"),
-];
-
-pub(crate) fn to_roman(mut num: u64) -> String {
-    let mut out = String::new();
-    for &(value, numeral) in ROMAN {
-        while num >= u64::from(value) {
-            out.push_str(numeral);
-            num -= u64::from(value);
-        }
-    }
-    out
-}
-
-fn from_roman(roman: &str) -> u64 {
-    let lower = roman.to_ascii_lowercase();
-    let mut index = 0;
-    let mut result = 0u64;
-    while index < lower.len() {
-        match ROMAN
-            .iter()
-            .find(|(_, numeral)| lower[index..].starts_with(numeral))
-        {
-            Some(&(value, numeral)) => {
-                result += u64::from(value);
-                index += numeral.len();
-            }
-            None => return 0,
-        }
-    }
-    result
-}
-
-fn is_valid_roman(marker: &str) -> bool {
-    if marker.is_empty() || !marker.bytes().all(|b| b"ivxlcdmIVXLCDM".contains(&b)) {
-        return false;
-    }
-    let value = from_roman(marker);
-    if value == 0 {
-        return false;
-    }
-    let expected = if marker == marker.to_ascii_lowercase() {
-        to_roman(value)
-    } else {
-        to_roman(value).to_ascii_uppercase()
-    };
-    expected == marker
-}
-
-fn detect_marker_type(marker: &str) -> Option<String> {
-    if marker.is_empty() || marker.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if is_valid_roman(marker) {
-        let lower = marker == marker.to_ascii_lowercase();
-        return Some(if lower { "i" } else { "I" }.into());
-    }
-    let short = (1..=2).contains(&marker.len());
-    if short && marker.bytes().all(|b| b.is_ascii_lowercase()) {
-        return Some("a".into());
-    }
-    if short && marker.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Some("A".into());
-    }
-    None
-}
-
-fn from_alpha(marker: &str) -> u64 {
-    let lower = marker.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    match bytes {
-        [one] => u64::from(one - b'a') + 1,
-        [first, second] => (u64::from(first - b'a') + 1) * 26 + u64::from(second - b'a') + 1,
-        _ => 0,
-    }
-}
-
-fn marker_to_start(marker: &str) -> f64 {
-    if !marker.is_empty() && marker.bytes().all(|b| b.is_ascii_digit()) {
-        return parse_int(marker);
-    }
-    match detect_marker_type(marker).as_deref() {
-        Some("i" | "I") => from_roman(marker) as f64,
-        Some("a" | "A") => {
-            let start = from_alpha(marker);
-            if start > 0 {
-                start as f64
-            } else {
-                1.0
-            }
-        }
-        // `parseInt` of letters is NaN, which TipTap turns into 1.
-        _ => 1.0,
-    }
-}
-
-/// `ALPHA_NUMERALS[index]`, which is `undefined` out of range.
-fn alpha_at(index: f64) -> String {
-    const ALPHA: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-    if index.fract() == 0.0 && (0.0..26.0).contains(&index) {
-        (ALPHA[index as usize] as char).to_string()
-    } else {
-        "undefined".into()
-    }
-}
-
-fn to_roman_alpha(num: f64) -> String {
-    if num <= 26.0 {
-        return alpha_at(num - 1.0);
-    }
-    let first = ((num - 1.0) / 26.0).floor() - 1.0;
-    let second = (num - 1.0) % 26.0;
-    if first < 0.0 {
-        return alpha_at(second);
-    }
-    format!("{}{}", alpha_at(first), alpha_at(second))
-}
-
-/// `toRoman` on a JavaScript number.
-fn to_roman_f64(num: f64) -> String {
-    let mut remaining = num;
-    let mut out = String::new();
-    for &(value, numeral) in ROMAN {
-        while remaining >= f64::from(value) {
-            out.push_str(numeral);
-            remaining -= f64::from(value);
-        }
-    }
-    out
-}
-
-/// `getListMarker(type, index, '. ')`.
-pub(crate) fn list_marker(kind: Option<&str>, index: f64) -> String {
-    let position = index + 1.0;
-    let marker = match kind {
-        Some("a") => to_roman_alpha(position),
-        Some("A") => to_roman_alpha(position).to_uppercase(),
-        Some("i") => to_roman_f64(position),
-        Some("I") => to_roman_f64(position).to_ascii_uppercase(),
-        _ => super::serialize::js_number_string(position),
-    };
-    format!("{marker}. ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn markers() {
-        assert_eq!(detect_marker_type("iv").as_deref(), Some("i"));
-        assert_eq!(detect_marker_type("IV").as_deref(), Some("I"));
-        assert_eq!(detect_marker_type("iiii"), None);
-        assert_eq!(detect_marker_type("b").as_deref(), Some("a"));
-        assert_eq!(detect_marker_type("Mr"), None);
-        assert_eq!(marker_to_start("ab"), 28.0);
-        assert_eq!(marker_to_start("Mr"), 1.0);
-        assert_eq!(list_marker(Some("a"), 27.0), "ab. ");
-        assert_eq!(list_marker(Some("I"), 3.0), "IV. ");
-        assert_eq!(list_marker(None, 0.0), "1. ");
-    }
 }

@@ -108,6 +108,11 @@ fn what_ends_a_numbered_list() {
 fn words_that_look_like_letters_of_a_list() {
     keeps("Mr. Smith and\nDr. Jones");
     keeps("a. first\nb. second");
+    keeps("A. Smith wrote this.\n\ni. e. that");
+    let doc = LoadedBody::load("A. Smith\n\n1. a\n2) b", MARKDOWN).doc;
+    let kinds: Vec<_> = doc.content.iter().map(|node| node.kind).collect();
+    use NodeKind::{OrderedList, Paragraph};
+    assert_eq!(kinds, [Paragraph, OrderedList, OrderedList]);
 }
 
 #[test]
@@ -177,6 +182,33 @@ fn text_that_looks_like_other_blocks() {
     // Nothing else is escaped.
     keeps("#a -b 1.c +d\n-e 2) f\n\n[![i](i.png)](/a) - b");
     keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
+}
+
+#[test]
+fn bare_addresses() {
+    keeps_in_markdown("See <https://a.b/c_d>, **<https://e.f>** and <me@a.b>.");
+    keeps("See https://a.b/c_d and www.a.b/c_d_e, or me_too@a.b.");
+    keeps("[https://a.b](https://c.d) and [a](https://a.b)");
+    // MDX takes the brackets for a component.
+    let mdx = round_trip("See https://a.b/c_d.", BodySyntax::MDX);
+    assert_eq!(mdx.output, "See https://a.b/c_d.");
+}
+
+#[test]
+fn imports_of_several_lines() {
+    keeps_mdx("a\n\nimport Card\n  from '../Card.astro'\n\nb");
+    keeps_mdx("a\n\nimport {\n  A,\n  B\n} from '../Card.astro'\n\nimport C from 'c'\n\nb");
+    let markdown = "a\n\nimport Card\n  from '../Card.astro'\n\nb";
+    let doc = LoadedBody::load(markdown, BodySyntax::MDX).doc;
+    assert_eq!(doc.content[1].kind, NodeKind::MdxImport);
+    assert_eq!(doc.content.len(), 3);
+}
+
+#[track_caller]
+fn keeps_in_markdown(markdown: &str) {
+    let report = round_trip(markdown, MARKDOWN);
+    assert_eq!(report.output.trim_end(), markdown);
+    assert!(!report.loses_content, "{:?}", report.reasons);
 }
 
 #[test]

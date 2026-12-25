@@ -3,7 +3,7 @@
 //! desktop editor registers.
 
 use super::entities::decode_text;
-use super::extensions::{MdxComponentData, OrderedListData, SlotPart};
+use super::extensions::{MdxComponentData, SlotPart};
 use super::html::parse_html_token;
 use super::js::{js_re, js_trim_end};
 use super::json::{JMark, JNode};
@@ -30,14 +30,6 @@ enum Parsed {
 
 fn single(node: JNode) -> Option<Parsed> {
     Some(Parsed::Nodes(vec![node]))
-}
-
-fn json_number(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-        Value::from(n as i64)
-    } else {
-        serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
-    }
 }
 
 fn opt_string(value: &Option<String>) -> Value {
@@ -261,23 +253,10 @@ impl Parser {
                 if token.kind != "list" || token.ordered != Some(true) {
                     return Some(Parsed::Nodes(Vec::new()));
                 }
-                let data = token
-                    .custom
-                    .as_ref()
-                    .and_then(|c| c.downcast_ref::<OrderedListData>());
-                let start = data
-                    .map(|d| d.start)
-                    .or(token.start.map(|s| s as f64))
-                    .filter(|s| !s.is_nan())
-                    .unwrap_or(1.0);
-                let kind = data.and_then(|d| d.type_marker.clone());
                 let content = self.parse_list_items(token.items.as_deref().unwrap_or(&[]));
                 let mut attrs = Map::new();
-                if start != 1.0 {
-                    attrs.insert("start".into(), json_number(start));
-                }
-                if let Some(kind) = kind.filter(|k| !k.is_empty()) {
-                    attrs.insert("type".into(), Value::String(kind));
+                if let Some(start) = token.start.filter(|start| *start != 1) {
+                    attrs.insert("start".into(), start.into());
                 }
                 single(JNode::create("orderedList", Some(attrs), Some(content)))
             }

@@ -2,11 +2,12 @@
 //! way they were, with what's between them, whatever Markdown they use. The
 //! edits to the others are made in their source.
 
+use super::js::js_re;
 use super::loss::{difference, Loss};
 use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
-use super::serialize::{is_empty_paragraph, render};
+use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
@@ -20,6 +21,8 @@ use std::sync::Arc;
 struct Piece {
     nodes: Vec<Arc<Node>>,
     source: Source,
+    /// Link definitions inside of it, which are for the whole document.
+    definitions: Vec<(String, String)>,
     /// What the source was read as, unless it's text without any Markdown.
     token: Option<Token>,
 }
@@ -99,11 +102,15 @@ struct Chunk<'a> {
     /// It's as it was, so what's around it can be too.
     exact: bool,
     empty: usize,
+    nodes: &'a [Arc<Node>],
 }
 
 enum Text<'a> {
     File(&'a str),
     Written(Edited),
+    /// With another list marker than the file has. The number is the first gap
+    /// that isn't in it, as in [`Edited::merged`].
+    Marked(String, Option<usize>),
 }
 
 fn address(node: &Arc<Node>) -> usize {
@@ -177,10 +184,7 @@ impl Original {
         let doc = document(&text, blocks);
         let mut original = Original {
             syntax,
-            style: Style {
-                labels: lexer.links().keys().cloned().collect(),
-                ..Style::of(&text)
-            },
+            style: Style::of(&text, lexer.links().keys().cloned()),
             newline: match (text.find('\n'), breaks.first()) {
                 (Some(first), Some((at, kind))) if first == *at => kind,
                 _ => "\n",
@@ -209,18 +213,20 @@ impl Original {
         let text = &self.text;
         let mut gap = Gap::default();
         let mut gap_start = 0;
-        let mut push = |range: Range<usize>, nodes: &[Arc<Node>], gap: &mut Gap, token| {
-            gap.source = source(text, gap_start..range.start, breaks);
-            gap_start = range.end;
-            self.gaps.push(std::mem::take(gap));
-            self.by_address
-                .insert(address(&nodes[0]), self.pieces.len());
-            self.pieces.push(Piece {
-                nodes: nodes.to_vec(),
-                source: source(text, range, breaks),
-                token,
-            });
-        };
+        let mut push =
+            |range: Range<usize>, nodes: &[Arc<Node>], gap: &mut Gap, token: Option<Token>| {
+                gap.source = source(text, gap_start..range.start, breaks);
+                gap_start = range.end;
+                self.gaps.push(std::mem::take(gap));
+                self.by_address
+                    .insert(address(&nodes[0]), self.pieces.len());
+                self.pieces.push(Piece {
+                    nodes: nodes.to_vec(),
+                    source: source(text, range, breaks),
+                    definitions: token.as_ref().map_or(Vec::new(), nested_definitions),
+                    token,
+                });
+            };
         let mut nodes = &doc.content[..];
         let mut at = 0;
         let mut tokens = tokens.into_iter().zip(counts);
@@ -292,6 +298,10 @@ impl Original {
             self.write_gap(previous, Some(chunk), &mut next, &mut out);
             match &chunk.text {
                 Text::File(text) => out.push_str(text),
+                Text::Marked(text, whole) => {
+                    self.push(text, &mut out);
+                    next = next.max(whole.unwrap_or(0));
+                }
                 Text::Written(edited) => {
                     self.push(&edited.text, &mut out);
                     if edited.merged {
@@ -304,10 +314,26 @@ impl Original {
         self.write_gap(previous, None, &mut next, &mut out);
         let edited = chunks.into_iter().filter_map(|chunk| match chunk.text {
             Text::Written(edited) => Some(edited),
-            Text::File(_) => None,
+            Text::File(_) | Text::Marked(..) => None,
         });
         self.written.replace(edited.collect());
+        self.write_definitions(&mut out);
         out
+    }
+
+    /// Adds the definitions that went with the blocks they were in, if they're
+    /// still used.
+    fn write_definitions(&self, out: &mut String) {
+        for (label, definition) in self.pieces.iter().flat_map(|piece| &piece.definitions) {
+            let text = out.replace("\r\n", "\n");
+            if text.contains(definition.as_str()) || !uses_label(&text, label) {
+                continue;
+            }
+            let end = out.trim_end().len();
+            let space = out.split_off(end);
+            self.push(&format!("\n\n{definition}"), out);
+            out.push_str(&space);
+        }
     }
 
     /// Writes what's between two chunks, or before the first or after the last.
@@ -460,7 +486,7 @@ impl Original {
         })
     }
 
-    fn chunks(&self, nodes: &[Arc<Node>], units: &[Unit]) -> Vec<Chunk<'_>> {
+    fn chunks<'a>(&'a self, nodes: &'a [Arc<Node>], units: &[Unit]) -> Vec<Chunk<'a>> {
         let mut chunks: Vec<Chunk> = Vec::new();
         let kept = self.kept(units);
         // How far the units and pieces are covered.
@@ -490,13 +516,14 @@ impl Original {
                         None => {
                             let was = self.gaps.get(pieces.start).map(|gap| gap.empty);
                             let in_place = was == Some(run[0].empty);
-                            Text::Written(self.edited(&nodes[range], &pieces, in_place))
+                            Text::Written(self.edited(&nodes[range.clone()], &pieces, in_place))
                         }
                     },
                     before: (!pieces.is_empty()).then_some(pieces.start),
                     after: (!pieces.is_empty()).then_some(pieces.end),
                     exact: false,
                     empty: run[0].empty,
+                    nodes: &nodes[range],
                 };
                 let exact = matches!(&chunk.text, Text::Written(edited)
                     if !pieces.is_empty() && edited.text == self.source_of(&pieces));
@@ -509,6 +536,7 @@ impl Original {
                     after: Some(end + 1),
                     exact: true,
                     empty: kept.empty,
+                    nodes: &nodes[kept.nodes.clone()],
                 });
             }
             (unit, piece) = (at + 1, end + 1);
@@ -523,7 +551,65 @@ impl Original {
             }
             !blank
         });
+        self.separate_lists(&mut chunks);
         chunks
+    }
+
+    /// Gives lists that are right below another like it a different marker, or
+    /// they'd be one.
+    fn separate_lists(&self, chunks: &mut [Chunk]) {
+        let list =
+            |node: Option<&Arc<Node>>| node.map(|node| node.kind).filter(|kind| kind.is_list());
+        for at in 1..chunks.len() {
+            let (above, rest) = chunks.split_at_mut(at);
+            let (above, chunk) = (&above[at - 1], &mut rest[0]);
+            let kind = list(chunk.nodes.first());
+            if kind.is_none() || kind != list(above.nodes.last()) {
+                continue;
+            }
+            // Two that were in the file already, or something that isn't shown
+            // is between them.
+            let gap = above.after.filter(|_| above.after == chunk.before);
+            let gap = gap.map(|gap| &self.gaps[gap]);
+            let apart = |gap: &Gap| {
+                let same = chunk.empty == gap.empty;
+                !gap.hidden.is_empty() || same && !is_blank(&gap.source.text)
+            };
+            if gap.is_some_and(|gap| above.exact && chunk.exact || apart(gap)) {
+                continue;
+            }
+            let (Some(kind), Some(marker)) = (kind, last_marker(above.text())) else {
+                continue;
+            };
+            if first_marker(chunk.text()) != Some(marker) {
+                continue;
+            }
+            let below = chunks
+                .get(at + 1)
+                .filter(|below| list(below.nodes.first()) == Some(kind));
+            let avoid = [
+                Some(marker),
+                below.and_then(|below| first_marker(below.text())),
+            ];
+            let avoid: Vec<char> = avoid.into_iter().flatten().collect();
+            let marker = other_marker(kind, &avoid);
+            let chunk = &mut chunks[at];
+            // In its source, if that comes to the same.
+            let ours = chunk.text().replace("\r\n", "\n");
+            let theirs = self.render_marked(chunk.nodes, Some(marker));
+            let base = self.render_marked(chunk.nodes, first_marker(&ours));
+            let merged = merge(&base, &ours, &theirs);
+            let merged = merged.filter(|text| {
+                first_marker(text) == Some(marker) && self.reads_as(text, chunk.nodes)
+            });
+            let whole = match &chunk.text {
+                Text::Written(edited) if edited.merged => Some(edited.pieces.end),
+                _ => None,
+            };
+            let whole = whole.filter(|_| merged.is_some());
+            let text = merged.unwrap_or_else(|| self.render(chunk.nodes, Some(marker)));
+            chunk.text = Text::Marked(text.trim_end().to_string(), whole);
+        }
     }
 
     /// The units that are still in their place: the most pieces that come in
@@ -599,7 +685,10 @@ impl Original {
                 !text.starts_with([' ', '\t']) || in_place && self.fits(text, nodes, pieces)
             });
             let is_merged = merged.is_some();
-            let text = merged.unwrap_or_else(|| self.render(nodes));
+            let text = merged.unwrap_or_else(|| {
+                let was = (!pieces.is_empty()).then(|| self.source_of(pieces));
+                self.render(nodes, was.and_then(first_marker))
+            });
             // Space at the end of a text isn't part of it. What the file has
             // there is in the gap.
             let text = text.trim_end_matches([' ', '\n']).to_string();
@@ -695,17 +784,27 @@ impl Original {
     /// The same as [`Self::render`] with components written from what's in them
     /// rather than as their source.
     fn render_anew(&self, nodes: &[Arc<Node>]) -> String {
-        let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
-        render(
-            &clear_component_raw(&Arc::new(doc)),
-            self.syntax,
-            &self.style,
-        )
+        self.render_marked(nodes, None)
     }
 
-    fn render(&self, nodes: &[Arc<Node>]) -> String {
+    fn render_marked(&self, nodes: &[Arc<Node>], marker: Option<char>) -> String {
         let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
-        render(&doc, self.syntax, &self.style)
+        self.write_doc(&clear_component_raw(&Arc::new(doc)), marker)
+    }
+
+    fn write_doc(&self, doc: &Node, marker: Option<char>) -> String {
+        let rendering = Rendering {
+            syntax: self.syntax,
+            style: &self.style,
+            marker,
+        };
+        render(doc, rendering)
+    }
+
+    /// `marker` is the one for a list they start with.
+    fn render(&self, nodes: &[Arc<Node>], marker: Option<char>) -> String {
+        let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
+        self.write_doc(&doc, marker)
     }
 }
 
@@ -763,10 +862,50 @@ impl Gap {
     }
 }
 
+/// The marker of the list that `text` starts with.
+fn first_marker(text: &str) -> Option<char> {
+    let found = js_re!(r"^ {0,3}(?:([-*+])|\d{1,9}([.)]))(?:\s|$)").captures(text)?;
+    found.get(1).or(found.get(2))?.as_str().chars().next()
+}
+
+/// The marker of the list that `text` ends with.
+fn last_marker(text: &str) -> Option<char> {
+    let first = first_marker(text).map(|_| text.len() - text.trim_start().len());
+    let mut lines = text.lines().rev();
+    lines.find_map(|line| {
+        let indent = line.len() - line.trim_start().len();
+        first_marker(line).filter(|_| indent <= first.unwrap_or(0))
+    })
+}
+
+/// The definitions somewhere inside a token, with their names.
+fn nested_definitions(token: &Token) -> Vec<(String, String)> {
+    let inside = token.tokens.iter().chain(&token.items).chain(&token.nested);
+    let each = inside.flatten().flat_map(|token| {
+        let label = token.tag.clone().filter(|_| token.kind == "def");
+        let own = label.map(|label| (label, token.raw.trim().to_string()));
+        own.into_iter().chain(nested_definitions(token))
+    });
+    each.collect()
+}
+
+fn uses_label(text: &str, label: &str) -> bool {
+    let label = regex::escape(label).replace(' ', r"\s+");
+    regex::Regex::new(&format!(r"(?i)\[{label}\]")).is_ok_and(|used| used.is_match(text))
+}
+
 impl Chunk<'_> {
+    fn text(&self) -> &str {
+        match &self.text {
+            Text::File(text) => text,
+            Text::Written(edited) => &edited.text,
+            Text::Marked(text, _) => text,
+        }
+    }
+
     fn fits(&self) -> bool {
         match &self.text {
-            Text::File(_) => self.exact,
+            Text::File(_) | Text::Marked(..) => self.exact,
             Text::Written(edited) => self.exact || edited.fits,
         }
     }

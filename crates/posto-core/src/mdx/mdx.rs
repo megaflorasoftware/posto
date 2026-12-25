@@ -803,6 +803,14 @@ fn only_imports(source: &str) -> bool {
     module.valid && statements.all(|s| matches!(s, Statement::ImportDeclaration(_)))
 }
 
+/// The length of the import statement at the start of `source`, with the comments
+/// below it. It can go on over several lines.
+pub fn import_length(source: &str) -> usize {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let end = import_end(&lines, 0);
+    lines[..end].join("\n").len()
+}
+
 /// The line after the import statement that starts at `lines[start]`, and
 /// after the comments below it: MDX only takes those next to a statement.
 fn import_end(lines: &[&str], start: usize) -> usize {
