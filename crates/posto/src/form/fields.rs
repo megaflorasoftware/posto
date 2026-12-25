@@ -25,6 +25,7 @@ use posto_engine::form::{
 use posto_engine::media::files::page_media;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub enum FormEvent {
     Changed(FormChange),
@@ -215,6 +216,7 @@ impl FieldForm {
             groups: &data.groups,
             entry_ids: data.adapter().capabilities().entry_ids,
             developer_mode: crate::preferences::developer_mode(cx),
+            choices: Some(&data.choices),
         };
         self.rows = self.form.rows(&context).into();
         cx.notify();
@@ -576,7 +578,7 @@ impl FieldForm {
         slot: Slot,
         label: SharedString,
         value: &Option<String>,
-        options: &[posto_engine::form_model::SelectValue],
+        options: &Arc<Vec<posto_engine::form_model::SelectValue>>,
         clearable: bool,
         placeholder: Option<String>,
         window: &mut Window,

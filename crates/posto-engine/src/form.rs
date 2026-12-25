@@ -18,15 +18,14 @@
 //! form.sync(file.content());
 //! ```
 
-use crate::collection_prefs::apply_collection_prefs;
 use crate::data_entries::document_format;
 use crate::date_values::{
     date_control_value, date_time_control_value, date_time_value_from_control,
     date_value_from_control, has_time_of_day,
 };
 use crate::form_model::{
-    apply_controlled_templates, as_string, field_for, new_item_value, reference_options,
-    select_value, select_values, write_nulls, SelectValue,
+    apply_controlled_templates, as_string, field_for, new_item_value, select_value, select_values,
+    write_nulls, SelectValue,
 };
 use crate::media::files::Reference;
 use crate::select_options::suggestions;
@@ -44,25 +43,26 @@ use posto_core::project::data_document::{
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::infer::infer_fields;
-use posto_core::schema::matching::{
-    collection_files, new_entry_extension, new_entry_folder, takes_entries,
-};
+use posto_core::schema::matching::{new_entry_extension, new_entry_folder, takes_entries};
 use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
-    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileEntry, FileGroup, IdScheme,
-    Inherited, Label, ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig,
-    TemplateEditBehavior, UNSUPPORTED,
+    CdnSource, Collection, DataEntryRef, DataFormat, Field, FileGroup, IdScheme, Inherited, Label,
+    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
+    UNSUPPORTED,
 };
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+mod choices;
 mod held;
 
+use choices::reference_choices;
+pub use choices::ReferenceChoices;
 use held::Held;
 pub use held::{named_error, Unsaved};
 
@@ -114,6 +114,8 @@ pub struct FormContext<'a> {
     pub entry_ids: Option<&'a dyn EntryIdSource>,
     /// Shows the controls that write `.posto` settings.
     pub developer_mode: bool,
+    /// Those worked out before for the same site. `None` starts anew.
+    pub choices: Option<&'a ReferenceChoices>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,14 +163,14 @@ pub enum Control {
     },
     Select {
         value: Option<String>,
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
         clearable: bool,
     },
     Image(ImageControl),
     Reference {
         value: Option<String>,
         /// A stored value no file matches comes first, labeled `(missing)`.
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
         clearable: bool,
         placeholder: Option<String>,
     },
@@ -549,30 +551,12 @@ fn descendant_string(value: &Value, path: &[String]) -> Option<String> {
     }
 }
 
-/// What a reference field offers: its collection's entries, labeled and in the
-/// order the sidebar has them.
-fn reference_choices(field: &Field, context: &FormContext) -> Vec<SelectValue> {
-    let Some(collection) = reference_collection(context.config, field) else {
-        return Vec::new();
-    };
-    let files: Vec<FileEntry> = collection_files(collection, context.root, context.groups)
-        .cloned()
-        .collect();
-    reference_options(
-        &apply_collection_prefs(&files, collection),
-        field,
-        Some(collection),
-        context.root,
-        context.entry_ids,
-    )
-}
-
 /// A stored reference's label, or the stored value when no entry matches.
 fn reference_label(context: &FormContext, field: &Field, value: &str) -> String {
     reference_choices(field, context)
-        .into_iter()
+        .iter()
         .find(|option| option.value == value)
-        .map_or_else(|| value.to_string(), |option| option.label)
+        .map_or_else(|| value.to_string(), |option| option.label.clone())
 }
 
 fn reference_collection<'a>(config: &'a SiteConfig, field: &Field) -> Option<&'a Collection> {
@@ -1651,7 +1635,7 @@ impl Form {
             },
             "select" => Control::Select {
                 value: (!text.is_empty()).then_some(text),
-                options: select_values(field),
+                options: Arc::new(select_values(field)),
                 clearable: field.required != Some(true),
             },
             "image" => Control::Image(self.image_control(field, &text, context)),
@@ -1733,7 +1717,7 @@ impl Form {
         let collection = reference_collection(context.config, field);
         let mut options = reference_choices(field, context);
         if !value.is_empty() && !options.iter().any(|option| option.value == value) {
-            options.insert(
+            Arc::make_mut(&mut options).insert(
                 0,
                 SelectValue {
                     value: value.to_string(),
@@ -1991,6 +1975,7 @@ mod tests {
             groups: &[],
             entry_ids: None,
             developer_mode: true,
+            choices: None,
         }
     }
 

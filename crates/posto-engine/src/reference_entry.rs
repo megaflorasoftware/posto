@@ -157,6 +157,7 @@ mod tests {
             groups: &[],
             entry_ids: None,
             developer_mode: false,
+            choices: None,
         };
         let value = create_reference_entry(
             &collection,
