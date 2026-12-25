@@ -100,7 +100,7 @@ fn eleventy_supplies_a_conservative_markdown_route() {
 fn eleventy_proves_the_seam_without_framework_only_capabilities() {
     let capabilities = ELEVENTY_ADAPTER.capabilities();
     assert!(!capabilities.derives_collections);
-    assert!(capabilities.component_blocks.is_none() && capabilities.entry_ids.is_none());
+    assert!(capabilities.entry_ids.is_none());
     assert_eq!(
         ELEVENTY_ADAPTER
             .load_derived_config("/site", &MemoryIo::default())
@@ -334,4 +334,109 @@ fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
     assert!(astro.templates.is_none() && !astro.has_components());
     assert!(syntax(ProjectType::Astro, "/site/a.mdx").is_mdx());
     assert!(syntax(ProjectType::Jekyll, "/site/a.md").templates.tags);
+}
+
+#[test]
+fn eleventy_shortcodes_come_from_the_config_and_what_it_imports() {
+    use posto_core::project::adapter::SiteComponents;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::registry::project_adapter;
+    use posto_core::shortcodes::{Content, TagForm};
+    use posto_core::Label;
+    let load = |files: &[(&str, &str)]| {
+        let io = MemoryIo::new(files.iter().copied());
+        let source = project_adapter(ProjectType::Eleventy)
+            .capabilities()
+            .component_blocks;
+        SiteComponents::load(source, "/site", &SiteConfig::default(), &io)
+    };
+    let labels = |site: &SiteComponents, name: &str| -> Vec<(String, String)> {
+        let fields = site.fields[name].fields.iter().map(|field| {
+            let Some(Label::Text(label)) = &field.label else {
+                panic!("no label");
+            };
+            (label.clone(), field.kind.clone())
+        });
+        fields.collect()
+    };
+    let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+    let site = load(&[
+        (
+            "/site/eleventy.config.js",
+            r#"
+import { avatar } from "./config/shortcodes.js";
+import * as all from "./config/shortcodes.js";
+import tabs from "./config/tabs.js";
+import plugin from "@11ty/something";
+export default function (config) {
+  const local = (a) => a;
+  config.addPlugin(plugin);
+  config.addPlugin(tabs);
+  config.addShortcode("user", function (name, wide = false, size = 3) {});
+  config.addShortcode("avatar", avatar);
+  config.addAsyncShortcode("other", all.other);
+  config.addShortcode("local", local);
+  config.addPairedShortcode("callout", (content, level = "info", { a }) => content);
+  config.addPairedShortcode("highlight", (code, language) => code);
+  config.addFilter("notThis", (a) => a);
+  config.addShortcode(name, (a) => a);
+}
+"#,
+        ),
+        (
+            "/site/config/shortcodes.js",
+            "export function avatar(slug) {}\nexport const other = async (x, y) => {};",
+        ),
+        (
+            "/site/config/tabs.js",
+            "export default (config) => { config.addPairedShortcode(\"tabs\", (content, id) => {}) }",
+        ),
+    ]);
+    assert_eq!(
+        labels(&site, "user"),
+        [
+            row("name", "string"),
+            row("wide", "boolean"),
+            row("size", "number")
+        ]
+    );
+    assert_eq!(labels(&site, "avatar"), [row("slug", "string")]);
+    assert_eq!(
+        labels(&site, "other"),
+        [row("x", "string"), row("y", "string")]
+    );
+    assert_eq!(labels(&site, "local"), [row("a", "string")]);
+    assert_eq!(
+        labels(&site, "callout"),
+        [row("level", "string"), row("Parameter 2", "string")]
+    );
+    assert_eq!(labels(&site, "tabs"), [row("id", "string")]);
+    assert_eq!(site.fields.len(), 7);
+    let content = |source: &str| {
+        let tag = site.shortcodes.scan(source)?;
+        Some((tag.form, tag.content))
+    };
+    let callout = "{% callout %}a{% endcallout %}";
+    assert_eq!(content(callout), Some((TagForm::Tag, Content::Markdown)));
+    let code = "{% highlight \"js\" %}a{% endhighlight %}";
+    assert_eq!(content(code), Some((TagForm::Tag, Content::Verbatim)));
+    for source in [
+        "{% if user %}",
+        "{% for a in b %}",
+        "{% endcallout %}",
+        "{% user | x %}",
+    ] {
+        let read = site.shortcodes.scan(source);
+        assert!(read.is_none() || source.contains('|'), "{source}");
+    }
+
+    let site = load(&[(
+        "/site/.eleventy.js",
+        "module.exports = function (c) { require('./more.js')(c); c.addShortcode('a', (b) => b); };",
+    ), (
+        "/site/more.js",
+        "module.exports = (c) => c.addPairedShortcode('d', (e, f) => e);",
+    )]);
+    assert_eq!(labels(&site, "a"), [row("b", "string")]);
+    assert_eq!(labels(&site, "d"), [row("f", "string")]);
 }

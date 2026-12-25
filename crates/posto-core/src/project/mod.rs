@@ -5,6 +5,7 @@ pub mod astro;
 pub mod data_document;
 pub mod detect;
 pub mod dev_server;
+pub mod eleventy;
 pub mod entry_ids;
 pub mod folders;
 pub mod generic;

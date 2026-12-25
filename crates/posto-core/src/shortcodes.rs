@@ -108,6 +108,11 @@ fn scan_tag(source: &str) -> Option<Tag<'_>> {
     .into_iter()
     .find(|(_, open, _)| source.starts_with(open))?;
     let inner = &source[open.len()..];
+    // `{%-` and `-%}` leave out the space around a tag.
+    let inner = match form {
+        TagForm::Tag => inner.strip_prefix('-').unwrap_or(inner),
+        _ => inner,
+    };
     let mut at = inner.len() - inner.trim_start().len();
     let closes = form != TagForm::Tag && inner[at..].starts_with('/');
     if closes {
@@ -116,6 +121,10 @@ fn scan_tag(source: &str) -> Option<Tag<'_>> {
     }
     let name = &inner[at..];
     let name = &name[..name.find(|ch| !is_name(ch)).unwrap_or(name.len())];
+    let name = match form {
+        TagForm::Tag => name.trim_end_matches('-'),
+        _ => name,
+    };
     if name.is_empty() || name.starts_with(['/', '-']) || name.ends_with('/') {
         return None;
     }
@@ -123,7 +132,8 @@ fn scan_tag(source: &str) -> Option<Tag<'_>> {
     at = start;
     loop {
         let rest = &inner[at..];
-        if let Some(after) = rest.strip_prefix(close) {
+        let trims = form == TagForm::Tag && rest.starts_with("-%}");
+        if let Some(after) = rest[usize::from(trims)..].strip_prefix(close) {
             let params = &inner[start..at];
             let empty = params.trim_end().ends_with('/') && form != TagForm::Tag;
             return Some(Tag {
@@ -505,6 +515,20 @@ mod tests {
             "{{< >}}",
         ] {
             assert_eq!(scan(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn reads_tags_that_trim_space() {
+        for source in [
+            "{%- note 'a' -%} b {%- endnote -%}",
+            "{% note 'a' %} b {%- endnote %}",
+            "{%-note 'a'-%} b {%-endnote-%}",
+        ] {
+            let tag = site().scan(source).expect(source);
+            assert_eq!(tag.block.raw, source);
+            assert_eq!(tag.block.children.as_deref(), Some(" b "));
+            assert_eq!(tag.block.props_source.trim(), "'a'");
         }
     }
 

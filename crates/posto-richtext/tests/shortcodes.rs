@@ -99,7 +99,7 @@ fn written_anew() {
         "{{< figure src=\"a_b.jpg\" width=300 >}}",
         "{{< figure \"a b\" 2 >}}",
         "{{< note />}}",
-        "{{% note \"tip\" %}}\n*a* {{< figure >}}\n\n- b\n{{% /note %}}",
+        "{{% note \"tip\" %}}\n\n*a* {{< figure >}}\n\n- b\n\n{{% /note %}}",
         "{{< mermaid >}}\nA --> B_c\n{{< /mermaid >}}",
         "- a\n\n  {{< note >}}\n  b\n  {{< /note >}}",
     ] {
@@ -110,7 +110,7 @@ fn written_anew() {
     }
     for markdown in [
         "{% user \"a\", page.author %}",
-        "{% callout \"warn\" %}\n*a*\n{% endcallout %}",
+        "{% callout \"warn\" %}\n\n*a*\n\n{% endcallout %}",
     ] {
         let doc = parse(markdown, &eleventy());
         assert_eq!(doc.content[0].kind, NodeKind::MdxComponent);
@@ -205,4 +205,31 @@ fn copies() {
     assert_eq!(pasted(hugo()), markdown);
     // Where there are no shortcodes, what's in it is left.
     assert_eq!(pasted(BodySyntax::MARKDOWN), "*c*");
+}
+
+/// Eleventy runs templates before Markdown, which has to see that what's between
+/// the tags isn't part of the HTML around it.
+#[test]
+fn an_eleventy_file_keeps_its_own_spacing_around_content() {
+    for (space, end) in [("\n", "{%"), ("\n\n", "{%"), ("", "{%"), ("\n", "{%-")] {
+        let markdown = format!("{{% callout 'a' %}}{space}Text{space}{end} endcallout %}}\n");
+        let body = LoadedBody::load(&markdown, &eleventy());
+        let config = EditorConfig {
+            syntax: eleventy(),
+            ..EditorConfig::default()
+        };
+        let state = EditorState::new(body.doc.clone(), config);
+        let mut end = None;
+        body.doc.descendants(|node, at, _, _| {
+            if node.text.is_some() {
+                end = Some(at + node.node_size());
+            }
+            true
+        });
+        let mut tr = state.tr();
+        tr.insert_text("Q", end.map(|end| (end, end))).unwrap();
+        let doc = state.apply(tr).doc;
+        let mut body = body;
+        assert_eq!(body.compose(&doc), markdown.replace("Text", "TextQ"));
+    }
 }

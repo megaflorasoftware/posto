@@ -8,7 +8,7 @@ use super::ast::ast::{
     Declaration, ExportDefaultDeclarationKind, Expression, FormalParameters, ObjectPropertyKind,
     RegExpLiteral, Statement,
 };
-use super::ast::{property_name, ExportName, Module};
+use super::ast::{property_name, ExportName, Module, Parameter};
 use super::modules::{join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
@@ -82,6 +82,12 @@ pub struct Function<'a> {
     params: &'a FormalParameters<'a>,
     body: Body<'a>,
     scope: Rc<Scope<'a>>,
+}
+
+impl Function<'_> {
+    pub fn parameters(&self) -> Vec<Parameter> {
+        self.scope.module.parameters(self.params)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +192,24 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         let result = step();
         self.depth.set(self.depth.get() - 1);
         result
+    }
+
+    /// What an expression would stand for at the top of the file at `path`.
+    pub fn expression(&self, path: &str, source: &str) -> Value<'a> {
+        let parsed = Module::parse(self.modules.arena(), "expression.ts", source);
+        let (Some(module), [Statement::ExpressionStatement(statement)]) =
+            (self.modules.module(path), &parsed.program.body[..])
+        else {
+            return Value::Unknown;
+        };
+        self.value(&Node {
+            expression: &statement.expression,
+            scope: Rc::new(Scope {
+                path: path.into(),
+                module,
+                function: None,
+            }),
+        })
     }
 
     /// What the file at `path` exports under a name.

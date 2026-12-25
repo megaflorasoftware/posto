@@ -9,6 +9,7 @@ use crate::project::adapter::{
 };
 use crate::project::detect::{ProjectType, PROJECT_MARKERS};
 use crate::project::dev_server::FrameworkServer;
+use crate::project::eleventy::ELEVENTY_SHORTCODES;
 use crate::project::hugo::HUGO_SHORTCODES;
 use crate::project::serving::{
     eleventy_output, eleventy_server, hugo_output, hugo_server, jekyll_output, jekyll_server,
@@ -112,6 +113,16 @@ impl ProjectAdapter for GenericAdapter {
             ],
             refresh: InvalidationScope::SiteUrl,
         });
+        if self.kind == ProjectType::Eleventy {
+            // Its config can import any script of the site.
+            let scripts = ["js", "cjs", "mjs", "ts"].iter().flat_map(|extension| {
+                ["", "**/"].map(|dir| PathMatcher::glob(format!("{root}/{dir}*.{extension}")))
+            });
+            rules.push(InvalidationRule {
+                paths: scripts.collect(),
+                refresh: InvalidationScope::ComponentSchemas,
+            });
+        }
         if self.kind == ProjectType::Hugo {
             // Its templates, and the config that says which theme has more.
             let folders = ["layouts", "themes", "_vendor", "config"]
@@ -166,6 +177,7 @@ impl ProjectAdapter for GenericAdapter {
             derives_collections: false,
             component_blocks: match self.kind {
                 ProjectType::Hugo => Some(&HUGO_SHORTCODES),
+                ProjectType::Eleventy => Some(&ELEVENTY_SHORTCODES),
                 _ => None,
             },
             entry_ids: None,

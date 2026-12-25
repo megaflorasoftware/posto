@@ -742,10 +742,16 @@ impl Renderer<'_> {
                 ));
             }
         }
-        let children = (!parts.is_empty()).then(|| format!("\n{}\n", parts.join("\n\n")));
         let form = attrs
             .get("form")
             .and_then(|form| TagForm::deserialize(form).ok());
+        // The template around these is filled in before the page's Markdown is
+        // read, which takes text right below an HTML tag as part of it.
+        let space = match form {
+            Some(TagForm::Percent | TagForm::Tag) => "\n\n",
+            _ => "\n",
+        };
+        let children = (!parts.is_empty()).then(|| format!("{space}{}{space}", parts.join("\n\n")));
         if let Some(form) = form.filter(|form| *form != TagForm::Jsx) {
             let verbatim = attrs.get("content").and_then(Value::as_str);
             let content = verbatim
