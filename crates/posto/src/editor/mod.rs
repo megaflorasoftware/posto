@@ -40,7 +40,8 @@ use posto_engine::editor_pane::{
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
 use posto_engine::form::{Form, FormChange, Unsaved};
 use props::DocumentContext;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub enum EditorEvent {
@@ -116,6 +117,13 @@ struct OpenFile {
     body: Option<Body>,
     /// The whole file as text, while that's what is shown.
     raw: Option<Entity<EditorState>>,
+}
+
+impl OpenFile {
+    /// Whether everyone can edit it as text, not only developers.
+    fn offers_raw(&self, cx: &App) -> bool {
+        self.raw_for_all || self.fields.read(cx).needs_raw()
+    }
 }
 
 enum Body {
@@ -199,6 +207,7 @@ impl EditorPane {
         self._site = Some(cx.subscribe(&site, |this, _, event, cx| {
             if let SiteEvent::Refreshed = event {
                 this.refresh_schema(cx);
+                this.forget_deleted(cx);
             }
         }));
         self.site = Some(site);
@@ -348,16 +357,42 @@ impl EditorPane {
         Some(notice)
     }
 
-    /// The values typed in this window that couldn't be saved, by file.
+    /// Forgets the values of files that are gone, which can't be opened again.
+    fn forget_deleted(&mut self, cx: &mut Context<Self>) {
+        if self.left.is_empty() {
+            return;
+        }
+        let paths: HashSet<_> = self.left.keys().map(|(path, _)| path.clone()).collect();
+        let gone = cx.background_executor().spawn(async move {
+            let gone = paths.into_iter().filter(|path| !Path::new(path).exists());
+            gone.collect::<HashSet<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let gone = gone.await;
+            this.update(cx, |this, _| {
+                this.left.retain(|(path, _), _| !gone.contains(path));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The values typed in this window that couldn't be saved, by file. An
+    /// entry in a data file is as if in a folder of that name.
     pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let named = |path: &str, entry: Option<&str>| match entry {
+            Some(entry) => format!("{path}/{entry}"),
+            None => path.to_string(),
+        };
         let mut files: Vec<_> = self
             .left
             .iter()
-            .map(|((path, _), form)| (path.clone(), form.unsaved()))
+            .map(|((path, entry), form)| (named(path, entry.as_deref()), form.unsaved()))
             .collect();
         files.sort_by(|(a, _), (b, _)| a.cmp(b));
         if let Some(file) = &self.file {
-            files.extend(file.fields.read(cx).unsaved(&file.path, cx));
+            let entry = file.data_entry.as_ref().map(|entry| entry.id.as_str());
+            files.extend(file.fields.read(cx).unsaved(&named(&file.path, entry), cx));
         }
         if let Some(library) = &self.library {
             files.extend(library.read(cx).unsaved(cx));
@@ -576,7 +611,7 @@ impl EditorPane {
 
     /// Leaving developer mode leaves the raw view, as the Tauri app did.
     fn developer_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw_for_all = self.file.as_ref().is_some_and(|file| file.raw_for_all);
+        let raw_for_all = self.file.as_ref().is_some_and(|file| file.offers_raw(cx));
         if !developer_mode(cx) && !raw_for_all && self.tab != EditorTab::Content {
             self.tab = EditorTab::Content;
             let raw = self.header(cx).content == PaneContent::Raw;
@@ -763,7 +798,8 @@ impl EditorPane {
             file.and_then(|file| file.data_entry.as_ref()),
             self.tab,
             developer_mode(cx),
-            file.is_some_and(|file| file.raw_for_all),
+            // Or there would be no way back from it.
+            file.is_some_and(|file| file.raw.is_some() || file.offers_raw(cx)),
         )
     }
 
@@ -983,7 +1019,9 @@ impl EditorPane {
             .text_color(warning)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.set_tab(EditorTab::Content, window, cx);
-                this.scroll.scroll_to_top_of_item(0);
+                let Some(file) = &this.file else { return };
+                file.fields
+                    .update(cx, |fields, cx| fields.show_unsaved(&this.scroll, cx));
             }));
         Some(button)
     }

@@ -63,8 +63,8 @@ mod held;
 
 use choices::reference_choices;
 pub use choices::ReferenceChoices;
-use held::Held;
 pub use held::{named_error, Unsaved};
+use held::{Held, REFUSED};
 
 /// What an edit produced: the file's new text, which can always be saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,6 +280,37 @@ pub struct FieldRow {
     pub locked: bool,
     pub actions: Vec<FieldAction>,
     pub control: Control,
+}
+
+impl FieldRow {
+    /// This row or the first one in it for which `is` holds, as they're drawn.
+    fn find(&self, is: &impl Fn(&FieldRow) -> bool) -> Option<&FieldRow> {
+        if is(self) {
+            return Some(self);
+        }
+        match &self.control {
+            Control::Object { children } => children.iter().find_map(|row| row.find(is)),
+            Control::List(list) => {
+                let mut rows = list.items.iter().filter_map(|item| item.row.as_ref());
+                rows.find_map(|row| row.find(is))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The first field whose value isn't in the file, by its key.
+pub fn first_unsaved(rows: &[FieldRow]) -> Option<&str> {
+    let found = rows.iter().find_map(|row| row.find(&|row| row.unsaved))?;
+    Some(&found.key)
+}
+
+/// Whether the rows send the user to the raw file for some value.
+pub fn needs_raw(rows: &[FieldRow]) -> bool {
+    let needs = |row: &FieldRow| {
+        matches!(row.control, Control::Unsupported { .. }) || row.error.as_deref() == Some(REFUSED)
+    };
+    rows.iter().any(|row| row.find(&needs).is_some())
 }
 
 #[derive(Clone, Debug)]
@@ -2058,6 +2089,48 @@ mod tests {
             form.value(&[key("links"), 0.into(), key("label")]),
             Some(json!("C"))
         );
+    }
+
+    #[test]
+    fn finds_the_first_unsaved_field_inside_of_closed_items() {
+        let entry = Collection {
+            fields: fields(json!([
+                {"name": "zoo", "type": "string"},
+                {"name": "links", "type": "object", "list": true, "fields": [
+                    {"name": "url", "type": "number", "options": {"max": 5}}
+                ]},
+                {"name": "age", "type": "number", "options": {"max": 5}}
+            ])),
+            ..Collection::default()
+        };
+        let content = "---\nzoo: a\nlinks:\n  - url: 1\n  - url: 2\nage: 3\n---\n";
+        let mut form = Form::frontmatter("/site/a.md", content, Some(entry));
+        let config = SiteConfig::default();
+        assert_eq!(first_unsaved(&form.rows(&context(&config))), None);
+        let url: Vec<PathSegment> = vec!["links".into(), 1.into(), "url".into()];
+        form.set_number(&["age".into()], Some(9.0));
+        form.set_number(&url, Some(9.0));
+        assert_eq!(first_unsaved(&form.rows(&context(&config))), Some("age"));
+        form.open_unsaved();
+        let rows = form.rows(&context(&config));
+        assert_eq!(first_unsaved(&rows), Some("links.1.url"));
+    }
+
+    #[test]
+    fn only_values_without_a_control_need_the_raw_file() {
+        let needs = |kind: &str| {
+            let entry = Collection {
+                fields: fields(json!([
+                    {"name": "seo", "type": "object", "fields": [{"name": "meta", "type": kind}]}
+                ])),
+                ..Collection::default()
+            };
+            let content = "---\nseo:\n  meta: a\n---\n";
+            let form = Form::frontmatter("/site/a.md", content, Some(entry));
+            needs_raw(&form.rows(&context(&SiteConfig::default())))
+        };
+        assert!(needs(UNSUPPORTED));
+        assert!(!needs("string"));
     }
 
     #[test]
