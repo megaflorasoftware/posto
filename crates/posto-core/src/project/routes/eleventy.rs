@@ -2,9 +2,8 @@
 //! their files are, unless a `permalink` says otherwise.
 
 use super::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
-use crate::jsext::parse_json;
 use crate::project::dev_server::{options_of, site_command};
-use crate::project::serving::eleventy_input;
+use crate::project::eleventy::EleventySite;
 use crate::types::ProjectIo;
 use regex::Regex;
 use serde::Deserialize;
@@ -12,32 +11,18 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const TEMPLATES: [&str; 4] = ["md", "njk", "html", "liquid"];
-
 pub(crate) fn eleventy_routes(site: &SiteFiles) -> Vec<FileRoute> {
-    let input = eleventy_input(site.root, site.io);
+    let settings = EleventySite::read(site.root, site.io);
     let mut shared = HashMap::new();
     let mut routes = Vec::new();
-    for (file, whole) in site.entries() {
-        let path = match input.as_str() {
-            "" => whole,
-            input => match whole
-                .strip_prefix(input)
-                .and_then(|path| path.strip_prefix('/'))
-            {
-                Some(path) => path,
-                None => continue,
-            },
-        };
-        let (folder, name, extension) = split_path(path);
-        // Includes and data.
-        if !TEMPLATES.contains(&extension) || path.split('/').any(|name| name.starts_with('_')) {
-            continue;
-        }
+    for (file, whole) in site.entries().filter(|(_, path)| settings.is_page(path)) {
+        let path = whole.strip_prefix(&settings.input).unwrap_or(whole);
+        let (folder, name, _) = split_path(path.trim_start_matches('/'));
         let own = site
             .front_matter(whole)
             .and_then(|mut fields| fields.remove("permalink"));
-        let permalink = own.or_else(|| folder_permalink(site, split_path(whole).0, &mut shared));
+        let parent = split_path(whole).0.trim_end_matches('/');
+        let permalink = own.or_else(|| folder_permalink(site, &settings, parent, &mut shared));
         let route = match permalink {
             Some(Value::String(permalink)) => from_permalink(&permalink, folder, name),
             Some(_) => None,
@@ -64,22 +49,21 @@ fn conventional(folder: &str, name: &str) -> String {
 /// to the files in it: `posts/posts.json`.
 fn folder_permalink(
     site: &SiteFiles,
+    settings: &EleventySite,
     folder: &str,
     known: &mut HashMap<String, Option<Value>>,
 ) -> Option<Value> {
-    let folder = folder.trim_end_matches('/');
-    if folder.is_empty() {
-        return None;
-    }
     if let Some(permalink) = known.get(folder) {
         return permalink.clone();
     }
-    let (parent, name) = folder.rsplit_once('/').unwrap_or(("", folder));
-    let own = ["11tydata.json", "json"].iter().find_map(|extension| {
-        let source = site.read(&format!("{folder}/{name}.{extension}"))?;
-        parse_json(&source).ok()?.get("permalink").cloned()
+    let given = settings.folder_data(site.root, folder, site.io);
+    let mut own = given.into_iter().rev();
+    let own = own.find_map(|mut given| given.values.shift_remove("permalink"));
+    let permalink = own.or_else(|| {
+        let parent = folder.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let is_top = folder.is_empty() || folder == settings.input;
+        (!is_top).then(|| folder_permalink(site, settings, parent, known))?
     });
-    let permalink = own.or_else(|| folder_permalink(site, parent, known));
     known.insert(folder.to_string(), permalink.clone());
     permalink
 }

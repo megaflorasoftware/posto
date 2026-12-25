@@ -442,7 +442,7 @@ fn fits_one(field: &Field, value: &Value) -> bool {
             value => value.is_number(),
         },
         "text" => value.is_string() || value.is_number(),
-        "image" => value.is_string(),
+        "image" | "reference" => value.is_string(),
         "date" => blank || value.as_str().is_some_and(is_date_text),
         "number" => blank || value.is_number(),
         "boolean" => value.is_boolean(),

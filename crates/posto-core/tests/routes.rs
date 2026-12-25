@@ -403,6 +403,7 @@ fn hugo_pages_are_below_the_content_folder() {
 }
 
 const JEKYLL: Files = &[
+    ("Gemfile", "gem 'jekyll'"),
     ("index.html", "---\nlayout: default\n---\n"),
     ("raw.html", "<p>As it is"),
     ("raw.md", "# Not a page"),
@@ -472,6 +473,36 @@ fn jekyll_settings_move_pages() {
             "docs/setup.md -> /help/setup/",
             "index.html -> /",
             "travel/_posts/2024-01-08-far.md -> /blog/far/?",
+        ]
+    );
+}
+
+/// Without a Gemfile, GitHub builds the site with plugins of its own.
+#[test]
+fn jekyll_on_github_makes_pages_of_all_markdown() {
+    let files: Files = &[
+        (
+            "_config.yml",
+            "include: [_pages]\nexclude: ['*.txt.md', docs/old]\n",
+        ),
+        ("README.md", "# Home"),
+        ("guide.md", "# Guide"),
+        ("LICENSE.md", "MIT"),
+        ("notes.txt.md", "Excluded"),
+        ("docs/README.md", "# Docs"),
+        ("docs/index.md", "---\n---\n"),
+        ("docs/old/a.md", "Excluded"),
+        ("_pages/about.md", "---\npermalink: /about/\n---\n"),
+        ("_other/a.md", "---\n---\n"),
+        ("_posts/undated.md", "---\n---\n"),
+    ];
+    assert_eq!(
+        routes(files),
+        [
+            "README.md -> /?",
+            "_pages/about.md -> /about/",
+            "docs/index.md -> /docs/",
+            "guide.md -> /guide.html?",
         ]
     );
 }

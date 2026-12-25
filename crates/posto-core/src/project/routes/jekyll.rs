@@ -2,37 +2,68 @@
 //! and `frontmatter_defaults.rb`. It has no way to list them.
 
 use super::{split_path, FileRoute, SiteFiles};
-use crate::project::serving::jekyll_config;
+use crate::project::jekyll::{Fields, JekyllSite, Part, MARKDOWN};
+use crate::project::serving::folder_or;
+use crate::types::FileEntry;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use regex::{Captures, Regex};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::sync::LazyLock;
 
-const MARKDOWN: [&str; 5] = ["markdown", "mkdown", "mkdn", "mkd", "md"];
-
-type Fields = Map<String, Value>;
-
-pub(crate) fn jekyll_routes(site: &SiteFiles) -> Vec<FileRoute> {
-    let config = Config::new(jekyll_config(site.root, site.io).unwrap_or_default());
-    let route = |(file, path): (&crate::types::FileEntry, &str)| {
-        let (_, _, extension) = split_path(path);
-        let markdown = MARKDOWN.contains(&extension);
-        if !(markdown || matches!(extension, "html" | "htm")) || config.is_excluded(path) {
-            return None;
-        }
-        let Some(fields) = site.front_matter(path) else {
-            // Copied as it is.
-            let public = !markdown && !path.split('/').any(|name| name.starts_with('_'));
-            return public.then(|| FileRoute::new(file.key(), &format!("/{path}"), true));
-        };
-        let (path, certain) = config.path_of(path, fields)?;
-        Some(FileRoute::new(file.key(), &path, certain))
+pub(crate) fn jekyll_routes(files: &SiteFiles) -> Vec<FileRoute> {
+    let site = JekyllSite::read(files.root, files.io);
+    let source = folder_or(site.text("source").map(str::to_string), "");
+    let permalink = site.text("permalink").unwrap_or("date").to_string();
+    let config = Config { site, permalink };
+    let base = match source.as_str() {
+        "" => String::new(),
+        source => format!("{source}/"),
     };
-    site.entries().filter_map(route).collect()
+    let pages = files
+        .entries()
+        .filter_map(|(file, whole)| Some((file, whole, whole.strip_prefix(&base)?)))
+        .filter(|(_, _, path)| {
+            let (_, _, extension) = split_path(path);
+            MARKDOWN.contains(&extension) || matches!(extension, "html" | "htm")
+        });
+    let pages: Vec<_> = pages.collect();
+    let has_index = |folder: &str| {
+        pages.iter().any(|(_, _, path)| {
+            let (parent, name, _) = split_path(path);
+            parent == folder && name == "index"
+        })
+    };
+    let route = |(file, whole, path): &(&FileEntry, &str, &str)| {
+        let part = config.site.part(path)?;
+        let Some(fields) = files.front_matter(whole) else {
+            let (folder, name, extension) = split_path(path);
+            if part != Part::Page {
+                return None;
+            }
+            if !MARKDOWN.contains(&extension) {
+                // Copied as it is.
+                return Some(FileRoute::new(file.key(), &format!("/{path}"), true));
+            }
+            // Only GitHub makes pages of these.
+            if !config.site.on_github {
+                return None;
+            }
+            if name.eq_ignore_ascii_case("README") {
+                let route = (!has_index(folder)).then(|| format!("/{folder}"))?;
+                return Some(FileRoute::new(file.key(), &route, false));
+            }
+            let (route, _) = (config.site.is_bare_page(path))
+                .then(|| config.path_of(path, part, Fields::new()))??;
+            return Some(FileRoute::new(file.key(), &route, false));
+        };
+        let (route, certain) = config.path_of(path, part, fields)?;
+        Some(FileRoute::new(file.key(), &route, certain))
+    };
+    pages.iter().filter_map(route).collect()
 }
 
 struct Config {
-    settings: Fields,
+    site: JekyllSite,
     /// `date`, another style, or a template.
     permalink: String,
 }
@@ -47,101 +78,59 @@ struct Document<'a> {
 }
 
 impl Config {
-    fn new(settings: Fields) -> Self {
-        let permalink = settings.get("permalink").and_then(Value::as_str);
-        Self {
-            permalink: permalink.unwrap_or("date").to_string(),
-            settings,
-        }
-    }
-
-    fn is_excluded(&self, path: &str) -> bool {
-        let excluded = self.settings.get("exclude").and_then(Value::as_array);
-        excluded.into_iter().flatten().any(|entry| {
-            let entry = entry.as_str().unwrap_or_default().trim_matches('/');
-            path.strip_prefix(entry)
-                .is_some_and(|rest| !entry.is_empty() && (rest.is_empty() || rest.starts_with('/')))
-        })
-    }
-
     /// The settings of a collection whose entries have pages.
     fn collection(&self, name: &str) -> Option<Fields> {
-        let settings = match self.settings.get("collections") {
-            Some(Value::Object(collections)) => collections.get(name).cloned(),
-            _ => None,
-        };
-        let settings = match settings {
-            Some(Value::Object(settings)) => settings,
-            _ => Fields::new(),
-        };
+        let mut collections = self.site.collections().into_iter();
+        let settings = collections.find(|(known, _)| *known == name);
+        let settings = settings.map(|(_, settings)| settings).unwrap_or_default();
         let output = settings.get("output") == Some(&Value::Bool(true));
         (name == "posts" || output).then_some(settings)
     }
 
     /// A file's fields on top of the defaults for files like it.
     fn with_defaults(&self, path: &str, kind: &str, own: Fields) -> Fields {
-        let sets = self.settings.get("defaults").and_then(Value::as_array);
-        let mut sets: Vec<(usize, bool, &Fields)> = sets
-            .into_iter()
-            .flatten()
-            .filter_map(|set| {
-                let scope = set.get("scope");
-                let of_scope = |name: &str| scope.and_then(|scope| scope.get(name)?.as_str());
-                let folder = of_scope("path").unwrap_or_default().trim_matches('/');
-                let applies = path.starts_with(folder)
-                    && of_scope("type").is_none_or(|scope| {
-                        // Also `post`, as it used to be.
-                        scope == kind || kind.strip_suffix('s') == Some(scope)
-                    });
-                let values = set.get("values")?.as_object()?;
-                applies.then_some((folder.len(), of_scope("type").is_some(), values))
-            })
-            .collect();
-        sets.sort_by_key(|(length, typed, _)| (*length, *typed));
         let mut fields = Fields::new();
-        for (_, _, values) in sets {
-            fields.extend(values.clone());
+        for (scope, values) in self.site.defaults(kind) {
+            if JekyllSite::is_in_scope(&scope, path) {
+                fields.extend(values.clone());
+            }
         }
         fields.extend(own);
         fields
     }
 
     /// Where a file's page is, and whether that's sure.
-    fn path_of(&self, path: &str, own: Fields) -> Option<(String, bool)> {
-        let text = |name: &str| self.settings.get(name)?.as_str();
-        let collections = text("collections_dir")
-            .unwrap_or_default()
-            .trim_matches('/');
-        let in_collection = match collections {
-            "" => Some(path),
-            folder => path
-                .strip_prefix(folder)
-                .and_then(|path| path.strip_prefix('/')),
+    fn path_of(&self, path: &str, part: Part, own: Fields) -> Option<(String, bool)> {
+        let (collection, folder) = match part {
+            Part::Page => {
+                let fields = self.with_defaults(path, "pages", own);
+                return Some((self.page(path, &fields)?, true));
+            }
+            // Drafts are posts too.
+            Part::Post(folder) | Part::Draft(folder) => ("posts", folder.to_string()),
+            Part::Entry(name) => (name, {
+                let start = path.len() - self.site.in_collections(path)?.len();
+                format!("{}_{name}", &path[..start])
+            }),
         };
-        let special = in_collection.unwrap_or(path);
-        let folders: Vec<&str> = split_path(special).0.split_terminator('/').collect();
-        let marked = folders.iter().position(|name| name.starts_with('_'));
-        let Some(marked) = marked else {
-            let fields = self.with_defaults(path, "pages", own);
-            return Some((self.page(path, &fields)?, true));
-        };
-        let kind = &folders[marked][1..];
-        let collection = if kind == "drafts" { "posts" } else { kind };
-        // Only posts can be in a folder of their category.
-        if marked > 0 && collection != "posts" {
-            return None;
-        }
         let settings = self.collection(collection)?;
-        let fields = self.with_defaults(path, kind, own);
-        let start: usize = folders[..=marked].iter().map(|name| name.len() + 1).sum();
-        let (folder, name, _) = split_path(&special[start..]);
+        let fields = self.with_defaults(path, collection, own);
+        let inside = path.strip_prefix(&folder)?.strip_prefix('/')?;
+        let (inner, name, _) = split_path(inside);
+        let parents = self.site.in_collections(&folder)?;
+        let mut folders: Vec<&str> = parents.split('/').collect();
+        folders.pop();
         let document = Document {
             collection,
-            path: &special[start..start + folder.len() + name.len()],
+            path: &inside[..inner.len() + name.len()],
             fields: &fields,
-            folders: folders[..marked].to_vec(),
+            folders,
         };
         if fields.get("published") == Some(&Value::Bool(false)) {
+            return None;
+        }
+        // Without a date in its name, it's passed over.
+        if matches!(part, Part::Post(_)) && document.dated_name().0.is_none() {
             return None;
         }
         let template = fields

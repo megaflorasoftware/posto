@@ -458,6 +458,10 @@ pub struct Collection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
     pub fields: Vec<Field>,
+    /// The collection is what the site's folders look like, for want of a
+    /// config that says so. One in `.posto` for the same place replaces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
     /// What entries get from elsewhere in the site. Later ones replace those
     /// before them.
     #[serde(skip_serializing_if = "Option::is_none")]

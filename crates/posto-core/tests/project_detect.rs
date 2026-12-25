@@ -77,7 +77,7 @@ fn other_generators_with_the_same_config_name_are_generic() {
 fn detects_jekyll() {
     let info = detect(&[("/site/_config.yml", "title: Site")]);
     assert_eq!(info.kind, ProjectType::Jekyll);
-    assert!(info.diagnostic.unwrap().contains("Jekyll"));
+    assert_eq!(info.diagnostic, None);
 }
 
 #[test]

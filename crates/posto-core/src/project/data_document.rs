@@ -281,16 +281,10 @@ pub fn append_data_entry(
             path: vec![PathSegment::Key(key), PathSegment::Index(index)],
         });
     }
-    // Its key says it already. Entries only have it twice if the others do.
-    let records: Vec<_> = map.values().filter_map(Value::as_object).collect();
-    let mut entry = value.clone();
-    if !records.is_empty() && !records.iter().any(|record| record.contains_key("id")) {
-        entry.shift_remove("id");
-    }
     set_data_value(
         parsed,
         &[PathSegment::Key(id.clone())],
-        &Value::Object(entry),
+        &entry,
         SetOptions::default(),
     );
     Some(DataEntryLocator {

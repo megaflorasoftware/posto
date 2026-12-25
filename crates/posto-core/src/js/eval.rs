@@ -9,7 +9,7 @@ use super::ast::ast::{
     ForStatementLeft, FormalParameters, LogicalOperator, ObjectPropertyKind, RegExpLiteral,
     Statement, StaticMemberExpression, VariableDeclaration,
 };
-use super::ast::{binding_names, property_name, ExportName, Module};
+use super::ast::{binding_names, property_name, ExportName, Module, Visit};
 use super::modules::{join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
@@ -107,9 +107,25 @@ pub struct Function<'a> {
     scope: Rc<Scope<'a>>,
 }
 
-impl Function<'_> {
+impl<'a> Function<'a> {
     pub fn takes_arguments(&self) -> bool {
         !self.params.items.is_empty()
+    }
+
+    pub fn module(&self) -> Module<'a> {
+        self.scope.module
+    }
+
+    /// Visits everything in its body.
+    pub fn walk(&self, visitor: &mut impl Visit<'a>) {
+        match self.body {
+            Body::Expression(expression) => visitor.visit_expression(expression),
+            Body::Statements(statements) => {
+                for statement in statements {
+                    visitor.visit_statement(statement);
+                }
+            }
+        }
     }
 }
 

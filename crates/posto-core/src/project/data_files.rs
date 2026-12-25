@@ -49,7 +49,8 @@ pub fn data_collections(
     let mut collections = Vec::new();
     for (file, inside) in &files {
         let siblings = folder_of(inside).map_or(0, |folder| in_folder[&folder]);
-        if siblings > FILES_TO_NAME {
+        // Deeper down are records that something else keeps, such as comments.
+        if siblings > FILES_TO_NAME || inside.matches('/').count() > 1 {
             continue;
         }
         let Some(source) = io.read_text_file_optional(&file.path)? else {
@@ -147,4 +148,22 @@ fn label(stem: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => stem.to_string(),
     }
+}
+
+/// The site's own config as one entry, to edit its title and other settings.
+pub(crate) fn settings_file(
+    root: &str,
+    path: &str,
+    io: &dyn ProjectIo,
+) -> Result<Vec<Collection>, String> {
+    let Some(source) = io.read_text_file_optional(&format!("{root}/{path}"))? else {
+        return Ok(Vec::new());
+    };
+    let collection = data_collection(path, &source).map(|collection| Collection {
+        name: "settings".into(),
+        label: Some("Site settings".into()),
+        kind: EntryType::File,
+        ..collection
+    });
+    Ok(collection.into_iter().collect())
 }

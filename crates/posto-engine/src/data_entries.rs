@@ -10,7 +10,7 @@ use posto_core::project::data_document::{
     remove_data_entry, serialize_data_document, DataEntryLocator, DocumentFormat,
 };
 use posto_core::schema::filename::new_entry_values;
-use posto_core::{Collection, DataFormat, FileEntry, FileGroup};
+use posto_core::{Collection, DataFormat, FileEntry, FileGroup, PathSegment};
 use serde_json::{Map, Value};
 
 /// The data-document parser's name for a collection's format.
@@ -101,11 +101,24 @@ pub fn add_data_entry(
             };
         }
     }
+    let others = parsed.current_value();
+    let mut others = others
+        .iter()
+        .filter_map(Value::as_object)
+        .flat_map(Map::values);
+    let others_have_id = others.any(|record| record.get("id").is_some());
     let added = match positional {
         true => append_positional_entry(&mut parsed, &value),
         false => append_data_entry(&mut parsed, &value),
     };
     let entry = added.ok_or("Unsupported data document shape")?;
+    // A map's key is the ID already. Entries only repeat it if the others do.
+    if let ([PathSegment::Key(_)], false) = (entry.path.as_slice(), others_have_id) {
+        value.shift_remove("id");
+        parsed
+            .doc
+            .delete(&[entry.path.clone(), vec!["id".into()]].concat());
+    }
     // Written like form edits, so dates are dates where the format has them.
     for field in &collection.fields {
         if let Some(value) = value.get(&field.name) {
@@ -247,6 +260,8 @@ mod tests {
         let names: Vec<String> = (0..20).map(|n| format!("locales/{n}.yml")).collect();
         let files: Vec<_> = names.iter().map(|name| (name.as_str(), "a: b\n")).collect();
         assert_eq!(collections(&files), []);
+        // Nor has a folder of them for each page.
+        assert_eq!(collections(&[("comments/hello/1.yml", "by: Ada\n")]), []);
     }
 
     #[test]

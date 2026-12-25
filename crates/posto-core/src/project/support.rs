@@ -3,9 +3,10 @@
 use crate::project::detect::ProjectType;
 
 /// Project types with behavior beyond the generic fallback in this release.
-pub const IMPLEMENTED_PROJECT_TYPES: [ProjectType; 3] = [
+pub const IMPLEMENTED_PROJECT_TYPES: [ProjectType; 4] = [
     ProjectType::Astro,
     ProjectType::Eleventy,
+    ProjectType::Jekyll,
     ProjectType::Generic,
 ];
 
