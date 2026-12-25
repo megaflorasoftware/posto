@@ -80,6 +80,18 @@ so look fields up with the record they're in (`field_applies`).
 **Defaults.** `default` is Posto's own, for new entries. One the framework's
 build applies is `options.buildDefault`: the form shows it and never writes it.
 
+**Inherited values.** `Collection.inherited` lists what entries get from
+elsewhere in the site: the folder or file that gets them, the file they're from,
+the values, and which of those a file's own are added to. `null` is a value that
+only running the site would tell. `schema::inherited::for_file` puts them in the
+fields of one file, as `options.inherited`. They're never written, not into new
+entries either.
+
+**Guessed collections** (`guessed`) follow from a site's folders, for want of a
+config that names them. They have fields marked `inferred`, which are never
+required and never limit a value. A place in `.posto/` replaces whatever was
+guessed for it.
+
 ## `.posto/`
 
 JSON, tolerant of mistakes, unknown keys preserved on write.
@@ -182,3 +194,16 @@ Posto doesn't run the config. That would only add what depends on the
 environment or on a loader Posto doesn't know, would execute the site's code to
 show a form, and couldn't work on mobile. A `path` in `.posto/` says where such a
 collection is.
+
+## Eleventy and Jekyll
+
+Neither has schemas. `project::conventions` has what their adapters share: a
+collection's fields and file names from its entries, references where every value
+in use is an entry's key, and what a new entry has in common with its siblings.
+
+`project::jekyll` follows Jekyll's own rules for which part a file has
+(`JekyllSite::part`), which the routes use too. `project::eleventy` reads the
+config and JavaScript data files with `js::eval`. Its collections are folders,
+because a file's place is what a sidebar and new entries need, while Eleventy
+goes by tags. They have the tag's name where a data file gives it to all of the
+folder.
