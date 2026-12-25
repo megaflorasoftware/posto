@@ -252,6 +252,38 @@ fn jekyll_fields_come_from_entries_and_defaults() {
     );
 }
 
+/// Compared with what Jekyll 4.4 makes of the same files.
+#[test]
+fn jekyll_scopes_are_what_a_path_starts_with() {
+    let page = "---\ntitle: A\n---\n";
+    let files: Files = &[
+        (
+            "_config.yml",
+            "markdown_ext: 'md, txt'\ndefaults:\n  \
+             - scope: {path: pro}\n    values: {permalink: '/work/:basename/'}\n  \
+             - scope: {path: docs/}\n    values: {layout: docs}\n  \
+             - scope: {path: _posts/old, type: posts}\n    values: {layout: old}\n",
+        ),
+        ("Gemfile", ""),
+        ("projects.md", page),
+        ("docs/x.md", page),
+        ("docsy.md", page),
+        ("plain.txt", page),
+        ("_posts/older/2024-01-02-a.md", page),
+    ];
+    let site = Site::new(ProjectType::Jekyll, files);
+    assert_eq!(
+        site.inherited("projects.md"),
+        [r#"permalink="/work/:basename/" _config.yml"#]
+    );
+    let docs = [r#"layout="docs" _config.yml"#];
+    assert_eq!(site.inherited("docs/x.md"), docs);
+    assert_eq!(site.inherited("docsy.md"), Vec::<String>::new());
+    let old = [r#"layout="old" _config.yml"#];
+    assert_eq!(site.inherited("_posts/older/2024-01-02-a.md"), old);
+    assert_eq!(site.owner("plain.txt"), Some("pages"));
+}
+
 #[test]
 fn new_jekyll_posts_are_named_by_date() {
     let site = Site::new(ProjectType::Jekyll, JEKYLL);
@@ -444,7 +476,7 @@ const ELEVENTY: Files = &[
     ("src/trips/rome/index.md", "---\ntitle: Rome\ntags: [trip, far]\ndate: 2024-01-01\n---\n"),
     ("src/trips/oslo/index.md", "---\ntitle: Oslo\ntags: [trip]\ndate: 2024-01-02\n---\n"),
     ("src/ignored/a.md", "---\ntitle: No\n---\n"),
-    ("src/_drafts/a.md", "---\ntitle: No\n---\n"),
+    ("src/_drafts/a.md", "---\ntitle: Idea\n---\n"),
     ("src/data/authors.json", r#"{ "ada": { "name": "Ada" }, "bob": { "name": "Bob" } }"#),
     ("README.md", "# Outside"),
 ];
@@ -455,6 +487,7 @@ fn eleventy_collections_are_folders_named_by_what_they_are_called_in_the_config(
     assert_eq!(
         site.collections(),
         [
+            "_drafts: src/_drafts",
             "post: src/content/blog",
             "latest: src/content/recent",
             "trips: src/trips",
@@ -477,6 +510,45 @@ fn eleventy_collections_are_folders_named_by_what_they_are_called_in_the_config(
     assert_eq!(site.folder_owner("src/content/blog"), Some("post"));
     assert!(!takes_entries(site.get("talks")));
     assert_no_rules(site.config());
+}
+
+/// Compared with what Eleventy 3.1 makes of the same files.
+#[test]
+fn eleventy_only_leaves_out_what_the_site_ignores() {
+    let left_out = |config: &str, git: &str, own: &str| {
+        let config = format!("export default (c) => {{ {config} }};");
+        let page = "---\ntitle: A\n---\n";
+        let mut files = vec![
+            ("eleventy.config.js", config.as_str()),
+            (".gitignore", git),
+            (".eleventyignore", own),
+        ];
+        let pages = [
+            "_wip/a.md",
+            "drafts/a.md",
+            "journal/a.md",
+            "posts/a.md",
+            "posts/drafts/a.md",
+            "posts/tmp/a.md",
+            "tmp/a.md",
+        ];
+        files.extend(pages.map(|path| (path, page)));
+        let site = Site::new(ProjectType::Eleventy, &files);
+        let left_out = pages.into_iter().filter(|path| site.owner(path).is_none());
+        left_out.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(left_out("", "", ""), "");
+    let set = "const seen = new Set(); seen.add('journal'); seen.add('drafts/**');";
+    assert_eq!(left_out(set, "", ""), "");
+    assert_eq!(left_out("", "tmp\ndrafts/\n", ""), "drafts/a.md tmp/a.md");
+    let own = left_out("c.setUseGitIgnore(false);", "tmp\n", "journal\n");
+    assert_eq!(own, "journal/a.md");
+    let added = "c.ignores.add('journal/**'); c.ignores.add('tmp'); c.ignores.delete('_wip');";
+    assert_eq!(left_out(added, "", ""), "journal/a.md tmp/a.md");
+    assert_eq!(
+        left_out("c.ignores.add('**/tmp/**');", "**/drafts\nposts/a*\n", ""),
+        "drafts/a.md posts/a.md posts/drafts/a.md posts/tmp/a.md tmp/a.md"
+    );
 }
 
 #[test]

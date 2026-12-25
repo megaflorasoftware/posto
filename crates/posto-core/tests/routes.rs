@@ -529,6 +529,49 @@ fn jekyll_settings_move_pages() {
 
 /// Without a Gemfile, GitHub builds the site with plugins of its own.
 #[test]
+fn jekyll_takes_other_types_for_markdown() {
+    let page = "---\ntitle: A\n---\n";
+    let config = "markdown_ext: 'md,txt'\ndefaults:\n  - scope: {path: pro}\n    \
+                  values: {permalink: '/work/:basename/'}\n";
+    assert_eq!(
+        routes(&[
+            ("_config.yml", config),
+            ("Gemfile", ""),
+            ("plain.txt", page),
+            ("projects.md", page),
+        ]),
+        ["plain.txt -> /plain.html", "projects.md -> /work/projects/"]
+    );
+}
+
+/// Eleventy 3 stops with an error when it has to list those.
+#[test]
+fn eleventy_lists_its_pages_without_those_in_javascript() {
+    let formats = |files: Files| {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, text)| (format!("/site/{path}"), *text))
+            .collect();
+        let io = MemoryIo::new(files.iter().map(|(path, text)| (path.as_str(), *text)));
+        let list = project_adapter(ProjectType::Eleventy).page_list("/site", &io);
+        let command = list.expect("a list").command;
+        let formats = command.split_once(" --formats=");
+        formats.map(|(_, formats)| formats.to_string())
+    };
+    let script = ("feed.11ty.js", "");
+    assert_eq!(formats(&[("eleventy.config.js", "")]), None);
+    let usual = formats(&[("eleventy.config.js", ""), script]);
+    assert_eq!(usual.as_deref(), Some("md,njk,html,liquid"));
+    for config in [
+        "export default () => ({ templateFormats: ['md', '11ty.js'] });",
+        "export default (c) => { c.setTemplateFormats('md, 11ty.js'); };",
+    ] {
+        let own = formats(&[("eleventy.config.js", config), script]);
+        assert_eq!(own.as_deref(), Some("md"), "{config}");
+    }
+}
+
+#[test]
 fn jekyll_on_github_makes_pages_of_all_markdown() {
     let files: Files = &[
         (

@@ -17,6 +17,8 @@ pub(crate) struct JsConfig {
     calls: Vec<(String, Vec<JsValue>)>,
     /// The files that `addCollection` takes, by the collection's name.
     collections: Vec<(String, Query)>,
+    /// What `config.ignores` was told to add.
+    ignores: Vec<String>,
     /// What `addPlugin` was given, as it's written.
     plugins: Vec<String>,
     packages: Vec<String>,
@@ -48,6 +50,7 @@ pub(crate) struct AddedShortcode {
 struct Added {
     collections: Vec<(String, Query)>,
     shortcodes: Vec<AddedShortcode>,
+    ignores: Vec<String>,
 }
 
 /// Whether the shortcodes that a method adds have content between two tags.
@@ -85,8 +88,16 @@ impl Added {
             while let Some((receiver, method, args)) =
                 next.take().and_then(|node| evaluator.method(&node))
             {
+                let of_ignores = evaluator.member(&receiver).is_some_and(|(config, name)| {
+                    name == "ignores" && matches!(evaluator.value(&config), Value::Given)
+                });
                 next = Some(receiver);
                 let value = |index: usize| args.get(index).map(|arg| evaluator.value(arg));
+                if of_ignores {
+                    let path = value(0).and_then(|path| evaluator.text(&path));
+                    self.ignores.extend(path.filter(|_| method == "add"));
+                    continue;
+                }
                 if let Some(paired) = adds_paired(method) {
                     let name = value(0).and_then(|name| evaluator.text(&name));
                     let parameters = match value(1) {
@@ -242,13 +253,15 @@ impl JsConfig {
             settings: known_object(&evaluator, &options),
             calls: Vec::new(),
             collections: Vec::new(),
+            ignores: Vec::new(),
             plugins: Vec::new(),
             packages: Vec::new(),
         };
         let mut paths = files.into_iter().map(|name| format!("{root}/{name}"));
         let found = paths.find_map(|path| Some((modules.module(&path)?, path)));
         if let Some((module, path)) = found {
-            config.collections = Added::read(&evaluator, &path).collections;
+            let added = Added::read(&evaluator, &path);
+            (config.collections, config.ignores) = (added.collections, added.ignores);
             let imports = module.imports().into_iter();
             config.packages = imports.map(|import| import.spec).collect();
             let mut calls = Calls::new(module);
@@ -287,6 +300,10 @@ impl JsConfig {
 
     pub(crate) fn collections(&self) -> &[(String, Query)] {
         &self.collections
+    }
+
+    pub(crate) fn ignores(&self) -> &[String] {
+        &self.ignores
     }
 
     /// Whether a method was given `false`.

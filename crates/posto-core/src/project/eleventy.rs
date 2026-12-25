@@ -92,21 +92,16 @@ impl EleventySite {
         let files = marker_paths(ProjectEvidence::EleventyConfig);
         let is_there = |path: &&str| io.path_exists(&format!("{root}/{path}"), None) == Ok(true);
         let mut ignores = Vec::new();
-        for (folder, file) in [
-            ("", ".gitignore"),
-            ("", ".eleventyignore"),
-            (&*input, ".eleventyignore"),
-        ] {
+        let git = (!config.given_false("setUseGitIgnore")).then_some(("", ".gitignore"));
+        let own = [("", ".eleventyignore"), (&*input, ".eleventyignore")];
+        for (folder, file) in git.into_iter().chain(own) {
             let source = io.read_text_file_optional(&format!("{root}/{}", joined(folder, file)));
             let source = source.ok().flatten().unwrap_or_default();
             let lines = source.lines().map(str::trim);
             let lines = lines.filter(|line| !line.is_empty() && !line.starts_with(['#', '!']));
             ignores.extend(lines.map(|line| joined(folder, line)));
         }
-        let added = config
-            .calls_of("add")
-            .filter_map(|given| text(given.first()?));
-        ignores.extend(added.map(|path| joined("", path)));
+        ignores.extend(config.ignores().iter().map(|path| joined("", path)));
         Self {
             data: folder("data", "setDataDirectory", "_data"),
             config_file: files.iter().copied().find(is_there).unwrap_or(files[0]),
@@ -127,15 +122,17 @@ impl EleventySite {
         let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
         let used = [&self.includes, &self.layouts, &self.data];
         TEMPLATES.contains(&extension)
-            && !inside.split('/').any(|name| name.starts_with(['_', '.']))
+            // Posto lists no hidden files, though Eleventy has pages of them.
+            && !inside.split('/').any(|name| name.starts_with('.'))
             && !used
                 .iter()
                 .any(|folder| !folder.is_empty() && is_within(path, folder))
             && !self.ignores.iter().any(|pattern| {
+                // Unlike in git, a name is only one beside the file that has it.
                 is_within(path, pattern)
-                    || (pattern.contains('*') && glob_match(pattern, path))
-                    // As in .gitignore, a name is one at any depth.
-                    || (!pattern.contains('/') && path.split('/').any(|name| name == pattern))
+                    || (pattern.contains('*')
+                        && (glob_match(pattern, path)
+                            || glob_match(&format!("{pattern}/**"), path)))
             })
     }
 
@@ -284,6 +281,27 @@ fn known_field(name: &str, known: &Known) -> Option<Field> {
         }
         _ => return None,
     })
+}
+
+/// The template formats to list the pages of, for a site with templates in
+/// JavaScript: Eleventy 3 fails when it has to list those too.
+pub(crate) fn listed_formats(root: &str, io: &dyn ProjectIo) -> Option<String> {
+    let input = format!("{root}/{}", eleventy_input(root, io));
+    let scripts = ["js", "cjs", "mjs", "ts", "cts", "mts"];
+    let scripts = site_files(input.trim_end_matches('/'), &[], &scripts, io).ok()?;
+    if !scripts.iter().any(|path| path.contains(".11ty.")) {
+        return None;
+    }
+    let config = eleventy_config(root, io);
+    let set = config.all_given("setTemplateFormats").next();
+    let set = set.unwrap_or_else(|| config.get(&["templateFormats"]));
+    let mut formats: Vec<&str> = match set {
+        JsValue::String(formats) => formats.split(',').map(str::trim).collect(),
+        JsValue::Array(formats) => formats.iter().filter_map(text).collect(),
+        _ => TEMPLATES.to_vec(),
+    };
+    formats.retain(|format| !format.starts_with("11ty"));
+    (!formats.is_empty()).then(|| formats.join(","))
 }
 
 /// The layouts in the site's folder for them, and other names for them.

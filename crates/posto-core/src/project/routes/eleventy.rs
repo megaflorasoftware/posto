@@ -3,7 +3,7 @@
 
 use super::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::project::dev_server::{options_of, site_command};
-use crate::project::eleventy::EleventySite;
+use crate::project::eleventy::{listed_formats, EleventySite};
 use crate::types::ProjectIo;
 use regex::Regex;
 use serde::Deserialize;
@@ -90,11 +90,15 @@ fn from_permalink(permalink: &str, folder: &str, name: &str) -> Option<String> {
 
 pub(crate) fn eleventy_page_list(root: &str, io: &dyn ProjectIo) -> PageList {
     let command = site_command(root, io).ok().flatten().unwrap_or_default();
-    let options = options_of(
+    let mut options = options_of(
         &command,
         &["eleventy", "@11ty/eleventy"],
         &["--config", "--input", "--formats"],
     );
+    if !options.contains(" --formats") {
+        let formats = listed_formats(root, io).map(|formats| format!(" --formats={formats}"));
+        options.extend(formats);
+    }
     PageList {
         // Written elsewhere, because plugins that resize images write them
         // even though Eleventy itself won't write anything.

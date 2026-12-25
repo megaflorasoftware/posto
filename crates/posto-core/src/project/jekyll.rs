@@ -14,7 +14,6 @@ use crate::project::conventions::{
 use crate::project::data_files::{data_collections, settings_file};
 use crate::project::detect::{marker_paths, ProjectEvidence, ProjectType};
 use crate::project::dev_server::FrameworkServer;
-use crate::project::folders::is_within;
 use crate::project::generic::project_type_rules;
 use crate::project::layout::{jekyll_layout, SiteLayout};
 use crate::project::routes::jekyll::jekyll_routes;
@@ -22,7 +21,7 @@ use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::serving::{
     folder_or, jekyll_config, jekyll_output, jekyll_server, jekyll_setting,
 };
-use crate::schema::matching::new_entry_folder;
+use crate::schema::matching::{is_content_extension, new_entry_folder};
 use crate::shortcodes::Shortcodes;
 use crate::types::{Collection, Diagnostic, Field, InheritedValues, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
@@ -31,8 +30,8 @@ use std::sync::Arc;
 
 pub(crate) type Fields = Map<String, Value>;
 
-pub(crate) const MARKDOWN: [&str; 5] = ["markdown", "mkdown", "mkdn", "mkd", "md"];
-const EXTENSIONS: [&str; 7] = ["markdown", "mkdown", "mkdn", "mkd", "md", "html", "htm"];
+/// Which files are Markdown, unless `markdown_ext` says so.
+const MARKDOWN: &str = "markdown,mkdown,mkdn,mkd,md";
 
 /// What Jekyll never reads, whatever the site excludes.
 const EXCLUDED: [&str; 9] = [
@@ -106,6 +105,21 @@ impl JekyllSite {
             None => &[],
         };
         listed.iter().filter_map(Value::as_str)
+    }
+
+    /// The types of Markdown files.
+    pub fn markdown(&self) -> impl Iterator<Item = &str> {
+        let own = self.text("markdown_ext").unwrap_or(MARKDOWN);
+        own.split(',').map(str::trim)
+    }
+
+    pub fn is_markdown(&self, extension: &str) -> bool {
+        self.markdown().any(|known| known == extension)
+    }
+
+    /// The types of files that can be pages.
+    fn extensions(&self) -> Vec<&str> {
+        self.markdown().chain(["html", "htm"]).collect()
     }
 
     /// The folder that the collections' folders are in; mostly the site's.
@@ -199,18 +213,18 @@ impl JekyllSite {
     pub fn is_bare_page(&self, path: &str) -> bool {
         let (name, extension) = name_of(path).rsplit_once('.').unwrap_or((path, ""));
         self.on_github
-            && MARKDOWN.contains(&extension)
+            && self.is_markdown(extension)
             && !NOT_PAGES
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(name))
     }
 
     /// The defaults for the files of a type (`posts`, `pages` or another
-    /// collection's name), with the path they're for. Each replaces what the
-    /// ones before it say.
+    /// collection's name), with the folder or glob they're for. Each replaces
+    /// what the ones before it say.
     pub fn defaults(&self, kind: &str) -> Vec<(String, &Fields)> {
         let sets = self.settings.get("defaults").and_then(Value::as_array);
-        let mut sets: Vec<(String, bool, &Fields)> = sets
+        let mut sets: Vec<(usize, bool, String, &Fields)> = sets
             .into_iter()
             .flatten()
             .filter_map(|set| {
@@ -219,31 +233,34 @@ impl JekyllSite {
                 let applies = of_scope("type").is_none_or(|scope| {
                     scope == kind || (kind.strip_suffix('s') == Some(scope) && is_built_in(kind))
                 });
-                let path = of_scope("path").unwrap_or_default().trim_matches('/');
+                let path = of_scope("path").unwrap_or_default();
+                let path = path.trim_start_matches('/');
+                let length = path.len();
+                // It's what a path starts with: `pro` is also for `projects.md`.
+                let path = match path {
+                    "" => String::new(),
+                    path if path.contains('*') => path.trim_end_matches('/').to_string(),
+                    path => match path.strip_suffix('/') {
+                        Some(folder) => folder.to_string(),
+                        None => format!("{}*", escaped(path)),
+                    },
+                };
                 // Entries go by their path from the collections' folder.
                 let path = match kind {
-                    "pages" => path.to_string(),
+                    "pages" => path,
                     _ => {
-                        let inner = self.in_collections(path).unwrap_or(path);
+                        let inner = self.in_collections(&path).unwrap_or(&path);
                         joined(self.collections_folder(), inner)
                     }
                 };
                 let values = set.get("values")?.as_object()?;
-                applies.then_some((path, of_scope("type").is_some(), values))
+                applies.then_some((length, of_scope("type").is_some(), path, values))
             })
             .collect();
-        sets.sort_by_key(|(path, typed, _)| (path.len(), *typed));
+        sets.sort_by_key(|(length, typed, ..)| (*length, *typed));
         sets.into_iter()
-            .map(|(path, _, values)| (path, values))
+            .map(|(_, _, path, values)| (path, values))
             .collect()
-    }
-
-    /// Whether a scope's path is for the file at `path`.
-    pub fn is_in_scope(scope: &str, path: &str) -> bool {
-        match scope.contains('*') {
-            true => glob_match(scope, path) || glob_match(&format!("{scope}/**"), path),
-            false => path.starts_with(scope),
-        }
     }
 }
 
@@ -437,12 +454,14 @@ impl Derive<'_> {
             .collect();
         folders.sort();
         folders.dedup();
-        const PAGES: &str = "*.{md,markdown,html,htm}";
-        let mut include = vec![PAGES.to_string()];
+        let types = self.site.extensions();
+        let types = types.into_iter().filter(|name| is_content_extension(name));
+        let pages = format!("*.{{{}}}", types.collect::<Vec<_>>().join(","));
+        let mut include = vec![pages.clone()];
         let (special, plain): (Vec<_>, Vec<_>) =
             folders.iter().partition(|folder| folder.starts_with('_'));
         for folder in plain.iter().chain(&special) {
-            include.push(format!("{}/**/{PAGES}", escaped(folder)));
+            include.push(format!("{}/**/{pages}", escaped(folder)));
         }
         // Posts and other folders that aren't pages can be inside.
         let hidden = plain
@@ -535,7 +554,7 @@ pub(crate) fn load_jekyll_config(
         source,
     };
 
-    let files = site_files(root, &jekyll_output(root, io), &EXTENSIONS, io)?;
+    let files = site_files(root, &jekyll_output(root, io), &site.extensions(), io)?;
     let mut posts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut drafts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -708,8 +727,7 @@ impl ProjectAdapter for JekyllAdapter {
         };
         let mut more = like_siblings(entry, &["layout"], io)?;
         let given = collection.inherited.iter().flatten();
-        let mut given =
-            given.filter(|given| is_within(entry.path, &given.path) || given.path.is_empty());
+        let mut given = given.filter(|given| given.applies_to(entry.path));
         let inherits = given.any(|given| given.values.contains_key("layout"));
         let site = JekyllSite::read(entry.root, io);
         let is_post = matches!(

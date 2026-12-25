@@ -325,6 +325,8 @@ fn posto_describes_a_site_of_any_framework() {
         // none, which is where the first of those can be made.
         let sections = match kind {
             ProjectType::Hugo => vec!["Pages", "Section pages", "  posts", "content", "  posts"],
+            // To Eleventy, `_index.md` is a page like any other.
+            ProjectType::Eleventy => vec!["Content", "  posts", "  posts"],
             _ => vec!["content", "  posts", "    _index.md"],
         };
         assert_eq!(
