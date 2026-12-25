@@ -237,25 +237,6 @@ fn decimal_literal(text: &str) -> bool {
     index == bytes.len()
 }
 
-/// `String(value)` for any JSON value.
-pub fn js_string(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => json_number(number),
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                item => js_string(item),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_string(),
-    }
-}
-
 /// `typeof value === "number"` for a JSON value, as a float.
 pub fn as_number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)

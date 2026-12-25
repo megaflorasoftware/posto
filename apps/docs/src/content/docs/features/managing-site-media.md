@@ -16,7 +16,7 @@ See [Media libraries](/frameworks/astro/media-libraries/) for setting one up.
 
 ## Importing media
 
-Use **Import files** on the **Public** tab to add public media. Use **Import images** in an image-library tab to choose images, their destination folder, and required metadata.
+Use **Import files** on the **Public** tab to add public media. Use **Import images** in an image-library tab to choose images, their destination folder, and their metadata. Importing only waits for values the site needs to build, which the dialog names. A value that doesn't fit an optional field is left out, and the dialog says so before you import.
 
 On desktop, you can also drag image files from your computer:
 

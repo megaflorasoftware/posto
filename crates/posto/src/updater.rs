@@ -195,19 +195,21 @@ async fn download_and_install(
 
 /// Saves every open file, starts the new version and quits.
 fn restart_into_update(trial: bool, cx: &mut App) {
-    // Each window's file session saves in its own quit handler. This one
-    // starts the new copy from its future, which runs after all of them.
-    cx.on_app_quit(move |_| async move {
-        if trial {
-            log::info!("the trial update is installed; quitting instead of relaunching");
-            return;
-        }
-        if let Err(error) = posto_updater::relaunch() {
-            log::warn!("could not restart Posto: {error}");
-        }
-    })
-    .detach();
-    cx.quit();
+    crate::workspace::quit_with(cx, move |cx| {
+        // Each window's file session saves in its own quit handler. This one
+        // starts the new copy from its future, which runs after all of them.
+        cx.on_app_quit(move |_| async move {
+            if trial {
+                log::info!("the trial update is installed; quitting instead of relaunching");
+                return;
+            }
+            if let Err(error) = posto_updater::relaunch() {
+                log::warn!("could not restart Posto: {error}");
+            }
+        })
+        .detach();
+        cx.quit();
+    });
 }
 
 /// The window to ask in: the one in front, or any.

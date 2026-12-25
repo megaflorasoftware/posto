@@ -759,21 +759,6 @@ pub fn compare_sort_values(
     }
 }
 
-/// Comparator over frontmatter scalars for a collection's sort spec.
-pub fn compare_by_sort(
-    a: Option<&BTreeMap<String, String>>,
-    b: Option<&BTreeMap<String, String>>,
-    sort: &PostoSort,
-    mode: Option<SortComparisonMode>,
-) -> Ordering {
-    compare_sort_values(
-        &sort_value(a, sort),
-        &sort_value(b, sort),
-        sort.direction,
-        mode,
-    )
-}
-
 pub fn sort_value(frontmatter: Option<&BTreeMap<String, String>>, sort: &PostoSort) -> String {
     frontmatter
         .and_then(|frontmatter| frontmatter.get(field_name(&sort.by)))

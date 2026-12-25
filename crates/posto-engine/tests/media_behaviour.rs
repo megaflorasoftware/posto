@@ -8,8 +8,12 @@ use posto_backend::{AppDirs, Backend};
 use posto_core::media::sources::ImageDimensions;
 use posto_core::project::media_library::{ImageDetails, ImageLibraryAsset};
 use posto_core::{CdnSource, FileEntry, FileGroup, MediaEntry, MediaLibrary, SiteConfig};
+use posto_engine::form::Form;
 use posto_engine::media::image_library_assets::{load_library, LibraryStores};
-use posto_engine::media::image_library_import::{default_metadata_extension, ImageLibraryImport};
+use posto_engine::media::image_library_import::{
+    default_metadata_extension, draft_problems, ImageLibraryImport,
+};
+use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::image_library_selection::{
     all_items_selected, select_all_items, selected_library_assets, visible_library_items,
     LibraryItems, LibrarySelection,
@@ -1177,6 +1181,54 @@ fn imports_drafts_in_order_and_keeps_the_failed_one() {
     assert_eq!(
         site.read("src/media/photos/trips/harbor.jpg"),
         "IMAGE harbor"
+    );
+}
+
+#[test]
+fn an_import_waits_only_for_what_the_build_needs() {
+    let site = Site::new();
+    std::fs::create_dir_all(site.path("src/media/photos")).expect("library");
+    let outside = Site::new();
+    outside.write("harbor.jpg", "IMAGE harbor");
+    let app = Site::new();
+    let backend = Backend::new(AppDirs::in_root(std::path::Path::new(&app.root)));
+    let photos = library(json!([
+        { "name": "alt", "type": "string", "required": true },
+        { "name": "rating", "type": "number", "required": true, "options": { "max": 5 } },
+        { "name": "year", "type": "number", "options": { "integer": true } },
+        { "name": "place", "type": "object", "fields": [{ "name": "name", "type": "string", "required": true }] },
+    ]));
+    let sources = [outside.abs("harbor.jpg")];
+    let mut import = ImageLibraryImport::new(&site.root, photos.clone(), &sources, None);
+    let fields = image_library_metadata_fields(&photos);
+    let mut form = Form::record("", fields, &import.drafts[0].metadata);
+    let mut problems = |form: &Form| {
+        import.update_draft(0, |draft| draft.metadata = form.draft_values());
+        let found = draft_problems(&photos, &import.drafts[0], &form.unsaved());
+        (found.blocking, found.left_out)
+    };
+    // Text can be empty, but there's no such number.
+    assert_eq!(problems(&form), (vec!["rating is required".into()], vec![]));
+    form.set_number(&["rating".into()], Some(9.0));
+    form.set_number(&["year".into()], Some(1999.5));
+    assert_eq!(
+        problems(&form),
+        (
+            vec!["rating: Must be at most 5".into()],
+            vec!["year: Must be a whole number".into()]
+        )
+    );
+    form.set_number(&["rating".into()], Some(4.0));
+    assert_eq!(problems(&form).0, Vec::<String>::new());
+    assert!(
+        import.execute(&backend, &FakeMedia::default(), &mut |_, _| {}),
+        "{:?}",
+        import.error
+    );
+    let entry = yaml(&site.read("src/media/photos/harbor.yml"));
+    assert_eq!(
+        Value::Object(entry),
+        json!({ "alt": "", "rating": 4, "image": "./harbor.jpg" })
     );
 }
 

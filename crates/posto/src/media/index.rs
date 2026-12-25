@@ -248,7 +248,7 @@ impl MediaIndex {
         self.edits.insert(path.to_string(), edit);
     }
 
-    /// Forgets an entry's unsaved edit, because it is no longer valid.
+    /// Forgets an entry's unsaved edit, because the entry is gone.
     pub fn drop_entry_edit(&mut self, path: &str) {
         self.edits.remove(path);
     }

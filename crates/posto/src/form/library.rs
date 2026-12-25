@@ -10,7 +10,7 @@ use gpui_kit::component::{v_flex, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::{serialize_image_library_metadata, ImageLibraryAsset};
 use posto_core::{MediaLibrary, ValuePath};
-use posto_engine::form::Form;
+use posto_engine::form::{Form, Unsaved};
 use posto_engine::media::image_library_metadata::{
     image_library_metadata_fields, metadata_extension,
 };
@@ -71,6 +71,13 @@ impl LibraryField {
         }
     }
 
+    /// What was typed about the image but couldn't be saved, and its file.
+    pub(super) fn unsaved(&self, cx: &App) -> Option<(String, Vec<Unsaved>)> {
+        let details = self.details.as_ref()?;
+        let unsaved = details.fields.read(cx).form().unsaved();
+        Some((details.path.clone(), unsaved))
+    }
+
     /// Saves the details now, before the field names another image.
     fn flush(&self, cx: &mut App) {
         let index = self.site.read(cx).media.clone();
@@ -94,10 +101,10 @@ impl LibraryField {
                 return;
             }
         }
-        let form = Form::props(
+        let form = Form::record(
             &asset.metadata_path,
             image_library_metadata_fields(&self.library),
-            asset.metadata.clone(),
+            &asset.metadata,
         );
         let site = self.site.clone();
         let fields = cx.new(|cx| FieldForm::new(site, form, FormLayout::Page, cx).only_editable());
@@ -122,16 +129,13 @@ impl LibraryField {
     fn edited(&mut self, cx: &mut Context<Self>) {
         let Some(details) = &self.details else { return };
         let form = details.fields.read(cx).form();
-        let content = metadata_extension(&details.path)
-            .ok()
-            .filter(|_| form.is_valid())
-            .map(|extension| serialize_image_library_metadata(form.values(), extension));
+        let Ok(extension) = metadata_extension(&details.path) else {
+            return;
+        };
+        let content = serialize_image_library_metadata(&form.draft_values(), extension);
         let path = details.path.clone();
         let index = self.site.read(cx).media.clone();
-        index.update(cx, |index, cx| match content {
-            Some(content) => index.edit_entry(&path, content, cx),
-            None => index.drop_entry_edit(&path),
-        });
+        index.update(cx, |index, cx| index.edit_entry(&path, content, cx));
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
