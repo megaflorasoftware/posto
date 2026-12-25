@@ -359,12 +359,55 @@ impl Client {
         Ok(behind > 0)
     }
 
+    /// Puts `tree`'s files in the working directory, unless that would
+    /// overwrite something git doesn't have: then nothing changes, and these
+    /// are the files in the way. Git itself overwrites ignored files, but they
+    /// may be the only copy.
+    fn check_out(&self, tree: &git2::Tree) -> Result<Vec<String>, String> {
+        let attempt = |overwrite_ignored: bool| {
+            let mut in_the_way = Vec::new();
+            let mut checkout = CheckoutBuilder::new();
+            checkout.safe().overwrite_ignored(overwrite_ignored);
+            checkout.notify_on(git2::CheckoutNotificationType::CONFLICT);
+            checkout.notify(|_, path, _, _, _| {
+                in_the_way.extend(path.map(|path| path.to_text()));
+                true
+            });
+            let result = self
+                .repo
+                .checkout_tree(tree.as_object(), Some(&mut checkout));
+            drop(checkout);
+            match result {
+                Ok(()) => Ok(Vec::new()),
+                Err(error) if error.code() == git2::ErrorCode::Conflict => Ok(in_the_way),
+                Err(error) => Err(err_str(error)),
+            }
+        };
+        let mut in_the_way = attempt(false)?;
+        if in_the_way.is_empty() {
+            return Ok(in_the_way);
+        }
+        let workdir = self.workdir()?;
+        in_the_way.retain(|path| {
+            let same = || {
+                let incoming = tree.get_path(Path::new(path)).ok()?.id();
+                let here = git2::Oid::hash_file(git2::ObjectType::Blob, workdir.join(path)).ok()?;
+                Some(here == incoming)
+            };
+            !left_out::is_finder_state(path) && same() != Some(true)
+        });
+        match in_the_way.is_empty() {
+            true => attempt(true),
+            false => Ok(in_the_way),
+        }
+    }
+
     /// One merge attempt of the already-fetched upstream into HEAD, server
     /// wins on content conflicts (`-X theirs`). The merge is computed
     /// in-memory first, so a failure — real conflicts libgit2 can't favor
-    /// away, or local edits the checkout would overwrite — leaves the
-    /// repository untouched (no MERGE_HEAD, no abort needed).
-    fn merge_upstream(&self) -> Result<(), String> {
+    /// away, or local files the checkout would overwrite, which it returns —
+    /// leaves the repository untouched (no MERGE_HEAD, no abort needed).
+    fn merge_upstream(&self) -> Result<Vec<String>, String> {
         let upstream = self.upstream()?;
         let upstream_oid = upstream
             .get()
@@ -376,18 +419,19 @@ impl Client {
             .map_err(err_str)?;
         let (analysis, _) = self.repo.merge_analysis(&[&annotated]).map_err(err_str)?;
         if analysis.is_up_to_date() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let upstream_commit = self.repo.find_commit(upstream_oid).map_err(err_str)?;
         let head = self.repo.head().map_err(err_str)?;
         let refname = head.name().map_err(err_str)?.to_string();
         if analysis.is_fast_forward() {
-            // Safe checkout: refuses (and changes nothing) when local edits
-            // overlap the incoming changes — the caller stashes and retries.
+            // When local edits overlap the incoming changes, the caller
+            // stashes and retries.
             let tree = upstream_commit.tree().map_err(err_str)?;
-            self.repo
-                .checkout_tree(tree.as_object(), Some(CheckoutBuilder::new().safe()))
-                .map_err(err_str)?;
+            let in_the_way = self.check_out(&tree)?;
+            if !in_the_way.is_empty() {
+                return Ok(in_the_way);
+            }
             self.repo
                 .find_reference(&refname)
                 .map_err(err_str)?
@@ -396,7 +440,7 @@ impl Client {
             let mut index = self.repo.index().map_err(err_str)?;
             index.read_tree(&tree).map_err(err_str)?;
             index.write().map_err(err_str)?;
-            return Ok(());
+            return Ok(Vec::new());
         }
         let local_commit = head.peel_to_commit().map_err(err_str)?;
         let mut merge_opts = MergeOptions::new();
@@ -412,9 +456,10 @@ impl Client {
         }
         let tree_oid = merged.write_tree_to(&self.repo).map_err(err_str)?;
         let tree = self.repo.find_tree(tree_oid).map_err(err_str)?;
-        self.repo
-            .checkout_tree(tree.as_object(), Some(CheckoutBuilder::new().safe()))
-            .map_err(err_str)?;
+        let in_the_way = self.check_out(&tree)?;
+        if !in_the_way.is_empty() {
+            return Ok(in_the_way);
+        }
         let mut index = self.repo.index().map_err(err_str)?;
         index.read_tree(&tree).map_err(err_str)?;
         index.write().map_err(err_str)?;
@@ -435,7 +480,21 @@ impl Client {
                 &[&local_commit, &upstream_commit],
             )
             .map_err(err_str)?;
-        Ok(())
+        Ok(Vec::new())
+    }
+
+    /// Why a pull stops for these files.
+    fn in_the_way_message(paths: &[String]) -> String {
+        const SHOWN: usize = 6;
+        let more = match paths.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let shown = paths[..paths.len().min(SHOWN)].join(", ");
+        format!(
+            "The update has files that are also here, where git doesn't keep them: {shown}{more}. \
+             Move or delete yours, then update again."
+        )
     }
 
     /// Pulls the upstream with "server wins" semantics; see the command doc.
@@ -444,7 +503,17 @@ impl Client {
         self.leave_out_generated()?;
         self.fetch()?;
         let first = match self.merge_upstream() {
-            Ok(()) => return Ok("Updated from server.".to_string()),
+            Ok(in_the_way) if in_the_way.is_empty() => {
+                return Ok("Updated from server.".to_string());
+            }
+            Ok(mut in_the_way) => {
+                // A stash wouldn't take these along.
+                in_the_way.retain(|path| self.repo.is_path_ignored(path).unwrap_or(false));
+                if !in_the_way.is_empty() {
+                    return Err(Self::in_the_way_message(&in_the_way));
+                }
+                "Unpublished changes are in the way of the update.".to_string()
+            }
             Err(e) => e,
         };
         if self.has_out_of_scope_changes()? {
@@ -465,7 +534,13 @@ impl Client {
         self.repo
             .stash_save(&sig, "posto-fetch", Some(StashFlags::INCLUDE_UNTRACKED))
             .map_err(err_str)?;
-        if let Err(e) = self.merge_upstream() {
+        let merged = self.merge_upstream();
+        let failure = match merged {
+            Ok(in_the_way) if in_the_way.is_empty() => None,
+            Ok(in_the_way) => Some(Self::in_the_way_message(&in_the_way)),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failure {
             // Put the stashed edits back; on failure the stash stays intact.
             let mut opts = StashApplyOptions::new();
             if self.repo.stash_apply(0, Some(&mut opts)).is_ok() {
@@ -689,30 +764,19 @@ impl Client {
             local.set_upstream(Some(&remote_name)).map_err(err_str)?;
         }
         let target = self.repo.revparse_single(&refname).map_err(err_str)?;
-        let conflicts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let mut checkout = CheckoutBuilder::new();
         if force {
-            checkout.force();
+            self.repo
+                .checkout_tree(&target, Some(CheckoutBuilder::new().force()))
+                .map_err(err_str)?;
         } else {
-            let conflicts_cb = conflicts.clone();
-            checkout.safe();
-            checkout.notify_on(git2::CheckoutNotificationType::CONFLICT);
-            checkout.notify(move |_, path, _, _, _| {
-                if let Some(path) = path {
-                    conflicts_cb.borrow_mut().push(path.to_text());
-                }
-                true
-            });
-        }
-        match self.repo.checkout_tree(&target, Some(&mut checkout)) {
-            Ok(()) => {}
-            Err(e) if !force && e.code() == git2::ErrorCode::Conflict => {
+            let tree = target.peel_to_tree().map_err(err_str)?;
+            let conflicts = self.check_out(&tree)?;
+            if !conflicts.is_empty() {
                 return Ok(CheckoutOutcome {
                     switched: false,
-                    conflicts: conflicts.borrow().clone(),
+                    conflicts,
                 });
             }
-            Err(e) => return Err(err_str(e)),
         }
         self.repo.set_head(&refname).map_err(err_str)?;
         Ok(CheckoutOutcome {

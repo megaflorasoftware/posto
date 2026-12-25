@@ -37,6 +37,6 @@ When the upstream branch has new commits—because another person published or y
 
 Pulling updates the local repository, then refreshes project detection, the file list, schemas, and the open file. Posto preserves local edits around the update when it can. A pull is blocked if unpublished changes outside the selected project conflict with incoming changes; resolve those repository changes with Git before trying again.
 
-Files that Posto [leaves out](#what-posto-leaves-out) never block a pull or a branch switch. If the incoming version has the same file, it replaces yours.
+Files that Posto [leaves out](#what-posto-leaves-out), or that `.gitignore` lists, aren't in Git, so yours may be the only copy. If a pull or another branch has a different version of one, nothing changes and Posto names the file. Before a pull, move or delete yours. When you switch branches, Posto asks whether to replace it.
 
 Pull before starting a new edit so your work begins from the latest published version.
