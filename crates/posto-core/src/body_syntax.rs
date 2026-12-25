@@ -77,6 +77,9 @@ impl TemplateSyntax {
         ..Self::LIQUID
     };
 
+    /// Zola's.
+    pub const TERA: TemplateSyntax = Self::ELEVENTY;
+
     pub fn is_none(self) -> bool {
         self == Self::NONE
     }

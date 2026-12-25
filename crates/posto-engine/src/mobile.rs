@@ -9,6 +9,7 @@ mod entries;
 
 pub use entries::*;
 
+use crate::changes;
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::EntryName;
 use crate::schemas::Schemas;
@@ -19,11 +20,10 @@ use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::mdx::import_bindings;
 use posto_core::posto::config::{
     parse_posto_collection, update_posto_collection_source, update_posto_field_template_source,
-    update_posto_index_source, PostoCollectionSettings, POSTO_DIR,
+    update_posto_index_source, PostoCollectionSettings,
 };
 use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, ComponentFields, ComponentRef, ComponentSchemaSource,
-    InvalidationScope,
+    ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
@@ -126,7 +126,9 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
             component_blocks: imported_from(project.kind).is_some(),
             entry_ids: capabilities.entry_ids.is_some(),
         },
-        frontmatter: schemas.config.frontmatter.unwrap_or_default(),
+        frontmatter: (schemas.config.frontmatter)
+            .or(schemas.config.usual_frontmatter)
+            .unwrap_or_default(),
         watch: WatchRules {
             workspace: workspace_files().into_iter().map(String::from).collect(),
             ignore: ignore
@@ -167,15 +169,7 @@ pub fn affected_by(
     config: SiteConfig,
     paths: Vec<String>,
 ) -> Vec<InvalidationScope> {
-    let mut scopes =
-        invalidation_scopes_for_paths(project_adapter(project), &root, &paths, Some(&config));
-    let preferences = format!("{root}/{POSTO_DIR}/");
-    if !scopes.contains(&InvalidationScope::DerivedConfig)
-        && paths.iter().any(|path| path.starts_with(&preferences))
-    {
-        scopes.push(InvalidationScope::DerivedConfig);
-    }
-    scopes
+    changes::affected_by(&root, project_adapter(project), &config, &paths)
 }
 
 /// A folder in the sidebar, or a data file with its entries.

@@ -197,7 +197,7 @@ pub fn change_media(
 
 /// Shows the files that would keep a file's old address. The answer comes when
 /// the user wants to go on regardless.
-fn ask_to_leave(
+pub fn ask_to_leave(
     files: Vec<String>,
     window: &mut Window,
     cx: &mut App,

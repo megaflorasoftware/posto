@@ -2,7 +2,7 @@
 
 mod project_support;
 
-use posto_core::project::detect::{detect_project, project_info_from_markers, ProjectType};
+use posto_core::project::detect::{detect_project, ProjectType, PROJECT_TYPES};
 use project_support::MemoryIo;
 
 fn detect(files: &[(&str, &str)]) -> posto_core::project::detect::ProjectInfo {
@@ -61,11 +61,6 @@ fn detects_every_place_hugo_reads_its_config() {
 
 #[test]
 fn other_generators_with_the_same_config_name_are_generic() {
-    let zola = [
-        ("/site/config.toml", "base_url = \"https://example.org\""),
-        ("/site/content/post.md", ""),
-    ];
-    assert_eq!(detect(&zola).kind, ProjectType::Generic);
     let hexo = [
         ("/site/_config.yml", "title: Hexo"),
         ("/site/package.json", r#"{"dependencies":{"hexo":"8"}}"#),
@@ -122,7 +117,6 @@ fn tracks_posto_collection_overlays_without_an_index() {
         (info.kind, info.has_posto_dir),
         (ProjectType::Generic, true)
     );
-    assert!(project_info_from_markers(&[".posto"]).has_posto_dir);
 }
 
 #[test]
@@ -153,45 +147,19 @@ fn unknown_posto_overrides_degrade_to_generic() {
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
+/// What isn't written in Rust has to be told of a new framework.
 #[test]
-fn io_and_inventory_detection_agree() {
-    let fixtures: [(&str, Files, &[&str]); 5] = [
-        (
-            "posto override wins",
-            &[
-                ("/site/.posto/index.json", r#"{"project":"hugo"}"#),
-                ("/site/astro.config.mjs", ""),
-            ],
-            &[".posto/index.json", "project:hugo", "astro.config.mjs"],
-        ),
-        (
-            "a config file wins over a dependency",
-            &[
-                ("/site/package.json", r#"{"dependencies":{"astro":"5"}}"#),
-                ("/site/eleventy.config.js", ""),
-            ],
-            &["dependency:astro", "eleventy.config.js"],
-        ),
-        (
-            "eleventy dependency",
-            &[(
-                "/site/package.json",
-                r#"{"devDependencies":{"@11ty/eleventy":"3"}}"#,
-            )],
-            &["dependency:@11ty/eleventy"],
-        ),
-        (
-            "hugo layout",
-            &[("/site/config.toml", ""), ("/site/content/post.md", "")],
-            &["config.toml", "content"],
-        ),
-        (
-            "generic overlays",
-            &[("/site/.posto/index.json", "{}")],
-            &[".posto/index.json"],
-        ),
-    ];
-    for (name, files, markers) in fixtures {
-        assert_eq!(detect(files), project_info_from_markers(markers), "{name}");
-    }
+fn the_other_lists_of_project_types_agree() {
+    let names: Vec<_> = PROJECT_TYPES.iter().map(|kind| kind.as_str()).collect();
+    let schema = include_str!("../schemas/posto-index.schema.json");
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    assert_eq!(
+        schema["properties"]["project"]["enum"],
+        serde_json::json!(names)
+    );
+    let types = include_str!("../../../packages/core/src/project/project.ts");
+    let (_, union) = types.split_once("export type ProjectType =").unwrap();
+    let union = union.split(';').next().unwrap().split('"');
+    let union: Vec<_> = union.skip(1).step_by(2).collect();
+    assert_eq!(union, names);
 }

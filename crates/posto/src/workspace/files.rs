@@ -4,13 +4,14 @@ use super::unsaved::confirm_loss;
 use super::{Place, Workspace};
 use crate::editor::EditorEvent;
 use crate::file_session::FileSession;
-use crate::media::{EntryEvent, LibraryEvent, MediaIndex};
+use crate::media::{ask_to_leave, EntryEvent, LibraryEvent, MediaIndex};
 use crate::sidebar::FilesEvent;
 use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
+use posto_backend::NativeIo;
 use posto_core::project::routes::FileRoute;
 use posto_core::{FileEntry, FileGroup};
 use posto_engine::current_file::{CloseOutcome, FileEvent};
@@ -20,6 +21,7 @@ use posto_engine::file_actions::{
     rename_for_template, rename_open_filename, CreatedFile, FilenameRename, TemplateRename,
 };
 use posto_engine::file_paths::moved_path;
+use posto_engine::page_links::{broken_links_text, plan_link_updates, LinkPlan, PageRename};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -161,13 +163,16 @@ impl Workspace {
                 from, to, result, ..
             } => match result {
                 Ok(()) => {
-                    self.rename_translations(from, to, window, cx);
+                    self.follow_rename(from, to, window, cx);
                     if let Some(site) = &self.site {
                         site.update(cx, |site, cx| site.refresh([to.clone()], cx));
                     }
                     // Another may have been opened while it was renamed.
                     if session.read(cx).file().file_path() == Some(to) {
                         self.show_page_for(to.clone(), window, cx);
+                        // The title may have gone on.
+                        let content = session.read(cx).file().content().to_string();
+                        self.rename_for_template(to, &content, window, cx);
                     }
                 }
                 Err(_) => {
@@ -343,7 +348,9 @@ impl Workspace {
         match rename_for_template(&site.root(), open, path, content, config, &site.data.groups) {
             TemplateRename::None => {}
             TemplateRename::Conflict(message) => notify_error(message, window, cx),
-            TemplateRename::Rename { from, to } => self.rename(&from, &to, cx),
+            // Typing a title renames its page again and again, so it isn't the
+            // time to ask.
+            TemplateRename::Rename { from, to } => self.rename(from, to, false, window, cx),
         }
     }
 
@@ -354,7 +361,7 @@ impl Workspace {
         let (root, data) = (site.root(), &site.data);
         let config = &data.schemas.config;
         match rename_open_filename(&root, open, name, config, &data.groups, data.adapter()) {
-            FilenameRename::Rename { from, to } => return self.rename(&from, &to, cx),
+            FilenameRename::Rename { from, to } => return self.rename(from, to, true, window, cx),
             FilenameRename::Conflict(message) => notify_error(message, window, cx),
             FilenameRename::Unchanged | FilenameRename::Rejected => {}
         }
@@ -362,10 +369,72 @@ impl Workspace {
             .update(cx, |editor, cx| editor.reset_filename(cx));
     }
 
-    fn rename(&self, from: &str, to: &str, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| {
-            session.update_file(cx, |file| file.rename_open_file(from, to));
+    /// Renames the open entry, after working out which links to it have to
+    /// follow. `asks` says whether to ask first about those that can't.
+    fn rename(
+        &mut self,
+        from: String,
+        to: String,
+        asks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        let (root, data) = (site.read(cx).root(), site.read(cx).data.clone());
+        let config = data.schemas.config.clone();
+        let mut renames = vec![(from.clone(), to.clone())];
+        renames.extend(translation_renames(
+            &root,
+            &config,
+            &from,
+            &to,
+            &data.groups,
+        ));
+        let planned = self.session.update(cx, |session, cx| {
+            session.change_files(cx, move |_| {
+                plan_link_updates(&PageRename {
+                    root: &root,
+                    config: &config,
+                    adapter: data.adapter(),
+                    groups: &data.groups,
+                    routes: &data.routes,
+                    io: &NativeIo,
+                    renames: &renames,
+                })
+            })
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(links) = planned.await else { return };
+            if asks && !links.left_behind().is_empty() {
+                let files = links.left_behind().to_vec();
+                let question = cx.update(|window, cx| ask_to_leave(files, window, cx));
+                let Ok(agreed) = question else { return };
+                // Closing the question is a no.
+                if agreed.recv().await.is_err() {
+                    this.update(cx, |this, cx| {
+                        this.editor
+                            .update(cx, |editor, cx| editor.reset_filename(cx));
+                    })
+                    .ok();
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                // Another rename was quicker, and looks at the name again.
+                let open = this.session.read(cx).file().file_path();
+                if !asks && open != Some(from.as_str()) {
+                    return;
+                }
+                this.links = Some((from.clone(), links, asks));
+                this.session.update(cx, |session, cx| {
+                    session.update_file(cx, |file| file.rename_open_file(&from, &to));
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn regenerate_filename(
@@ -451,34 +520,56 @@ impl Workspace {
             })
     }
 
-    /// An entry's translations go by its name too, so they follow it.
-    fn rename_translations(
-        &mut self,
-        from: &str,
-        to: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// What follows an entry that was renamed: its translations, which go by its
+    /// name too, and the links to all of them.
+    fn follow_rename(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(site) = self.site.clone() else {
             return;
         };
-        let renames = {
+        let (root, renames) = {
             let site = site.read(cx);
-            let data = &site.data;
-            translation_renames(&site.root(), &data.schemas.config, from, to, &data.groups)
+            let (root, data) = (site.root(), &site.data);
+            let config = &data.schemas.config;
+            let renames = translation_renames(&root, config, from, to, &data.groups);
+            (root, renames)
         };
-        if renames.is_empty() {
+        let links = self.links.take_if(|(renamed, ..)| renamed == from);
+        let (links, asked) = links.map_or((None, true), |(_, links, asked)| (Some(links), asked));
+        let mut changed: Vec<_> = renames.iter().map(|(_, to)| to.clone()).collect();
+        changed.extend(links.iter().flat_map(LinkPlan::changed).map(String::from));
+        let left_behind = links.as_ref().map_or(&[][..], LinkPlan::left_behind);
+        let mut broken = match asked {
+            true => Vec::new(),
+            false => left_behind.to_vec(),
+        };
+        if changed.is_empty() && broken.is_empty() {
             return;
         }
-        let changed: Vec<_> = renames.iter().map(|(_, to)| to.clone()).collect();
-        let renamed = self.session.update(cx, |session, cx| {
-            session.move_files(cx, move |_| rename_entries(&renames))
+        let followed = self.session.update(cx, |session, cx| {
+            session.move_files(cx, move |_| {
+                let (renamed, changes) = rename_entries(&renames);
+                let updated = links.map_or(Ok(Vec::new()), |links| links.apply(&root));
+                ((renamed, updated), changes)
+            })
         });
         cx.spawn_in(window, async move |_, cx| {
-            let result = renamed.await;
+            let Some((renamed, updated)) = followed.await else {
+                return;
+            };
             cx.update(|window, cx| {
-                if let Some(Err(error)) = result {
+                if let Err(error) = renamed {
                     notify_error(error, window, cx);
+                }
+                match updated {
+                    Ok(outdated) => broken.extend(outdated),
+                    Err(error) => notify_error(
+                        format!("Could not update the links to the renamed page: {error}"),
+                        window,
+                        cx,
+                    ),
+                }
+                if !broken.is_empty() {
+                    notify_warning(broken_links_text(&broken), window, cx);
                 }
                 site.update(cx, |site, cx| site.refresh(changed, cx));
             })

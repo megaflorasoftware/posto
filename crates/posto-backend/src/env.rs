@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use crate::devserver::serving;
 use crate::Backend;
-use posto_core::project::detect::{marker_paths, ProjectEvidence};
+use posto_core::project::detect::WORKSPACE_MANIFESTS;
 use posto_core::project::package_json::PackageJson;
 
 /// Adopts the login shell's environment (PATH above all). Apps launched
@@ -313,7 +313,7 @@ fn read_package(folder: &Path) -> Option<PackageJson> {
 }
 
 fn has_workspace_manifest(path: &Path) -> bool {
-    marker_paths(ProjectEvidence::Workspace)
+    WORKSPACE_MANIFESTS
         .iter()
         .any(|name| path.join(name).is_file())
         || read_package(path).is_some_and(|package| package.has_workspaces())

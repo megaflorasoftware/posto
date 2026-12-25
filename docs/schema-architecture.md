@@ -16,9 +16,12 @@ differs, the code is what's left to change.
   it, and nothing is written on the strength of a guess.
 - **Never damage a file.** Posto refuses an edit it can't write back faithfully,
   and syntax it doesn't understand is kept byte for byte.
-- **Framework knowledge lives in adapters.** Outside `posto_core::project` (and
-  a framework's own module, such as `posto_core::astro`), no code names a
-  framework or assumes `public/`, `src/content` or Node.
+- **Framework knowledge lives in adapters.** Each framework has a folder in
+  `posto_core::project`, with its config, content, routes, layout and server
+  beside its adapter. No code outside of it names a framework or assumes
+  `public/`, `src/content` or Node. What several frameworks do is in
+  `project::conventions`, or a property that adapters set. The one exception is
+  `mdx/`, which reads the props and slots of `.astro` files.
 
 ## Where a schema comes from
 
@@ -56,7 +59,13 @@ file its collection holds, also one that a more specific collection edits.
 
 **Unresolved.** A collection whose location isn't known has no `path`. It
 matches no files, isn't given a guessed folder, and carries a diagnostic with
-the code `UNRESOLVED_COLLECTION`. A place in `.posto/` settles it.
+the code `UNRESOLVED_COLLECTION`. A place in `.posto/` settles it, and with it
+the references to the collection.
+
+**What depends on a place** isn't settled before `.posto/` is merged. Adapters
+get to do so afterwards (`ProjectAdapter::settle`): which references have
+entries to pick from, and which names new entries need. That a post needs a date
+in its name goes by its folder, not by what its collection is called.
 
 **Fields.** Known options are typed (`FieldOptions`), and unknown keys are kept.
 A value whose shape the form can't edit has type `unsupported`: it's shown
@@ -93,8 +102,10 @@ entries either.
 **Guessed collections** (`guessed`) follow from a site's folders, for want of a
 config that names them. They have fields marked `inferred`, which are never
 required and never limit a value. A place in `.posto/` replaces whatever was
-guessed for it, and what it says of an inferred field goes over all of the
-guess.
+guessed for it, except for how files there are named and laid out, unless
+`filename` or `layout` says so. Globs that name some of the folders in a place
+only replace the guesses for those. What it says of an inferred field goes over
+all of the guess.
 
 `schema::usage` makes those fields. `FieldUsage` counts what a sample of at most
 300 entries has under each key, and a key becomes a field if a template for new
@@ -169,22 +180,38 @@ parser reads every key they offer.
 
 ## What an adapter provides
 
-Beyond detection, derived config, invalidation, components and entry IDs, which
-exist today:
+`ProjectAdapter` has a default for all that most frameworks don't need. The list
+in `project::registry` is the only one of frameworks. A test checks the names in
+`posto-index.schema.json` and `packages/core` against it. To add one, write its
+folder and add a line there, then its name in those two files and a docs page.
 
+- **Markers** (`markers`): the files, folders and packages its sites are
+  recognized by. Of a file whose name others use too, it says whether one is its
+  own: a `config.toml` with a `base_url` is Zola's, and otherwise Hugo's. Finding
+  projects, watching them and invalidation all use these. `own_folders` are
+  those that can look like sites of their own, such as `themes/`.
+- **Derived config**, and `settle` for what depends on `.posto/` too.
+- **Invalidation:** what to read again after a change, as globs relative to the
+  site. `posto_engine::changes::affected_by` adds Posto's own rules, on desktop
+  and phones alike.
+- **Components:** those a document can use, with their props as fields.
+  `project::js_components` reads them from JavaScript modules.
+- **Entry IDs**, for references.
 - **Layout** (`SiteLayout`): the static folders and the public URL of each
   (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
-  source media folders, the base path that references need, and whether a page
-  has the files beside its `index`. `reference` turns a file into what a
+  source media folders, the base path that references need, whether a page
+  has the files beside its `index`, and whether an `_index` file is the page of
+  its section. `reference` turns a file into what a
   document writes for it, and `files_at` turns an address into the files it can
   be. No layout has a folder the build writes. Those are listed apart: they're
   skipped when listing and watching, and not published unless the site commits
   them.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
-- **Frontmatter:** the formats the framework reads and its default for new
-  files. Posto parses YAML (`---`), TOML (`+++`) and JSON, remembers which one a
-  file used, and writes the same one back.
+- **Frontmatter** isn't up to adapters, except for the format that new files
+  have without others to go by (`SiteConfig.usual_frontmatter`). Posto parses
+  YAML (`---`), TOML (`+++`) and JSON, remembers which one a file used, and
+  writes the same one back.
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
@@ -199,6 +226,10 @@ exist today:
 - **Address:** what the config says the site's public address is, and the static
   folders, which can have a `CNAME`.
 
+- **Page names** (`page_names`): how the framework's own links name a page, such
+  as `ref "posts/first"`. `posto_engine::page_links` has links follow a renamed
+  page by these, by its file's path, and by its address. Only what names the page
+  exactly is changed. The rest is reported before the rename.
 - **New entries:** a collection's filename template says where they go, which
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.
@@ -209,16 +240,17 @@ exist today:
 what it read until the file changes, so deriving fields, listing files and
 finding routes parse each file once.
 
-Detection markers and skipped folders have one definition, in `posto-core`,
-which the backend uses too.
+Skipped folders have one definition too, `project::folders`. `node_modules` is
+skipped anywhere, and `build`, `dist` and the like only where a project has its
+own files. Deeper down they're content.
 
 ## Astro
 
 Field shapes come from the JSON schemas Astro generates. Those drop folders,
-reference targets and image fields, which `posto_core::astro::config_source`
+reference targets and image fields, which `posto_core::project::astro::config_source`
 reads from the content config's source. It follows names, imports and the
 site's own functions with `posto_core::js::eval`, and recognizes when it can't
-tell. The result is `posto_core::astro::content_config::ContentConfig`.
+tell. The result is `posto_core::project::astro::content_config::ContentConfig`.
 
 Posto doesn't run the config. That would only add what depends on the
 environment or on a loader Posto doesn't know, would execute the site's code to
@@ -236,6 +268,13 @@ Archetypes are evaluated in Rust (`hugo::archetype`), not with `hugo new
 content`. That fails when any page of the site has an error, and leaves a
 placeholder in the content folder when it does. Its tests compare with what Hugo
 0.173 makes of the same template.
+
+## Zola
+
+`project::zola` was written to try the interface, and is a full adapter. Its
+sections are folders, as Hugo's are, but it has no archetypes, cascades or
+mounts, so it doesn't share Hugo's code for content. Zola passes over pages that
+lack what their section sorts by, which `starting_content` and the routes know.
 
 ## Eleventy and Jekyll
 

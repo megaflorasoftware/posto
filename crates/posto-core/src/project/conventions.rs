@@ -2,6 +2,7 @@
 //! collection's fields and file names follow from the entries it has.
 
 use crate::frontmatter::{serialize_file, ParsedFile, SetOptions};
+use crate::paths::name_of;
 use crate::project::adapter::{DerivedConfig, NewEntry, StartingContent};
 use crate::project::data_document::{
     collection_entries, data_document_format, is_positional, parse_data_document,
@@ -108,19 +109,18 @@ impl Entries {
             .iter()
             .filter(|path| date_of(name_of(path)).is_some());
         if dated || with_date.count() * 2 > self.paths.len() {
-            format!("{{year}}-{{month}}-{{day}}-{{primary}}.{extension}")
+            format!("{DATED}{{primary}}.{extension}")
         } else {
             format!("{{primary}}.{extension}")
         }
     }
 }
 
+/// How a name with a date starts in a filename template.
+pub(crate) const DATED: &str = "{year}-{month}-{day}-";
+
 fn is_markdown(extension: &str) -> bool {
     matches!(extension, "md" | "markdown")
-}
-
-pub(crate) fn name_of(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The date that a file's name starts with, and the `-` after it.
@@ -128,6 +128,15 @@ pub(crate) fn date_of(name: &str) -> Option<&str> {
     static DATED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\d{4}-\d{1,2}-\d{1,2}-").expect("dated name"));
     DATED.find(name).map(|found| found.as_str())
+}
+
+/// The name for an entry that's called something else, with the date that the
+/// file or folder at `path` has in its own.
+pub(crate) fn keeping_date(path: &str, wanted: &str) -> String {
+    match date_of(name_of(path)).filter(|_| date_of(wanted).is_none()) {
+        Some(date) => format!("{date}{wanted}"),
+        None => wanted.to_string(),
+    }
 }
 
 /// The site's files with one of these extensions, by their paths in it.
@@ -186,15 +195,6 @@ pub(crate) fn merged(lists: impl IntoIterator<Item = Vec<String>>) -> Vec<String
     let mut seen = HashSet::new();
     let all = lists.into_iter().flatten();
     all.filter(|value| seen.insert(value.clone())).collect()
-}
-
-pub(crate) fn capitalized(name: &str) -> String {
-    let words = name.replace(['-', '_'], " ");
-    let mut chars = words.trim().chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => name.to_string(),
-    }
 }
 
 /// The config of a site whose collections all follow from its folders.

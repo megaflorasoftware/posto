@@ -17,7 +17,7 @@ A collection has the name that Eleventy uses for it, if there is one:
 
 Pages in the input folder that the config collects with `getFilteredByTag` are listed as a collection of their own. Add new ones by making a page and giving it the tag.
 
-The folders for includes, layouts, and data aren't content, and neither is what `.gitignore`, `.eleventyignore`, or `ignores.add` leaves out.
+The folders for includes, layouts, and data aren't content, and neither is what `.gitignore`, `.eleventyignore`, or `eleventyConfig.ignores.add()` leaves out. With `setUseGitIgnore(false)`, `.gitignore` doesn't count. Unlike in Git, a name in these files is only the one beside the file: `drafts` doesn't leave out `posts/drafts`. Other folders that start with an underscore are content, as they are to Eleventy. Posto doesn't list files and folders that start with a dot.
 
 ## Fields
 

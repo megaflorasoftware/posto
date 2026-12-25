@@ -6,6 +6,7 @@ use super::archetype::{humanize, render, Archetype, Page, BUILT_IN};
 use super::cascade::{inherited, SectionPage};
 use super::config::{ContentFolder, HugoConfig};
 use crate::frontmatter::FrontMatter;
+use crate::paths::{joined, literal, name_of};
 use crate::project::adapter::DerivedConfig;
 use crate::project::data_files::data_collections;
 use crate::project::folders::is_within;
@@ -50,18 +51,6 @@ struct Content {
     pages: Group,
     section_pages: Group,
     terms: BTreeMap<String, Group>,
-}
-
-fn name_of(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-fn joined(folder: &str, inside: &str) -> String {
-    match (folder, inside) {
-        ("", inside) => inside.to_string(),
-        (folder, "") => folder.to_string(),
-        (folder, inside) => format!("{folder}/{inside}"),
-    }
 }
 
 impl Content {
@@ -176,18 +165,6 @@ fn common_folder(folders: &[String]) -> String {
         common.truncate(shared);
     }
     common.join("/")
-}
-
-/// As a glob that only matches itself.
-fn literal(path: &str) -> String {
-    let mut glob = String::with_capacity(path.len());
-    for char in path.chars() {
-        if "\\*?[]{}()!+@|".contains(char) {
-            glob.push('\\');
-        }
-        glob.push(char);
-    }
-    glob
 }
 
 /// A collection in some folders, holding what's in them by `globs`; all of it

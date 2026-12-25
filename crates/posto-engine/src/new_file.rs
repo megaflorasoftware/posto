@@ -79,13 +79,14 @@ fn taken(group: &FileGroup) -> HashSet<&str> {
 
 /// The frontmatter format for a new file in `dir`: the one the site is set to,
 /// else the one most of its collection's files use, or its folder's outside
-/// one, else YAML. Blocks.
+/// one, else the framework's usual one. Blocks.
 pub fn new_file_format(root: &str, dir: &str, config: &SiteConfig) -> FrontmatterFormat {
     match match_collection_for_dir(config, root, dir) {
         Some(entry) => collection_format(root, entry, config),
         None => config
             .frontmatter
             .or_else(|| posto_backend::fs::frontmatter_format(dir, |_| true))
+            .or(config.usual_frontmatter)
             .unwrap_or_default(),
     }
 }
@@ -96,7 +97,8 @@ pub fn collection_format(root: &str, entry: &Collection, config: &SiteConfig) ->
         let folder = format!("{root}/{}", collection_folder(entry)?);
         posto_backend::fs::frontmatter_format(&folder, |path| belongs(entry, root, path))
     };
-    config.frontmatter.or_else(in_files).unwrap_or_default()
+    let found = config.frontmatter.or_else(in_files);
+    found.or(config.usual_frontmatter).unwrap_or_default()
 }
 
 fn untitled(group: &FileGroup, format: FrontmatterFormat) -> NewFile {
@@ -341,7 +343,8 @@ pub fn rename_target_for_content(
     config: &SiteConfig,
 ) -> Option<String> {
     let entry = match_entry(config, root, path)?;
-    if entry.kind != EntryType::Collection {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if entry.kind != EntryType::Collection || config.layout.is_section_page(name) {
         return None;
     }
     let pattern = entry
@@ -709,10 +712,11 @@ mod tests {
     #[test]
     fn templates_rename_the_folder_of_an_entry() {
         for template in ["{fields.title|slug}.md", "{fields.title|slug}/index.md"] {
-            let config = config(json!({
+            let mut config = config(json!({
                 "name": "posts", "type": "collection", "path": "posts", "layout": "mixed",
                 "filename": template, "fields": [{"name": "title", "type": "string"}]
             }));
+            config.layout.section_pages = true;
             let content = "---\ntitle: Hello World\n---\n";
             for (from, to) in [
                 ("untitled/index.md", Some("hello-world/index.md")),
@@ -756,12 +760,8 @@ mod tests {
         ) -> posto_core::project::layout::SiteLayout {
             GENERIC_ADAPTER.layout(root, io)
         }
-        fn load_derived_config(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Result<Option<posto_core::project::adapter::DerivedConfig>, String> {
-            Ok(None)
+        fn markers(&self) -> Vec<posto_core::project::detect::Marker> {
+            Vec::new()
         }
         fn body_syntax(
             &self,
@@ -770,16 +770,8 @@ mod tests {
         ) -> posto_core::BodySyntax {
             GENERIC_ADAPTER.body_syntax(path, shortcodes)
         }
-        fn schema_sources(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Option<posto_core::project::adapter::SchemaSources> {
-            None
-        }
         fn invalidations(
             &self,
-            _: &str,
             _: Option<&SiteConfig>,
         ) -> Vec<posto_core::project::adapter::InvalidationRule> {
             Vec::new()
@@ -790,31 +782,12 @@ mod tests {
         ) -> Vec<posto_core::project::routes::FileRoute> {
             Vec::new()
         }
-        fn page_list(
-            &self,
-            _: &str,
-            _: &dyn ProjectIo,
-        ) -> Option<posto_core::project::routes::PageList> {
-            None
-        }
-        fn site_address(&self, _: &str, _: &dyn ProjectIo) -> Option<String> {
-            None
-        }
         fn dev_server(
             &self,
             root: &str,
             io: &dyn ProjectIo,
         ) -> Result<posto_core::project::dev_server::FrameworkServer, String> {
             GENERIC_ADAPTER.dev_server(root, io)
-        }
-        fn output_paths(&self, _: &str, _: &dyn ProjectIo) -> Vec<String> {
-            Vec::new()
-        }
-        fn watch_ignores(&self) -> Vec<posto_core::project::adapter::IgnoreRule> {
-            Vec::new()
-        }
-        fn capabilities(&self) -> posto_core::project::adapter::Capabilities {
-            GENERIC_ADAPTER.capabilities()
         }
     }
 

@@ -3,7 +3,7 @@ import type { Diagnostic, Field, PagesConfig } from "../pagescms/config";
 // What Rust says about a site (crates/posto-engine/src/mobile.rs). Detection,
 // schemas and each framework's rules live there; nothing here derives them.
 
-export type ProjectType = "astro" | "eleventy" | "hugo" | "jekyll" | "generic";
+export type ProjectType = "astro" | "eleventy" | "hugo" | "jekyll" | "zola" | "generic";
 
 export interface ProjectInfo {
   type: ProjectType;

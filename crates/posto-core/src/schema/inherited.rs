@@ -9,13 +9,17 @@ use serde_json::{Map, Value};
 
 impl InheritedValues {
     /// Whether a file, relative to the site, gets them.
-    fn applies_to(&self, path: &str) -> bool {
-        if self.path.contains('*') {
-            let inside = format!("{}/**", self.path);
-            return glob_match(&self.path, path) || glob_match(&inside, path);
-        }
-        self.path.is_empty() || is_within(path, &self.path)
+    pub(crate) fn applies_to(&self, path: &str) -> bool {
+        is_for(&self.path, path)
     }
+}
+
+/// Whether a file is in a folder, or in what a glob names.
+pub(crate) fn is_for(place: &str, path: &str) -> bool {
+    if place.contains('*') {
+        return glob_match(place, path) || glob_match(&format!("{place}/**"), path);
+    }
+    place.is_empty() || is_within(path, place)
 }
 
 /// The collection as it is for one file: its fields know what this file

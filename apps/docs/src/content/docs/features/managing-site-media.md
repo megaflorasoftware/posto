@@ -22,6 +22,7 @@ Posto reads the folder from your framework's settings:
 | --------- | --------------------------------------------------------------------- |
 | Astro     | `publicDir` (`public/`), and the images in `srcDir` (`src/`)          |
 | Hugo      | `staticDir` or module mounts (`static/`), and the images in `assets/` |
+| Zola      | `static/`                                                             |
 | Eleventy  | What `addPassthroughCopy` copies, at the address it's copied to       |
 | Jekyll    | The site's own folder, except for what Jekyll leaves out              |
 | Others    | `static/` or `public/`, or the site's own folder for plain HTML       |

@@ -4,7 +4,9 @@
 
 use super::check::{child, Report};
 use crate::jsext::js_trim;
-use crate::schema::matching::{new_entry_extension, new_entry_folder};
+use crate::paths::capitalized;
+use crate::schema::filename::bundle_pattern;
+use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type};
 use crate::types::{
     Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
     MediaEntry, UNSUPPORTED,
@@ -220,7 +222,13 @@ fn typed(fields: &[Field]) -> Vec<Field> {
 
 impl Definition {
     /// The collection this file makes, if it says where the entries are.
-    pub(super) fn define(&self, name: &str, report: &mut Report) -> Option<Collection> {
+    /// `derived` are those of the framework.
+    pub(super) fn define(
+        &self,
+        name: &str,
+        derived: &[Collection],
+        report: &mut Report,
+    ) -> Option<Collection> {
         self.place.as_ref()?;
         let mut collection = Collection {
             name: name.to_string(),
@@ -228,14 +236,19 @@ impl Definition {
             fields: typed(&self.fields),
             ..Collection::default()
         };
-        self.locate(&mut collection);
+        self.locate(&mut collection, derived);
         report_untyped(&self.fields, "fields", report);
         Some(collection)
     }
 
     /// Adjusts a collection the framework defines.
-    pub(super) fn adjust(&self, collection: &mut Collection, report: &mut Report) {
-        self.locate(collection);
+    pub(super) fn adjust(
+        &self,
+        collection: &mut Collection,
+        derived: &[Collection],
+        report: &mut Report,
+    ) {
+        self.locate(collection, derived);
         if self.place.is_none()
             && (collection.kind == EntryType::File || collection.data_file.is_some())
         {
@@ -257,7 +270,7 @@ impl Definition {
     }
 
     /// What's said here about the location replaces what was known of it.
-    fn locate(&self, collection: &mut Collection) {
+    fn locate(&self, collection: &mut Collection, derived: &[Collection]) {
         if let Some(place) = &self.place {
             collection.unresolved = None;
             collection.include = None;
@@ -300,18 +313,30 @@ impl Definition {
             collection.extension = None;
             collection.filename_fallback = None;
             let folder = new_entry_folder(collection);
-            let extension = folder.and_then(|folder| new_entry_extension(collection, &folder));
-            let extension = extension.as_deref().unwrap_or("md");
-            collection.filename_fallback = Some(format!("{{primary}}.{extension}"));
+            // Whatever it's called now, entries there are what they were.
+            let known = derived.iter().find(|known| {
+                known.data_file.is_none() && folder.is_some() && new_entry_folder(known) == folder
+            });
+            if self.layout.is_none() && self.place.is_some() {
+                collection.layout = known.and_then(|known| known.layout);
+            }
+            let known = known.and_then(|known| known.filename_fallback.as_deref());
+            let known = known.filter(|name| {
+                bundle_pattern(name).is_none() || collection.layout != Some(EntryLayout::File)
+            });
+            let known = known.and_then(|name| name.rsplit_once('.'));
+            let (name, usual) = known.unwrap_or(("{primary}", "md"));
+            let takes = |extension: &str| {
+                let folder = folder.as_deref().unwrap_or_default();
+                takes_type(collection, folder, extension)
+            };
+            let extension = match folder.as_deref() {
+                Some(folder) if !takes(usual) => new_entry_extension(collection, folder),
+                _ => None,
+            };
+            let extension = extension.as_deref().unwrap_or(usual);
+            collection.filename_fallback = Some(format!("{name}.{extension}"));
         }
-    }
-}
-
-fn capitalized(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

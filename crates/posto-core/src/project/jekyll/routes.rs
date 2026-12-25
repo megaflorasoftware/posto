@@ -1,9 +1,10 @@
 //! Jekyll's pages, by the rules in its own `url.rb`, `document.rb`, `page.rb`
 //! and `frontmatter_defaults.rb`. It has no way to list them.
 
-use super::{split_path, FileRoute, SiteFiles};
-use crate::project::jekyll::{Fields, JekyllSite, Part, MARKDOWN};
-use crate::project::serving::folder_or;
+use super::config::{Fields, JekyllSite, Part};
+use crate::project::routes::{split_path, FileRoute, SiteFiles};
+use crate::project::settings::folder_or;
+use crate::schema::inherited::is_for;
 use crate::types::FileEntry;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use regex::{Captures, Regex};
@@ -24,7 +25,7 @@ pub(crate) fn jekyll_routes(files: &SiteFiles) -> Vec<FileRoute> {
         .filter_map(|(file, whole)| Some((file, whole, whole.strip_prefix(&base)?)))
         .filter(|(_, _, path)| {
             let (_, _, extension) = split_path(path);
-            MARKDOWN.contains(&extension) || matches!(extension, "html" | "htm")
+            config.site.is_markdown(extension) || matches!(extension, "html" | "htm")
         });
     let pages: Vec<_> = pages.collect();
     let has_index = |folder: &str| {
@@ -40,7 +41,7 @@ pub(crate) fn jekyll_routes(files: &SiteFiles) -> Vec<FileRoute> {
             if part != Part::Page {
                 return None;
             }
-            if !MARKDOWN.contains(&extension) {
+            if !config.site.is_markdown(extension) {
                 // Copied as it is.
                 return Some(FileRoute::new(file.key(), &format!("/{path}"), true));
             }
@@ -91,7 +92,7 @@ impl Config {
     fn with_defaults(&self, path: &str, kind: &str, own: Fields) -> Fields {
         let mut fields = Fields::new();
         for (scope, values) in self.site.defaults(kind) {
-            if JekyllSite::is_in_scope(&scope, path) {
+            if is_for(&scope, path) {
                 fields.extend(values.clone());
             }
         }

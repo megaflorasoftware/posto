@@ -1,9 +1,9 @@
 //! Hugo's pages. It lists them itself in a moment, so until then only the
 //! plainest rules count.
 
-use super::{split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::project::dev_server::{options_of, site_command};
 use crate::project::hugo::config::HugoConfig;
+use crate::project::routes::{split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::types::ProjectIo;
 use serde_json::Value;
 

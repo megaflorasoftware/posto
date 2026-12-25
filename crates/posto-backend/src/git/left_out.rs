@@ -103,11 +103,7 @@ fn written_by_tools(workdir: &Path, scope: &Path) -> BTreeMap<String, Vec<Ignore
         .collect();
     // A package that isn't a site may be built for the site to use.
     for package in &inventory {
-        if package
-            .markers
-            .iter()
-            .any(|marker| marker == "package.json")
-        {
+        if package.has_package {
             written.entry(relative(&package.dir)).or_insert_with(|| {
                 vec![IgnoreRule {
                     path: "node_modules".into(),

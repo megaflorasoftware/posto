@@ -23,6 +23,7 @@ use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::parse_cdn_sources;
 use crate::project::folders::is_within;
+use crate::schema::matching::named_folders;
 use crate::types::{
     CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
     MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
@@ -338,6 +339,7 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
     if order.is_empty() && posto.collections.is_empty() {
         return config.clone();
     }
+    let derived = config.content.as_slice();
     let mut config = config.clone();
     let mut diagnostics = config.diagnostics.take().unwrap_or_default();
     let count = diagnostics.len();
@@ -346,14 +348,14 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
         let mut report = Report::collection(name);
         let entry = config.content.iter_mut().find(|entry| entry.name == *name);
         if let Some(entry) = entry {
-            definition.adjust(entry, &mut report);
+            definition.adjust(entry, derived, &mut report);
             if definition.place.is_some() {
                 diagnostics.retain(|known| {
                     known.code != UNRESOLVED_COLLECTION || known.collection.as_ref() != Some(name)
                 });
             }
             report_unknown_templates(entry, settings, &mut report);
-        } else if let Some(mut defined) = definition.define(name, &mut report) {
+        } else if let Some(mut defined) = definition.define(name, derived, &mut report) {
             report_unknown_templates(&mut defined, settings, &mut report);
             config.content.push(defined);
         }
@@ -423,14 +425,25 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
     config
 }
 
-/// Whether a collection that `.posto` places is where a guessed one is too.
+/// Whether a collection that `.posto` places takes all that a guessed one has.
+/// Beside one that only takes some folders of its own, the guesses for the
+/// others stand.
 fn holds(described: &Collection, guessed: &Collection) -> bool {
     if described.data_file.is_some() || guessed.data_file.is_some() {
         return described.path == guessed.path;
     }
-    described.kind == EntryType::Collection
-        && (described.path == guessed.path
-            || (!described.path.is_empty() && is_within(&guessed.path, &described.path)))
+    if described.kind != EntryType::Collection {
+        return false;
+    }
+    let folders = |collection: &Collection| match named_folders(collection) {
+        folders if folders.is_empty() => vec![collection.path.clone()],
+        folders => folders,
+    };
+    let taken = folders(described);
+    folders(guessed).iter().all(|folder| {
+        let mut taken = taken.iter();
+        taken.any(|path| folder == path || (!path.is_empty() && is_within(folder, path)))
+    })
 }
 
 /// Templates for fields the collection doesn't have. Without a schema, any

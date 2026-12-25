@@ -217,6 +217,62 @@ fn settings_can_move_a_frameworks_collection() {
     assert_eq!(config.content[0].unresolved, None);
 }
 
+/// A folder's entries are named as they were, whatever the collection is
+/// called now.
+#[test]
+fn describing_a_place_keeps_how_its_files_are_named() {
+    let derived = json!({ "content": [
+        { "name": "posts", "path": "writing", "guessed": true, "fields": [],
+          "filenameFallback": "{year}-{month}-{day}-{primary}.markdown" },
+        { "name": "trips", "path": "trips", "guessed": true, "fields": [],
+          "layout": "mixed", "filenameFallback": "{primary}/index.md" },
+    ] });
+    let named = |name: &str, doc: Value| {
+        let (config, problems) = merged(derived.clone(), &[(name, doc)]);
+        assert_eq!(problems, Vec::<String>::new());
+        let mut content = config.content.into_iter();
+        let found = content.find(|entry| entry.name == name).expect(name);
+        (found.filename_fallback.expect("a name"), found.layout)
+    };
+    let dated = "{year}-{month}-{day}-{primary}";
+    for name in ["posts", "articles"] {
+        let (filename, _) = named(name, json!({ "path": "writing" }));
+        assert_eq!(filename, format!("{dated}.markdown"));
+    }
+    let mdx = json!({ "path": "writing", "include": ["**/*.mdx"] });
+    assert_eq!(named("posts", mdx).0, format!("{dated}.mdx"));
+    let elsewhere = json!({ "path": "other" });
+    assert_eq!(named("posts", elsewhere).0, "{primary}.md");
+    let (filename, layout) = named("journeys", json!({ "path": "trips" }));
+    assert_eq!(
+        (filename.as_str(), layout),
+        ("{primary}/index.md", Some(EntryLayout::Mixed))
+    );
+    let files = json!({ "path": "trips", "layout": "file" });
+    assert_eq!(named("trips", files).0, "{primary}.md");
+}
+
+#[test]
+fn a_collection_for_some_folders_leaves_the_others_theirs() {
+    let guess = |name: &str, path: &str| json!({ "name": name, "path": path, "guessed": true, "fields": [] });
+    let derived = json!({ "content": [
+        guess("posts", "src/content/posts"),
+        guess("guides", "src/content/guides"),
+        guess("content", "src/content"),
+    ] });
+    let left = |doc: Value| {
+        let (config, _) = merged(derived.clone(), &[("mine", doc)]);
+        let names = config.content.into_iter().map(|entry| entry.name);
+        names.filter(|name| name != "mine").collect::<Vec<_>>()
+    };
+    let narrow = json!({ "path": "src/content", "include": ["guides/**/*.md"] });
+    assert_eq!(left(narrow), ["posts", "content"]);
+    let typed = json!({ "path": "src/content", "include": ["**/*.md"] });
+    assert_eq!(left(typed), Vec::<String>::new());
+    let whole = json!({ "path": "src/content" });
+    assert_eq!(left(whole), Vec::<String>::new());
+}
+
 #[test]
 fn a_document_takes_no_globs() {
     let derived = json!({ "content": [{ "name": "authors", "path": "a.json",
@@ -294,7 +350,7 @@ fn mistakes_name_the_file_and_the_key() {
         ),
         (
             json!({ "project": "gatsby" }),
-            "project must be one of astro, eleventy, hugo, jekyll, generic",
+            "project must be one of astro, eleventy, hugo, jekyll, zola, generic",
         ),
         (
             json!({ "frontmatter": "ini" }),

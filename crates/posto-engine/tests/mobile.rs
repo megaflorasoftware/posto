@@ -335,6 +335,49 @@ fn a_changed_file_says_what_to_read_again() {
 }
 
 #[test]
+fn links_to_a_renamed_page_follow_it() {
+    let site = Site::new(&[
+        ("hugo.toml", "baseURL = 'https://example.com/'\n"),
+        ("content/posts/one.md", "+++\ntitle = 'One'\n+++\n"),
+        ("content/about.md", "+++\n+++\n{{< ref \"posts/one\" >}}\n"),
+        (
+            "content/links.md",
+            "+++\n+++\n{{< ref \"../posts/one\" >}}\n",
+        ),
+    ]);
+    let config = loaded(&site);
+    let path = site.at("content/posts/one.md");
+    let name = "two.md".to_string();
+    let renamed =
+        mobile::rename_entry(site.root.clone(), ProjectType::Hugo, config, path, name).unwrap();
+    assert_eq!(renamed.path, site.at("content/posts/two.md"));
+    let problem = renamed.problem.expect("a link that stays");
+    assert!(problem.contains("content/links.md") && !problem.contains("about.md"));
+    let about = std::fs::read_to_string(site.at("content/about.md")).unwrap();
+    assert!(about.contains("ref \"posts/two\""), "{about}");
+}
+
+/// Collections that follow from folders change with them.
+#[test]
+fn a_new_folder_can_be_a_collection() {
+    let site = Site::new(&[
+        ("eleventy.config.js", "export default () => {};"),
+        ("posts/one.md", "---\ntitle: One\n---\n"),
+        ("posts/two.md", "---\ntitle: Two\n---\n"),
+        ("notes/first.md", "---\ntitle: First\n---\n"),
+        ("notes/a.jpg", ""),
+    ]);
+    let config = loaded(&site);
+    let derives = |path: &str| {
+        let kind = ProjectType::Eleventy;
+        mobile::affected_by(site.root.clone(), kind, config.clone(), vec![site.at(path)])
+            .contains(&InvalidationScope::DerivedConfig)
+    };
+    assert!(derives("notes/first.md") && derives("notes") && derives("gone/a.md"));
+    assert!(!derives("posts/one.md") && !derives("notes/a.jpg") && !derives("notes/gone.jpg"));
+}
+
+#[test]
 fn a_documents_components_are_found_through_its_imports() {
     let card = "---\ninterface Props { title: string }\n---\n<slot />\n";
     let paths = r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#;

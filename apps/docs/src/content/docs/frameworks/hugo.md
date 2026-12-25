@@ -19,7 +19,7 @@ Posto opens a [Hugo](https://gohugo.io/) site without any setup. It goes by the 
 
 A page bundle, such as `posts/trip/index.md` with its images, is one row called `trip`. Renaming it renames the folder. Deleting it deletes the folder, and Posto first says what else is in there. Other Markdown files in the folder are listed below it.
 
-A page's name is part of its address, so links to a renamed page need changing. Hugo doesn't build a site in which a `ref` or `relref` names a page that's gone.
+Links to a page [follow it](/features/editing-a-site/#renaming-a-page) when you rename it, also those with `ref` and `relref`.
 
 ## Fields
 
