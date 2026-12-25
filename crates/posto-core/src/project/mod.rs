@@ -13,6 +13,7 @@ pub mod folders;
 pub mod generic;
 pub mod hugo;
 pub mod jekyll;
+pub(crate) mod js_components;
 pub(crate) mod js_config;
 pub mod layout;
 pub mod media_library;

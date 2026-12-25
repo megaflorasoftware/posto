@@ -2,16 +2,15 @@
 //! fields.
 
 use super::config_source::source_folder;
-use crate::js::ast::ast::Declaration;
-use crate::js::ast::{Arena, ExportName, ExportSource, Import, Module};
+use crate::js::ast::{Arena, Import};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
 use crate::mdx::{
-    astro_prop_field, component_name_from_file, component_props, content_data_fields, is_prop_name,
-    parse_astro_slots, relative_import_path, AstroPropTypeContext, PropDef, PropDefault,
-    PropDefaults,
+    astro_prop_field, component_props, content_data_fields, is_prop_name, parse_astro_slots,
+    AstroPropTypeContext, PropDef, PropDefault, PropDefaults,
 };
 use crate::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
+use crate::project::js_components::{components_in, import_statement, imported_component};
 use crate::shortcodes::TagForm;
 use crate::types::{CollectionSchema, Diagnostic, Field, FieldOptions, ProjectIo, SiteConfig};
 use serde_json::Value;
@@ -60,57 +59,6 @@ fn declared_field(prop: &PropDef, default: PropDefault, context: &AstroPropTypeC
     field
 }
 
-/// The components a script file exports, by the names it exports them with
-/// (`None` for the default export). Several named ones are all components; a
-/// default export is the one the file is for.
-fn exported_components(module: &Module) -> Vec<Option<String>> {
-    let exports = module.exports();
-    if !module.valid || exports.iter().any(|e| e.name == ExportName::Default) {
-        return vec![None];
-    }
-    let types: Vec<String> = module
-        .declarations()
-        .filter_map(|declaration| match declaration {
-            Declaration::TSTypeAliasDeclaration(alias) => Some(alias.id.name.to_string()),
-            Declaration::TSInterfaceDeclaration(interface) => Some(interface.id.name.to_string()),
-            Declaration::TSEnumDeclaration(declaration) => Some(declaration.id.name.to_string()),
-            _ => None,
-        })
-        .collect();
-    let is_type = |source: &ExportSource| match source {
-        ExportSource::Local(name) => types.contains(name),
-        _ => false,
-    };
-    exports
-        .into_iter()
-        .filter(|export| !is_type(&export.source))
-        .filter_map(|export| match export.name {
-            ExportName::Named(name) => Some(name),
-            _ => None,
-        })
-        // Capitalized, and not a CONSTANT.
-        .filter(|name| {
-            name.starts_with(|first: char| first.is_ascii_uppercase())
-                && (name.len() == 1 || name.contains(|c: char| c.is_ascii_lowercase()))
-        })
-        .map(Some)
-        .collect()
-}
-
-/// A name for what a file in the components folder `dir` exports by default.
-/// `Tabs/index.astro` is `Tabs`, as it's the folder that was named.
-fn default_export_name(dir: &str, path: &str) -> String {
-    let inside = path.strip_prefix(dir).unwrap_or(path);
-    let mut parts = inside.trim_start_matches('/').rsplit('/');
-    let file = parts.next().unwrap_or_default();
-    match parts.next() {
-        Some(folder) if file.starts_with("index.") => {
-            component_name_from_file(&format!("{folder}.astro"))
-        }
-        _ => component_name_from_file(file),
-    }
-}
-
 /// Where a site's components are, by convention.
 fn component_dirs(root: &str, io: &dyn ProjectIo) -> Vec<String> {
     let own = source_folder(root, io)
@@ -127,25 +75,10 @@ impl ComponentSchemaSource for AstroComponentBlocks {
     }
 
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
-        let arena = Arena::default();
-        let modules = Modules::new(&arena, io);
         let mut components = Vec::new();
         for dir in component_dirs(root, io) {
-            let listed =
-                io.list_dir_files_optional(&dir, &["astro", "tsx", "jsx", "vue", "svelte"])?;
-            for file in listed.unwrap_or_default() {
-                let is_script = file.name.ends_with("sx");
-                let module = is_script.then(|| modules.module(&file.path)).flatten();
-                let exports = module.map_or(vec![None], |module| exported_components(&module));
-                components.extend(exports.into_iter().map(|export| {
-                    let name = export.clone();
-                    ComponentRef {
-                        name: name.unwrap_or_else(|| default_export_name(&dir, &file.path)),
-                        path: file.path.clone(),
-                        export,
-                    }
-                }));
-            }
+            let types = ["astro", "tsx", "jsx", "vue", "svelte"];
+            components.extend(components_in(&dir, &types, io)?);
         }
         Ok(components)
     }
@@ -251,29 +184,7 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         local: &str,
         io: &dyn ProjectIo,
     ) -> Option<String> {
-        let binding = match component.export.as_deref() {
-            None => local.to_string(),
-            Some(name) if name == local => format!("{{ {name} }}"),
-            Some(name) => format!("{{ {name} as {local} }}"),
-        };
-        let mut path = relative_import_path(document_path, &component.path);
-        // A script's folder stands for its index, but Vite only looks for
-        // scripts there: any other index has to be written out.
-        let folder = ["/index.tsx", "/index.jsx"]
-            .iter()
-            .find_map(|index| path.strip_suffix(index));
-        if let Some(folder) = folder {
-            let arena = Arena::default();
-            let found = Modules::new(&arena, io).resolve(document_path, folder);
-            if found.as_ref() == Some(&component.path) {
-                path.truncate(folder.len());
-            }
-        }
-        // A quote in a folder's name would end the string.
-        Some(match path.contains('\'') {
-            true => format!("import {binding} from {};", Value::String(path)),
-            false => format!("import {binding} from '{path}';"),
-        })
+        Some(import_statement(component, document_path, local, io))
     }
 
     fn imported_component(
@@ -282,19 +193,6 @@ impl ComponentSchemaSource for AstroComponentBlocks {
         import: &Import,
         io: &dyn ProjectIo,
     ) -> Option<ComponentRef> {
-        if import.type_only {
-            return None;
-        }
-        let arena = Arena::default();
-        let modules = Modules::new(&arena, io);
-        let located = modules.import(document_path, &import.spec, &import.export)?;
-        Some(ComponentRef {
-            name: import.local.clone(),
-            path: located.path,
-            export: match located.export {
-                ExportName::Named(name) => Some(name),
-                _ => None,
-            },
-        })
+        imported_component(document_path, import, io)
     }
 }
