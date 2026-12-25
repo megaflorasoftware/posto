@@ -351,14 +351,19 @@ impl Workspace {
                     this.open_site(site, window, cx);
                 }
                 Ok(WorkspaceDecision::Choose { candidates }) => {
-                    this.close_site(window, cx);
-                    this.has_sibling_projects = candidates.len() > 1;
-                    this.choice = Some(ProjectChoice {
-                        repo_root,
-                        projects: candidates,
-                    });
                     this.opening = None;
-                    this.update_menus(cx);
+                    let choose =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            this.close_site(window, cx);
+                            this.has_sibling_projects = candidates.len() > 1;
+                            this.choice = Some(ProjectChoice {
+                                repo_root,
+                                projects: candidates,
+                            });
+                            this.update_menus(cx);
+                        };
+                    this.leave_site(choose, window, cx);
+                    cx.notify();
                 }
                 Err(error) => this.opening_failed(error, window, cx),
             })
@@ -382,8 +387,14 @@ impl Workspace {
             let loaded: Result<_, String> = load.await;
             this.update_in(cx, |this, window, cx| match loaded {
                 Ok((data, has_siblings)) => {
-                    this.has_sibling_projects = has_siblings;
-                    this.show_site(site, data, window, cx);
+                    this.opening = None;
+                    let show =
+                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            this.has_sibling_projects = has_siblings;
+                            this.show_site(site, data, window, cx);
+                        };
+                    this.leave_site(show, window, cx);
+                    cx.notify();
                 }
                 Err(error) => this.opening_failed(error, window, cx),
             })
@@ -420,6 +431,9 @@ impl Workspace {
         let files = self.session.clone();
         let session = cx.new(|cx| SiteSession::new(site, data, files, cx));
         cx.subscribe_in(&session, window, Self::on_site_event)
+            .detach();
+        let media = session.read(cx).media.clone();
+        cx.subscribe_in(&media, window, Self::on_entry_event)
             .detach();
         let root = session.read(cx).root();
         self.preview
@@ -521,11 +535,15 @@ impl Workspace {
             SiteEvent::ProjectsChanged => self.refresh_siblings(&site, window, cx),
             SiteEvent::Reopen => self.open_site(site, window, cx),
             SiteEvent::Missing => {
-                self.choose_project(path_string(&site.repo_root), window, cx);
-                self.close_site(window, cx);
-                let message = "The selected project directory moved or was removed. \
-                               Choose a project to continue.";
-                notify_error(message, window, cx);
+                // It may be on a disk that comes back.
+                let leave = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.choose_project(path_string(&site.repo_root), window, cx);
+                    this.close_site(window, cx);
+                    let message = "The selected project directory moved or was removed. \
+                                   Choose a project to continue.";
+                    notify_error(message, window, cx);
+                };
+                self.leave_site(leave, window, cx);
             }
             SiteEvent::Error(error) => notify_error(error.clone(), window, cx),
         }

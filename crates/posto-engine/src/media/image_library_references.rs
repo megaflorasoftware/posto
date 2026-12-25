@@ -11,6 +11,7 @@ use super::ordered_map::OrderedMap;
 use super::site_text::{list_site, SiteText};
 use crate::current_file::FileChanges;
 use crate::editor_tabs::is_markdown;
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
 use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relative_media_path};
@@ -962,17 +963,22 @@ pub(super) fn protected_ranges(body: &str) -> Vec<Range<usize>> {
     ranges
 }
 
+/// Replaces a file's text, unless it isn't what was planned for any more.
+fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
+    match save_text_file(path, before, after)? {
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+    }
+}
+
 /// Applies preplanned writes and restores earlier files if a later write fails.
 pub fn apply_image_library_reference_updates(
     plan: &ImageLibraryReferenceUpdatePlan,
 ) -> Result<(), String> {
     for (index, write) in plan.writes.iter().enumerate() {
-        if let Err(error) =
-            posto_backend::fs::write_text_file(write.path.clone(), write.content.clone())
-        {
+        if let Err(error) = replace(&write.path, &write.previous, &write.content) {
             for done in &plan.writes[..index] {
-                let _ =
-                    posto_backend::fs::write_text_file(done.path.clone(), done.previous.clone());
+                let _ = replace(&done.path, &done.content, &done.previous);
             }
             return Err(error);
         }

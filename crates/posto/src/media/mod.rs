@@ -17,7 +17,7 @@ pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use grid::file_icon;
 pub use import::{import_chosen, import_dropped};
-pub use index::MediaIndex;
+pub use index::{EntryEvent, MediaIndex};
 pub use library_pane::{LibraryEvent, LibraryPane, Wanted};
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
 pub use sidebar::{MediaFile, MediaSidebar};
@@ -84,14 +84,17 @@ impl MediaContext {
         cx: &mut App,
     ) -> Task<Option<T>> {
         let index = self.index(cx);
-        index.update(cx, |index, cx| index.save_entries(cx));
+        index.update(cx, |index, cx| index.hold(cx));
         let work = self
             .session
             .update(cx, |session, cx| session.move_files(cx, work));
         let context = self.clone();
         cx.spawn(async move |cx| {
             let result = work.await;
-            cx.update(|cx| context.refresh(cx));
+            cx.update(|cx| {
+                index.update(cx, |index, cx| index.release(cx));
+                context.refresh(cx)
+            });
             result
         })
     }

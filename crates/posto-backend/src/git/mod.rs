@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::fs::path_for_yours;
 use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
@@ -58,6 +59,9 @@ pub struct CheckoutOutcome {
     pub switched: bool,
     pub conflicts: Vec<String>,
 }
+
+/// What a pull says when there's nothing else to.
+pub const UPDATED: &str = "Updated from server.";
 
 fn err_str(e: git2::Error) -> String {
     e.message().to_string()
@@ -283,6 +287,14 @@ impl Client {
             }
         };
         if untracked {
+            // The list it's from may be older than a commit that has it.
+            let mut index = self.repo.index().map_err(err_str)?;
+            index.read(false).map_err(err_str)?;
+            if index.get_path(Path::new(path), 0).is_some() || self.head_contains(Path::new(path)) {
+                return Err(format!(
+                    "{path} isn't new any more. Look at it again first."
+                ));
+            }
             let absolute = self.workdir()?.join(path);
             return std::fs::remove_file(&absolute)
                 .map_err(|e| format!("Failed to delete {}: {e}", absolute.display()));
@@ -499,12 +511,19 @@ impl Client {
 
     /// Pulls the upstream with "server wins" semantics; see the command doc.
     pub fn pull(&mut self) -> Result<String, String> {
+        // Refused before anything is downloaded.
+        drop(self.lock()?);
+        self.fetch()?;
+        self.pull_fetched()
+    }
+
+    /// The part of a pull that changes files, once the upstream was fetched.
+    pub fn pull_fetched(&mut self) -> Result<String, String> {
         let _lock = self.lock()?;
         self.leave_out_generated()?;
-        self.fetch()?;
         let first = match self.merge_upstream() {
             Ok(in_the_way) if in_the_way.is_empty() => {
-                return Ok("Updated from server.".to_string());
+                return Ok(UPDATED.to_string());
             }
             Ok(mut in_the_way) => {
                 // A stash wouldn't take these along.
@@ -528,8 +547,8 @@ impl Client {
             return Err(first);
         }
         // Uncommitted local edits block the merge: stash them around it —
-        // reapplied afterwards, except where they collide with what the
-        // server changed (the merged version is kept there).
+        // reapplied afterwards. Where they collide with what the server
+        // changed, the merged version stays and theirs goes beside it.
         let sig = self.signature()?;
         self.repo
             .stash_save(&sig, "posto-fetch", Some(StashFlags::INCLUDE_UNTRACKED))
@@ -548,13 +567,30 @@ impl Client {
             }
             return Err(e);
         }
-        self.pop_stash_server_wins()?;
-        Ok("Updated from server.".to_string())
+        let kept = self.pop_stash_server_wins()?;
+        Ok(match kept.as_slice() {
+            [] => UPDATED.to_string(),
+            [(path, yours)] if path == yours => {
+                format!(
+                    "{UPDATED} {path} was deleted there. You had changed it, so it's still here."
+                )
+            }
+            [(path, yours)] => {
+                format!("{UPDATED} {path} changed there too, so your version is now {yours}.")
+            }
+            _ => {
+                let yours: Vec<_> = kept.iter().map(|(_, yours)| yours.as_str()).collect();
+                format!(
+                    "{UPDATED} Some files changed there too. Your versions are: {}.",
+                    yours.join(", ")
+                )
+            }
+        })
     }
 
-    /// Stashed new files that the merged version has as well. Applying the
-    /// stash merges the two without counting it as a conflict.
-    fn new_on_both_sides(&mut self) -> Result<Vec<String>, String> {
+    /// The trees of the last stash: the files git knew, as they were in the
+    /// working directory, and the new ones.
+    fn stashed(&mut self) -> Result<(git2::Oid, Option<git2::Oid>), String> {
         let mut stash = None;
         self.repo
             .stash_foreach(|_, _, oid| {
@@ -562,11 +598,16 @@ impl Client {
                 false
             })
             .map_err(err_str)?;
-        // The stash's third parent holds the new files.
-        let new_files = stash
-            .and_then(|oid| self.repo.find_commit(oid).ok())
-            .and_then(|stash| stash.parent(2).ok())
-            .and_then(|files| files.tree().ok());
+        let stash = stash.ok_or("The stash is gone")?;
+        let stash = self.repo.find_commit(stash).map_err(err_str)?;
+        let new_files = stash.parent(2).ok().map(|files| files.tree_id());
+        Ok((stash.tree_id(), new_files))
+    }
+
+    /// Stashed new files that the merged version has as well. Applying the
+    /// stash merges the two without counting it as a conflict.
+    fn new_on_both_sides(&self, new_files: Option<git2::Oid>) -> Result<Vec<String>, String> {
+        let new_files = new_files.and_then(|tree| self.repo.find_tree(tree).ok());
         let mut found = Vec::new();
         if let Some(new_files) = new_files {
             new_files
@@ -586,9 +627,10 @@ impl Client {
     }
 
     /// `git stash pop`, where conflicts resolve to the merged (server)
-    /// version and the stash is dropped regardless — local edits that
-    /// collide with the server's changes are deliberately discarded.
-    fn pop_stash_server_wins(&mut self) -> Result<(), String> {
+    /// version. The user's own goes beside it, or stays where it was if the
+    /// server deleted the file. Returns those files, and where they are now.
+    fn pop_stash_server_wins(&mut self) -> Result<Vec<(String, String)>, String> {
+        let (known_files, new_files) = self.stashed()?;
         let mut opts = StashApplyOptions::new();
         let mut checkout = CheckoutBuilder::new();
         checkout.allow_conflicts(true);
@@ -600,7 +642,7 @@ impl Client {
                 error.message()
             )
         })?;
-        let mut conflicted = self.new_on_both_sides()?;
+        let mut conflicted = self.new_on_both_sides(new_files)?;
         {
             let index = self.repo.index().map_err(err_str)?;
             let conflict_iter = index.conflicts();
@@ -617,6 +659,9 @@ impl Client {
                 }
             }
         }
+        conflicted.sort();
+        conflicted.dedup();
+        let mut kept = Vec::new();
         if !conflicted.is_empty() {
             // Keep the merged version of each conflicted file (HEAD holds it
             // — the merge commit already landed), then unstage everything.
@@ -637,9 +682,42 @@ impl Client {
             self.repo
                 .reset(&head_obj, git2::ResetType::Mixed, None)
                 .map_err(err_str)?;
+            let trees = new_files.into_iter().chain([known_files]);
+            let trees: Vec<_> = trees
+                .filter_map(|id| self.repo.find_tree(id).ok())
+                .collect();
+            let workdir = self.workdir_path()?;
+            for path in conflicted {
+                let blob_in = |tree: &git2::Tree| Some(tree.get_path(Path::new(&path)).ok()?.id());
+                let (yours, merged) = (trees.iter().find_map(blob_in), blob_in(&head_tree));
+                // Deleted here, or the same.
+                let Some(yours) = yours.filter(|yours| Some(*yours) != merged) else {
+                    continue;
+                };
+                let place = workdir.join(&path);
+                let place = match merged {
+                    Some(_) => path_for_yours(&place),
+                    None => place,
+                };
+                let write = || {
+                    let blob = self.repo.find_blob(yours).map_err(err_str)?;
+                    if let Some(folder) = place.parent() {
+                        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+                    }
+                    std::fs::write(&place, blob.content()).map_err(|error| error.to_string())
+                };
+                write().map_err(|error| {
+                    format!(
+                        "The site was updated, but your version of {path} couldn't be put \
+                         beside it: {error}. It's kept in git's stash."
+                    )
+                })?;
+                let place = place.strip_prefix(&workdir).unwrap_or(&place).to_text();
+                kept.push((path, place));
+            }
         }
         self.repo.stash_drop(0).map_err(err_str)?;
-        Ok(())
+        Ok(kept)
     }
 
     /// Short name of the branch HEAD points at; `None` when detached or the
@@ -1349,13 +1427,20 @@ pub fn fetch_upstream(root: String) -> Result<bool, String> {
 /// Merges the already-fetched upstream branch into the working tree. The
 /// server always wins: committed conflicts resolve in the server's favor, and
 /// when a merge is blocked by uncommitted local edits those are stashed
-/// around the merge — reapplied afterwards, except where they collide with
-/// what the server changed (the merged version is kept there).
+/// around the merge and reapplied afterwards. Where they collide with what the
+/// server changed, the user's version goes beside the merged one, and the
+/// message says so.
 ///
 /// Files under `root` change; the mobile wrappers report `fs-changed` for
 /// `root` afterwards.
 pub fn pull_upstream(root: String) -> Result<String, String> {
     Client::open(&root)?.pull()
+}
+
+/// [`pull_upstream`] once the upstream was fetched, for a caller that keeps
+/// files from being saved meanwhile and shouldn't do that for a download.
+pub fn pull_fetched(root: String) -> Result<String, String> {
+    Client::open(&root)?.pull_fetched()
 }
 
 /// Short name of the branch HEAD points at, or `None` when the directory

@@ -647,13 +647,40 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
 pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
     reject_hidden(to)?;
-    if Path::new(to).exists() {
-        return Err(format!("File already exists: {to}"));
-    }
     if let Some(dir) = Path::new(to).parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    std::fs::copy(from, to).map(|_| ()).map_err(failed)
+    let mut source = std::fs::File::open(from).map_err(failed)?;
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to);
+    let mut copy = created.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("File already exists: {to}"),
+        _ => failed(error),
+    })?;
+    std::io::copy(&mut source, &mut copy).map_err(|error| {
+        let _ = std::fs::remove_file(to);
+        failed(error)
+    })?;
+    Ok(())
+}
+
+/// Where to keep the user's version of a file beside another one:
+/// `post (yours).md` for `post.md`.
+pub(crate) fn path_for_yours(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
+        Some(dot) => name.split_at(dot),
+        None => (&*name, ""),
+    };
+    let numbered = |number: usize| match number {
+        1 => format!("{stem} (yours){extension}"),
+        _ => format!("{stem} (yours {number}){extension}"),
+    };
+    let mut paths = (1..).map(|number| path.with_file_name(numbered(number)));
+    let free = paths.find(|path| std::fs::symlink_metadata(path).is_err());
+    free.unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The names of what's directly in a folder: files and folders. Empty when
