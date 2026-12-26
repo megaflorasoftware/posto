@@ -2,7 +2,7 @@
 //! has, where its pages are, and its schema.
 
 use super::PACKAGE;
-use crate::js::ast::{Arena, ExportName};
+use crate::js::ast::Arena;
 use crate::js::eval::{Evaluator, Node, Properties, Value};
 use crate::js::modules::{Modules, Packages};
 use crate::js::JsValue;
@@ -11,8 +11,8 @@ use crate::project::js_config::JsConfig;
 use crate::project::package_json::major_version;
 use crate::project::schemas::content_config::{site_path, CollectionSource, Location};
 use crate::project::schemas::fields::derived_diagnostic;
-use crate::project::schemas::folders::site_folder;
 use crate::project::schemas::library::{Declared, Library};
+use crate::project::schemas::options::{config_option, site_folder, texts};
 use crate::project::schemas::{FORM, IMAGE};
 use crate::types::{Diagnostic, PageFolder, ProjectIo, UNREAD_COLLECTIONS};
 use crate::zod::{self, Framework, Schema, Version, ZodReader};
@@ -69,6 +69,7 @@ export const asSeoCollection = c => asSitemapCollection(asRobotsCollection(asSch
 "#;
 
 const PACKAGES: Packages = &[
+    (PACKAGE, "export const property = schema => schema"),
     ("@nuxtjs/seo/content", SEO),
     ("@nuxtjs/sitemap/content", SEO),
     ("@nuxtjs/robots/content", SEO),
@@ -100,14 +101,7 @@ impl<'a> Framework<'a> for NuxtZod {
         None
     }
 
-    /// `property(z.string())` is that schema with `.editor()` and `.inherit()`.
-    fn passes_on(&self, value: &Value<'a>) -> Option<Node<'a>> {
-        match value {
-            Value::Call(callee, args) if callee.is(&[PACKAGE], "property") => args.first().cloned(),
-            _ => None,
-        }
-    }
-
+    /// Those of what `property()` gives back.
     fn method(
         &self,
         evaluator: &Evaluator<'_, 'a>,
@@ -377,10 +371,8 @@ impl<'a> Reader<'_, '_, 'a> {
         if include.starts_with("./") || include.starts_with("../") {
             include = include.trim_start_matches(['.', '/']).to_string();
         }
-        let exclude = options.get("exclude").and_then(|globs| {
-            let globs = self.evaluator.list(globs)?;
-            globs.iter().map(|glob| self.evaluator.text(glob)).collect()
-        });
+        let exclude = options.get("exclude");
+        let exclude = exclude.and_then(|globs| texts(&self.evaluator, globs));
         let prefix = match options.get("prefix") {
             Some(prefix) => Some(self.evaluator.text(prefix).ok_or(SOURCE)?),
             None => None,
@@ -613,20 +605,7 @@ fn read_layer(
         }
         let evaluator = Evaluator::new(modules);
         let valid = modules.module(&path).is_some_and(|module| module.valid);
-        let exported = match evaluator.export(&path, &ExportName::Default) {
-            Some(Value::Call(callee, args)) if callee.is(&[PACKAGE], "defineContentConfig") => {
-                args.first().map(|options| evaluator.value(options))
-            }
-            exported => exported,
-        };
-        let list = match exported {
-            Some(exported) => {
-                let options = evaluator.properties(&exported);
-                options.and_then(|options| options.get("collections").cloned())
-            }
-            // Without a default export, the module itself is the config.
-            None => evaluator.export(&path, &ExportName::Named("collections".into())),
-        };
+        let list = config_option(&evaluator, &path, "defineContentConfig", "collections");
         let list = list.and_then(|list| evaluator.properties(&list));
         let Some(list) = list else {
             library.problem = Some(match valid {

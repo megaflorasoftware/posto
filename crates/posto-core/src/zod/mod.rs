@@ -50,12 +50,6 @@ pub trait Framework<'a> {
     /// Astro's `reference()`.
     fn schema(&self, evaluator: &Evaluator<'_, 'a>, value: &Value<'a>) -> Option<Schema>;
 
-    /// The schema that a function of the framework's is given and gives back,
-    /// maybe with more to it, such as Nuxt Content's `property()`.
-    fn passes_on(&self, _value: &Value<'a>) -> Option<Node<'a>> {
-        None
-    }
-
     /// Applies a method that the framework adds to schemas. `false` when it isn't
     /// one.
     fn method(
@@ -393,7 +387,19 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
 
     /// The JSON schema of a value.
     pub fn schema(&self, value: &Value<'a>) -> Json {
-        let read = self.read(value);
+        self.written(self.read(value))
+    }
+
+    /// The JSON schema of an object with these fields, as `z.object()` is given
+    /// them.
+    pub fn object(&self, fields: &Value<'a>) -> Json {
+        self.written(Read {
+            shape: Some(self.shape(fields)),
+            ..Read::new(self.usual(), json!({}))
+        })
+    }
+
+    fn written(&self, read: Read) -> Json {
         let dialect = match read.version {
             Version::V3 => "http://json-schema.org/draft-07/schema#",
             Version::V4 => "https://json-schema.org/draft/2020-12/schema",
@@ -422,8 +428,9 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
         let version = self.framework.version(&external.package)?;
         let path: Vec<&str> = external.path.iter().map(String::as_str).collect();
         // `import { z }` or a default import, `import * as z`, `import { object }`.
+        // Velite's is `s`.
         let path = match path.as_slice() {
-            ["z" | "default", rest @ ..] => rest,
+            ["z" | "s" | "default", rest @ ..] => rest,
             path if !external.package.is_empty() => path,
             _ => return None,
         };
@@ -505,9 +512,6 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
             let mut read = Read::new(self.usual(), schema.into());
             read.transforms = matches!(value, Value::Call(..));
             return read;
-        }
-        if let Some(schema) = self.framework.passes_on(value) {
-            return self.read(&self.evaluator.value(&schema));
         }
         match value {
             Value::Call(callee, args) => match self.function(callee) {

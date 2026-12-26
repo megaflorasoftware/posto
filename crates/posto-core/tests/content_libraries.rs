@@ -1,0 +1,174 @@
+//! Sites with Content Collections. What's expected of files and IDs is what
+//! version 0.15 makes of the same configs.
+
+mod project_support;
+
+use posto_core::project::detect::{detect_project, ProjectType};
+use posto_core::project::Project;
+use posto_core::schema::matching::{belongs, match_entry};
+use posto_core::{Collection, EntryType, Field, SiteConfig};
+use project_support::MemoryIo;
+
+struct Site {
+    project: Project,
+    config: SiteConfig,
+    io: MemoryIo,
+}
+
+impl Site {
+    /// A Next.js app with a library.
+    fn new(library: &str, files: &[(&str, &str)]) -> Self {
+        let package = format!(
+            r#"{{"scripts": {{"dev": "next dev"}}, "dependencies": {{"next": "16", "zod": "^4.0.0", "{library}": "0"}}}}"#
+        );
+        let package = [("/site/package.json", package.as_str())];
+        let io = MemoryIo::new(package.into_iter().chain(files.iter().copied()));
+        let project = Project::from(detect_project("/site", &io).unwrap());
+        assert_eq!(project.kind(), ProjectType::Next);
+        let mut errors = Vec::new();
+        let derived = project.derive("/site", &io, None, &mut errors);
+        assert!(errors.is_empty() && derived.complete);
+        let mut config = derived.config.unwrap();
+        project.settle("/site", &mut config, &io);
+        Self {
+            project,
+            config,
+            io,
+        }
+    }
+
+    fn collection(&self, name: &str) -> &Collection {
+        let mut content = self.config.content.iter();
+        content.find(|entry| entry.name == name).unwrap()
+    }
+
+    fn said(&self) -> Vec<(&str, &str)> {
+        let said = self.config.diagnostics.iter().flatten();
+        said.map(|said| {
+            let collection = said.collection.as_deref();
+            (said.code.as_str(), collection.unwrap_or_default())
+        })
+        .collect()
+    }
+
+    fn id(&self, path: &str) -> String {
+        let path = format!("/site/{path}");
+        let collection = match_entry(&self.config, "/site", &path).unwrap();
+        let ids = self.project.entry_ids("/site", &self.config, collection);
+        ids.unwrap().of(&path, None)
+    }
+
+    fn has(&self, name: &str, path: &str) -> bool {
+        belongs(self.collection(name), "/site", &format!("/site/{path}"))
+    }
+}
+
+fn kinds(fields: &[Field]) -> Vec<(&str, &str)> {
+    let kinds = fields.iter();
+    kinds
+        .map(|field| (field.name.as_str(), field.kind.as_str()))
+        .collect()
+}
+
+const COLLECTIONS: &str = r#"
+import { defineCollection, defineConfig, defineSingleton } from "@content-collections/core";
+import { z } from "zod";
+const posts = defineCollection({
+  name: "posts", directory: "content/posts", include: ["**/*.md", "**/*.mdx"], exclude: "drafts/**",
+  schema: z.object({ title: z.string(), date: z.coerce.date(), tags: z.array(z.string()).default([]), content: z.string() }),
+  transform: (doc) => ({ ...doc, slug: make(doc) }),
+});
+const authors = defineCollection({ name: "authors", directory: "./content/authors/", include: "*.yml", parser: "yaml", schema: z.object({ name: z.string() }) });
+const settings = defineSingleton({ name: "settings", filePath: "content/settings.json", parser: "json", schema: z.object({ theme: z.string() }) });
+export default defineConfig({ content: [posts, authors, settings] });
+"#;
+
+#[test]
+fn content_collections_have_a_folder_and_a_schema() {
+    let site = Site::new(
+        "@content-collections/core",
+        &[("/site/content-collections.ts", COLLECTIONS)],
+    );
+    assert_eq!(site.said(), []);
+    let posts = site.collection("posts");
+    assert_eq!(posts.path, "content/posts");
+    // The body isn't a field.
+    assert_eq!(
+        kinds(&posts.fields),
+        [("title", "string"), ("date", "date"), ("tags", "string")]
+    );
+    assert!(site.has("posts", "content/posts/_u.md"));
+    assert!(!site.has("posts", "content/posts/drafts/a.md"));
+    for (path, id) in [
+        ("a.md", "a"),
+        ("Sub Dir/B c.mdx", "Sub Dir/B c"),
+        ("x/index.md", "x"),
+        ("x/index.fr.md", "x/index.fr"),
+    ] {
+        assert_eq!(site.id(&format!("content/posts/{path}")), id);
+    }
+    let settings = site.collection("settings");
+    assert_eq!(settings.kind, EntryType::File);
+    assert_eq!(settings.path, "content/settings.json");
+    // Those of data files have a schema.
+    let schemas = site.config.collection_schemas.as_ref().unwrap();
+    let authors = schemas.iter().find(|schema| schema.name == "authors");
+    assert_eq!(
+        authors.unwrap().files.as_ref().unwrap().path,
+        "content/authors"
+    );
+    let output = site.project.output_paths("/site", &site.io);
+    assert!(output.contains(&".content-collections".to_string()));
+}
+
+#[test]
+fn older_content_collections_give_the_schema_a_zod() {
+    let config = r#"
+        import { defineCollection, defineConfig } from "@content-collections/core";
+        import { createDocSchema } from "@fumadocs/content-collections/configuration";
+        const posts = defineCollection({ name: "posts", directory: "posts", include: "*.md",
+          schema: (z) => ({ title: z.string(), date: z.date().optional() }) });
+        const docs = defineCollection({ name: "docs", directory: "docs", include: "*.mdx",
+          schema: (z) => ({ ...createDocSchema(z), order: z.number() }) });
+        export default defineConfig({ collections: [posts, docs] });"#;
+    let site = Site::new(
+        "@content-collections/core",
+        &[("/site/content-collections.ts", config)],
+    );
+    assert_eq!(site.said(), []);
+    let posts = site.collection("posts");
+    assert_eq!(
+        kinds(&posts.fields),
+        [("title", "string"), ("date", "date")]
+    );
+    assert_eq!(posts.fields[0].required, Some(true));
+    assert_eq!(posts.fields[1].required, None);
+    let docs = kinds(&site.collection("docs").fields).len();
+    assert_eq!(docs, 5);
+}
+
+#[test]
+fn what_content_collections_leaves_open_is_said() {
+    let config = r#"
+        import { defineCollection, defineConfig } from "@content-collections/core";
+        import * as v from "valibot";
+        const posts = defineCollection({ name: "posts", directory: "posts", include: "*.md", schema: v.object({ title: v.string() }) });
+        const away = defineCollection({ name: "away", directory: "../posts", include: "*.md", schema: z.object({}) });
+        export default defineConfig({ content: [posts, away, make()] });"#;
+    let site = Site::new(
+        "@content-collections/core",
+        &[("/site/content-collections.ts", config)],
+    );
+    let mut said = site.said();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            ("unread-collections", ""),
+            ("unread-schema", "posts"),
+            ("unresolved-collection", "away"),
+        ]
+    );
+    // Its files are still listed.
+    assert!(site.has("posts", "posts/a.md"));
+}

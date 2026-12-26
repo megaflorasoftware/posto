@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod app_frameworks;
 pub mod astro;
+pub mod content_collections;
 pub mod content_source;
 pub(crate) mod conventions;
 pub mod data_document;

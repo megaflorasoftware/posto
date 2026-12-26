@@ -59,12 +59,16 @@ pub struct Located {
     pub local: Option<String>,
 }
 
-/// What packages export, in Posto's words: their names and the source of a
-/// module each.
+/// Some of what packages export, in Posto's words: their names and the source of
+/// a module each. All else that they export is only known by name.
 pub type Packages = &'static [(&'static str, &'static str)];
 
 /// What the path of such a package's module starts with.
 const PACKAGE: &str = "package:";
+
+pub(super) fn is_package(path: &str) -> bool {
+    path.starts_with(PACKAGE)
+}
 
 /// The modules of a project, each read and parsed once.
 pub struct Modules<'a> {

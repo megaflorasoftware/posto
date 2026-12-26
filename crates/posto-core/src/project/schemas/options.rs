@@ -1,5 +1,6 @@
-//! Folders that a config names in JavaScript, without running it.
+//! What a library's config is given, read without running it.
 
+use crate::js::ast::ExportName;
 use crate::js::eval::{Evaluator, Value};
 use crate::js::modules::join_path;
 use crate::project::schemas::content_config::site_path;
@@ -66,4 +67,33 @@ pub(crate) fn site_folder<'a>(
         .strip_prefix(root)
         .filter(|rest| rest.is_empty() || rest.starts_with('/'));
     Some(inside.and_then(site_path).ok_or(()))
+}
+
+/// Text, or a list of it.
+pub(crate) fn texts<'a>(evaluator: &Evaluator<'_, 'a>, value: &Value<'a>) -> Option<Vec<String>> {
+    if let Some(text) = evaluator.text(value) {
+        return Some(vec![text]);
+    }
+    let items = evaluator.list(value)?;
+    items.iter().map(|item| evaluator.text(item)).collect()
+}
+
+/// An option of the config at `path`, which gives it to a function of this name.
+/// Without a default export, the module itself is the config.
+pub(crate) fn config_option<'a>(
+    evaluator: &Evaluator<'_, 'a>,
+    path: &str,
+    define: &str,
+    option: &str,
+) -> Option<Value<'a>> {
+    let exported = match evaluator.export(path, &ExportName::Default) {
+        Some(Value::Call(callee, args))
+            if callee.path.last().is_some_and(|name| name == define) =>
+        {
+            evaluator.value(args.first()?)
+        }
+        Some(exported) => exported,
+        None => return evaluator.export(path, &ExportName::Named(option.into())),
+    };
+    evaluator.properties(&exported)?.get(option).cloned()
 }

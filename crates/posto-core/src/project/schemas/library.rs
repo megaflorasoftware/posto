@@ -11,8 +11,8 @@ use crate::project::schemas::fields::{
 use crate::project::schemas::source_schema::SourceSchema;
 use crate::project::schemas::FORM;
 use crate::types::{
-    Collection, CollectionSchema, DataFile, Diagnostic, EntryType, Field, Label, PageFolder,
-    SiteConfig, UNREAD_COLLECTIONS,
+    Collection, CollectionSchema, DataFile, Diagnostic, EntryType, Field, Label, MediaEntry,
+    PageFolder, SiteConfig, UNREAD_COLLECTIONS,
 };
 use crate::zod;
 use serde_json::Value;
@@ -28,6 +28,8 @@ pub(crate) struct Library {
     /// know all collections of this site, because …".
     pub problem: Option<String>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Folders for images that aren't the framework's.
+    pub media: Vec<MediaEntry>,
 }
 
 /// A collection of a library.
@@ -55,6 +57,9 @@ fn add_notes(fields: &mut [Field], schema: &Value) {
             field.description = text("description").or(field.description.take());
             if note.get("hidden") == Some(&Value::Bool(true)) {
                 field.hidden = Some(true);
+            }
+            if field.kind == "image" {
+                field.options.media = text("media").or(field.options.media.take());
             }
             if let Some(kind) = text("type").filter(|_| field.kind == "string") {
                 field.kind = kind;
@@ -124,7 +129,33 @@ fn entry_of(declared: &Declared, fields: Vec<Field>) -> Option<Collection> {
     })
 }
 
+impl Declared {
+    pub fn unresolved(name: &str, reason: impl Into<String>) -> Self {
+        Self::at(name, CollectionSource::unresolved(reason))
+    }
+
+    pub fn at(name: &str, source: CollectionSource) -> Self {
+        Self {
+            name: name.to_string(),
+            source,
+            pages: Vec::new(),
+        }
+    }
+}
+
 impl Library {
+    /// One whose config can't be followed.
+    pub fn unread(valid: bool) -> Self {
+        let problem = match valid {
+            true => "the config lists them in a way Posto can't read",
+            false => "the config has a syntax error",
+        };
+        Self {
+            problem: Some(problem.into()),
+            ..Self::default()
+        }
+    }
+
     pub fn into_config(self) -> DerivedConfig {
         let mut diagnostics = self.diagnostics;
         let config = ContentConfig {
@@ -178,6 +209,7 @@ impl Library {
         }));
         DerivedConfig {
             config: SiteConfig {
+                media: self.media,
                 content,
                 collection_schemas: Some(schemas),
                 ..SiteConfig::default()

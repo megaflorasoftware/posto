@@ -309,14 +309,17 @@ impl Project {
         io: &dyn ProjectIo,
     ) -> Option<SiteConfig> {
         let mut joined: Option<SiteConfig> = None;
-        // Those of a part that names no folders for media are the site's.
+        // Those of a part that names no folders for media are the site's. Those that
+        // a library names come after them.
         let several = parts.iter().flatten().count() > 1;
         for (source, part) in self.sources.iter().zip(parts) {
             let Some(mut part) = part.clone() else {
                 continue;
             };
-            if several && part.media.is_empty() {
-                part.media = self.layout(root, io).media();
+            let has_own = !self.is_own(*source) && !part.media.is_empty();
+            if several && part.media.is_empty() || has_own {
+                let own = std::mem::replace(&mut part.media, self.layout(root, io).media());
+                add_new(&mut part.media, own);
             }
             let own = collection_names(&part);
             let taken = joined.as_ref().map(collection_names).unwrap_or_default();

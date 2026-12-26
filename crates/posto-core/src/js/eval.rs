@@ -13,7 +13,7 @@ use super::ast::ast::{
 use super::ast::{
     binding_names, property_name, string_value, ExportName, Module, Parameter, Visit,
 };
-use super::modules::{join_path, Modules};
+use super::modules::{is_package, join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -528,7 +528,11 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         };
         // A namespace of the site's own is only useful by its members, which
         // `value` looks up.
-        self.export(&path, &import.export).unwrap_or(Value::Unknown)
+        self.export(&path, &import.export)
+            .unwrap_or_else(|| match is_package(&path) {
+                true => Value::External(imported(&import.spec, &import.export)),
+                false => Value::Unknown,
+            })
     }
 
     /// Follows an expression as far as it goes.

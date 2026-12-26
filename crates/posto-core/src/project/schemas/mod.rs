@@ -5,9 +5,9 @@
 
 pub mod content_config;
 pub(crate) mod fields;
-pub(crate) mod folders;
 pub mod json_schema;
 pub(crate) mod library;
+pub(crate) mod options;
 pub(crate) mod source_schema;
 
 /// Keys of the schemas that a framework's own helpers make, as Astro's
@@ -15,7 +15,7 @@ pub(crate) mod source_schema;
 pub(crate) const REFERENCE: &str = "x-reference";
 pub(crate) const IMAGE: &str = "x-image";
 /// What a schema says of its field for forms: a `label`, a `description`, that
-/// it's `hidden`, or a `type` of Posto's.
+/// it's `hidden`, or a `type` or `media` folder of Posto's.
 pub(crate) const FORM: &str = "x-form";
 
 /// The site's scripts, and the settings that say what an import means. A config

@@ -43,7 +43,7 @@ fn pattern_extensions(pattern: &str) -> Vec<String> {
 
 /// Every extension the entries of a folder may have, in the order its globs
 /// name them. `None` when any file will do.
-fn entry_extensions(include: &[String]) -> Option<Vec<String>> {
+pub(crate) fn entry_extensions(include: &[String]) -> Option<Vec<String>> {
     let mut found: Vec<String> = Vec::new();
     for pattern in include {
         let extensions = pattern_extensions(pattern);
@@ -59,7 +59,7 @@ fn entry_extensions(include: &[String]) -> Option<Vec<String>> {
     (!found.is_empty()).then_some(found)
 }
 
-fn is_markdown(extension: &str) -> bool {
+pub(crate) fn is_markdown(extension: &str) -> bool {
     ["md", "mdx", "markdown"].contains(&extension)
 }
 
