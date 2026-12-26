@@ -494,11 +494,10 @@ one asks `astro::collections` which files make a collection that's listed, so th
 data files are treated the same everywhere.
 
 `posto_core::zod` reads the schemas. Through `zod::Framework` a library says which
-packages have zod, what its own functions stand for (`schema`), which of them give
-back the schema they're given (`passes_on`), and which methods it adds (`method`).
-Functions of a package that are zod themselves are easier to write as that: a
-library gives `js::modules::Modules` its own short source for the package. A
-package's code is never read from the site.
+packages have zod, what its own functions stand for (`schema`), and which methods it
+adds (`method`). Functions of a package that only make or pass on zod's schemas are
+easier to write as that: a library gives `js::modules::Modules` a short source of
+its own for the package. A package's code is never read from the site.
 
 ## Astro
 
