@@ -848,29 +848,71 @@ fn deleting_an_entry_says_what_else_goes() {
 }
 
 #[test]
-fn a_template_leaves_the_fields_definition() {
+fn settings_are_saved_beside_what_a_file_has() {
+    let site = hugo_site();
+    let posts = ".posto/collections/posts.json";
+    let read = |path: &str| -> Value {
+        let text = std::fs::read_to_string(site.at(path)).expect("settings");
+        serde_json::from_str(&text).expect("json")
+    };
     let schema = serde_json::from_value(json!({
         "template": "{fields.name}", "editBehavior": "manual"
     }))
     .expect("schema");
-    let updated = mobile::update_field_template(Some(POSTS.into()), "title".into(), Some(schema));
-    let updated: Value = serde_json::from_str(&updated).expect("json");
+    let root = || site.root.clone();
+    mobile::save_field_template(root(), "posts".into(), "title".into(), Some(schema))
+        .expect("saved");
     assert_eq!(
-        updated["fields"]["title"],
+        read(posts)["fields"]["title"],
         json!({ "type": "string", "label": "Title", "template": "{fields.name}", "editBehavior": "manual" })
     );
     let preferences = CollectionPreferences {
         display_name: Some("Writing".into()),
         ..CollectionPreferences::default()
     };
-    let updated = mobile::update_collection_preferences(Some(POSTS.into()), preferences);
-    let updated: Value = serde_json::from_str(&updated).expect("json");
-    let read = mobile::collection_preferences(updated.to_string());
-    assert_eq!(read.display_name.as_deref(), Some("Writing"));
-    assert_eq!(updated["displayName"], "Writing");
+    mobile::save_collection_preferences(root(), "posts".into(), preferences).expect("saved");
+    let updated = read(posts);
+    let preferences = mobile::collection_preferences(updated.to_string());
+    assert_eq!(preferences.display_name.as_deref(), Some("Writing"));
     assert_eq!(updated["path"], "content/posts");
-    let updated = mobile::update_collection_order(None, vec!["posts".into()]);
-    assert!(updated.contains("\"order\""));
+    mobile::save_collection_order(root(), vec!["posts".into()]).expect("saved");
+    let index = read(".posto/index.json");
+    assert_eq!(index["collections"]["order"], json!(["posts"]));
+    assert_eq!(index["frontmatter"], "toml");
+}
+
+/// It used to start afresh, so a comma too many cost the site all of its
+/// settings.
+#[test]
+fn settings_that_cannot_be_read_are_not_saved_over() {
+    const INDEX: &str = ".posto/index.json";
+    const POSTS_FILE: &str = ".posto/collections/posts.json";
+    let save = |site: &Site| {
+        let (root, name) = (|| site.root.clone(), || "posts".to_string());
+        [
+            mobile::save_collection_order(root(), vec![name()]),
+            mobile::save_collection_preferences(root(), name(), CollectionPreferences::default()),
+            mobile::save_field_template(root(), name(), "title".into(), None),
+        ]
+    };
+    let malformed = r#"{"project": "hugo", "dev": {"command": "make"},}"#;
+    let newer = r#"{"version": 99, "project": "hugo"}"#;
+    for index in [malformed, newer] {
+        let site = Site::new(&[(INDEX, index), (POSTS_FILE, POSTS)]);
+        for saved in save(&site) {
+            assert!(saved.expect_err("refused").contains(INDEX));
+        }
+        for (path, content) in [(INDEX, index), (POSTS_FILE, POSTS)] {
+            let now = std::fs::read_to_string(site.at(path)).expect("settings");
+            assert_eq!(now, content);
+        }
+    }
+    let site = Site::new(&[(INDEX, "{}"), (POSTS_FILE, "{\"path\": \"posts\"")]);
+    let [order, preferences, template] = save(&site);
+    order.expect("its own file is fine");
+    assert!(preferences.is_err() && template.is_err());
+    let now = std::fs::read_to_string(site.at(POSTS_FILE)).expect("settings");
+    assert_eq!(now, "{\"path\": \"posts\"");
 }
 
 /// Entries come back from JavaScript as they were listed, after the file changed.

@@ -2,6 +2,7 @@
 //! `JSON.parse`/`JSON.stringify` with JavaScript's key order, `Number()` and
 //! `String()`. `crate::js` holds the shared ones; these are used only here.
 
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
 /// The characters JavaScript's `\s` and `String.prototype.trim` treat as
@@ -42,6 +43,94 @@ pub fn parse_json(source: &str) -> Result<Value, String> {
     let mut value: Value = serde_json::from_str(source).map_err(|error| error.to_string())?;
     js_key_order(&mut value);
     Ok(value)
+}
+
+/// The same for a file that's written back. A key given twice and a number with
+/// more digits than JavaScript has would come back as less than there was, so
+/// those are errors.
+pub fn parse_json_whole(source: &str) -> Result<Value, String> {
+    let Whole(mut value) = serde_json::from_str(source).map_err(|error| error.to_string())?;
+    js_key_order(&mut value);
+    Ok(value)
+}
+
+/// JSON that [`stringify_pretty`] can write without losing any of it.
+struct Whole(Value);
+
+impl<'d> Deserialize<'d> for Whole {
+    fn deserialize<D: Deserializer<'d>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(WholeVisitor).map(Self)
+    }
+}
+
+struct WholeVisitor;
+
+fn whole_number<E: Error>(number: serde_json::Number) -> Result<Value, E> {
+    const SAFE: u64 = 1 << 53;
+    let whole = number.as_u64().or(number.as_i64().map(i64::unsigned_abs));
+    // One that doesn't fit an integer was rounded when it was read.
+    let rounded = |value: f64| value.fract() == 0.0 && value.abs() >= SAFE as f64;
+    let loses = match whole {
+        Some(value) => value > SAFE,
+        None => number.as_f64().is_none_or(rounded),
+    };
+    match loses {
+        true => Err(E::custom(format!("{number} has too many digits to keep"))),
+        false => Ok(Value::Number(number)),
+    }
+}
+
+impl<'d> Visitor<'d> for WholeVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+        whole_number(value.into())
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+        whole_number(value.into())
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+        let number = serde_json::Number::from_f64(value);
+        whole_number(number.ok_or_else(|| E::custom("a number is too large"))?)
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'d>>(self, mut items: A) -> Result<Value, A::Error> {
+        let mut found = Vec::new();
+        while let Some(Whole(item)) = items.next_element()? {
+            found.push(item);
+        }
+        Ok(Value::Array(found))
+    }
+
+    fn visit_map<A: MapAccess<'d>>(self, mut entries: A) -> Result<Value, A::Error> {
+        let mut found = Map::new();
+        while let Some(key) = entries.next_key::<String>()? {
+            if found.contains_key(&key) {
+                return Err(A::Error::custom(format!("\"{key}\" is given twice")));
+            }
+            let Whole(value) = entries.next_value()?;
+            found.insert(key, value);
+        }
+        Ok(Value::Object(found))
+    }
 }
 
 /// Whether `key` is an array index, which JavaScript objects list first.
@@ -257,6 +346,22 @@ mod tests {
         let value = parse_json(r#"{"b":1,"2":2,"a":3,"1":4,"01":5}"#).unwrap();
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["1", "2", "b", "a", "01"]);
+    }
+
+    #[test]
+    fn json_to_write_back_has_to_be_whole() {
+        let source = r#"{"b":[1,-2.5,"x",null,true],"1":{"a":9007199254740992}}"#;
+        assert_eq!(parse_json_whole(source), parse_json(source));
+        for lossy in [
+            r#"{"a":1,"a":2}"#,
+            r#"[{"a":{"b":1,"b":1}}]"#,
+            "[9007199254740993]",
+            "[-9007199254740993]",
+            "[123456789012345678901234567890]",
+            "{\"a\":1,}",
+        ] {
+            assert!(parse_json_whole(lossy).is_err(), "{lossy}");
+        }
     }
 
     #[test]

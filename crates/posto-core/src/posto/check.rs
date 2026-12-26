@@ -4,11 +4,11 @@
 //! Shapes are checked against the JSON Schemas that Posto publishes for
 //! editors, so those can't promise what the parser doesn't take.
 
-use super::config::{POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH};
+use super::config::{newer_version, posto_collection_path, POSTO_CONFIG_VERSION, POSTO_INDEX_PATH};
 use super::definition::{
     data_format, field_option_applies, is_negated, media_folder, site_path, takes_children,
 };
-use crate::jsext::parse_json;
+use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
 use crate::schema::matching::is_content_extension;
 use crate::types::Diagnostic;
@@ -19,6 +19,9 @@ use std::sync::LazyLock;
 pub const INDEX_SCHEMA: &str = include_str!("../../schemas/posto-index.schema.json");
 /// JSON Schema of `.posto/collections/<name>.json`.
 pub const COLLECTION_SCHEMA: &str = include_str!("../../schemas/posto-collection.schema.json");
+
+/// Code of the diagnostic for a file this Posto is too old for.
+pub const NEWER_VERSION: &str = "newer-version";
 
 /// Problems found in one file.
 pub(super) struct Report {
@@ -38,7 +41,7 @@ impl Report {
 
     pub(super) fn collection(name: &str) -> Self {
         Self {
-            file: format!("{POSTO_COLLECTIONS_DIR}/{name}.json"),
+            file: posto_collection_path(name),
             collection: Some(name.to_string()),
             found: Vec::new(),
         }
@@ -250,7 +253,7 @@ fn check_fields(fields: &Map<String, Value>, key: &str, report: &mut Report) {
 }
 
 /// Parses a file and checks it against its schema. `None` when it isn't a JSON
-/// object, so there's nothing more to say.
+/// object of a version Posto knows, so there's nothing more to say.
 fn checked(source: &str, schema: &Value, report: &mut Report) -> Option<Map<String, Value>> {
     let value = match parse_json(source) {
         Ok(value) => value,
@@ -259,6 +262,22 @@ fn checked(source: &str, schema: &Value, report: &mut Report) -> Option<Map<Stri
             return None;
         }
     };
+    if let Some(version) = value.as_object().and_then(newer_version) {
+        // What this version doesn't know isn't a mistake.
+        let reason = format!(
+            "is {version}, and this Posto only knows up to {POSTO_CONFIG_VERSION}. It uses what \
+             it can and changes nothing here. Update Posto to change these settings"
+        );
+        report.add(NEWER_VERSION, "version", reason);
+        return None;
+    }
+    if let Err(error) = parse_json_whole(source) {
+        report.add(
+            "not-whole",
+            "",
+            format!("can't be changed in Posto: {error}"),
+        );
+    }
     check_value(schema, schema, &value, "", report);
     match value {
         Value::Object(doc) => Some(doc),

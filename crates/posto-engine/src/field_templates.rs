@@ -17,7 +17,7 @@
 use crate::date_values::js_trim;
 use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::posto::config::{
-    is_posto_source, update_posto_field_template_source, POSTO_COLLECTIONS_DIR,
+    posto_collection_path, update_posto_field_template_source, PostoFile, POSTO_INDEX_PATH,
 };
 use posto_core::{Collection, FieldTemplateSchema, TemplateEditBehavior};
 use regex::Regex;
@@ -52,7 +52,7 @@ pub fn field_schema<'a>(
 
 /// The collection's `.posto` settings file.
 pub fn collection_settings_path(root: &str, collection: &str) -> String {
-    format!("{root}/{POSTO_COLLECTIONS_DIR}/{collection}.json")
+    format!("{root}/{}", posto_collection_path(collection))
 }
 
 /// The template dialog's state.
@@ -164,22 +164,33 @@ pub fn rows_schema(existing: Option<&FieldTemplateSchema>, rows: u32) -> FieldTe
     }
 }
 
-/// Rewrites a `.posto` file from what's in it now, or makes it. One that can't
-/// be read is left alone. Blocks.
+/// Rewrites a collection's file in `.posto/`, or the index, from what's in it
+/// now, or makes it. One that `update` can't give back whole is left alone.
+/// Blocks.
 pub(crate) fn update_settings_file(
-    path: &str,
-    update: impl FnOnce(Option<&str>) -> String,
+    root: &str,
+    collection: Option<&str>,
+    update: impl FnOnce(&PostoFile) -> Result<String, String>,
 ) -> Result<(), String> {
-    let source = posto_backend::fs::read_text_file_optional(path.to_string())?;
-    let Some(source) = source else {
-        return posto_backend::fs::create_text_file(path.to_string(), update(None));
+    let read = |path: &str| posto_backend::fs::read_text_file_optional(format!("{root}/{path}"));
+    let index = read(POSTO_INDEX_PATH)?;
+    let (path, source) = match collection {
+        Some(name) => {
+            let path = posto_collection_path(name);
+            let source = read(&path)?;
+            (path, source)
+        }
+        None => (POSTO_INDEX_PATH.to_string(), index.clone()),
     };
-    if !is_posto_source(&source) {
-        return Err(format!(
-            "{path} has a mistake in it, so it wasn't changed. Fix it first."
-        ));
-    }
-    match save_text_file(path, &source, &update(Some(&source)))? {
+    let content = update(&match collection {
+        Some(name) => PostoFile::collection(name, source.as_deref(), index.as_deref()),
+        None => PostoFile::index(source.as_deref()),
+    })?;
+    let full_path = format!("{root}/{path}");
+    let Some(source) = source else {
+        return posto_backend::fs::create_text_file(full_path, content);
+    };
+    match save_text_file(&full_path, &source, &content)? {
         SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
         SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
     }
@@ -193,9 +204,8 @@ pub fn write_field_template(
     field_name: &str,
     schema: Option<&FieldTemplateSchema>,
 ) -> Result<(), String> {
-    let path = collection_settings_path(root, collection);
-    update_settings_file(&path, |source| {
-        update_posto_field_template_source(source, field_name, schema)
+    update_settings_file(root, Some(collection), |file| {
+        update_posto_field_template_source(file, field_name, schema)
     })
 }
 
@@ -203,6 +213,7 @@ pub fn write_field_template(
 mod tests {
     use super::*;
     use posto_backend::paths::PathExt as _;
+    use posto_core::posto::config::POSTO_COLLECTIONS_DIR;
 
     fn schema(
         template: Option<&str>,
@@ -231,6 +242,25 @@ mod tests {
             assert!(written.is_err());
             assert_eq!(std::fs::read(&path).expect("settings"), broken);
         }
+    }
+
+    /// The index has the version of all of `.posto/`, also for a file that isn't
+    /// there yet.
+    #[test]
+    fn a_newer_index_keeps_every_file_as_it_is() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_text();
+        std::fs::create_dir_all(dir.path().join(POSTO_COLLECTIONS_DIR)).expect("folder");
+        std::fs::write(dir.path().join(POSTO_INDEX_PATH), r#"{"version":99}"#).expect("index");
+        let posts = collection_settings_path(&root, "posts");
+        std::fs::write(&posts, "{}").expect("settings");
+        for name in ["posts", "fresh"] {
+            let written = write_field_template(&root, name, "title", None);
+            assert!(written.expect_err("refused").contains("Update Posto"));
+        }
+        assert_eq!(std::fs::read_to_string(&posts).expect("settings"), "{}");
+        let fresh = collection_settings_path(&root, "fresh");
+        assert!(!std::path::Path::new(&fresh).exists());
     }
 
     #[test]

@@ -122,6 +122,7 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
         config.media_folders = index.media_folders;
         config.frontmatter = index.frontmatter;
         config.diagnostics = check_posto_index(&source);
+        config.newer = index.newer;
     }
     let directory = format!("{root}/{POSTO_COLLECTIONS_DIR}");
     for file in io
@@ -134,9 +135,11 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
         let Some(source) = io.read_text_file_optional(&file.path)? else {
             continue;
         };
-        config
-            .diagnostics
-            .extend(check_posto_collection(name, &source));
+        // Whatever a newer version changed isn't a mistake.
+        if !config.newer {
+            let found = check_posto_collection(name, &source);
+            config.diagnostics.extend(found);
+        }
         if let Some(settings) = parse_posto_collection(&source) {
             config.collections.insert(name.to_string(), settings);
         }
@@ -173,6 +176,7 @@ fn resolve_effective_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::posto::check::NEWER_VERSION;
     use posto_core::project::registry::project_adapter;
     use posto_core::{Collection, Diagnostic, DirFile, MediaEntry, PathKind};
     use std::collections::BTreeMap;
@@ -278,6 +282,30 @@ mod tests {
         assert!(notices[2]
             .message
             .contains("good.json: the file has no effect"));
+    }
+
+    /// What a later Posto wrote still counts as far as this one reads it, and only
+    /// its version is reported, as the rest may be right there.
+    #[test]
+    fn newer_settings_are_read_and_said_to_be_newer() {
+        let posts =
+            r#"{"displayName":"Writing","path":"posts","lead":1,"fields":{"a":{"type":"emoji"}}}"#;
+        let index = r#"{"version":99,"collections":{"order":["posts","gone"]},"theme":{}}"#;
+        let own = r#"{"version":99,"path":"posts","displayName":"Writing","lead":1,"fields":{"a":{"label":"A"}}}"#;
+        for files in [
+            vec![
+                ("/site/.posto/index.json", Some(index)),
+                ("/site/.posto/collections/posts.json", Some(posts)),
+            ],
+            vec![("/site/.posto/collections/posts.json", Some(own))],
+        ] {
+            let schemas = load(&files, None);
+            assert_eq!(names(&schemas), ["posts"]);
+            assert_eq!(schemas.config.content[0].label.as_deref(), Some("Writing"));
+            let found: Vec<_> = schemas.config.diagnostics.iter().flatten().collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].code, NEWER_VERSION);
+        }
     }
 
     #[test]

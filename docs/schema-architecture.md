@@ -188,6 +188,18 @@ unchanged.
 someone who sets it means it, and a site that mixes formats while it moves to one
 needs it. Without it, a new file follows its collection.
 
+**Writing.** Posto only writes a file in `.posto/` that it can give back whole.
+One that isn't valid JSON, has a key twice, or has something else where the edit
+goes is left alone, and the user is told why. The writers in `posto::config` take
+a `PostoFile`, which has the index too, and refuse by themselves. Phones have
+`posto_engine::mobile` read, change and write the file.
+
+**Version.** `version` in the index goes for all of `.posto/`; a collection's file
+can have its own. `POSTO_CONFIG_VERSION` is the newest this Posto knows. A file
+with a higher one is read as well as possible and never written. One diagnostic
+says so, and nothing else in it counts as a mistake, as it may be right there. When
+the index is newer, or can't be read, no file in `.posto/` is written.
+
 Mistakes become diagnostics that name the file and key. The JSON Schemas in
 `crates/posto-core/schemas` are both what editors complete from and what
 `posto::check` walks, so a new key goes there first. A test checks that the

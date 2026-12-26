@@ -8,7 +8,7 @@ use posto_core::posto::check::{
 use posto_core::posto::config::{
     check_posto_names, merge_posto_config, parse_posto_collection, parse_posto_index,
     update_posto_collection_source, update_posto_field_template_source, update_posto_index_source,
-    PostoCollectionSettings, PostoConfig, PostoIndex,
+    PostoCollectionSettings, PostoConfig, PostoFile, PostoIndex, POSTO_CONFIG_VERSION,
 };
 use posto_core::project::detect::PROJECT_TYPES;
 use posto_core::{
@@ -460,12 +460,9 @@ fn writers_keep_what_a_file_defines() {
         edit_behavior: TemplateEditBehavior::Controlled,
         rows: None,
     };
+    let file = PostoFile::collection("posts", Some(&text), None);
     let write = |field: &str, schema| {
-        parsed(&update_posto_field_template_source(
-            Some(&text),
-            field,
-            schema,
-        ))
+        parsed(&update_posto_field_template_source(&file, field, schema).unwrap())
     };
 
     let written = write("slug", Some(&schema));
@@ -498,7 +495,7 @@ fn writers_keep_what_a_file_defines() {
     let mut expected = source.clone();
     expected["displayName"] = json!("Writing");
     assert_eq!(
-        parsed(&update_posto_collection_source(Some(&text), &settings)),
+        parsed(&update_posto_collection_source(&file, &settings).unwrap()),
         expected
     );
 
@@ -506,12 +503,140 @@ fn writers_keep_what_a_file_defines() {
         "media": { "folders": [{ "name": "a", "input": "static", "output": "/" }] } });
     let mut expected = index.clone();
     expected["collections"] = json!({ "order": ["posts"] });
+    let index = index.to_string();
+    let written = update_posto_index_source(&PostoFile::index(Some(&index)), &["posts".into()]);
+    assert_eq!(parsed(&written.unwrap()), expected);
+}
+
+fn template() -> FieldTemplateSchema {
+    FieldTemplateSchema {
+        template: Some("{fields.title}".into()),
+        edit_behavior: TemplateEditBehavior::Controlled,
+        rows: None,
+    }
+}
+
+/// What each writer makes of a file.
+fn written(source: &str) -> [Result<String, String>; 3] {
+    let index = PostoFile::index(Some(source));
+    let posts = PostoFile::collection("posts", Some(source), None);
+    [
+        update_posto_index_source(&index, &["posts".into()]),
+        update_posto_collection_source(&posts, &PostoCollectionSettings::default()),
+        update_posto_field_template_source(&posts, "slug", Some(&template())),
+    ]
+}
+
+#[test]
+fn a_file_that_cannot_be_given_back_is_not_written() {
+    for source in [
+        r#"{ "project": "hugo", }"#,
+        "{ \"project\": \"hugo\"",
+        "// Settings\n{}",
+        r#"["posts"]"#,
+        "null",
+        // Only the last one would be left.
+        r#"{ "project": "hugo", "project": "astro" }"#,
+        r#"{ "fields": { "a": { "type": "text" }, "a": {} } }"#,
+        r#"{ "future": 12345678901234567890 }"#,
+        r#"{ "version": "2" }"#,
+    ] {
+        for written in written(source) {
+            let error = written.expect_err(source);
+            assert!(error.contains("Fix it first"), "{source}: {error}");
+        }
+    }
+    for source in ["", " \n", "{}"] {
+        assert!(written(source).iter().all(Result::is_ok), "{source:?}");
+    }
+}
+
+#[test]
+fn a_newer_version_is_read_and_not_written() {
+    let newer = POSTO_CONFIG_VERSION + 1;
+    let doc = json!({ "version": newer, "project": "hugo", "displayName": "Writing", "new": {} });
+    let source = doc.to_string();
+    for written in written(&source) {
+        let error = written.expect_err("newer");
+        assert!(error.contains("Update Posto"), "{error}");
+    }
+    assert_eq!(parse_posto_index(&source).project.as_deref(), Some("hugo"));
+    let settings = parse_posto_collection(&source).unwrap();
+    assert_eq!(settings.display_name.as_deref(), Some("Writing"));
+
+    // Its keys aren't mistakes, and the version is all there is to say.
+    let found = check_posto_index(&source);
+    let message = only_message(&found, &doc);
+    let start = format!(".posto/index.json: version is {newer}, and this Posto only knows");
+    assert!(message.starts_with(&start), "{message}");
+    let found = check_posto_collection("posts", &source);
+    let message = only_message(&found, &doc);
+    assert!(message.starts_with(".posto/collections/posts.json: version is"));
+
+    // The index has the version of all files. One with a mistake may be newer.
+    for index in [source.as_str(), "{"] {
+        let posts = PostoFile::collection("posts", Some("{}"), Some(index));
+        let settings = PostoCollectionSettings::default();
+        assert!(update_posto_collection_source(&posts, &settings).is_err());
+        assert!(update_posto_field_template_source(&posts, "a", Some(&template())).is_err());
+    }
+    let known = json!({ "version": POSTO_CONFIG_VERSION }).to_string();
+    assert!(written(&known).iter().all(Result::is_ok));
+}
+
+/// A form shows nothing for a value it can't read, which doesn't mean that the
+/// user cleared it.
+#[test]
+fn writers_keep_the_mistakes_they_are_not_asked_about() {
+    let template_in = |source: &str, field: &str| {
+        let file = PostoFile::collection("posts", Some(source), None);
+        update_posto_field_template_source(&file, field, Some(&template()))
+    };
+    for (source, field, key) in [
+        (r#"{"fields":[{"name":"title"}]}"#, "slug", "fields must be"),
+        (
+            r#"{"fields":{"slug":"string"}}"#,
+            "slug",
+            "fields.slug must be",
+        ),
+        (
+            r#"{"fields":{"seo":{"fields":{"title":["a"]}}}}"#,
+            "seo.title",
+            "fields.seo.title must be",
+        ),
+    ] {
+        let error = template_in(source, field).expect_err(source);
+        assert!(error.contains(key), "{error}");
+    }
+    // Another field's is none of its business.
+    let beside = template_in(r#"{"fields":{"title":"string"}}"#, "slug").unwrap();
+    assert!(beside.contains("\"title\": \"string\""));
+
+    let order = PostoFile::index(Some(r#"{"collections":["posts"]}"#));
+    let error = update_posto_index_source(&order, &["posts".into()]).expect_err("a list");
+    assert!(error.contains("collections must be an object"), "{error}");
+
+    let source = json!({ "displayName": 5, "sort": "date", "pinned": [1], "entryName": "a" });
+    let text = source.to_string();
+    let file = PostoFile::collection("posts", Some(&text), None);
+    let written = update_posto_collection_source(&file, &PostoCollectionSettings::default());
+    let written: Value = serde_json::from_str(&written.unwrap()).unwrap();
     assert_eq!(
-        parsed(&update_posto_index_source(
-            Some(&index.to_string()),
-            &["posts".into()]
-        )),
-        expected
+        written,
+        json!({ "displayName": 5, "sort": "date", "pinned": [1] })
+    );
+
+    let text = json!({ "sort": { "by": "a", "direction": "asc", "nulls": "last" } }).to_string();
+    let file = PostoFile::collection("posts", Some(&text), None);
+    let settings = PostoCollectionSettings {
+        sort: Some(serde_json::from_value(json!({ "by": "b", "direction": "desc" })).unwrap()),
+        ..PostoCollectionSettings::default()
+    };
+    let written = update_posto_collection_source(&file, &settings).unwrap();
+    let written: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        written["sort"],
+        json!({ "by": "b", "direction": "desc", "nulls": "last" })
     );
 }
 
@@ -532,8 +657,9 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         "pinned": ["a"], "path": "a", "dataFile": "a.json", "file": "a.md", "include": ["*.md"],
         "exclude": ["a.md"], "layout": "bundle", "fields": { "a": { "type": "string" } }
     });
+    let elsewhere = ["$schema", "version"];
     for key in keys(&collection, "/properties") {
-        if key == "$schema" {
+        if elsewhere.contains(&key) {
             continue;
         }
         let doc = json!({ key: samples[key] }).to_string();
@@ -595,7 +721,6 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         assert_eq!(field(doc).definition.fields[0].kind, kind.as_str().unwrap());
     }
 
-    let elsewhere = ["$schema", "version"];
     let samples = json!({ "dev": { "command": "make serve" },
         "project": "hugo", "collections": { "order": ["a"] }, "frontmatter": "json",
         "media": { "folders": [{ "name": "a", "input": "a", "output": "/" }] }

@@ -257,9 +257,9 @@ commands! {
     sync project::entry_deletion(root, config, file);
     sync project::delete_entry(file, folder);
     sync project::collection_preferences(source);
-    sync project::update_collection_preferences(source, preferences);
-    sync project::update_field_template(source, path, schema);
-    sync project::update_collection_order(source, order);
+    sync project::save_collection_preferences(root, collection, preferences);
+    sync project::save_field_template(root, collection, path, schema);
+    sync project::save_collection_order(root, order);
     sync project::list_media(root, config, folder);
     sync project::import_media(backend, root, config, folder, directory, sources);
     sync project::rename_media(root, config, folder, path, filename, agreed);

@@ -251,25 +251,27 @@ pub fn collection_preferences(source: String) -> CollectionPreferences {
 }
 
 #[tauri::command]
-pub fn update_collection_preferences(
-    source: Option<String>,
+pub async fn save_collection_preferences(
+    root: String,
+    collection: String,
     preferences: CollectionPreferences,
-) -> String {
-    mobile::update_collection_preferences(source, preferences)
+) -> Result<(), String> {
+    blocking(move || mobile::save_collection_preferences(root, collection, preferences)).await
 }
 
 #[tauri::command]
-pub fn update_field_template(
-    source: Option<String>,
+pub async fn save_field_template(
+    root: String,
+    collection: String,
     path: String,
     schema: Option<FieldTemplateSchema>,
-) -> String {
-    mobile::update_field_template(source, path, schema)
+) -> Result<(), String> {
+    blocking(move || mobile::save_field_template(root, collection, path, schema)).await
 }
 
 #[tauri::command]
-pub fn update_collection_order(source: Option<String>, order: Vec<String>) -> String {
-    mobile::update_collection_order(source, order)
+pub async fn save_collection_order(root: String, order: Vec<String>) -> Result<(), String> {
+    blocking(move || mobile::save_collection_order(root, order)).await
 }
 
 #[tauri::command]

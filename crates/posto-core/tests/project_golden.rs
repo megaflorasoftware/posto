@@ -7,7 +7,7 @@ mod project_support;
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_collection, parse_posto_index, update_posto_collection_source,
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
-    PostoConfig, PostoIndex,
+    PostoConfig, PostoFile, PostoIndex,
 };
 use posto_core::project::adapter::ProjectAdapter as _;
 use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
@@ -174,21 +174,19 @@ fn site_settings_rewrites_match_typescript() {
     assert!(!rewrites.is_empty());
     for rewrite in rewrites {
         let name = rewrite["path"].as_str().unwrap();
+        let path = match name {
+            "index.json" => "/site/.posto/index.json".to_string(),
+            name => format!("/site/.posto/collections/{name}"),
+        };
+        let source = io.read_text_file_optional(&path).unwrap().unwrap();
         let output = if name == "index.json" {
-            let source = io
-                .read_text_file_optional("/site/.posto/index.json")
-                .unwrap()
-                .unwrap();
             let order = parse_posto_index(&source)
                 .collection_order
                 .unwrap_or_default();
-            update_posto_index_source(Some(&source), &order)
+            update_posto_index_source(&PostoFile::index(Some(&source)), &order)
         } else {
-            let source = io
-                .read_text_file_optional(&format!("/site/.posto/collections/{name}"))
-                .unwrap()
-                .unwrap();
             let settings = parse_posto_collection(&source).unwrap_or_default();
+            let file = PostoFile::collection("posts", Some(&source), None);
             match rewrite["field"].as_str() {
                 Some(field) => {
                     let fields = settings.fields.unwrap_or_default();
@@ -196,12 +194,20 @@ fn site_settings_rewrites_match_typescript() {
                         .iter()
                         .find(|(name, _)| name == field)
                         .and_then(|(_, schema)| schema.as_ref());
-                    update_posto_field_template_source(Some(&source), field, schema)
+                    update_posto_field_template_source(&file, field, schema)
                 }
-                None => update_posto_collection_source(Some(&source), &settings),
+                None => update_posto_collection_source(&file, &settings),
             }
         };
-        assert_eq!(output, rewrite["output"].as_str().unwrap(), "{rewrite}");
+        if !can_be_given_back(&source) {
+            assert!(output.is_err(), "{rewrite}");
+            continue;
+        }
+        assert_eq!(
+            output.as_deref(),
+            Ok(rewrite["output"].as_str().unwrap()),
+            "{rewrite}"
+        );
     }
 }
 
@@ -233,6 +239,19 @@ fn settings(value: &Value) -> PostoCollectionSettings {
     }
 }
 
+/// The TypeScript started afresh when it couldn't read a file, wrote over ones of
+/// a newer version, rounded long numbers and kept one of two equal keys.
+fn can_be_given_back(source: &str) -> bool {
+    let doc: Value = match source {
+        "" => return true,
+        r#"{"a":1,"a":2}"# => return false,
+        source if source.contains("12345678901234567890") => return false,
+        source => serde_json::from_str(source).unwrap_or_default(),
+    };
+    let known = [json!(null), json!(0)].contains(&doc["version"]);
+    doc.is_object() && known
+}
+
 #[test]
 fn posto_writers_match_typescript_byte_for_byte() {
     let golden = golden();
@@ -240,12 +259,16 @@ fn posto_writers_match_typescript_byte_for_byte() {
     assert!(cases.len() > 100);
     for case in cases {
         let source = case["source"].as_str();
+        let file = match case["writer"] == "index" {
+            true => PostoFile::index(source),
+            false => PostoFile::collection("posts", source, None),
+        };
         let output = match case["writer"].as_str().unwrap() {
-            "collection" => update_posto_collection_source(source, &settings(&case["settings"])),
+            "collection" => update_posto_collection_source(&file, &settings(&case["settings"])),
             "fieldTemplate" => {
                 let schema = (!case["schema"].is_null()).then(|| template(&case["schema"]));
                 update_posto_field_template_source(
-                    source,
+                    &file,
                     case["field"].as_str().unwrap(),
                     schema.as_ref(),
                 )
@@ -257,11 +280,21 @@ fn posto_writers_match_typescript_byte_for_byte() {
                     .iter()
                     .filter_map(string)
                     .collect();
-                update_posto_index_source(source, &order)
+                update_posto_index_source(&file, &order)
             }
             writer => panic!("unknown writer {writer}"),
         };
-        assert_eq!(output, case["output"].as_str().unwrap(), "{case}");
+        // An order has no place in a list.
+        let list = source.is_some_and(|source| source.contains("\"collections\":["));
+        let whole = source.is_none_or(can_be_given_back) && !(list && case["writer"] == "index");
+        assert_eq!(output.is_ok(), whole, "{case}: {output:?}");
+        if whole {
+            assert_eq!(
+                output.as_deref(),
+                Ok(case["output"].as_str().unwrap()),
+                "{case}"
+            );
+        }
     }
 }
 
@@ -283,7 +316,11 @@ fn index_json(index: PostoIndex) -> Value {
 }
 
 fn collection_json(settings: Option<PostoCollectionSettings>) -> Value {
-    let Some(settings) = settings else {
+    let only_newer = PostoCollectionSettings {
+        newer: true,
+        ..PostoCollectionSettings::default()
+    };
+    let Some(settings) = settings.filter(|settings| *settings != only_newer) else {
         return Value::Null;
     };
     let mut map = Map::new();

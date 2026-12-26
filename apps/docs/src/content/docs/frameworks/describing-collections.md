@@ -191,4 +191,6 @@ Without `frontmatter`, a new file gets the format that most files in its collect
 
 Each of `media.folders` has a `name` for fields to use, the folder as `input`, and the address its files have on the site as `output`. With `"relative": true` content stores paths relative to the document instead, and `output` isn't needed.
 
-Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change.
+Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change, and doesn't save to a file with a mistake that would make it lose something. It says what to fix first.
+
+`version` is the version of this format, which Posto writes itself. Settings of a newer version than your Posto knows still work as far as it can read them, but it doesn't change them until you update it.
