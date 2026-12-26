@@ -215,9 +215,13 @@ pub fn list_entry_files(
             file.title = frontmatter_title(file.frontmatter.as_ref());
         }
         // Sort by what the sidebar displays: frontmatter title, else filename.
-        group
-            .files
-            .sort_by_cached_key(|file| file.title.as_ref().unwrap_or(&file.name).to_lowercase());
+        // Of the same title, `index.md` comes before `index.fr.md`, and not
+        // whichever the disk lists first.
+        group.files.sort_by_cached_key(|file| {
+            let shown = file.title.as_ref().unwrap_or(&file.name).to_lowercase();
+            let path = Path::new(&file.path).with_extension("");
+            (shown, path, file.path.clone())
+        });
     }
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
@@ -1870,6 +1874,22 @@ mod tests {
         assert_eq!(labels(eleventy, input, ""), [""; 0]);
         assert_eq!(labels("_config.yml", "exclude: [dist]", ""), ["build"]);
         assert_eq!(labels("astro.config.mjs", "", ""), [""; 0]);
+    }
+
+    /// The same in every language, so nothing but the path tells them apart.
+    #[test]
+    fn files_of_the_same_title_have_one_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let names = ["a.md", "a.de.md", "a.fr.md", "b.md", "b.mdx", "c.md"];
+        for name in names.iter().rev() {
+            std::fs::write(temp.path().join(name), "---\ntitle: Same\n---\n").unwrap();
+        }
+        let groups = list_files(temp.path().to_text()).unwrap();
+        let listed = groups.iter().flat_map(|group| &group.files);
+        let listed: Vec<_> = listed
+            .map(|file| file.path.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(listed, names);
     }
 
     #[test]
