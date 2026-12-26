@@ -96,12 +96,28 @@ pub fn path_entry_id(rel_path: &str, slug: Option<&str>) -> String {
     id.strip_suffix("/index").map_or(id.clone(), str::to_string)
 }
 
+/// The same, in a collection that can have IDs of the kind before those.
+pub fn collection_entry_id(collection: &Collection, rel_path: &str, slug: Option<&str>) -> String {
+    match collection.plain_entry_ids {
+        Some(true) => {
+            let end = rel_path.rfind('.').unwrap_or(rel_path.len());
+            rel_path[..end].to_string()
+        }
+        _ => path_entry_id(rel_path, slug),
+    }
+}
+
 #[derive(Debug)]
 pub struct PathEntryIds;
 
 impl EntryIdSource for PathEntryIds {
     fn derive(&self, entry: &EntryFile) -> String {
-        path_entry_id(entry.path, entry.field("slug"))
+        match entry.site {
+            Some((_, collection)) => {
+                collection_entry_id(collection, entry.path, entry.field("slug"))
+            }
+            None => path_entry_id(entry.path, entry.field("slug")),
+        }
     }
 
     fn calls(&self) -> &[Regex] {

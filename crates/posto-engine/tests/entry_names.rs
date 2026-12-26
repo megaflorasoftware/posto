@@ -198,7 +198,7 @@ fn a_new_file_does_not_take_the_id_of_another() {
         );
     }
     let site = Site::new(ASTRO, &[("src/people/untitled.mdx", PAGE)]);
-    let mut groups = load_physical_groups(&site.root)
+    let mut groups = load_physical_groups(&site.root, &site.config)
         .expect("listed")
         .into_iter();
     let group = groups.find(|group| group.path == site.at("src/people"));
@@ -356,7 +356,7 @@ fn an_index_of_another_name_is_part_of_the_frameworks_id() {
             .expect("options"),
         ..Field::default()
     };
-    let groups = load_physical_groups(&site.root).expect("listed");
+    let groups = load_physical_groups(&site.root, &site.config).expect("listed");
     let files: Vec<_> = groups.into_iter().flat_map(|group| group.files).collect();
     let mut content = site.config.content.iter();
     let people = content.find(|entry| entry.name == "people");

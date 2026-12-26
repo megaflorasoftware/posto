@@ -665,6 +665,6 @@ export const collections = {
     // An ID that can't be picked is typed.
     assert_eq!(
         kinds,
-        ["reference", "string", "reference", "string", "reference"]
+        ["reference", "reference", "reference", "string", "reference"]
     );
 }

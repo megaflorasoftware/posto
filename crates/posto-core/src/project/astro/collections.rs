@@ -12,10 +12,10 @@ use crate::project::astro::content_config::{
     CollectionSource, ContentConfig, ImageField, Location,
 };
 use crate::project::astro::source_schema::{listed, unread_fields, SourceSchema};
-use crate::schema::matching::takes_entries;
+use crate::schema::matching::{glob_types, is_binary, takes_entries};
 use crate::types::{
-    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryFiles, EntryType, Field,
-    IdScheme, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNREAD_COLLECTIONS,
+    Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryType, Field, IdScheme,
+    MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNREAD_COLLECTIONS,
     UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
@@ -31,29 +31,12 @@ fn derived_diagnostic(collection: &str, code: &str, message: String) -> Diagnost
     }
 }
 
-/// The file extensions a glob ends in: one, or those in its braces. Empty
-/// when it takes any file.
-fn pattern_extensions(pattern: &str) -> Vec<String> {
-    static EXTENSIONS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)*)\})$").unwrap()
-    });
-    let Some(captures) = EXTENSIONS.captures(pattern) else {
-        return Vec::new();
-    };
-    let names = captures.get(1).or_else(|| captures.get(2));
-    names
-        .map_or("", |names| names.as_str())
-        .split(',')
-        .map(str::to_lowercase)
-        .collect()
-}
-
 /// Every extension the entries of a folder may have, in the order its globs
 /// name them. `None` when any file will do.
 fn entry_extensions(include: &[String]) -> Option<Vec<String>> {
     let mut found: Vec<String> = Vec::new();
     for pattern in include {
-        let extensions = pattern_extensions(pattern);
+        let extensions = glob_types(pattern);
         if extensions.is_empty() {
             return None;
         }
@@ -237,6 +220,10 @@ fn discover_image_libraries(
             ));
             continue;
         }
+        // A photo's ID is one that Astro makes a page's address of.
+        if source.plain_ids {
+            continue;
+        }
         if source.custom_ids {
             diagnostics.push(library_diagnostic(
                 name,
@@ -298,8 +285,8 @@ fn discover_image_libraries(
     (libraries, diagnostics)
 }
 
-/// A collection's entry in the config. `None` when its files hold neither
-/// frontmatter nor data the form can edit.
+/// A collection's entry in the config. `None` when its files hold neither text
+/// nor data.
 fn collection_entry(
     name: &str,
     source: &CollectionSource,
@@ -313,6 +300,7 @@ fn collection_entry(
         kind: EntryType::Collection,
         fields,
         opaque_entry_ids: source.custom_ids.then_some(true),
+        plain_entry_ids: source.plain_ids.then_some(true),
         ..Collection::default()
     };
     let (base, include, exclude) = match &source.location {
@@ -351,15 +339,13 @@ fn collection_entry(
         [only] => Some(only.clone()),
         _ => None,
     };
-    // Forms read Markdown frontmatter. Data and Markdoc collections stay in
-    // the type registry, without a sidebar collection that couldn't be read
-    // or written.
-    if extension
-        .as_deref()
-        .is_some_and(|extension| !is_markdown(extension))
-    {
+    if !extensions.is_empty() && extensions.iter().all(|extension| is_binary(extension)) {
         return None;
     }
+    // One beside Markdown is the exception.
+    let markdown = extensions.is_empty() || extensions.iter().any(|name| is_markdown(name));
+    let usual = extension.as_deref().filter(|_| !markdown);
+    let usual = usual.or(extensions.first().map(String::as_str).filter(|_| !markdown));
     let patterns = |patterns: &[String]| (!patterns.is_empty()).then(|| patterns.to_vec());
     Some(Collection {
         path: base.clone(),
@@ -367,29 +353,13 @@ fn collection_entry(
         exclude: patterns(exclude),
         subfolders: (!include.is_empty() && include.iter().all(|pattern| !pattern.contains('/')))
             .then_some(false),
-        // Files that are all data aren't created one by one.
-        filename_fallback: (extensions.is_empty()
-            || extensions.iter().any(|extension| is_markdown(extension)))
-        .then(|| format!("{{primary}}.{}", extension.as_deref().unwrap_or("md"))),
+        filename_fallback: Some(format!(
+            "{{primary}}.{}",
+            usual.or(extension.as_deref()).unwrap_or("md")
+        )),
         extension,
         ..entry
     })
-}
-
-/// The files of a collection that has no entry in the config.
-fn data_files(name: &str, source: &CollectionSource) -> Option<EntryFiles> {
-    match &source.location {
-        Location::Folder {
-            base,
-            include,
-            exclude,
-        } if collection_entry(name, source, Vec::new()).is_none() => Some(EntryFiles {
-            path: base.clone(),
-            include: include.clone(),
-            exclude: exclude.clone(),
-        }),
-        _ => None,
-    }
 }
 
 /// A reference whose entries can't be listed is edited as its ID. Those that
@@ -576,11 +546,10 @@ pub fn build_astro_config(
             collection: name,
             diagnostics: Vec::new(),
         };
-        let mut add_schema = |fields: Vec<Field>, source: Option<&CollectionSource>| {
+        let mut add_schema = |fields: Vec<Field>| {
             collection_schemas.push(CollectionSchema {
                 name: name.clone(),
                 fields: fields.clone(),
-                files: source.and_then(|source| data_files(name, source)),
             });
             fields
         };
@@ -589,7 +558,7 @@ pub fn build_astro_config(
                 let schema = source.and_then(|source| source.schema.as_ref());
                 let read = schema.map(SourceSchema::read);
                 diagnostics.extend(read.and_then(|read| stale_schema(name, &read, fields)));
-                add_schema(resolver.resolve(fields, &[]), source)
+                add_schema(resolver.resolve(fields, &[]))
             }
             Some(None) => {
                 diagnostics.push(derived_diagnostic(
@@ -608,7 +577,7 @@ pub fn build_astro_config(
                 match read.map(|read| (read.fields.clone(), read)) {
                     Some((Some(mut fields), read)) => {
                         read.mark_unread(&mut fields);
-                        add_schema(resolver.resolve(&fields, &[]), source)
+                        add_schema(resolver.resolve(&fields, &[]))
                     }
                     _ => Vec::new(),
                 }
@@ -625,6 +594,11 @@ pub fn build_astro_config(
     }
     let (libraries, library_diagnostics) = discover_image_libraries(&collection_schemas, config);
     diagnostics.extend(library_diagnostics);
+    // The media views have its entries, as photos.
+    content.retain(|entry| {
+        let mut libraries = libraries.iter();
+        !libraries.any(|library| library.collection == entry.name)
+    });
     SiteConfig {
         content,
         collection_schemas: Some(collection_schemas),

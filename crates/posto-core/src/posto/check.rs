@@ -11,7 +11,7 @@ use super::definition::{
 };
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
-use crate::schema::matching::is_content_extension;
+use crate::schema::matching::{is_binary, is_content_extension};
 use crate::schema::validate::compiled;
 use crate::types::{Diagnostic, Pattern};
 use serde::Deserialize;
@@ -207,11 +207,8 @@ fn check_place(doc: &Map<String, Value>, report: &mut Report) {
                 report.add("bad-glob", &key, "can't start with !. Use \"exclude\"");
             } else if !crate::js::glob_compiles(glob) {
                 report.add("bad-glob", &key, "isn't a valid glob");
-            } else if key.starts_with("include")
-                && literal.is_some_and(|extension| !is_content_extension(extension))
-            {
-                let reason = "matches nothing: an entry is a Markdown or other text file. \
-                              For a file that holds many, use \"dataFile\"";
+            } else if key.starts_with("include") && literal.is_some_and(is_binary) {
+                let reason = "matches nothing: an entry is a text file or a data file";
                 report.add("bad-glob", &key, reason);
             }
         }

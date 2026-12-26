@@ -131,7 +131,13 @@ fn fetched_packages(root: &str, folder: &Path) -> Vec<PathBuf> {
     fetched
 }
 
-fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<FileGroup>) {
+fn collect_groups(
+    root: &Path,
+    dir: &Path,
+    output: &[PathBuf],
+    is_entry: &dyn Fn(&str) -> bool,
+    groups: &mut Vec<FileGroup>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -152,11 +158,13 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            // Code (.ts, .css, config files, …) isn't content.
-            if CONTENT_EXTENSIONS.contains(&ext.as_str()) {
+            // Code (.ts, .css, config files, …) isn't content, unless a
+            // collection says so.
+            let file = path.to_text();
+            if CONTENT_EXTENSIONS.contains(&ext.as_str()) || is_entry(&file) {
                 files.push(FileEntry {
                     name,
-                    path: path.to_text(),
+                    path: file,
                     ..FileEntry::default()
                 });
             }
@@ -172,7 +180,7 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
         });
     }
     for sub in subdirs {
-        collect_groups(root, &sub, output, groups);
+        collect_groups(root, &sub, output, is_entry, groups);
     }
 }
 
@@ -183,13 +191,22 @@ fn collect_groups(root: &Path, dir: &Path, output: &[PathBuf], groups: &mut Vec<
 /// label, then one `kind: "styles"` group with every
 /// stylesheet. Files sort by frontmatter title, else name.
 pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
+    list_entry_files(root, &|_| false)
+}
+
+/// [`list_files`], with the files of other types that collections have:
+/// `is_entry` says which those are, by their path.
+pub fn list_entry_files(
+    root: String,
+    is_entry: &dyn Fn(&str) -> bool,
+) -> Result<Vec<FileGroup>, String> {
     let path = Path::new(&root);
     if !path.is_dir() {
         return Err(format!("Not a directory: {root}"));
     }
     let mut groups = Vec::new();
     let output = foreign_paths(&root);
-    collect_groups(path, path, &output, &mut groups);
+    collect_groups(path, path, &output, is_entry, &mut groups);
     let files = groups.iter().flat_map(|group| &group.files);
     prepare(&files.map(|file| file.path.clone()).collect::<Vec<_>>());
     for group in &mut groups {
@@ -1873,7 +1890,7 @@ mod tests {
         std::fs::write(dir.join("src/code.ts"), "x").unwrap();
 
         let mut groups = Vec::new();
-        collect_groups(&dir, &dir, &[], &mut groups);
+        collect_groups(&dir, &dir, &[], &|_| false, &mut groups);
         groups.sort_by(|a, b| a.label.cmp(&b.label));
         let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(labels, vec!["", "docs", "docs/guides", "src/content/blogs"]);

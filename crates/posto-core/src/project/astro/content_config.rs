@@ -52,6 +52,9 @@ pub struct CollectionSource {
     /// Entry IDs come from the site's own code, not from file paths.
     #[serde(default)]
     pub custom_ids: bool,
+    /// An entry's ID is its path without the extension, just as it's written.
+    #[serde(default)]
+    pub plain_ids: bool,
 }
 
 impl CollectionSource {
@@ -63,6 +66,7 @@ impl CollectionSource {
             references: Vec::new(),
             images: Vec::new(),
             custom_ids: false,
+            plain_ids: false,
         }
     }
 

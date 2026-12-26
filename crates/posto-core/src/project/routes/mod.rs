@@ -13,6 +13,7 @@ mod changes;
 pub use changes::pages_may_change;
 
 use crate::js::decode_uri_component;
+use crate::project::data_document::data_document_format;
 use crate::types::{FileEntry, FileGroup, ProjectIo, SiteConfig};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -184,8 +185,12 @@ impl<'a> SiteFiles<'a> {
             })
     }
 
-    /// A file's front matter, if it has any.
+    /// A file's front matter, if it has any. What a data file says makes it no
+    /// page.
     pub(crate) fn front_matter(&self, path: &str) -> Option<Map<String, Value>> {
+        if data_document_format(path).is_some() {
+            return None;
+        }
         let found = self.io.front_matter(&format!("{}/{path}", self.root))?;
         Some(found.values.clone())
     }

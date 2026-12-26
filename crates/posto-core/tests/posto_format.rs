@@ -315,7 +315,7 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "path": "posts", "include": "**/*.md" }), "include must be a list"),
         (json!({ "path": "posts", "include": ["*.md", "/a.md"] }), "include[1] must be relative to path, and in it"),
         (json!({ "path": "posts", "include": ["*.md", "!a.md"] }), "include[1] can't start with !. Use \"exclude\""),
-        (json!({ "path": "posts", "include": ["**/*.json"] }), "include[0] matches nothing: an entry is a Markdown or other text file. For a file that holds many, use \"dataFile\""),
+        (json!({ "path": "posts", "include": ["**/*.json", "**/*.svx", "**/*.jpg"] }), "include[2] matches nothing: an entry is a text file or a data file"),
         (json!({ "path": "posts", "fields": [] }), "fields must be an object"),
         (field(json!("string")), "fields.x must be an object or null"),
         (field(json!({ "type": "strnig" })), "fields.x.type must be one of string, text, number, boolean, date, select, image, reference, object, block"),
@@ -432,7 +432,7 @@ fn names_the_site_does_not_have_are_reported() {
         messages,
         [
             ".posto/index.json: collections.order names \"gone\", which isn't a collection of this site",
-            ".posto/collections/photos.json: the file has no effect: this collection's entries can't be edited in Posto",
+            ".posto/collections/photos.json: the file has no effect: this collection has images with metadata, which the media library is for",
             ".posto/collections/posts.json: fields.author.options.collection names \"people\", which isn't a collection of this site",
             ".posto/collections/posts.json: fields.cover.options.media names \"photos\", which isn't in media.folders of .posto/index.json",
             ".posto/collections/pots.json: the file has no effect: the site has no collection of that name. Give it a \"path\" to define one",

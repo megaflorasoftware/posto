@@ -69,7 +69,7 @@ fn reads_real_sites() {
             let adapter = &Project::from(project.kind);
             let schemas = Schemas::load(root, adapter, &NativeIo, previous.as_ref());
             step("schemas");
-            let mut groups = load_physical_groups(root).unwrap();
+            let mut groups = load_physical_groups(root, &schemas.config).unwrap();
             groups.extend(load_data_groups(root, Some(&schemas.config)));
             step("files");
             let site = SiteFiles {

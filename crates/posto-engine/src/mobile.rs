@@ -285,7 +285,7 @@ fn name_of(collection: Option<&Collection>) -> Option<String> {
 /// collection it belongs to. An entry that is a folder is listed as one file in
 /// the folder above, by the folder's name.
 pub fn list_site(root: String, config: SiteConfig) -> Result<SiteListing, String> {
-    let mut groups = load_physical_groups(&root)?;
+    let mut groups = load_physical_groups(&root, &config)?;
     groups.extend(load_data_groups(&root, Some(&config)));
     let sidebar = Sidebar::new(&root, &config, &groups);
     if let Some(shown) = with_folder_entries(&groups, &config, &root) {
@@ -350,7 +350,7 @@ pub struct Page {
 /// Which page each file makes, by the framework's conventions: a phone can't
 /// ask the framework itself.
 fn route_index(root: &str, project: &Project, config: &SiteConfig) -> Result<RouteIndex, String> {
-    let mut groups = load_physical_groups(root)?;
+    let mut groups = load_physical_groups(root, config)?;
     groups.extend(load_data_groups(root, Some(config)));
     let routes = project.file_routes(&SiteFiles {
         root,

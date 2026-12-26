@@ -142,7 +142,7 @@ fn real_sites_get_what_desktop_has() {
         let project = detect_project(root, &NativeIo).expect("project");
         let adapter = &Project::from(project.kind);
         let schemas = Schemas::load(root, adapter, &NativeIo, None);
-        let mut groups = load_physical_groups(root).expect("files");
+        let mut groups = load_physical_groups(root, &schemas.config).expect("files");
         groups.extend(load_data_groups(root, Some(&schemas.config)));
         let shown = with_folder_entries(&groups, &schemas.config, root);
         let shown = shown.map(|shown| shown.into_iter().map(Cow::into_owned).collect());

@@ -516,7 +516,8 @@ pub(crate) fn derived_config(
     }
 
     let data = config.text("dataDir").unwrap_or_else(|| "data".into());
-    for mut found in data_collections(root, data.trim_matches('/'), io)? {
+    let data = data.trim_matches('/');
+    for mut found in data_collections(root, data, io)? {
         if collections.iter().any(|known| known.name == found.name) {
             found.name = format!("data-{}", found.name);
         }
@@ -524,7 +525,9 @@ pub(crate) fn derived_config(
     }
     for collection in &mut collections {
         collection.guessed = Some(true);
-        if collection.data_file.is_none() {
+        // Only pages have a cascade.
+        let is_data = collection.data_file.is_some() || is_within(&collection.path, data);
+        if !is_data {
             let given = inherited
                 .iter()
                 .filter(|given| can_reach(collection, given));

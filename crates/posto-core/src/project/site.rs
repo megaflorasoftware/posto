@@ -3,6 +3,7 @@
 //! collection, and what's about the site to the framework.
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::paths::{below, literal};
 use crate::project::adapter::{
     ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
     InvalidationRule, ProjectAdapter, SiteComponents,
@@ -10,16 +11,17 @@ use crate::project::adapter::{
 use crate::project::content_source::{
     BodyFile, ContentSource, NewEntry, SchemaSources, StartingContent,
 };
-use crate::project::detect::{ProjectInfo, ProjectType};
+use crate::project::data_document::data_document_format;
+use crate::project::detect::{Marker, ProjectInfo, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::{EntryIdSource, EntryIds, PATH_ENTRY_IDS};
 use crate::project::layout::SiteLayout;
 use crate::project::page_names::PageNames;
 use crate::project::registry::{project_adapter, CONTENT_LIBRARIES};
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::schema::matching::match_entry;
+use crate::schema::matching::{belongs, match_entry};
 use crate::shortcodes::TagForm;
-use crate::types::{Collection, Diagnostic, Origin, ProjectIo, SiteConfig};
+use crate::types::{Collection, Diagnostic, EntryType, Origin, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -361,6 +363,7 @@ impl Project {
     /// Settles what depends on where the collections are, once `.posto/` has
     /// had its say about that.
     pub fn settle(&self, root: &str, config: &mut SiteConfig, io: &dyn ProjectIo) {
+        self.leave_out_settings(config);
         if let ([own], true) = (&self.sources[..], config.sources.is_empty()) {
             return own.settle(root, config, io);
         }
@@ -368,6 +371,30 @@ impl Project {
             let before = config.clone();
             source.settle(root, config, io);
             self.keep_others(*source, config, &before);
+        }
+    }
+
+    /// Keeps the framework's own config out of collections whose globs would take
+    /// it, such as `*.toml` in the site's own folder.
+    fn leave_out_settings(&self, config: &mut SiteConfig) {
+        let markers = self.framework.markers().into_iter();
+        let sources = self.sources.iter().flat_map(|source| source.markers());
+        let names = markers.chain(sources).filter_map(|marker| match marker {
+            Marker::Config(name) | Marker::SharedConfig(name, _) => Some(name),
+            _ => None,
+        });
+        for name in names.filter(|name| data_document_format(name).is_some()) {
+            for entry in config.content.iter_mut() {
+                let is_wide = |glob: &String| glob.rsplit('/').next() != Some(name);
+                let takes = entry.kind == EntryType::Collection
+                    && entry.data_file.is_none()
+                    && entry.include.iter().flatten().all(is_wide)
+                    && belongs(entry, "", &format!("/{name}"));
+                let inside = below(&entry.path, name).filter(|_| takes);
+                if let Some(inside) = inside {
+                    entry.exclude.get_or_insert_default().push(literal(inside));
+                }
+            }
         }
     }
 

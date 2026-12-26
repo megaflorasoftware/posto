@@ -28,7 +28,7 @@ fn written(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
 fn rename_in(root: &str, from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     let project = &Project::from(detect_project(root, &NativeIo).expect("project").kind);
     let config = Schemas::load(root, project, &NativeIo, None).config;
-    let groups = load_physical_groups(root).expect("listed");
+    let groups = load_physical_groups(root, &config).expect("listed");
     let routes = project.file_routes(&SiteFiles {
         root,
         config: &config,
@@ -430,7 +430,7 @@ fn linked(files: &[(&str, &str)], path: &str, folder: Option<&str>, id: Option<&
     let (_dir, root) = written(files);
     let project = &Project::from(detect_project(&root, &NativeIo).expect("project").kind);
     let config = Schemas::load(&root, project, &NativeIo, None).config;
-    let mut groups = load_physical_groups(&root).expect("listed");
+    let mut groups = load_physical_groups(&root, &config).expect("listed");
     groups.extend(load_data_groups(&root, Some(&config)));
     let mut all = groups.iter().flat_map(|group| &group.files);
     let file = all.find(|file| {

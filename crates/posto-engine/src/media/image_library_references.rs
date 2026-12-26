@@ -14,7 +14,7 @@ use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
 use crate::redirects::{Follow, HostFile};
 use posto_backend::save::{save_text_file, SaveOutcome};
-use posto_core::frontmatter::{can_have_frontmatter, parse_file, serialize_file, SetOptions};
+use posto_core::frontmatter::{parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
 use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relative_media_path};
 use posto_core::media::sources::is_remote_media_url;
@@ -24,7 +24,7 @@ use posto_core::project::data_document::{
 };
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::layout::encode_path;
-use posto_core::schema::matching::match_entry;
+use posto_core::schema::matching::{can_have_fields, image_library_of, match_entry};
 use posto_core::schema::{field_applies, misfits, misfits_one};
 use posto_core::{DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig};
 use regex::{Captures, Regex};
@@ -715,7 +715,9 @@ impl Planner<'_> {
         }
         let mut updated = match data_document_format(path) {
             Some(format) => self.update_data(path, previous, format),
-            None if can_have_frontmatter(path) => self.update_document(path, previous),
+            None if can_have_fields(self.change.config, self.change.root, path) => {
+                self.update_document(path, previous)
+            }
             None => self.update_text(path, previous, Syntax::Code),
         };
         // Nothing but a schema tells that a value is an entry's.
@@ -760,19 +762,20 @@ impl Planner<'_> {
             file.is_some_and(|file| file.path == inside) && !entry.fields.is_empty()
         });
         let entries: Vec<_> = entries.collect();
-        // The file can be an entry as a whole.
-        let schemas = self.change.config.collection_schemas.iter().flatten();
-        let mut schemas = schemas.filter(|schema| {
-            let files = schema.files.as_ref();
-            files.is_some_and(|files| files.have(inside))
-        });
-        let schema = schemas.next();
+        // The file can be an entry as a whole, or the metadata of an image.
+        let whole = match_entry(self.change.config, self.change.root, path);
+        let whole = whole.filter(|entry| entry.data_file.is_none());
+        let library = || image_library_of(self.change.config, inside);
+        let fields = whole
+            .map(|entry| &entry.fields)
+            .or_else(|| library().map(|library| &library.fields))
+            .filter(|fields| !fields.is_empty());
         let mut parsed = parse_data_document(previous, format);
         if parsed.error.is_some() {
             return self.unparsed(path, previous);
         }
         // As text, so that keys that are addresses follow too.
-        if entries.is_empty() && schema.is_none() && format == DocumentFormat::Json {
+        if entries.is_empty() && fields.is_none() && format == DocumentFormat::Json {
             return self.update_text(path, previous, Syntax::Code);
         }
         let mut updates = Vec::new();
@@ -785,8 +788,8 @@ impl Planner<'_> {
                 }
             }
         }
-        if let (Some(schema), Some(Value::Object(values))) = (schema, parsed.current_value()) {
-            unsure |= self.field_updates(&schema.fields, &values, &[], path, &mut updates);
+        if let (Some(fields), Some(Value::Object(values))) = (fields, parsed.current_value()) {
+            unsure |= self.field_updates(fields, &values, &[], path, &mut updates);
         }
         if let Some(values) = parsed.current_value() {
             unsure |= self.add_text_updates(path, &values, &mut updates);

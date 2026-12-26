@@ -535,6 +535,10 @@ pub struct Collection {
     /// The glob loader has a custom `generateId`, so ids can't be derived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_entry_ids: Option<bool>,
+    /// An entry's ID is its path without the extension, just as it's written: no
+    /// slug of it, nor a `slug` in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_entry_ids: Option<bool>,
     /// One physical data document stores many logical entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_file: Option<DataFile>,
@@ -572,37 +576,11 @@ mod ordered_map {
     }
 }
 
-/// A named derived schema, including collections whose source is read-only.
+/// A named derived schema, also of a collection that is an image library.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CollectionSchema {
     pub name: String,
     pub fields: Vec<Field>,
-    /// Where its entries are, for one that isn't in [`SiteConfig::content`]
-    /// because they're all data, with a file for each.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<EntryFiles>,
-}
-
-/// The files in a folder that match any of some globs.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntryFiles {
-    /// Relative to the site.
-    pub path: String,
-    /// Relative to `path`, as is `exclude`.
-    pub include: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-}
-
-impl EntryFiles {
-    /// Whether a file, relative to the site, is one of them.
-    pub fn have(&self, path: &str) -> bool {
-        let Some(inside) = crate::paths::below(&self.path, path) else {
-            return false;
-        };
-        let any = |globs: &[String]| globs.iter().any(|glob| crate::js::glob_match(glob, inside));
-        any(&self.include) && !any(&self.exclude)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,7 +824,7 @@ pub trait ProjectIo: Send + Sync {
     /// had better remember it.
     fn front_matter(&self, path: &str) -> Option<Arc<FrontMatter>> {
         let source = self.read_text_file_optional(path).ok()??;
-        FrontMatter::read(&source).map(Arc::new)
+        FrontMatter::read_entry(path, &source).map(Arc::new)
     }
     /// The frontmatter of all these files is going to be asked for, so it can
     /// be read at once.

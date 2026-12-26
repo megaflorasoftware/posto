@@ -11,6 +11,10 @@ mod fences;
 use crate::document::EditableDoc;
 pub use crate::document::{DocumentFormat, SetOptions};
 use crate::js::ast::parse_literal;
+use crate::project::data_document::{
+    data_document_format, parse_data_document, serialize_data_document, ParsedDataDocument,
+};
+use crate::schema::matching::is_content_file;
 use fences::Block;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -30,6 +34,12 @@ pub fn can_have_frontmatter(path: &str) -> bool {
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     })
+}
+
+/// The same for a file of a collection. One of a type that Posto doesn't know
+/// can have it too, and a data file is all fields.
+pub fn entry_can_have_fields(path: &str) -> bool {
+    can_have_frontmatter(path) || !is_content_file(path)
 }
 
 /// Whether a file that starts with `text` seems to have frontmatter, readable
@@ -83,13 +93,26 @@ pub enum FrontmatterError {
     Unclosed { fence: String },
     /// A fence for a format Posto doesn't read, such as `---js`.
     Unsupported { fence: String },
+    /// The same as the first two, for a data file.
+    Data {
+        format: DocumentFormat,
+        /// The parser's, if that's what is wrong.
+        message: Option<String>,
+    },
 }
 
 impl FrontmatterError {
     /// Whether there are fields in a format Posto reads, with a mistake that
     /// hides them.
     pub fn is_broken(&self) -> bool {
-        matches!(self, Self::Syntax { .. })
+        matches!(
+            self,
+            Self::Syntax { .. }
+                | Self::Data {
+                    message: Some(_),
+                    ..
+                }
+        )
     }
 
     /// What's wrong, for the user.
@@ -106,6 +129,11 @@ impl FrontmatterError {
                 format!("the frontmatter is JavaScript ({fence}), which Posto doesn't change.")
             }
             Self::Unsupported { fence } => format!("Posto can't read {fence} frontmatter."),
+            Self::Data {
+                format,
+                message: Some(_),
+            } => format!("the file has a {} syntax error.", format.label()),
+            Self::Data { .. } => "the file isn't an object with fields.".to_string(),
         }
     }
 }
@@ -117,6 +145,9 @@ impl fmt::Display for FrontmatterError {
             Self::NotFields => f.write_str("The frontmatter isn't a list of fields"),
             Self::Unclosed { fence } => write!(f, "The frontmatter's {fence} is never closed"),
             Self::Unsupported { fence } => write!(f, "Posto can't read {fence} frontmatter"),
+            Self::Data { message, .. } => {
+                f.write_str(message.as_deref().unwrap_or("The file isn't an object"))
+            }
         }
     }
 }
@@ -138,6 +169,10 @@ pub struct ParsedFile {
     close: String,
     /// The fields as they were read.
     block: String,
+    /// It's a data file: all of it is the fields, and there's no body.
+    is_data: bool,
+    /// Its last line has no line break.
+    is_open: bool,
 }
 
 impl ParsedFile {
@@ -173,7 +208,45 @@ impl ParsedFile {
             },
             close: line(close),
             block: String::new(),
+            is_data: false,
+            is_open: false,
         }
+    }
+
+    /// A new file at `path`, which has frontmatter in this format unless it's a
+    /// data file.
+    pub fn at(path: &str, format: FrontmatterFormat) -> Self {
+        match data_document_format(path) {
+            Some(format) => Self::of_data(EditableDoc::empty(format), false),
+            None => Self::with_format(format, ""),
+        }
+    }
+
+    fn of_data(doc: EditableDoc, is_open: bool) -> Self {
+        let error = match (doc.error(), doc.to_value()) {
+            (Some(message), _) => Some(Some(message.to_string())),
+            (None, Value::Object(_) | Value::Null) => None,
+            (None, _) => Some(None),
+        };
+        Self {
+            error: error.map(|message| FrontmatterError::Data {
+                format: doc.format(),
+                message,
+            }),
+            had_frontmatter: true,
+            block: doc.source().to_string(),
+            is_data: true,
+            is_open,
+            open: String::new(),
+            close: String::new(),
+            doc,
+            ..Self::new("")
+        }
+    }
+
+    /// Whether all of the file is its fields.
+    pub fn is_data(&self) -> bool {
+        self.is_data
     }
 
     /// The fields for whoever only reads them, which can be more than those that
@@ -208,6 +281,20 @@ impl ParsedFile {
             return self.block.clone();
         }
         let source = self.doc.source();
+        if self.is_data {
+            let text =
+                serialize_data_document(&ParsedDataDocument::of(self.doc.clone(), self.is_open));
+            // A new file ends its last line, and has none without a field.
+            let is_new = self.block.trim().is_empty() || self.block == "{}";
+            return match () {
+                _ if !is_new || self.is_open => text,
+                _ if self.doc.is_empty() && self.doc.format() != DocumentFormat::Json => {
+                    source.to_string()
+                }
+                _ if text.ends_with('\n') => text,
+                _ => text + "\n",
+            };
+        }
         // An empty document writes nothing, unless comments are all it has.
         let mut text = match &self.doc {
             EditableDoc::Yaml(doc) if !self.doc.is_empty() => doc.to_yaml(),
@@ -228,6 +315,21 @@ impl ParsedFile {
             text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         }
         text
+    }
+}
+
+/// Takes apart the file of an entry, by what it's called: a data file is all
+/// fields, and any other text can have frontmatter.
+pub fn parse_entry(path: &str, content: &str) -> ParsedFile {
+    let Some(format) = data_document_format(path) else {
+        return parse_file(content);
+    };
+    let unmarked = content.trim_start_matches('\u{feff}');
+    let parsed = parse_data_document(unmarked, format);
+    let is_open = parsed.is_open();
+    ParsedFile {
+        prefix: content[..content.len() - unmarked.len()].to_string(),
+        ..ParsedFile::of_data(parsed.doc, is_open)
     }
 }
 
@@ -293,6 +395,8 @@ pub fn parse_file(content: &str) -> ParsedFile {
         close: rest[split.close..split.body].to_string(),
         block: block.to_string(),
         body: rest[split.body..].to_string(),
+        is_data: false,
+        is_open: false,
     }
 }
 
@@ -338,7 +442,15 @@ pub struct FrontMatter {
 impl FrontMatter {
     /// `None` for a file without any.
     pub fn read(content: &str) -> Option<Self> {
-        let parsed = parse_file(content);
+        Self::of(parse_file(content))
+    }
+
+    /// What the file of an entry says, by what it's called.
+    pub fn read_entry(path: &str, content: &str) -> Option<Self> {
+        Self::of(parse_entry(path, content))
+    }
+
+    fn of(parsed: ParsedFile) -> Option<Self> {
         if !parsed.had_frontmatter {
             return None;
         }

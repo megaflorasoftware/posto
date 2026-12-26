@@ -31,7 +31,7 @@ use crate::form_model::{
 use crate::media::files::Reference;
 use crate::select_options::suggestions;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
-use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterError, ParsedFile};
+use posto_core::frontmatter::{parse_entry, serialize_file, FrontmatterError, ParsedFile};
 use posto_core::js::scalar_string;
 use posto_core::media::paths::{resolve_media, resolve_media_for_value};
 use posto_core::media::sources::is_remote_media_url;
@@ -677,10 +677,10 @@ fn image_library<'a>(
 }
 
 impl Form {
-    /// A Markdown (or other) file's frontmatter. Without an `entry`, or with
+    /// A Markdown (or other) file's frontmatter, or all of a data file. Without an `entry`, or with
     /// one whose collection lists no fields, they are inferred from the frontmatter's shape and nothing is validated.
     pub fn frontmatter(path: &str, content: &str, entry: Option<Collection>) -> Self {
-        let parsed = parse_file(content);
+        let parsed = parse_entry(path, content);
         let body_prefix = body_prefix(&parsed.body);
         let body = parsed.body[body_prefix.len()..].to_string();
         let values = parsed.doc.plain_values();
@@ -1037,10 +1037,11 @@ impl Form {
         })
     }
 
-    /// The body below the frontmatter, for the body editor.
+    /// The body below the frontmatter, for the body editor. A data file has
+    /// none.
     pub fn body(&self) -> Option<&str> {
         match &self.document {
-            Document::Frontmatter { body, .. } => Some(body),
+            Document::Frontmatter { body, parsed, .. } if !parsed.is_data() => Some(body),
             _ => None,
         }
     }
@@ -1127,7 +1128,7 @@ impl Form {
                 body_prefix: prefix,
                 body,
             } => {
-                *parsed = parse_file(content);
+                *parsed = parse_entry(&self.path, content);
                 *prefix = body_prefix(&parsed.body);
                 *body = parsed.body[prefix.len()..].to_string();
                 self.values = parsed.doc.plain_values();
@@ -1692,6 +1693,9 @@ impl Form {
         else {
             return None;
         };
+        if parsed.is_data() {
+            return None;
+        }
         // A body of one line doesn't say how the file's lines end.
         let text = match parsed.newline() == "\r\n" && !text.contains("\r\n") {
             true => text.replace('\n', "\r\n"),

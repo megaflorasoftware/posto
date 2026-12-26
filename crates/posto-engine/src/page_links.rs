@@ -19,6 +19,7 @@ use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
 use posto_core::project::page_names::PageNames;
 use posto_core::project::routes::{readable_route, routes_equal, FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::Project;
+use posto_core::schema::matching::can_have_fields;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use serde_json::Map;
 use std::collections::BTreeSet;
@@ -162,7 +163,8 @@ fn plan(
             to: to.to_string(),
         }
     });
-    let entries = files.iter().filter(|file| can_have_frontmatter(&file.from));
+    let has_fields = |path: &str| can_have_fields(site.config, site.root, path);
+    let entries = files.iter().filter(|file| has_fields(&file.from));
     let entries = entries.map(|file| MovedEntry {
         from: file.from.clone(),
         to: file.to.clone(),
