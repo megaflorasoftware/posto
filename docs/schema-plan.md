@@ -22,12 +22,6 @@ the whole file and which has no body.
   A collection that is one isn't listed a second time.
 - Any extension that `include` names belongs, so `**/*.svx` works.
 
-## 4. Content libraries
-
-Nuxt Content, Content Collections and Velite are built: see
-`schema-architecture.md`. What's left is **Fumadocs** (`source.config.ts`), read from
-its config without running it, as the others are.
-
 ## Not planned
 
 - Running a site's config.

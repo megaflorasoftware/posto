@@ -2,12 +2,10 @@
 //! also what `queryCollection('blog').path('/blog/first')` asks for.
 
 use super::characters::CHARACTERS;
-use super::NUXT_CONTENT;
 use crate::paths::joined;
-use crate::project::content_source::ContentSource;
 use crate::project::entry_ids::{EntryFile, EntryIdSource};
-use crate::project::routes::{split_path, FileRoute, SiteFiles};
-use crate::schema::matching::match_entry;
+use crate::project::routes::{split_path, SiteFiles};
+use crate::project::schemas::library::page_folder;
 use crate::types::{Collection, EntryType, PageFolder};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -66,10 +64,7 @@ fn part(name: &str) -> String {
 /// The path of the page that the file at `path` makes, both relative to the
 /// site. `None` for a file that none of `pages` has.
 fn page_path(pages: &[PageFolder], path: &str) -> Option<String> {
-    let inside = pages
-        .iter()
-        .filter_map(|folder| Some((folder, path.strip_prefix(folder.path.as_str())?)));
-    let (folder, inside) = inside.max_by_key(|(folder, _)| folder.path.len())?;
+    let (folder, inside) = page_folder(pages, path)?;
     let (folders, name, _) = split_path(inside);
     let whole = format!("{}/{folders}{name}", folder.url);
     let names = whole.split('/').filter(|name| !name.is_empty());
@@ -115,25 +110,12 @@ impl EntryIdSource for NuxtIds {
     }
 }
 
-/// The addresses that pages have where the site shows them at their path, which
-/// its own components decide.
-pub(super) fn entry_routes(site: &SiteFiles) -> Vec<FileRoute> {
-    let route = |(file, path): (&crate::types::FileEntry, &str)| {
-        let collection = match_entry(site.config, site.root, &file.path)?;
-        let origin = site.config.sources.get(&collection.name)?;
-        if origin.source != NUXT_CONTENT.name() {
-            return None;
-        }
-        let conventional = page_path(&collection.pages, path)?;
-        let values = site.front_matter(path).unwrap_or_default();
-        let own = values.get("path").and_then(|path| path.as_str());
-        Some(FileRoute::new(
-            file.key(),
-            own.unwrap_or(&conventional),
-            false,
-        ))
-    };
-    site.entries().filter_map(route).collect()
+/// A page is at its path, or at the one it names.
+pub(super) fn page(site: &SiteFiles, collection: &Collection, path: &str) -> Option<String> {
+    let conventional = page_path(&collection.pages, path)?;
+    let values = site.front_matter(path).unwrap_or_default();
+    let own = values.get("path").and_then(|path| path.as_str());
+    Some(own.map_or(conventional, str::to_string))
 }
 
 #[cfg(test)]

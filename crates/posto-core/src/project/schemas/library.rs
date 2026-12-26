@@ -4,15 +4,17 @@
 use crate::posto::definition::data_format;
 use crate::project::adapter::DerivedConfig;
 use crate::project::astro::collections::{collection_entry, data_files};
+use crate::project::routes::{FileRoute, SiteFiles};
 use crate::project::schemas::content_config::{CollectionSource, ContentConfig, Location};
 use crate::project::schemas::fields::{
     derived_diagnostic, unread_schema, unresolved_location, FieldResolver,
 };
 use crate::project::schemas::source_schema::SourceSchema;
 use crate::project::schemas::FORM;
+use crate::schema::matching::match_entry;
 use crate::types::{
-    Collection, CollectionSchema, DataFile, Diagnostic, EntryType, Field, Label, MediaEntry,
-    PageFolder, SiteConfig, UNREAD_COLLECTIONS,
+    Collection, CollectionSchema, DataFile, Diagnostic, EntryType, Field, FileEntry, Label,
+    MediaEntry, PageFolder, SiteConfig, UNREAD_COLLECTIONS,
 };
 use crate::zod;
 use serde_json::Value;
@@ -38,6 +40,9 @@ pub(crate) struct Declared {
     pub source: CollectionSource,
     /// Where its pages are, if the library says.
     pub pages: Vec<PageFolder>,
+    /// The type of new entries, where the library's docs have another than
+    /// Markdown.
+    pub extension: Option<&'static str>,
 }
 
 /// What a schema's own notes for forms change in its fields.
@@ -139,8 +144,39 @@ impl Declared {
             name: name.to_string(),
             source,
             pages: Vec::new(),
+            extension: None,
         }
     }
+}
+
+/// The pages of a library's entries. `page` gives the path that an entry has by
+/// the library's conventions, for its file's own path in the site. Whether the
+/// site shows it there is up to its components.
+pub(crate) fn entry_routes(
+    site: &SiteFiles,
+    library: &str,
+    page: &dyn Fn(&Collection, &str) -> Option<String>,
+) -> Vec<FileRoute> {
+    let route = |(file, path): (&FileEntry, &str)| {
+        let collection = match_entry(site.config, site.root, &file.path)?;
+        let origin = site.config.sources.get(&collection.name)?;
+        let is_own = origin.source == library;
+        let page = is_own.then(|| page(collection, path))??;
+        Some(FileRoute::new(file.key(), &page, false))
+    };
+    site.entries().filter_map(route).collect()
+}
+
+/// The innermost of some folders of pages that has the file at `path`, and the
+/// file's path in it.
+pub(crate) fn page_folder<'p>(
+    pages: &'p [PageFolder],
+    path: &'p str,
+) -> Option<(&'p PageFolder, &'p str)> {
+    let inside = pages
+        .iter()
+        .filter_map(|folder| Some((folder, path.strip_prefix(folder.path.as_str())?)));
+    inside.max_by_key(|(folder, _)| folder.path.len())
 }
 
 impl Library {
@@ -194,9 +230,17 @@ impl Library {
                     },
                 });
             }
-            content.extend(entry.map(|entry| Collection {
-                pages: declared.pages.clone(),
-                ..entry
+            content.extend(entry.map(|entry| {
+                let name = declared.extension.filter(|_| entry.extension.is_none());
+                let name = name.map(|extension| format!("{{primary}}.{extension}"));
+                Collection {
+                    pages: declared.pages.clone(),
+                    filename_fallback: match entry.filename_fallback {
+                        Some(usual) => name.or(Some(usual)),
+                        None => None,
+                    },
+                    ..entry
+                }
             }));
         }
         diagnostics.extend(self.problem.map(|problem| Diagnostic {

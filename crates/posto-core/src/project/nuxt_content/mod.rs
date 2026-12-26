@@ -12,10 +12,11 @@ use crate::project::content_source::{BodyFile, Capabilities, ContentSource, Sche
 use crate::project::detect::Marker;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::project::schemas::fields::report_unread;
+use crate::project::schemas::library::entry_routes;
 use crate::project::schemas::SCRIPTS;
 use crate::types::{ProjectIo, SiteConfig};
 use config::{CONFIGS, NUXT_CONFIGS};
-use paths::{entry_routes, order_of, NuxtIds};
+use paths::{order_of, page, NuxtIds};
 
 const PACKAGE: &str = "@nuxt/content";
 
@@ -98,7 +99,9 @@ impl ContentSource for NuxtContent {
     }
 
     fn entry_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
-        entry_routes(site)
+        entry_routes(site, self.name(), &|collection, path| {
+            page(site, collection, path)
+        })
     }
 
     fn content_invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {

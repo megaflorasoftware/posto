@@ -1,6 +1,6 @@
 ---
-title: Content Collections and Velite
-description: How Posto reads the collections that Content Collections and Velite define, and what it doesn't support.
+title: Content Collections, Velite, and Fumadocs
+description: How Posto reads the collections that Content Collections, Velite, and Fumadocs define, and what it doesn't support.
 ---
 
 Posto finds the collections of a site that uses one of these libraries by itself, whatever framework the site is built with. It reads the library's config without running it, and follows names, helper functions, and imports of the site's own files.
@@ -9,7 +9,7 @@ What the libraries have in common:
 
 - **Fields** come from the schema, for [Zod](https://zod.dev) 3 and 4. `transform` only changes what the site gets, so it doesn't matter to a form.
 - **Files of data.** A single JSON or YAML file opens as a form. Folders with a data file for each entry, such as `authors/*.yml`, aren't listed yet.
-- **Pages.** The site's own code decides which page shows an entry, so the preview doesn't follow the file you open.
+- **Pages.** The site's own code decides which page shows an entry, so the preview doesn't follow the file you open, except with Fumadocs. Give the collection a [`route`](/frameworks/describing-a-site/) for that.
 - **Components** in MDX are kept as they are. You can edit their source, and there's no form for their props.
 - **What can't be read** is in the site's notices, with the file in `.posto/` to describe it in. See [Describing collections](/frameworks/describing-collections/).
 
@@ -50,3 +50,22 @@ In references, an entry is what `s.path()` gives: `posts/start` for `posts/start
 The folder with Velite's data isn't listed or published, and neither is the one for `assets`, unless that's a folder at the top of the site, such as `public`.
 
 Not supported: loaders of the site's own, and a `root` that comes from an environment variable.
+
+## Fumadocs
+
+A site has [Fumadocs MDX](https://www.fumadocs.dev/docs/mdx) if `fumadocs-mdx` is in its `package.json`. Posto reads `defineDocs` and `defineCollections`, with `dir`, `files`, and `schema`, from two places:
+
+- `source.config.ts`, for versions 11 to 15.
+- TypeScript modules in `lib`, `src/lib`, or `app/lib`, for the versions where collections are defined with `fumadocs-mdx/macro`. In another folder, they aren't found.
+
+Without a `dir`, `defineDocs` has the pages in `content/docs`. Pages have the fields that Fumadocs gives them: `title`, `description`, `icon`, and `full`, with those that the site adds. New pages are MDX files.
+
+Fumadocs makes a page's address from its file. Posto takes the `baseUrl` that the site gives to `loader()`, and leaves out `index` and folders in parentheses, as Fumadocs does. The preview goes there once the dev server has the page. In a site with languages (`i18n`), or with its own `slugs` or `url`, Posto doesn't work addresses out.
+
+An image from `public/` is written without the site's `basePath`, as Fumadocs looks for the file by its address.
+
+Not supported:
+
+- `meta.json` files, which order and name the pages in the sidebar. Their collection, such as `docs-meta`, is empty for now. `meta.ts` can't be edited.
+- Fields that Fumadocs' own tools write, such as `_openapi`, are kept in the file and not shown.
+- Sources other than Fumadocs MDX, apart from Content Collections, which is above.

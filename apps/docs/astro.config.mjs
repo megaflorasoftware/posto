@@ -105,7 +105,10 @@ export default defineConfig({
               label: "Content libraries",
               items: [
                 { label: "Nuxt Content", slug: "frameworks/nuxt-content" },
-                { label: "Content Collections and Velite", slug: "frameworks/content-libraries" },
+                {
+                  label: "Content Collections, Velite, and Fumadocs",
+                  slug: "frameworks/content-libraries",
+                },
               ],
             },
             {

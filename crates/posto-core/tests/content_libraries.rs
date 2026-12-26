@@ -1,13 +1,15 @@
-//! Sites with Content Collections or Velite. What's expected of files and IDs is
-//! what Content Collections 0.15 and Velite 0.4 make of the same configs.
+//! Sites with Content Collections, Velite or Fumadocs. What's expected of files, IDs
+//! and pages is what Content Collections 0.15, Velite 0.4 and the `loader()` of
+//! Fumadocs 17 make of the same.
 
 mod project_support;
 
 use posto_core::media::paths::resolve_media;
 use posto_core::project::detect::{detect_project, ProjectType};
+use posto_core::project::routes::SiteFiles;
 use posto_core::project::Project;
 use posto_core::schema::matching::{belongs, match_entry};
-use posto_core::{Collection, EntryType, Field, SiteConfig};
+use posto_core::{Collection, EntryType, Field, FileEntry, FileGroup, SiteConfig};
 use project_support::MemoryIo;
 
 struct Site {
@@ -19,8 +21,10 @@ struct Site {
 impl Site {
     /// A Next.js app with one of the libraries.
     fn new(library: &str, files: &[(&str, &str)]) -> Self {
+        // A library can have its version with it.
+        let (library, version) = library.split_once(' ').unwrap_or((library, "0"));
         let package = format!(
-            r#"{{"scripts": {{"dev": "next dev"}}, "dependencies": {{"next": "16", "zod": "^4.0.0", "{library}": "0"}}}}"#
+            r#"{{"scripts": {{"dev": "next dev"}}, "dependencies": {{"next": "16", "zod": "^4.0.0", "{library}": "{version}"}}}}"#
         );
         let package = [("/site/package.json", package.as_str())];
         let io = MemoryIo::new(package.into_iter().chain(files.iter().copied()));
@@ -288,4 +292,118 @@ fn what_velite_writes_is_not_content() {
     let output = site.project.output_paths("/site", &site.io);
     assert!(output.contains(&"generated/data".to_string()));
     assert!(!output.contains(&"public".to_string()));
+}
+
+const DOCS: [(&str, &str); 4] = [
+    ("title", "string"),
+    ("description", "string"),
+    ("icon", "string"),
+    ("full", "boolean"),
+];
+
+#[test]
+fn fumadocs_defines_collections_in_its_config() {
+    let config = r#"
+        import { defineDocs, defineCollections, defineConfig, frontmatterSchema } from "fumadocs-mdx/config";
+        import { z } from "zod";
+        export const docs = defineDocs({ dir: "content/docs" });
+        export const { docs: guides, meta: guidesMeta } = defineDocs({ dir: "content/guides", docs: { schema: frontmatterSchema.extend({ order: z.number() }) } });
+        export const blog = defineCollections({ type: "doc", dir: "content/blog", files: ["*.mdx", "!draft.mdx"], schema: ({ path }) => z.object({ title: z.string(), date: z.coerce.date() }) });
+        export default defineConfig({});"#;
+    let loader = r#"
+        import { docs } from "@/.source";
+        import { loader } from "fumadocs-core/source";
+        import { blog } from "fumadocs-mdx:collections/server";
+        import { i18n } from "./i18n";
+        import { docsRoute } from "./shared";
+        export const source = loader({ baseUrl: docsRoute, source: docs.toFumadocsSource() });
+        export const posts = loader({ i18n, baseUrl: "/blog", source: toFumadocsSource(blog, []) });"#;
+    let site = Site::new(
+        "fumadocs-mdx ^14.0.0",
+        &[
+            ("/site/source.config.ts", config),
+            ("/site/lib/source.ts", loader),
+            ("/site/lib/shared.ts", "export const docsRoute = '/docs';"),
+        ],
+    );
+    assert_eq!(site.said(), []);
+    let docs = site.collection("docs");
+    assert_eq!(kinds(&docs.fields), DOCS);
+    assert_eq!(docs.fields[0].required, Some(true));
+    assert_eq!(docs.filename_fallback.as_deref(), Some("{primary}.mdx"));
+    assert_eq!(docs.pages[0].url, "/docs");
+    // Its addresses have a language, which Posto doesn't work out.
+    assert!(site.collection("blog").pages.is_empty());
+    assert!(site.has("blog", "content/blog/a.mdx") && !site.has("blog", "content/blog/draft.mdx"));
+    assert_eq!(site.collection("guides").fields.len(), 5);
+    assert_eq!(site.collection("docs-meta").path, "content/docs");
+    assert_eq!(site.collection("guidesMeta").path, "content/guides");
+}
+
+/// From version 15, any module can.
+#[test]
+fn fumadocs_defines_collections_where_they_are_used() {
+    let module = r#"
+        import { loader } from "fumadocs-core/source";
+        import { defineDocs } from "fumadocs-mdx/macro";
+        import { pageSchema } from "fumadocs-core/source/schema";
+        import { z } from "zod";
+        const docs = defineDocs({ docs: { schema: pageSchema.extend({ index: z.boolean().default(false) }) } });
+        export const source = loader(docs.toFumadocsSource(), { baseUrl: "/docs" });"#;
+    let site = Site::new(
+        "fumadocs-mdx ^16.1.0",
+        &[
+            ("/site/source.config.ts", "export default defineConfig()"),
+            ("/site/src/lib/docs.ts", module),
+        ],
+    );
+    assert_eq!(site.said(), []);
+    let docs = site.collection("docs");
+    assert_eq!(docs.path, "content/docs");
+    assert_eq!(docs.fields[0].required, None);
+    let expected = [
+        ("index.mdx", "/docs"),
+        ("a.mdx", "/docs/a"),
+        ("guide.mdx", "/docs/guide"),
+        ("guide/index.mdx", "/docs/guide/index"),
+        ("guide/1.intro.mdx", "/docs/guide/1.intro"),
+        ("(group)/b.mdx", "/docs/b"),
+        ("x/(y)/z.md", "/docs/x/z"),
+        ("y/index.mdx", "/docs/y"),
+        ("Sub Dir/B c.mdx", "/docs/Sub%20Dir/B%20c"),
+        ("d.fr.mdx", "/docs/d.fr"),
+    ];
+    let file = |path: &str| FileEntry {
+        path: format!("/site/content/docs/{path}"),
+        ..FileEntry::default()
+    };
+    let routes = site.project.file_routes(&SiteFiles {
+        root: "/site",
+        config: &site.config,
+        groups: &[FileGroup {
+            files: expected.iter().map(|(path, _)| file(path)).collect(),
+            ..FileGroup::default()
+        }],
+        io: &site.io,
+    });
+    assert!(routes.iter().all(|route| !route.certain));
+    let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
+    assert_eq!(routes, expected.map(|(_, page)| page));
+}
+
+/// `![](/docs/a.png)` would import `public/docs/a.png`.
+#[test]
+fn fumadocs_images_have_no_base_path() {
+    let site = Site::new(
+        "fumadocs-mdx",
+        &[(
+            "/site/next.config.mjs",
+            "export default { basePath: '/docs' }",
+        )],
+    );
+    let layout = site.project.layout("/site", &site.io);
+    let url = layout.url_of("/site", "/site/public/a.png");
+    assert_eq!(url.as_deref(), Some("/a.png"));
+    // Where its collections are isn't known.
+    assert_eq!(site.said(), [("unread-collections", "")]);
 }

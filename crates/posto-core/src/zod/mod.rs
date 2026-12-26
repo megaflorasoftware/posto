@@ -612,6 +612,7 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
     fn spread(&self, value: &Value<'a>, shape: &mut Shape) {
         let choices = match value {
             Value::Node(node) => self.evaluator.choices(node),
+            Value::Undefined => Some(Vec::new()),
             _ => None,
         };
         let Some(choices) = choices else {

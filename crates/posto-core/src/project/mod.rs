@@ -16,6 +16,7 @@ pub mod entry_identity;
 pub mod entry_ids;
 pub mod entry_merge;
 pub mod folders;
+pub mod fumadocs;
 pub mod generic;
 pub mod hugo;
 pub mod jekyll;

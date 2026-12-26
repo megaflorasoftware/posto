@@ -413,11 +413,7 @@ impl<'a> Reader<'_, '_, 'a> {
     }
 
     fn collection(&self, name: &str, value: &Value<'a>, library: &mut Library) {
-        let unresolved = |reason: &str| Declared {
-            name: name.to_string(),
-            source: CollectionSource::unresolved(reason),
-            pages: Vec::new(),
-        };
+        let unresolved = |reason: &str| Declared::unresolved(name, reason);
         let options = match value {
             Value::Call(callee, args) if callee.is(&[PACKAGE], "defineCollection") => {
                 args.first().map(|options| self.evaluator.value(options))
@@ -462,10 +458,7 @@ impl<'a> Reader<'_, '_, 'a> {
         library.regex_flags.extend(reader.regex_flags());
 
         let mut declared = match &sources {
-            Ok(sources) => Declared {
-                source: CollectionSource::new(location(sources)),
-                ..unresolved("")
-            },
+            Ok(sources) => Declared::at(name, CollectionSource::new(location(sources))),
             Err(reason) => unresolved(reason),
         };
         if let Some(schema) = schema {
@@ -500,9 +493,8 @@ fn usual_collection() -> Declared {
         .schema
         .clone_from(&entry_schema(None, Vec::new(), true));
     Declared {
-        name: CONTENT.into(),
-        source,
         pages: files.pages().into_iter().collect(),
+        ..Declared::at(CONTENT, source)
     }
 }
 

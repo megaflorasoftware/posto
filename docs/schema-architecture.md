@@ -590,6 +590,15 @@ address, so such a field has a media folder of the library's own, whose images a
 named by their path from the document. Media that a library names come after the
 site's.
 
+## Fumadocs
+
+`project::fumadocs` reads collections from `source.config.ts` and, as newer versions
+have them, from modules in `lib`. In both, `defineDocs()` gives the pages of a folder
+and the files that order them, `docs` and `docs-meta`. The addresses of pages follow
+from their files and from the `baseUrl` that a module gives to `loader()`. They're
+only claimed where nothing else has a say in them, such as languages, and never
+certain.
+
 ## Eleventy and Jekyll
 
 Neither has schemas. `project::conventions` has what their adapters share: a
