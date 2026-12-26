@@ -10,6 +10,7 @@ use posto_core::posto::config::{
     update_posto_collection_source, update_posto_field_template_source, update_posto_index_source,
     PostoCollectionSettings, PostoConfig, PostoFile, PostoIndex, POSTO_CONFIG_VERSION,
 };
+use posto_core::posto::site::SiteSettings;
 use posto_core::project::detect::PROJECT_TYPES;
 use posto_core::{
     Collection, DataFormat, Diagnostic, EntryLayout, EntryType, FieldTemplateSchema, Label,
@@ -965,7 +966,8 @@ fn the_parser_reads_every_key_the_schemas_offer() {
     let samples = json!({
         "displayName": "a", "entryName": "a", "filename": "a.md", "sort": { "by": "a" },
         "pinned": ["a"], "path": "a", "dataFile": "a.json", "file": "a.md", "include": ["*.md"],
-        "exclude": ["a.md"], "layout": "bundle", "indexName": "+page", "fields": { "a": { "type": "string" } }
+        "exclude": ["a.md"], "layout": "bundle", "indexName": "+page", "fields": { "a": { "type": "string" } },
+        "route": "/a/{path}"
     });
     let elsewhere = ["$schema", "version"];
     for key in keys(&collection, "/properties") {
@@ -1057,6 +1059,7 @@ fn the_parser_reads_every_key_the_schemas_offer() {
     }
 
     let samples = json!({ "dev": { "command": "make serve" },
+        "site": { "base": "/docs" }, "languages": [{ "code": "en" }],
         "project": "hugo", "collections": { "order": ["a"] }, "frontmatter": "json",
         "media": { "folders": [{ "name": "a", "input": "a", "output": "/" }] }
     });
@@ -1092,6 +1095,32 @@ fn the_parser_reads_every_key_the_schemas_offer() {
     given.sort_unstable();
     assert_eq!(offered, given);
 
+    let settings = |doc: Value| {
+        let doc = doc.to_string();
+        assert_eq!(check_posto_index(&doc), [], "{doc}");
+        parse_posto_index(&doc).site
+    };
+    let samples = json!({
+        "static": [{ "path": "a" }], "output": ["a"], "base": "/a", "address": "https://a.com"
+    });
+    for key in keys(&index, "/properties/site/properties") {
+        let read = settings(json!({ "site": { key: samples[key] } }));
+        assert_ne!(read, SiteSettings::default(), "{key}");
+    }
+    assert_eq!(keys(&index, "/$defs/static/properties"), ["path", "url"]);
+    let folder = json!({ "path": "a", "url": "/b" });
+    let read = settings(json!({ "site": { "static": [folder] } }));
+    let read = read.static_folders.unwrap().remove(0);
+    assert_eq!(serde_json::to_value(read).unwrap(), folder);
+    assert_eq!(
+        keys(&index, "/$defs/language/properties"),
+        ["code", "folder"]
+    );
+    let language = json!({ "code": "a", "folder": "b" });
+    let read = settings(json!({ "languages": [language] }));
+    let read = read.languages.unwrap().remove(0);
+    assert_eq!(serde_json::to_value(read).unwrap(), language);
+
     let folder =
         json!({ "name": "a", "label": "a", "input": "a", "output": "/a", "relative": false });
     let doc = json!({ "media": { "folders": [folder] } }).to_string();
@@ -1114,7 +1143,7 @@ fn the_documented_examples_are_right() {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .collect();
-    assert_eq!(examples.len(), 8);
+    assert_eq!(examples.len(), 11);
     for example in examples {
         let found = if example.contains("\"version\"") {
             check_posto_index(example)

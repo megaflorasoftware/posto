@@ -22,49 +22,6 @@ the whole file and which has no body.
   A collection that is one isn't listed a second time.
 - Any extension that `include` names belongs, so `**/*.svx` works.
 
-## 3. `.posto/` version 1
-
-The aim: a site of any framework can be described completely, and what's written
-today still means the same later. Versions, dots in keys, `indexName` and
-`type: "block"` are built, and `schema-architecture.md` has them. What's left:
-
-### `index.json`
-
-```json
-{
-  "version": 1,
-  "project": "generic",
-  "site": {
-    "static": [{ "path": "public", "url": "/" }],
-    "output": [".output"],
-    "base": "/docs",
-    "address": "https://example.com"
-  },
-  "languages": [{ "code": "en" }, { "code": "fr", "folder": "content/fr" }]
-}
-```
-
-- `site.static`, `base`, `address` and `languages` replace what the framework
-  says. `site.output` adds to it.
-- Output folders are never published or listed. Naming one that has a collection
-  or static folder in it is a mistake, reported and not followed.
-
-### `collections/<name>.json`
-
-- **`route`**: the page an entry makes, such as `/blog/{path}`. `false` says that
-  entries have none. It goes over the framework's own answer. As with any route
-  that isn't certain, it's used once the dev server has served it.
-  - `{path}`: the file's path in the collection, without extension or index name
-  - `{name}`: the last part of that
-  - `{folder}`: the rest of it
-  - `{id}`: the entry's ID, as references have it
-  - `{lang}`: the language, empty for the default one
-  - `{fields.x}`: a field
-  - `{fields.date|year}`, `|month`, `|day`: a part of a date
-  - `|slug` as in filenames, and `|unnumbered`, which drops the `01-` or `2.`
-    that files are ordered by from each part
-  - An empty part leaves no double slash. A missing field means no route.
-
 ## 4. Content libraries
 
 In this order, each read from its config without running it, with the reader for

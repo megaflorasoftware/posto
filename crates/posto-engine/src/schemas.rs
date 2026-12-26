@@ -1,17 +1,16 @@
 //! The site's schemas: what the framework's own collections and `.posto/` say
 //! together.
 
-use posto_core::posto::check::{check_posto_collection, check_posto_index};
 use posto_core::posto::config::{
-    check_posto_names, merge_posto_config, parse_posto_collection, parse_posto_index, PostoConfig,
-    POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH,
+    check_posto_names, load_posto_config, merge_posto_config, PostoConfig,
 };
-use posto_core::posto::places::settle_places;
+use posto_core::posto::places::{check_described, check_routes, settle_places};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
+use posto_core::project::routes::FileRoute;
 use posto_core::project::{Derived, Project};
 use posto_core::schema::matching::index_names;
-use posto_core::{ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
+use posto_core::{Diagnostic, ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -56,6 +55,12 @@ impl Schemas {
             }
         }
         project.settle(root, &mut config, io);
+        if let Some(posto) = &posto {
+            let found = check_described(project, root, &config, posto, io);
+            if !found.is_empty() {
+                config.diagnostics.get_or_insert_default().extend(found);
+            }
+        }
         config.layout.index_names = index_names(&config);
         Schemas {
             root: root.to_string(),
@@ -82,47 +87,18 @@ impl Schemas {
         }
     }
 
+    /// Mistakes in `.posto/` that only show in the pages that entries make.
+    pub fn check_routes(&self, routes: &[FileRoute]) -> Vec<Diagnostic> {
+        let posto = self.posto.as_ref();
+        posto.map_or_else(Vec::new, |posto| {
+            check_routes(&self.root, &self.config, posto, routes)
+        })
+    }
+
     /// Whether the site's sources have schemas to fall back on.
     pub fn has_derived(&self) -> bool {
         self.derived.config.is_some()
     }
-}
-
-/// Preferences in `.posto/`: `index.json` for the site and
-/// `collections/<name>.json` for each collection. Malformed files count as
-/// missing, with a diagnostic; unreadable ones are errors.
-fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfig>, String> {
-    let mut config = PostoConfig::default();
-    if let Some(source) = io.read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))? {
-        let index = parse_posto_index(&source);
-        config.collection_order = index.collection_order;
-        config.media_sources = index.media_sources;
-        config.media_folders = index.media_folders;
-        config.frontmatter = index.frontmatter;
-        config.diagnostics = check_posto_index(&source);
-        config.newer = index.newer;
-    }
-    let directory = format!("{root}/{POSTO_COLLECTIONS_DIR}");
-    for file in io
-        .list_dir_files_optional(&directory, &["json"])?
-        .unwrap_or_default()
-    {
-        let Some(name) = file.name.strip_suffix(".json") else {
-            continue;
-        };
-        let Some(source) = io.read_text_file_optional(&file.path)? else {
-            continue;
-        };
-        // Whatever a newer version changed isn't a mistake.
-        if !config.newer {
-            let found = check_posto_collection(name, &source);
-            config.diagnostics.extend(found);
-        }
-        if let Some(settings) = parse_posto_collection(&source) {
-            config.collections.insert(name.to_string(), settings);
-        }
-    }
-    Ok((config != PostoConfig::default()).then_some(config))
 }
 
 fn resolve_effective_config(
@@ -159,7 +135,7 @@ mod tests {
     use super::*;
     use posto_core::posto::check::NEWER_VERSION;
     use posto_core::project::Project;
-    use posto_core::{Collection, Diagnostic, DirFile, MediaEntry, PathKind};
+    use posto_core::{Collection, DirFile, MediaEntry, PathKind};
     use std::collections::BTreeMap;
 
     /// Files in memory. One whose content is `None` can't be read.

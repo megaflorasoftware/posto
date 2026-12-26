@@ -779,3 +779,39 @@ fn renames_an_entry_of_a_real_site() {
         started.elapsed()
     );
 }
+
+/// A route from `.posto/` says where a page goes, also where the framework says
+/// nothing, and a redirect that leads there follows.
+#[test]
+fn links_follow_a_route_that_posto_was_told() {
+    let posts = |route: &str| format!(r#"{{ "path": "posts", "route": "{route}" }}"#);
+    let links = format!("{PAGE}[a](/blog/first/) [b](/blog/first/more)\n");
+    let files = |settings: &'static str| {
+        [
+            (".posto/collections/posts.json", settings),
+            ("posts/first.md", PAGE),
+            ("posts/2024/other.md", PAGE),
+            ("_redirects", "/old /blog/first 301\n/blog/first /x 301\n"),
+        ]
+    };
+    let rename = |route: &str, to: &str| {
+        let settings: &'static str = posts(route).leak();
+        let files = [&files(settings)[..], &[("about.md", links.as_str())]].concat();
+        renamed(&files, "posts/first.md", to)
+    };
+    let (after, left) = rename("/blog/{path}/", "posts/second.md");
+    let moved = "[a](/blog/second/) [b](/blog/first/more)\n";
+    assert_eq!(text(&after, "about.md"), moved);
+    let redirects = "/old /blog/second 301\n/blog/first /x 301\n";
+    assert_eq!(text(&after, "_redirects"), redirects);
+    assert_eq!(left, Vec::<String>::new());
+
+    // Another entry has that address already, or nobody knows the new one.
+    let (after, left) = rename("/blog/{name}/", "posts/other.md");
+    assert_eq!(format!("{PAGE}{}", text(&after, "about.md")), links);
+    assert_eq!(left, ["_redirects", "about.md"]);
+    // The address isn't made of the name.
+    let (after, left) = rename("/blog/{fields.title}/", "posts/second.md");
+    assert_eq!(format!("{PAGE}{}", text(&after, "about.md")), links);
+    assert_eq!(left, Vec::<String>::new());
+}

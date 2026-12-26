@@ -471,6 +471,16 @@ pub enum EntryLayout {
     Mixed,
 }
 
+/// Which page each entry of a collection makes, as `.posto/` has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EntryRoute {
+    /// They make none. Always `false`.
+    None(bool),
+    /// Its address, such as `/blog/{path}`: see `schema::route`.
+    Template(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Collection {
@@ -528,6 +538,9 @@ pub struct Collection {
     pub sort: Option<CollectionSort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Vec<String>>,
+    /// The page that each entry makes. The framework's own rules go without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<EntryRoute>,
     /// Template controls by field path; `filename` is the synthetic file name.
     /// Order matters (controlled templates run in it), so this is a list.
     #[serde(skip_serializing_if = "Option::is_none", with = "ordered_map")]

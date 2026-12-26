@@ -7,9 +7,14 @@ use super::definition::Place;
 use crate::project::data_document::{
     collection_entries, data_document_format, goes_by_place, parse_data_document,
 };
+use crate::project::described::shared_routes;
 use crate::project::folders::is_within;
+use crate::project::routes::FileRoute;
+use crate::project::Project;
 use crate::schema::matching::{contested, listed_types, named_folders};
-use crate::types::{Collection, DataFile, Diagnostic, EntryType, PathKind, ProjectIo, SiteConfig};
+use crate::types::{
+    Collection, DataFile, Diagnostic, EntryRoute, EntryType, PathKind, ProjectIo, SiteConfig,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -58,6 +63,76 @@ pub fn settle_places(
         }
     }
     report_shared_files(root, config, posto, io, &mut found);
+    found
+}
+
+/// What `.posto/` says of the site that isn't so: folders that aren't there,
+/// output that can't be, and routes that no entry can have.
+pub fn check_described(
+    project: &Project,
+    root: &str,
+    config: &SiteConfig,
+    posto: &PostoConfig,
+    io: &dyn ProjectIo,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    if !posto.newer {
+        let mut report = Report::index();
+        posto.site.report_missing(root, io, &mut report);
+        let output = project.output_paths(root, io);
+        for folder in posto.site.static_folders.iter().flatten() {
+            if output.iter().any(|path| is_within(&folder.path, path)) {
+                let reason = format!(
+                    "names {}, which the site's build writes, so it isn't used",
+                    folder.path
+                );
+                report.add("bad-static-folder", "site.static", reason);
+            }
+        }
+        for (folder, kept) in project.site_output(&posto.site, root, io).refused {
+            let name = if folder.is_empty() { "." } else { &folder };
+            let reason = format!(
+                "names {name}, which {kept}. Posto goes on listing and publishing it, as that \
+                 isn't something a build writes"
+            );
+            report.add("bad-output", "site.output", reason);
+        }
+        found.append(&mut report.found);
+    }
+    for (name, settings) in &posto.collections {
+        let mut content = config.content.iter();
+        let collection = content.find(|collection| collection.name == *name);
+        let (Some(EntryRoute::Template(route)), Some(collection)) = (&settings.route, collection)
+        else {
+            continue;
+        };
+        let reason = project.mistake_in_route(config, collection, route);
+        if let Some(reason) = reason.filter(|_| posto.knows_format_of(settings)) {
+            let mut report = Report::collection(name);
+            report.add("bad-route", "route", reason);
+            found.append(&mut report.found);
+        }
+    }
+    found
+}
+
+/// Routes that give several entries one address. `routes` are the site's, by
+/// [`Project::file_routes`].
+pub fn check_routes(
+    root: &str,
+    config: &SiteConfig,
+    posto: &PostoConfig,
+    routes: &[FileRoute],
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (name, reason) in shared_routes(config, root, routes) {
+        let settings = posto.collections.get(name);
+        if settings.is_some_and(|settings| posto.knows_format_of(settings)) {
+            let mut report = Report::collection(name);
+            report.add("shared-route", "route", reason);
+            found.append(&mut report.found);
+        }
+    }
     found
 }
 

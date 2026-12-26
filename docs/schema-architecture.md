@@ -43,6 +43,10 @@ to ask:
   every template syntax is kept, and there are no IDs or names.
 - What's about the site goes to the framework.
 - What a change affects, what tools write, and the pages of entries are added up.
+- What `.posto/` says of the site goes over all of that. `Project::layout`,
+  `output_paths`, `site_address` and `dev_server` read it from the index themselves
+  (`posto::site::SiteSettings`), and `file_routes` has the routes of collections in
+  it. The framework can't be asked past its `Project`, so no caller can miss it.
 
 **Names.** When two sources have a collection of the same name, the second gets
 its source's name in front: `velite-posts`. The framework's own source is the
@@ -237,6 +241,13 @@ still means the same later.
   "version": 1,
   "project": "hugo",
   "collections": { "order": ["posts", "authors"] },
+  "site": {
+    "static": [{ "path": "assets", "url": "/assets" }],
+    "output": ["www"],
+    "base": "/docs",
+    "address": "https://example.com"
+  },
+  "languages": [{ "code": "en" }, { "code": "fr", "folder": "content/fr" }],
   "frontmatter": "toml",
   "dev": { "command": "hugo server --port {port}" },
   "media": {
@@ -260,6 +271,7 @@ a mistake in it.
   "include": ["**/*.md"],
   "exclude": ["**/_index.md"],
   "layout": "bundle",
+  "route": "/{lang}/blog/{path}",
   "fields": {
     "title": { "type": "string", "label": "Title", "required": true },
     "status": { "type": "select", "options": { "values": ["draft", "live"] } },
@@ -285,6 +297,43 @@ to give a type to an `unsupported` one. A field the framework doesn't have is
 added only when it has a `type`. In a collection `.posto/` defines, `fields` is
 the whole schema; without any, fields are inferred. Existing files keep working
 unchanged.
+
+**The site.** `site.static`, `site.base`, `site.address` and `languages` replace
+what the framework says, and `site.output` adds to it. A base path is only used
+where the framework has a use for it (`ProjectAdapter::base_use`): some add it to
+addresses in a text themselves, and Zola's server leaves it out. The first
+language is the default.
+
+An output folder isn't listed, watched or published, so a wrong one would hide
+content or leave it out of the site. One that is the site, or that has a collection,
+a static or media folder, the site's schemas or `.posto/` in it is reported and not
+followed (`project::described`). That takes the sites' collections, which are only
+read for this when there is a `site.output`. Where a generic site has its static
+files is a guess, and gives way.
+
+**Routes.** `route` is a template for the page that an entry makes, or `false`. It
+goes over all that the framework and its list of pages say of the collection's
+entries. A route is never certain, so it's used once the dev server has served it.
+Links to a page do follow a renamed entry by it, as it was told and not guessed.
+
+- `schema::route` has the tokens. A bare name is one of those, so that new ones can
+  come later: a field is always `{fields.x}`. A template with a mistake says nothing.
+- `{path}` is without extension, language and index name (`schema::languages`),
+  `{name}` its last part and `{folder}` the rest. `{id}` is what references have,
+  and `{lang}` is empty for the default language.
+- What isn't known gives no route: a field without a value, a date that isn't one,
+  frontmatter that can't be read, or a value that `|slug` leaves nothing of. An empty
+  part of a path does no harm, and leaves no double slash.
+- Entries of a data file have routes too, but no path of their own.
+- Entries with one address have `FileRoute.shared`. Then nobody knows which file a
+  page is from, and links to it are only reported. The notice comes once for each
+  collection, from the routes themselves (`Schemas::check_routes`), as it changes
+  with the entries.
+
+**Filters.** `schema::template` has the tokens of all templates but those for labels
+and references: `|slug`, `|unnumbered`, `|year`, `|month` and `|day`, applied in
+order. An unknown one leaves the token as it is, except in a route, where it's a
+mistake. `packages/core/src/site/config.ts` has the same for forms on phones.
 
 **Dots.** A key in `fields` is the field's own name, dots and all, and the fields
 of an object are only in its `fields`. A dotted key that could be meant as a path

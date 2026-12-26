@@ -4,11 +4,13 @@
 use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
+use posto_core::project::routes::SiteFiles;
 use posto_core::project::Project;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Field, FileEntry, FileGroup, PathSegment, SiteConfig};
 use posto_engine::current_file::save_over;
 use posto_engine::editor_tabs::{default_editor_tab_for_file, editor_tabs_for_file, EditorTab};
+use posto_engine::file_groups::load_physical_groups;
 use posto_engine::form::Form;
 use posto_engine::mobile;
 use posto_engine::schemas::Schemas;
@@ -573,4 +575,43 @@ fn a_data_folder_with_records_alike_is_one_collection() {
         assert_eq!(made, format!("{data}/people/untitled.yml"));
         assert!(!site.read(&made).contains("---"), "{}", site.read(&made));
     }
+}
+
+#[test]
+fn an_entry_has_the_page_that_posto_says() {
+    let of = |route: &str| {
+        let settings = format!(
+            r#"{{ "path": "people", "include": ["**/*.yml", "**/*.svx"], "route": "{route}",
+                 "fields": {{ "slug": {{ "type": "string" }} }} }}"#
+        );
+        let site = Site::new(&[
+            (
+                ".posto/index.json",
+                r#"{ "languages": [{ "code": "en" }, { "code": "fr" }] }"#,
+            ),
+            (".posto/collections/people.json", settings.as_str()),
+            ("people/team/jane.yml", "slug: Jane D\n"),
+            ("people/team/jane.fr.yml", "slug: Jane F\n"),
+            ("people/bob/index.svx", "---\nslug: bob\n---\n"),
+        ]);
+        let groups = load_physical_groups(&site.root, &site.config).expect("listed");
+        let pages = site.project.file_routes(&SiteFiles {
+            root: &site.root,
+            config: &site.config,
+            groups: &groups,
+            io: &NativeIo,
+        });
+        let mut pages: Vec<_> = pages.into_iter().map(|page| page.route).collect();
+        pages.sort();
+        pages
+    };
+    assert_eq!(
+        of("/p/{lang}/{path}"),
+        ["/p/bob", "/p/fr/team/jane", "/p/team/jane"]
+    );
+    assert_eq!(of("/p/{folder}/{name}.{lang}")[1], "/p/team/jane.");
+    assert_eq!(
+        of("/{fields.slug|slug}/"),
+        ["/bob/", "/jane-d/", "/jane-f/"]
+    );
 }

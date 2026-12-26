@@ -96,6 +96,8 @@ export interface Collection {
   sort?: { by: string; direction: "asc" | "desc" };
   /** Entry filenames pinned to the top of the collection, in order. */
   pinned?: string[];
+  /** The page that each entry makes, or `false` for none. Rust works it out. */
+  route?: string | false;
   /** Item-level template controls, by {@link fieldKey}. `filename` is the
    * synthetic file-name field. */
   fieldSchemas?: Record<string, FieldTemplateSchema>;
@@ -233,7 +235,33 @@ function filenameFieldName(entry: Collection, token: string, explicitField = fal
   return token;
 }
 
-const FIELD_TEMPLATE_TOKEN = /\{(?:fields\.)?([^}|]+)(\|slug)?\}/g;
+const FIELD_TEMPLATE_TOKEN =
+  /\{(?:fields\.)?([^}|]+)((?:\|(?:slug|unnumbered|year|month|day))*)\}/g;
+
+const DATE_TEXT =
+  /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(?:[Tt]|[ \t]+)\d{1,2}:\d{2}(?::\d{2}(?:\.\d*)?)?(?:[ \t]*(?:Z|[+-]\d{1,2}(?::?\d{2})?))?)?$/;
+
+/** What one filter of a template makes of a text, as in Rust's
+ * `schema::template`. Null for a part of a date that isn't one. */
+function filteredBy(filter: string, text: string): string | null {
+  if (filter === "slug") return slugify(text);
+  if (filter === "unnumbered") {
+    const unnumbered = (part: string) =>
+      part.replace(/^\d+(?=[-._ ]*[-._])[-._ ]+(?=[^\d\-._ ])/, "");
+    return text.split("/").map(unnumbered).join("/");
+  }
+  const date = DATE_TEXT.exec(text.trim());
+  return date ? date[["year", "month", "day"].indexOf(filter) + 1].padStart(2, "0") : null;
+}
+
+/** What a value is after the filters of a token, such as `|year|slug`. */
+function filtered(filters: string, text: string): string | null {
+  const names = filters.split("|").filter(Boolean);
+  return names.reduce<string | null>(
+    (value, name) => (value === null ? null : filteredBy(name, value)),
+    text.trim(),
+  );
+}
 
 /** One key for a field and those it's in, as Rust's `field_key`: `seo.title` for
  * `title` in `seo`, and `seo\\.title` for a field with that whole name. */
@@ -265,7 +293,8 @@ export function valueNamed(values: Record<string, unknown>, name: string): unkno
 }
 
 /** Expands field tokens shared by filename and media-folder templates.
- * `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
+ * `{fields.x}` (or `{x}`) inserts the trimmed scalar, as its filters have it:
+ * `|slug` slugifies it.
  * A dot leads into an object, unless a field has the whole name.
  * Returns null while any referenced field is missing or empty. */
 export function expandFieldTemplate(
@@ -273,25 +302,24 @@ export function expandFieldTemplate(
   values: Record<string, unknown>,
 ): string | null {
   let missing = false;
-  const expanded = template.replace(FIELD_TEMPLATE_TOKEN, (_, name: string, filter?: string) => {
+  const expanded = template.replace(FIELD_TEMPLATE_TOKEN, (_, name: string, filters: string) => {
     const text = scalarString(valueNamed(values, name));
-    if (text.trim() === "") {
-      missing = true;
-      return "";
-    }
-    return filter ? slugify(text) : text.trim();
+    const value = text.trim() === "" ? null : filtered(filters, text);
+    missing ||= value === null;
+    return value ?? "";
   });
   return missing ? null : expanded;
 }
 
 interface FilenameFieldToken {
   name: string;
-  slugged: boolean;
+  /** What has to leave something of the value for a file to follow it. */
+  filters: string;
 }
 
 /** Field dependencies in a filename pattern. Primary/slug aliases retain
- * their legacy slugified behavior; explicit fields are raw unless `|slug`
- * is present. */
+ * their legacy slugified behavior; explicit fields are raw unless a filter
+ * says otherwise. */
 function filenameFieldTokens(pattern: string, entry: Collection): FilenameFieldToken[] {
   const tokens: FilenameFieldToken[] = [];
   for (const match of pattern.matchAll(FIELD_TEMPLATE_TOKEN)) {
@@ -300,7 +328,8 @@ function filenameFieldTokens(pattern: string, entry: Collection): FilenameFieldT
     if (!explicitField && (DATE_TOKENS as readonly string[]).includes(token)) continue;
     const name = filenameFieldName(entry, token, explicitField);
     if (!name) continue;
-    tokens.push({ name, slugged: Boolean(match[2]) || token === "primary" || token === "slug" });
+    const slugged = token === "primary" || token === "slug";
+    tokens.push({ name, filters: match[2] + (slugged ? "|slug" : "") });
   }
   return tokens;
 }
@@ -309,8 +338,8 @@ function filenameFieldTokens(pattern: string, entry: Collection): FilenameFieldT
  * Expands a filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
  * `{minute}`/`{second}` from the current time (or `dates` overrides), and
  * `{primary}`/`{slug}`/`{fields.x}`/`{x}` from `values` (resolved via
- * {@link filenameFieldName}). Explicit fields are inserted raw; adding
- * `|slug` slugifies them. The primary/slug aliases remain slugified for
+ * {@link filenameFieldName}). Explicit fields are inserted raw, unless
+ * a filter such as `|slug` or `|year` makes something else of them. The primary/slug aliases remain slugified for
  * backwards compatibility.
  */
 export function generateFilename(
@@ -322,15 +351,14 @@ export function generateFilename(
   const dateTokens = { ...currentDateTokens(), ...dates };
   return pattern
     .replace(/\{(year|month|day|hour|minute|second)\}/g, (_, token: string) => dateTokens[token])
-    .replace(FIELD_TEMPLATE_TOKEN, (match: string, token: string, filter?: string) => {
+    .replace(FIELD_TEMPLATE_TOKEN, (match: string, token: string, filters: string) => {
       const explicitField = match.startsWith("{fields.");
       const name = filenameFieldName(entry, token, explicitField);
       if (name === null) return "untitled"; // `{primary}` with no primary field
       const text = scalarString(valueNamed(values, name));
       if (text === "") return "";
-      const slugged =
-        Boolean(filter) || (!explicitField && (token === "primary" || token === "slug"));
-      return slugged ? slugify(text) : text.trim();
+      const alias = !explicitField && (token === "primary" || token === "slug");
+      return filtered(alias ? `${filters}|slug` : filters, text) ?? "";
     });
 }
 
@@ -405,8 +433,7 @@ export function renamedFilename(
   if (fields.length === 0) return null;
   for (const token of filenameFieldTokens(pattern, entry)) {
     const text = scalarString(valueNamed(values, token.name));
-    if (text.trim() === "") return null;
-    if (token.slugged && slugify(text) === "") return null;
+    if (!filtered(token.filters, text)) return null;
   }
   const dates: Record<string, string> = {};
   const captured: string[] = [];

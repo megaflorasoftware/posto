@@ -928,7 +928,7 @@ fn a_site_comes_with_what_is_wrong_with_it() {
         let info = detect_project(&site.root, &NativeIo).expect("project");
         let adapter = &Project::from(info.kind);
         let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
-        assert_eq!(project.notices, site_notices(&info, &schemas));
+        assert_eq!(project.notices, site_notices(&info, &schemas, &[]));
         project.notices
     };
     let codes: Vec<_> = notices(&site)

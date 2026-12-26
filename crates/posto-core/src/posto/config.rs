@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! .posto/index.json               settings of the site (version, project,
+//!                                 static folders, address, languages,
 //!                                 collection order, frontmatter, media)
 //! .posto/collections/<name>.json  a collection, by its `name`
 //! ```
@@ -17,10 +18,11 @@
 //! TypeScript byte for byte: objects keep JavaScript's key order and print
 //! through `JSON.stringify(doc, null, 2)` rules (see `crate::jsext`).
 
-use super::check::{child, Report};
+use super::check::{check_posto_collection, check_posto_index, child, Report};
 use super::definition::{
     key_of_field, media_folder, parse_definition, report_unknown_field, Definition, BLOCK,
 };
+use super::site::SiteSettings;
 use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{
     js_key_order, js_number, js_trim, parse_json, parse_json_whole, stringify_pretty,
@@ -30,10 +32,12 @@ use crate::project::folders::is_within;
 use crate::schema::filename::{pattern_fields, template_fields};
 use crate::schema::matching::named_folders;
 use crate::schema::names::{field_key, field_named, names_in_key};
+use crate::schema::route::{mistake_in, route_fields};
 use crate::schema::validate::{is_choice, wrong_kind};
 use crate::types::{
-    CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
-    MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
+    CdnSource, Collection, CollectionSort, Diagnostic, EntryRoute, EntryType, Field,
+    FieldTemplateSchema, MediaEntry, ProjectIo, SiteConfig, SortDirection, TemplateEditBehavior,
+    UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -70,6 +74,8 @@ pub struct PostoCollectionSettings {
     /// New-entry filename template.
     pub filename: Option<String>,
     pub sort: Option<PostoSort>,
+    /// The page that each entry makes.
+    pub route: Option<EntryRoute>,
     /// Entry filenames pinned to the top of the collection, in order.
     pub pinned: Option<Vec<String>>,
     /// Templates shown beside item fields, but shared by the collection.
@@ -96,6 +102,8 @@ pub struct PostoConfig {
     pub media_folders: Vec<MediaEntry>,
     /// Frontmatter format of new files.
     pub frontmatter: Option<FrontmatterFormat>,
+    /// What the site is like, besides what its framework says.
+    pub site: SiteSettings,
     /// What's wrong with the files.
     pub diagnostics: Vec<Diagnostic>,
     /// The index is of a version this Posto doesn't know, and so is all of
@@ -121,6 +129,7 @@ pub struct PostoIndex {
     pub media_sources: Option<Vec<CdnSource>>,
     pub media_folders: Vec<MediaEntry>,
     pub frontmatter: Option<FrontmatterFormat>,
+    pub site: SiteSettings,
     /// It's of a version this Posto doesn't know.
     pub newer: bool,
 }
@@ -163,6 +172,7 @@ pub fn parse_posto_index(source: &str) -> PostoIndex {
         frontmatter: doc
             .get("frontmatter")
             .and_then(|format| FrontmatterFormat::deserialize(format).ok()),
+        site: SiteSettings::parse(doc),
         newer: newer_version(doc).is_some(),
     }
 }
@@ -197,6 +207,16 @@ fn template_behavior(value: Option<&Value>, field_name: &str) -> TemplateEditBeh
         // arbitrary field templates are manual unless explicitly opted in.
         _ if field_name == "filename" => TemplateEditBehavior::Controlled,
         _ => TemplateEditBehavior::Manual,
+    }
+}
+
+fn parse_route(value: &Value) -> Option<EntryRoute> {
+    match value {
+        Value::Bool(false) => Some(EntryRoute::None(false)),
+        Value::String(route) if mistake_in(route).is_none() => {
+            Some(EntryRoute::Template(route.clone()))
+        }
+        _ => None,
     }
 }
 
@@ -258,12 +278,51 @@ pub fn parse_posto_collection(source: &str) -> Option<PostoCollectionSettings> {
         entry_name: optional_string(doc.get("entryName")),
         filename: optional_string(doc.get("filename")),
         sort: parse_sort(doc.get("sort")),
+        route: doc.get("route").and_then(parse_route),
         pinned: string_array(doc.get("pinned")),
         fields: parse_fields(doc.get("fields")),
         definition: parse_definition(doc),
         newer: newer_version(doc).is_some(),
     };
     (settings != PostoCollectionSettings::default()).then_some(settings)
+}
+
+/// Preferences in `.posto/`: `index.json` for the site and
+/// `collections/<name>.json` for each collection. Malformed files count as
+/// missing, with a diagnostic; unreadable ones are errors.
+pub fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfig>, String> {
+    let mut config = PostoConfig::default();
+    if let Some(source) = io.read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))? {
+        let index = parse_posto_index(&source);
+        config.collection_order = index.collection_order;
+        config.media_sources = index.media_sources;
+        config.media_folders = index.media_folders;
+        config.frontmatter = index.frontmatter;
+        config.site = index.site;
+        config.diagnostics = check_posto_index(&source);
+        config.newer = index.newer;
+    }
+    let directory = format!("{root}/{POSTO_COLLECTIONS_DIR}");
+    for file in io
+        .list_dir_files_optional(&directory, &["json"])?
+        .unwrap_or_default()
+    {
+        let Some(name) = file.name.strip_suffix(".json") else {
+            continue;
+        };
+        let Some(source) = io.read_text_file_optional(&file.path)? else {
+            continue;
+        };
+        // Whatever a newer version changed isn't a mistake.
+        if !config.newer {
+            let found = check_posto_collection(name, &source);
+            config.diagnostics.extend(found);
+        }
+        if let Some(settings) = parse_posto_collection(&source) {
+            config.collections.insert(name.to_string(), settings);
+        }
+    }
+    Ok((config != PostoConfig::default()).then_some(config))
 }
 
 /// Overlays `.posto` settings onto the derived config, matching collections by
@@ -284,6 +343,13 @@ pub fn merge_posto_config(config: &SiteConfig, posto: Option<&PostoConfig>) -> S
     }
     if let Some(format) = posto.and_then(|posto| posto.frontmatter) {
         merged.frontmatter = Some(format);
+    }
+    if let Some(languages) = posto.and_then(|posto| posto.site.languages.as_ref()) {
+        merged.languages.clone_from(languages);
+        let codes = languages
+            .iter()
+            .map(|language| language.code.to_lowercase());
+        merged.name_languages = codes.collect();
     }
     let sources = posto
         .and_then(|posto| posto.media_sources.as_deref())
@@ -427,6 +493,9 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
         }
         if let Some(sort) = &settings.sort {
             entry.sort = Some(sort.clone());
+        }
+        if let Some(route) = &settings.route {
+            entry.route = Some(route.clone());
         }
         if let Some(pinned) = &settings.pinned {
             entry.pinned = Some(pinned.clone());
@@ -648,6 +717,9 @@ fn check_templates(entry: &Collection, settings: &PostoCollectionSettings, repor
     };
     if let Some(template) = &settings.entry_name {
         check("entryName", entry_name_fields(template));
+    }
+    if let Some(EntryRoute::Template(route)) = &settings.route {
+        check("route", route_fields(route).collect());
     }
     if let Some(template) = &settings.filename {
         check("filename", pattern_fields(template, entry));

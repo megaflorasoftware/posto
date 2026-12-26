@@ -8,7 +8,9 @@ mod shortcodes;
 mod site;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
-use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::adapter::{
+    BaseUse, DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter,
+};
 use crate::project::content_source::{
     BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
@@ -20,7 +22,7 @@ use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::types::{ProjectIo, SiteConfig};
 use config::{eleventy_output, eleventy_server, CONFIGS, TYPESCRIPT_CONFIGS};
 use content::load_eleventy_config;
-use layout::eleventy_layout;
+use layout::{adds_base, eleventy_layout};
 use routes::{eleventy_page_list, eleventy_routes};
 use shortcodes::ELEVENTY_SHORTCODES;
 use site::EleventySite;
@@ -46,6 +48,13 @@ impl ProjectAdapter for EleventyAdapter {
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
         eleventy_layout(root, io, &eleventy_output(root, io))
+    }
+
+    fn base_use(&self, root: &str, io: &dyn ProjectIo) -> BaseUse {
+        BaseUse {
+            in_text: !adds_base(root, io),
+            in_preview: true,
+        }
     }
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {

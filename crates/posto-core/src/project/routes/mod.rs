@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 /// A page that a file makes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileRoute {
     /// The file, by [`FileEntry::key`].
     pub file: String,
@@ -29,6 +29,9 @@ pub struct FileRoute {
     pub route: String,
     /// The page is sure to be there. Otherwise only the dev server knows.
     pub certain: bool,
+    /// `.posto/` gives another file the same address, so nobody knows which of
+    /// them is there.
+    pub shared: bool,
 }
 
 impl FileRoute {
@@ -38,6 +41,7 @@ impl FileRoute {
             file: file.to_string(),
             route: encoded_path(path),
             certain,
+            shared: false,
         }
     }
 }
@@ -89,6 +93,17 @@ pub(crate) fn is_page(route: &str) -> bool {
     !name.contains('.') || name.ends_with(".html") || name.ends_with(".htm")
 }
 
+/// Marks the routes that several files have.
+pub(crate) fn mark_shared(routes: &mut [FileRoute]) {
+    let mut files: HashMap<String, usize> = HashMap::new();
+    for page in routes.iter() {
+        *files.entry(page_key(&page.route)).or_default() += 1;
+    }
+    for page in routes {
+        page.shared = files[&page_key(&page.route)] > 1;
+    }
+}
+
 /// The pages of a site by file, and its files by page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RouteIndex {
@@ -129,6 +144,10 @@ impl RouteIndex {
             return;
         }
         pages.push(number);
+        if page.shared {
+            self.routes.push(page);
+            return;
+        }
         let first = self.by_page.entry(page_key(&page.route)).or_insert(number);
         if page.certain && *first != number && !self.routes[*first].certain {
             *first = number;
@@ -146,6 +165,14 @@ impl RouteIndex {
     pub fn file_at(&self, route: &str) -> Option<&str> {
         let page = self.by_page.get(&page_key(route))?;
         Some(&self.routes[*page].file)
+    }
+
+    /// The keys of all files with a page at `route`.
+    pub fn files_at<'a>(&'a self, route: &str) -> impl Iterator<Item = &'a str> {
+        let page = page_key(route);
+        let pages = self.routes.iter();
+        let same = pages.filter(move |known| page_key(&known.route) == page);
+        same.map(|known| known.file.as_str())
     }
 
     /// Every page that's sure to be there, those nearest to the site's first
@@ -260,6 +287,7 @@ impl PageList {
                 file: key,
                 route: if route.is_empty() { "/" } else { route }.to_string(),
                 certain: true,
+                shared: false,
             })
         });
         Some(routes.collect())
