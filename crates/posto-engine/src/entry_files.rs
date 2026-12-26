@@ -5,25 +5,10 @@ use crate::current_file::FileChanges;
 use crate::file_paths::names_for_question;
 use crate::new_file::{same_entry, EntryName};
 use posto_core::project::Project;
+use posto_core::schema::languages::name_parts;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileEntry, FileGroup, Language, SiteConfig};
 use std::collections::HashSet;
-
-/// `first`, `.fr` and `.md` of `first.fr.md`, where French is one of the
-/// site's languages. The one that needs no name has none.
-fn name_parts<'a>(name: &'a str, languages: &[Language]) -> (&'a str, &'a str, &'a str) {
-    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
-        Some(dot) => name.split_at(dot),
-        None => (name, ""),
-    };
-    let language = stem.rfind('.').filter(|dot| {
-        let code = &stem[dot + 1..];
-        let mut languages = languages.iter();
-        *dot > 0 && languages.any(|language| language.code.eq_ignore_ascii_case(code))
-    });
-    let (stem, language) = stem.split_at(language.unwrap_or(stem.len()));
-    (stem, language, extension)
-}
 
 /// The language that an entry's file has in its name: `fr` for `first.fr.md`.
 pub fn language_in_name<'a>(name: &'a str, languages: &[Language]) -> Option<&'a str> {

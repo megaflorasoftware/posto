@@ -112,6 +112,10 @@ export default defineConfig({
               label: "Describing collections",
               slug: "frameworks/describing-collections",
             },
+            {
+              label: "Describing a whole site",
+              slug: "frameworks/describing-a-site",
+            },
             { label: "CDN media", slug: "frameworks/cdn-media" },
             {
               label: "Contributing to Posto",

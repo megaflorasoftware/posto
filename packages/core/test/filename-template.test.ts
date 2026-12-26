@@ -84,3 +84,28 @@ test("keys tell a dotted name from a path, as Rust's do", () => {
     expect(namesInKey(key)).toEqual(names);
   }
 });
+
+test("filters make something else of a value, as Rust's do", () => {
+  const given = { title: "2. Hello World", date: "2024-5-01T10:00:00Z", slug: "日本" };
+  const dated = "{fields.date|year}-{fields.date|month}-{fields.title|unnumbered|slug}.md";
+  expect(generateFilename(dated, blog, given)).toBe("2024-05-hello-world.md");
+  expect(expandFieldTemplate(dated, given)).toBe("2024-05-hello-world.md");
+  expect(generateFilename("{primary|unnumbered}.md", blog, given)).toBe("hello-world.md");
+  expect(generateFilename("{fields.title|year}.md", blog, given)).toBe(".md");
+  expect(expandFieldTemplate("{title|year}", given)).toBeNull();
+  expect(renamedFilename("{fields.title|year}.md", blog, given, "a.md")).toBeNull();
+  expect(renamedFilename(dated, blog, given, "a.md")).toBe("2024-05-hello-world.md");
+  expect(expandFieldTemplate("a{slug|slug}", given)).toBe("a");
+  expect(generateFilename("{title|upper}.md", blog, given)).toBe("{title|upper}.md");
+  for (const [name, expected] of [
+    ["01-intro", "intro"],
+    ["10_a/2-b/c", "a/b/c"],
+    ["404", "404"],
+    ["01-", "01-"],
+    ["3 things", "3 things"],
+    ["2024-05-01-hello", "2024-05-01-hello"],
+    ["1.2-notes", "1.2-notes"],
+  ]) {
+    expect(expandFieldTemplate("{name|unnumbered}", { name })).toBe(expected);
+  }
+});

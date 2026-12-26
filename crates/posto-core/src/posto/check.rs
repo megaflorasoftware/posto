@@ -9,9 +9,11 @@ use super::definition::{
     block_key, data_format, field_option_applies, is_index_name, is_negated, media_folder,
     site_path, takes_children, BLOCK, PLACES,
 };
+use super::site::check_site;
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
 use crate::schema::matching::is_content_extension;
+use crate::schema::route::mistake_in;
 use crate::schema::validate::compiled;
 use crate::types::{Diagnostic, Pattern};
 use serde::Deserialize;
@@ -81,6 +83,7 @@ pub fn check_posto_index(source: &str) -> Vec<Diagnostic> {
     let Some(doc) = checked(source, &SCHEMA, &mut report) else {
         return report.found;
     };
+    check_site(&doc, &mut report);
     let media = |name: &str| {
         let items = doc.get("media").and_then(|media| media.get(name));
         items.and_then(Value::as_array).into_iter().flatten()
@@ -146,6 +149,10 @@ pub fn check_posto_collection(name: &str, source: &str) -> Vec<Diagnostic> {
         return report.found;
     };
     check_place(&doc, &mut report);
+    let route = doc.get("route").and_then(Value::as_str);
+    if let Some(reason) = route.and_then(mistake_in) {
+        report.add("bad-route", "route", reason);
+    }
     if let Some(fields) = doc.get("fields").and_then(Value::as_object) {
         check_fields(fields, "fields", false, &mut report);
     }

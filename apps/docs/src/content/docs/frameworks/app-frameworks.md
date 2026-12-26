@@ -30,6 +30,7 @@ For typed forms, new entries, and references, [describe the collections](/framew
 ```json
 {
   "path": "content/posts",
+  "route": "/blog/{path}",
   "fields": {
     "title": { "type": "string", "required": true },
     "date": { "type": "date" }
@@ -37,17 +38,19 @@ For typed forms, new entries, and references, [describe the collections](/framew
 }
 ```
 
+`route` is the page that each entry makes. See [complete examples](/frameworks/describing-a-site/) for SvelteKit and Next.js.
+
 The exception is a site with a content library that Posto can read, whose collections it finds by itself: [Nuxt Content](/frameworks/nuxt-content/), or [Content Collections and Velite](/frameworks/content-libraries/).
 
 ## Preview
 
 Posto runs the site's `dev` script. Without one, it runs the framework's own command. `basePath` in Next.js, `app.baseURL` in Nuxt, `paths.base` in SvelteKit, and `base` in Vite's config count, if they're written out in the config. From version 3, SvelteKit has its settings in Vite's config, where Posto doesn't read them.
 
-Posto doesn't know which page shows an entry, so the preview doesn't follow the file you open. Go to the page in the preview itself. For a Vite site, that's different for its HTML files, which are pages themselves.
+If a collection has a `route`, the preview follows the file you open. Otherwise Posto doesn't know which page shows an entry, so go to the page in the preview itself. For a Vite site, that's different for its HTML files, which are pages themselves.
 
 ## Static files
 
-New images go in the folder above, or in the one that the config names: `publicDir` for Vite, SolidStart, TanStack Start, and React Router, `dir.public` for Nuxt, and `files.assets` for SvelteKit.
+New images go in the folder above, or in the one that the config names: `publicDir` for Vite, SolidStart, TanStack Start, and React Router, `dir.public` for Nuxt, and `files.assets` for SvelteKit. If that's in a place where Posto doesn't read it, set [`site.static`](/frameworks/describing-collections/#how-the-site-is-served), and `site.base` for the path that the site is under.
 
 ## Several projects in a repository
 

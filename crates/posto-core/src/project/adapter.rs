@@ -183,6 +183,15 @@ pub trait ComponentSchemaSource: Send + Sync {
     }
 }
 
+/// Where a site's base path is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseUse {
+    /// The framework doesn't add it to the addresses in a text.
+    pub in_text: bool,
+    /// The framework's server has the pages under it too.
+    pub in_preview: bool,
+}
+
 /// How a site is built and served. What its entries are is up to its
 /// [`ContentSource`]s, of which a framework can be one itself.
 pub trait ProjectAdapter: Send + Sync {
@@ -211,6 +220,19 @@ pub trait ProjectAdapter: Send + Sync {
     /// Where the site keeps its static files and images. It has nothing in it
     /// that the framework's builds write.
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
+    /// Whether [`ProjectAdapter::layout`] is only a guess, as where files are is
+    /// up to a tool that nobody knows.
+    fn guesses_layout(&self) -> bool {
+        false
+    }
+    /// Who has to know the path that the site is under: whoever writes an
+    /// address in a text, and whoever asks its server for a page.
+    fn base_use(&self, _root: &str, _io: &dyn ProjectIo) -> BaseUse {
+        BaseUse {
+            in_text: true,
+            in_preview: true,
+        }
+    }
     /// What a change to the site's files affects, besides what kind of project
     /// it is. For a framework that is a source too, this has the rules for its
     /// content as well.

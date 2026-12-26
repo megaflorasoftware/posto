@@ -307,10 +307,11 @@ fn documents_have_addresses_without_the_base() {
         layout.url_of("/site", "/site/public/img/a.png").as_deref(),
         Some("/img/a.png")
     );
-    for address in ["/img/a.png", "/docs/img/a.png"] {
-        let files = layout.files_at("/site", address);
-        assert_eq!(files[0], "/site/public/img/a.png");
-    }
+    let files = layout.files_at("/site", "/img/a.png");
+    assert_eq!(files[0], "/site/public/img/a.png");
+    // The pages of the preview have it.
+    let server = site.project.dev_server("/site", &site.io).unwrap();
+    assert_eq!(server.base_path, "/docs");
     // Nuxt itself doesn't.
     let nuxt = Project::from(ProjectType::Nuxt).layout("/site", &site.io);
     assert_eq!(

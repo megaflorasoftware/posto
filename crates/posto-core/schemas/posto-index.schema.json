@@ -28,6 +28,37 @@
         "generic"
       ]
     },
+    "site": {
+      "description": "How the site is built and served, where Posto can't tell from its framework.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "static": {
+          "description": "The folders whose files the site serves as they are, instead of those that Posto worked out. New images go in the first.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/static" }
+        },
+        "output": {
+          "description": "Folders that the site's build writes, relative to the site, besides those that Posto knows. They aren't listed or watched, and not published unless they're committed. One with a collection or a static folder in it isn't followed.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "base": {
+          "description": "The path that all of the site is under, such as `/docs`. `/` for a site at the top of its domain.",
+          "type": "string"
+        },
+        "address": {
+          "description": "The site's public address, such as `https://example.com`.",
+          "type": "string"
+        }
+      }
+    },
+    "languages": {
+      "description": "The languages that the site's content is in, the default one first. An entry's language is in its name, as in `first.fr.md`, or in its folder.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/language" }
+    },
     "collections": {
       "type": "object",
       "additionalProperties": false,
@@ -71,6 +102,36 @@
     }
   },
   "$defs": {
+    "static": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "description": "The folder, relative to the site. `.` is the site itself.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The address its files are under, such as `/images`. `/` without it. The site's `base` isn't part of it.",
+          "type": "string"
+        }
+      }
+    },
+    "language": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "description": "As files have it in their names: `fr` in `first.fr.md`.",
+          "type": "string"
+        },
+        "folder": {
+          "description": "The folder with this language's content, relative to the site, if it has one of its own.",
+          "type": "string"
+        }
+      }
+    },
     "folder": {
       "type": "object",
       "additionalProperties": false,

@@ -14,6 +14,8 @@ New entries go on being named as Posto found the others in that folder to be, su
 
 Commit both, so everyone who edits the site gets the same forms.
 
+For a site of a framework that Posto doesn't know, or of an app framework, see the [complete examples](/frameworks/describing-a-site/).
+
 ## An example
 
 A Hugo site has posts, a home page, and a data file of authors. Posto lists all of them [without any setup](/frameworks/hugo/), but guesses their fields. Describing the collections says what they are:
@@ -117,6 +119,45 @@ Files in no collection stay in the sidebar, in their folder.
 
 When a file fits several collections, it belongs to the most specific one: a `file` or `dataFile` first, then a glob that names a folder or a file, such as `blog/**/*.md`, then the longest `path`. A glob like `**/*.md` only names a type, so it doesn't count.
 
+## The page that an entry makes
+
+`route` is the address of an entry's page. With it, the preview follows the entry you open, and links to the page follow when you rename the entry. Posto works this out itself for Astro, Eleventy, Hugo, Jekyll, and Zola. Set it for other sites, or where your site's own code decides:
+
+```json
+{
+  "path": "content/posts",
+  "route": "/blog/{path}",
+  "fields": {
+    "title": { "type": "string", "required": true }
+  }
+}
+```
+
+It starts with `/`, leaves out the site's `base`, and is written as people read it: Posto escapes spaces and the like. `false` says that the entries have no pages of their own.
+
+| Token        | For `content/posts/2024/01-hello.fr.md` in `content/posts`                           |
+| ------------ | ------------------------------------------------------------------------------------ |
+| `{path}`     | `2024/01-hello`: the path in the collection, without extension, language, or `index` |
+| `{name}`     | `01-hello`: the last part of the path                                                |
+| `{folder}`   | `2024`: the rest of the path                                                         |
+| `{lang}`     | `fr`: the [language](#site-settings). Empty for the default one                      |
+| `{id}`       | The entry's ID, for data files and in Astro and Hugo sites                           |
+| `{fields.x}` | The value of the field `x`. Without a value, the entry has no page                   |
+
+A token can have filters, applied from left to right, such as `{name|unnumbered|slug}`:
+
+- **`slug`** — lowercase, with a `-` for whatever isn't a letter or a digit. Each part of a path keeps its place.
+- **`unnumbered`** — drops a number that orders files, as in `01-intro` or `2. intro`, from each part. A date such as `2024-05-01` stays.
+- **`year`**, **`month`**, and **`day`** — a part of a date, for fields: `/{fields.date|year}/{name}`. Months and days have two digits.
+
+An empty part leaves no double slash: `/{lang}/blog/{path}` is `/blog/hello` in the default language.
+
+Posto only goes to a page once the site's server has it, so a wrong route does no harm to the preview. When two entries get the same address, Posto can't tell which of them is there, and says so.
+
+The entries of a `dataFile` can have pages too, such as `/team/{id}`. They share one file, so `{path}`, `{name}`, and `{folder}` aren't for those.
+
+The filters also work in the templates for filenames, fields, and media folders.
+
 ## Pages of app frameworks
 
 Frameworks that make a page of each folder have a name of their own for the file in it, such as `+page.md` in SvelteKit and `page.mdx` in Next.js. Set `indexName` to that name, without its extension:
@@ -126,6 +167,7 @@ Frameworks that make a page of each folder have a name of their own for the file
   "path": "src/routes/blog",
   "layout": "bundle",
   "indexName": "+page",
+  "route": "/blog/{path}",
   "filename": "{fields.title|slug}/+page.md",
   "fields": {
     "title": { "type": "string", "required": true }
@@ -274,12 +316,48 @@ Two things can be added to Astro's schema:
 
 | Key                 | Meaning                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `site`              | Static folders, output, and address: see [below](#how-the-site-is-served).                                                                        |
+| `languages`         | The languages that the content is in: see [below](#languages).                                                                                    |
 | `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, `zola`, `generic`, or an [app framework](/frameworks/app-frameworks/), for a site Posto doesn't recognize. |
 | `collections.order` | Collection names in sidebar order.                                                                                                                |
 | `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                                                                                |
 | `dev.command`       | The command that serves the preview. `{port}` stands for the port.                                                                                |
 | `media.folders`     | Folders that images are picked from. The first is the default.                                                                                    |
 | `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                                                                  |
+
+### How the site is served
+
+These say what Posto can't tell from the site's framework, or got wrong:
+
+```json
+{
+  "version": 1,
+  "site": {
+    "static": [{ "path": "public" }, { "path": "assets", "url": "/assets" }],
+    "output": ["www"],
+    "base": "/docs",
+    "address": "https://example.com"
+  }
+}
+```
+
+- **`static`** — the folders whose files the site serves as they are, and the address each is at. Without `url`, that's `/`. New images go in the first. These replace the folders that Posto worked out.
+- **`output`** — folders that the build writes, besides those that Posto knows. Posto doesn't list or watch them, and only publishes them if the site commits them. A folder that has a collection, a static folder, or the site itself in it can't be output: Posto says so and goes on listing it.
+- **`base`** — the path that all of the site is under. `/` is the top of its domain. It isn't part of a `url` or a `route`.
+- **`address`** — the site's public address.
+
+### Languages
+
+```json
+{
+  "version": 1,
+  "languages": [{ "code": "en" }, { "code": "fr", "folder": "content/fr" }]
+}
+```
+
+The first is the default. An entry's language is in its name, as in `first.fr.md`, or in its folder if the language has one. Posto keeps translations together in the sidebar, and renames them together. An empty list is for a site in one language.
+
+### Files and media
 
 Without `frontmatter`, a new file gets the format that most files in its collection have, or without any, YAML (TOML in a Zola site). Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
 

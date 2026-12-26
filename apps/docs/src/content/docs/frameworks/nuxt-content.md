@@ -41,11 +41,13 @@ Nuxt Content gives each page a path from its file's name. Numbers in front (`1.g
 
 Renaming a file keeps its number.
 
+A [`route`](/frameworks/describing-a-site/) in `.posto/` goes over that path.
+
 ## Markdown and components
 
 The visual editor keeps [MDC](https://content.nuxt.com/docs/files/markdown#mdc-syntax) exactly as it's written: `::card` up to `::`, `:icon{name="x"}`, `[text]{.class}`, attributes after a link or an image, and `{{ values }}`. They're shown as their source, and can be edited as that. There are no forms for the props of components.
 
-An image from `public/` is written without the site's `app.baseURL`, since Nuxt Content adds that itself. One that has it already works too.
+An image from `public/` is written without the site's `app.baseURL`, since Nuxt Content adds that itself.
 
 ## What isn't supported
 

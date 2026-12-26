@@ -16,6 +16,7 @@ use crate::media::image_library_references::{
 };
 use crate::redirects::{purpose, Follow, HostFile, Purpose};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
+use posto_core::project::described::has_described_route;
 use posto_core::project::page_names::PageNames;
 use posto_core::project::routes::{readable_route, routes_equal, FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::Project;
@@ -396,6 +397,12 @@ fn moved_pages(rename: &LinkedSite, files: &[MediaRelocation], gone: bool) -> Ve
         let mut routes = routes.iter();
         routes.find(|page| page.file == file).cloned()
     };
+    // Another file's page, which stays.
+    let is_taken = |route: &str| {
+        let mut others = rename.routes.files_at(route);
+        others.any(|key| !files.iter().any(|file| file.from == key))
+    };
+    let is_described = |path: &str| has_described_route(rename.config, rename.root, path);
     let pages = old.iter().filter_map(|(entry, to)| {
         let actual = rename.routes.routes_of(&entry.path).into_iter().next()?;
         let from = without_end(&actual.route).to_string();
@@ -406,6 +413,13 @@ fn moved_pages(rename: &LinkedSite, files: &[MediaRelocation], gone: bool) -> Ve
         if gone {
             let to = Some(format!("{from}-deleted"));
             return Some(MovedPage { from, to });
+        }
+        if is_described(&entry.path) {
+            // Whoever wrote the site says where it goes.
+            let next = first(&after, to).filter(|_| is_described(to) && !actual.shared);
+            let next = next.filter(|page| !is_taken(&page.route));
+            let next = next.map(|page| without_end(&page.route).to_string());
+            return (next.as_ref() != Some(&from)).then_some(MovedPage { from, to: next });
         }
         // The framework's rules only tell where it goes if they told where it
         // was.

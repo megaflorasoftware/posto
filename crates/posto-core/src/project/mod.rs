@@ -8,6 +8,7 @@ pub mod content_source;
 pub(crate) mod conventions;
 pub mod data_document;
 pub mod data_files;
+pub mod described;
 pub mod detect;
 pub mod dev_server;
 pub mod eleventy;

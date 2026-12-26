@@ -3,13 +3,16 @@
 //! collection, and what's about the site to the framework.
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::posto::config::POSTO_INDEX_PATH;
+use crate::posto::site::SiteSettings;
 use crate::project::adapter::{
-    ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
-    InvalidationRule, ProjectAdapter, SiteComponents,
+    BaseUse, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
+    InvalidationRule, InvalidationScope, ProjectAdapter, SiteComponents,
 };
 use crate::project::content_source::{
     BodyFile, ContentSource, NewEntry, SchemaSources, StartingContent,
 };
+use crate::project::described::Output;
 use crate::project::detect::{ProjectInfo, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::{EntryIdSource, EntryIds, PATH_ENTRY_IDS};
@@ -205,20 +208,87 @@ impl Project {
     }
 
     pub fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
-        let mut layout = self.framework.layout(root, io);
-        layout.adds_base |= self.sources.iter().any(|source| source.adds_base());
-        match self.generated_paths(root, io) {
-            paths if paths.is_empty() => layout,
-            paths => layout.outside(&paths),
+        let settings = SiteSettings::read(root, io);
+        let layout = self.described_layout(&settings, root, io);
+        let mut written = self.generated_paths(root, io);
+        written.extend(self.followed_output(&settings, root, io));
+        match written.is_empty() {
+            true => layout,
+            false => layout.outside(&written),
         }
     }
 
+    /// The framework's layout with what `.posto/` says instead.
+    fn described_layout(
+        &self,
+        settings: &SiteSettings,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> SiteLayout {
+        let mut layout = self.framework.layout(root, io);
+        if let Some(folders) = &settings.static_folders {
+            layout.static_folders.clone_from(folders);
+            layout.files.clear();
+            layout = layout.outside(&self.framework.output_paths(root, io));
+        }
+        match (&settings.base, self.base_use(root, io).in_text) {
+            (_, false) => layout.base.clear(),
+            (Some(base), true) => layout.base.clone_from(base),
+            (None, true) => {}
+        }
+        layout
+    }
+
+    /// Where the site's base path is needed: a library can add it to addresses in
+    /// its documents, whatever the framework does.
+    fn base_use(&self, root: &str, io: &dyn ProjectIo) -> BaseUse {
+        let use_of_framework = self.framework.base_use(root, io);
+        let is_added = self.sources.iter().any(|source| source.adds_base());
+        BaseUse {
+            in_text: use_of_framework.in_text && !is_added,
+            ..use_of_framework
+        }
+    }
+
+    /// What `.posto/` says the build writes, sorted by whether that can be.
+    pub(crate) fn site_output(
+        &self,
+        settings: &SiteSettings,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Output {
+        if settings.output.is_empty() {
+            return Output::default();
+        }
+        // Where a tool that nobody knows has its files is only a guess, which
+        // isn't worth more than what's said.
+        let is_known = settings.static_folders.is_some() || !self.framework.guesses_layout();
+        let layout = is_known.then(|| self.described_layout(settings, root, io));
+        self.described_output(settings, layout.as_ref(), root, io)
+    }
+
+    fn followed_output(
+        &self,
+        settings: &SiteSettings,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Vec<String> {
+        self.site_output(settings, root, io).followed
+    }
+
     pub fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
-        self.framework.dev_server(root, io)
+        let mut server = self.framework.dev_server(root, io)?;
+        if let Some(base) = SiteSettings::read(root, io).base {
+            if self.base_use(root, io).in_preview {
+                server.base_path = base;
+            }
+        }
+        Ok(server)
     }
 
     pub fn site_address(&self, root: &str, io: &dyn ProjectIo) -> Option<String> {
-        self.framework.site_address(root, io)
+        let described = SiteSettings::read(root, io).address;
+        described.or_else(|| self.framework.site_address(root, io))
     }
 
     pub fn page_list(&self, root: &str, io: &dyn ProjectIo) -> Option<PageList> {
@@ -243,6 +313,8 @@ impl Project {
     pub fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         let mut paths = self.framework.output_paths(root, io);
         add_new(&mut paths, self.generated_paths(root, io));
+        let settings = SiteSettings::read(root, io);
+        add_new(&mut paths, self.followed_output(&settings, root, io));
         paths
     }
 
@@ -256,6 +328,10 @@ impl Project {
         for source in &self.sources {
             rules.extend(source.content_invalidations(config));
         }
+        rules.push(InvalidationRule::new(
+            InvalidationScope::SiteUrl,
+            [POSTO_INDEX_PATH],
+        ));
         rules
     }
 
@@ -266,6 +342,7 @@ impl Project {
         for source in &self.sources {
             routes.extend(source.entry_routes(site));
         }
+        self.describe_routes(site, &mut routes);
         routes
     }
 
@@ -312,14 +389,22 @@ impl Project {
         // Those of a part that names no folders for media are the site's. Those that
         // a library names come after them.
         let several = parts.iter().flatten().count() > 1;
+        let settings = SiteSettings::read(root, io);
+        let own_media =
+            (settings.static_folders.is_some()).then(|| self.framework.layout(root, io).media());
         for (source, part) in self.sources.iter().zip(parts) {
             let Some(mut part) = part.clone() else {
                 continue;
             };
-            let has_own = !self.is_own(*source) && !part.media.is_empty();
-            if several && part.media.is_empty() || has_own {
-                let own = std::mem::replace(&mut part.media, self.layout(root, io).media());
-                add_new(&mut part.media, own);
+            // What a framework says of its static folders isn't so anymore.
+            let is_replaced = own_media.as_ref() == Some(&part.media);
+            let of_library = match self.is_own(*source) {
+                true => Vec::new(),
+                false => std::mem::take(&mut part.media),
+            };
+            if is_replaced || (several && part.media.is_empty()) || !of_library.is_empty() {
+                part.media = self.described_layout(&settings, root, io).media();
+                add_new(&mut part.media, of_library);
             }
             let own = collection_names(&part);
             let taken = joined.as_ref().map(collection_names).unwrap_or_default();
