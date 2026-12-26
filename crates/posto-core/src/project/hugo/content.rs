@@ -11,7 +11,7 @@ use crate::project::adapter::DerivedConfig;
 use crate::project::data_files::data_collections;
 use crate::project::folders::is_within;
 use crate::schema::matching::named_folders;
-use crate::schema::usage::{sample, FieldUsage};
+use crate::schema::usage::{day_of, sample, FieldUsage};
 use crate::types::{
     Collection, EntryLayout, Field, InheritedValues, ListOption, ProjectIo, SiteConfig,
 };
@@ -195,8 +195,10 @@ impl Group {
         root: &'a str,
         io: &'a dyn ProjectIo,
     ) -> impl Iterator<Item = std::sync::Arc<FrontMatter>> + 'a {
-        sample(&self.entries)
-            .filter_map(move |entry| io.front_matter(&format!("{root}/{}", entry.path)))
+        let front = move |entry: &Entry| io.front_matter(&format!("{root}/{}", entry.path));
+        sample(&self.entries, |entry| day_of(&entry.path, || front(entry)))
+            .into_iter()
+            .filter_map(front)
     }
 
     /// New entries are named as most of these are.

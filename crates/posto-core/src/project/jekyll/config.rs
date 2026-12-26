@@ -7,6 +7,8 @@ use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::layout::{SiteLayout, StaticFolder};
 use crate::project::settings::{base_path, data_setting, folder_or, text_of, with_output};
 use crate::types::ProjectIo;
+use chrono::{DateTime, FixedOffset, Local, Offset, Utc};
+use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{Map, Value};
 
 /// What the config can be called, in the order Jekyll looks for them.
@@ -137,6 +139,21 @@ impl JekyllSite {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// A time by the site's clock, which its `timezone` sets, or else this
+    /// computer's.
+    pub fn local(&self, time: DateTime<Utc>) -> DateTime<FixedOffset> {
+        let Some(name) = self.text("timezone").filter(|name| !name.is_empty()) else {
+            return time.with_timezone(&Local).fixed_offset();
+        };
+        // The system takes a name it doesn't know for UTC.
+        let zone = TimeZone::get(name).or_else(|_| TimeZone::posix(name));
+        let zone = zone.unwrap_or(TimeZone::UTC);
+        let offset = Timestamp::from_second(time.timestamp()).map(|time| zone.to_offset(time));
+        let seconds = offset.map_or(0, |offset| offset.seconds());
+        let offset = FixedOffset::east_opt(seconds).unwrap_or(Utc.fix());
+        time.with_timezone(&offset)
     }
 
     fn is_included(&self, path: &str) -> bool {

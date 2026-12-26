@@ -1,11 +1,10 @@
 //! Eleventy's pages. It can list them itself. Until it has, they're where
 //! their files are, unless a `permalink` says otherwise.
 
-use super::config::{eleventy_config, eleventy_input};
-use super::site::{EleventySite, TEMPLATES};
+use super::config::{eleventy_config, eleventy_input, Given};
+use super::site::{EleventySite, TEMPLATES, WEBC_PLUGIN};
 use crate::js::JsValue;
 use crate::project::conventions::site_files;
-use crate::project::dev_server::{options_of, site_command};
 use crate::project::js_config::text;
 use crate::project::routes::{is_page, split_path, FileRoute, Listed, PageList, SiteFiles};
 use crate::types::ProjectIo;
@@ -22,9 +21,12 @@ pub(crate) fn eleventy_routes(site: &SiteFiles) -> Vec<FileRoute> {
     for (file, whole) in site.entries().filter(|(_, path)| settings.is_page(path)) {
         let path = whole.strip_prefix(&settings.input).unwrap_or(whole);
         let (folder, name, _) = split_path(path.trim_start_matches('/'));
-        let own = site
-            .front_matter(whole)
-            .and_then(|mut fields| fields.remove("permalink"));
+        let front = site.io.front_matter(&format!("{}/{whole}", site.root));
+        // It can have a `permalink` that Posto can't read.
+        if front.as_ref().is_some_and(|front| front.unread) {
+            continue;
+        }
+        let own = front.and_then(|front| front.values.get("permalink").cloned());
         let parent = split_path(whole).0.trim_end_matches('/');
         let permalink = own.or_else(|| folder_permalink(site, &settings, parent, &mut shared));
         let route = match permalink {
@@ -93,22 +95,19 @@ fn from_permalink(permalink: &str, folder: &str, name: &str) -> Option<String> {
 }
 
 pub(crate) fn eleventy_page_list(root: &str, io: &dyn ProjectIo) -> PageList {
-    let command = site_command(root, io).ok().flatten().unwrap_or_default();
-    let mut options = options_of(
-        &command,
-        &["eleventy", "@11ty/eleventy"],
-        &["--config", "--input", "--formats"],
-    );
-    if !options.contains(" --formats") {
-        let formats = listed_formats(root, io).map(|formats| format!(" --formats={formats}"));
-        options.extend(formats);
-    }
+    let given = Given::read(root, io);
+    let formats = match listed_formats(root, &given, io) {
+        Some(formats) => format!(" --formats={formats}"),
+        None => given.option("--formats"),
+    };
     PageList {
         // Written elsewhere, because plugins that resize images write them
         // even though Eleventy itself won't write anything.
         command: format!(
-            "eleventy --to=json --quiet --output=\"{}\"{options}",
-            PageList::SCRATCH
+            "eleventy --to=json --quiet --output=\"{}\"{}{}{formats}",
+            PageList::SCRATCH,
+            given.option("--config"),
+            given.option("--input"),
         ),
         environment: &[],
         parse,
@@ -116,8 +115,9 @@ pub(crate) fn eleventy_page_list(root: &str, io: &dyn ProjectIo) -> PageList {
 }
 
 /// The template formats to list the pages of, for a site with templates in
-/// JavaScript: Eleventy 3 fails when it has to list those too.
-fn listed_formats(root: &str, io: &dyn ProjectIo) -> Option<String> {
+/// JavaScript: Eleventy 3 fails when it has to list those too. That takes all
+/// the others, because naming any leaves out those that the config adds.
+fn listed_formats(root: &str, given: &Given, io: &dyn ProjectIo) -> Option<String> {
     let input = format!("{root}/{}", eleventy_input(root, io));
     let scripts = ["js", "cjs", "mjs", "ts", "cts", "mts"];
     let scripts = site_files(input.trim_end_matches('/'), &[], &scripts, io).ok()?;
@@ -125,15 +125,37 @@ fn listed_formats(root: &str, io: &dyn ProjectIo) -> Option<String> {
         return None;
     }
     let config = eleventy_config(root, io);
-    let set = config.all_given("setTemplateFormats").next();
-    let set = set.unwrap_or_else(|| config.get(&["templateFormats"]));
-    let mut formats: Vec<&str> = match set {
-        JsValue::String(formats) => formats.split(',').map(str::trim).collect(),
-        JsValue::Array(formats) => formats.iter().filter_map(text).collect(),
-        _ => TEMPLATES.to_vec(),
+    let split = |formats: &JsValue| -> Vec<String> {
+        let formats: Vec<&str> = match formats {
+            JsValue::String(formats) => formats.split(',').collect(),
+            JsValue::Array(formats) => formats.iter().filter_map(text).collect(),
+            _ => Vec::new(),
+        };
+        let formats = formats.into_iter().map(|format| format.trim().to_string());
+        formats.filter(|format| !format.is_empty()).collect()
     };
+    let own = given.formats.as_ref();
+    let own = own.map(|formats| split(&JsValue::String(formats.clone())));
+    let formats = own.filter(|formats| !formats.iter().any(|format| format == "*"));
+    let mut formats = formats.unwrap_or_else(|| {
+        let set = config.all_given("setTemplateFormats").next();
+        let mut formats = split(set.unwrap_or_else(|| config.get(&["templateFormats"])));
+        if formats.is_empty() {
+            formats = [&TEMPLATES[..], &["11ty.js"]]
+                .concat()
+                .iter()
+                .map(|format| format.to_string())
+                .collect();
+        }
+        formats.extend(config.all_given("addTemplateFormats").flat_map(split));
+        if config.imports(WEBC_PLUGIN) {
+            formats.push("webc".into());
+        }
+        formats
+    });
+    let all = formats.len();
     formats.retain(|format| !format.starts_with("11ty"));
-    (!formats.is_empty()).then(|| formats.join(","))
+    (formats.len() < all && !formats.is_empty()).then(|| formats.join(","))
 }
 
 fn parse(printed: &str) -> Option<Listed> {

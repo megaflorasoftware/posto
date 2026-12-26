@@ -6,10 +6,10 @@ use crate::body_syntax::TemplateSyntax;
 use crate::js::ast::Parameter;
 use crate::js::JsValue;
 use crate::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use crate::project::eleventy::config::CONFIGS;
+use crate::project::eleventy::config::ConfigFile;
 use crate::project::js_config::{added_shortcodes, AddedShortcode};
 use crate::shortcodes::{Content, TagForm};
-use crate::types::{Field, Label, PathKind, ProjectIo, SiteConfig};
+use crate::types::{Field, Label, ProjectIo, SiteConfig};
 use serde_json::json;
 
 pub(super) struct EleventyShortcodes;
@@ -46,12 +46,10 @@ impl ComponentSchemaSource for EleventyShortcodes {
     }
 
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String> {
-        let paths = CONFIGS.into_iter();
-        let mut paths = paths.map(|name| format!("{root}/{name}"));
-        let config = paths.find(|path| io.path_exists(path, Some(PathKind::File)) == Ok(true));
-        let Some(config) = config else {
+        let Some(config) = ConfigFile::find(root, io).path() else {
             return Ok(Vec::new());
         };
+        let config = format!("{root}/{config}");
         let mut components: Vec<ComponentRef> = Vec::new();
         for AddedShortcode { name, .. } in added_shortcodes(&config, io) {
             if !components.iter().any(|known| known.name == name) {

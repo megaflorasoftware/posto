@@ -286,3 +286,64 @@ fn a_page_with_a_folder_refers_to_what_is_beside_it() {
         "/assets/a.png"
     );
 }
+
+/// Eleventy 3.2 only looks for JavaScript configs by itself.
+#[test]
+fn eleventy_configs_can_be_named_by_the_sites_scripts() {
+    let config = "import type { UserConfig } from '@11ty/eleventy';\n\
+                  export default function (c: UserConfig) { c.addPassthroughCopy('src/pics' as string);\n\
+                  return { dir: { input: 'src' } } satisfies object; }";
+    let copied = |script: &str, path: &str| {
+        let package = format!(r#"{{"scripts":{{{script}}}}}"#);
+        let site = layout(Eleventy, &[("package.json", &package), (path, config)]);
+        let folder = &site.static_folders[0];
+        (folder.path.clone(), folder.unserved.clone())
+    };
+    for (script, path) in [
+        (
+            r#""dev":"eleventy --serve --config=eleventy.config.ts""#,
+            "eleventy.config.ts",
+        ),
+        (
+            r#""start":"npx @11ty/eleventy --config ./conf/site.mts --serve""#,
+            "conf/site.mts",
+        ),
+        (
+            r#""dev":"npm-run-all -p dev:*","dev:css":"sass","dev:11ty":"tsx node_modules/@11ty/eleventy/cmd.cjs --config='eleventy.config.ts' --watch""#,
+            "eleventy.config.ts",
+        ),
+        (
+            r#""build":"rm -rf x && NODE_ENV=a eleventy --config=a.ts&&b""#,
+            "a.ts",
+        ),
+        (
+            r#""x":"cd eleventy --config=no.ts","y":"npx @11ty/eleventy@3.1 --config=a.cts""#,
+            "a.cts",
+        ),
+    ] {
+        assert_eq!(copied(script, path), ("src/pics".into(), None), "{script}");
+    }
+    let (folder, why) = copied(r#""dev":"eleventy --serve""#, "eleventy.config.ts");
+    assert_eq!(folder, "public");
+    let why = why.unwrap();
+    assert!(why.contains("found no Eleventy config"), "{why}");
+}
+
+#[test]
+fn eleventy_takes_folders_from_the_command_line_first() {
+    let config = "export default (c) => { c.addPassthroughCopy('src/pics'); c.addPassthroughCopy('site/art');\n\
+                  return { dir: { input: 'src', output: 'site' }, pathPrefix: '/a' } }";
+    let package = r#"{"scripts":{"start":"eleventy --input=site --output www --pathprefix=/b/"}}"#;
+    let site = layout(
+        Eleventy,
+        &[("eleventy.config.js", config), ("package.json", package)],
+    );
+    assert_eq!(
+        folders(&site),
+        [("src/pics", "/src/pics"), ("site/art", "/art")]
+    );
+    assert_eq!(
+        url(&site, "site/art/a.png").as_deref(),
+        Some("/b/art/a.png")
+    );
+}

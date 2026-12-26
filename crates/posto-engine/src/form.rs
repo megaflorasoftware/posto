@@ -2568,7 +2568,7 @@ mod tests {
         let cases = [
             (
                 "---js\n{ title: 1 }\n---\nBody\n",
-                "Posto can't read ---js frontmatter. Edit it",
+                "the frontmatter is JavaScript (---js), which Posto doesn't change. Edit it",
             ),
             (
                 "---\ntitle: x\n",

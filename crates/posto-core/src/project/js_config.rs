@@ -3,7 +3,7 @@
 //! left out, as if it weren't there.
 
 use crate::js::ast::ast::{Argument, CallExpression, Expression};
-use crate::js::ast::{walk, Arena, ExportName, GetSpan, Module, Parameter, Visit};
+use crate::js::ast::{string_value, walk, Arena, ExportName, GetSpan, Module, Parameter, Visit};
 use crate::js::eval::{Evaluator, Function, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
@@ -21,7 +21,18 @@ pub(crate) struct JsConfig {
     ignores: Vec<String>,
     /// What `addPlugin` was given, as it's written.
     plugins: Vec<String>,
+    /// What it imports.
     packages: Vec<String>,
+    problem: Option<ConfigProblem>,
+}
+
+/// Why a config says less than it does when it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfigProblem {
+    /// It has a syntax error.
+    Syntax,
+    /// Something else makes its settings, such as a package.
+    Unknown,
 }
 
 /// The files of a collection in an Eleventy config.
@@ -177,10 +188,10 @@ pub(crate) fn exported_data(path: &str, io: &dyn ProjectIo) -> Option<JsValue> {
 pub(crate) fn config_options<'a>(
     evaluator: &Evaluator<'_, 'a>,
     root: &str,
-    files: impl IntoIterator<Item = &'static str>,
+    files: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Option<Properties<'a>> {
     files.into_iter().find_map(|name| {
-        let path = format!("{root}/{name}");
+        let path = format!("{root}/{}", name.as_ref());
         let exported = evaluator.export(&path, &ExportName::Default);
         // Eleventy also takes them from an export of this name.
         let named = evaluator.export(&path, &ExportName::Named("config".into()));
@@ -209,6 +220,19 @@ fn options_of<'a>(evaluator: &Evaluator<'_, 'a>, value: Value<'a>) -> Option<Pro
             evaluator.step(None, || options_of(evaluator, returned))
         }
         _ => None,
+    }
+}
+
+/// Whether an export is written out, as an object or a function.
+fn is_plain(exported: &Value) -> bool {
+    match exported {
+        Value::Function(_) | Value::Undefined => true,
+        Value::Call(callee, _) => callee
+            .path
+            .last()
+            .is_some_and(|name| name == "defineConfig"),
+        Value::Node(node) => matches!(node.expression, Expression::ObjectExpression(_)),
+        _ => false,
     }
 }
 
@@ -242,7 +266,7 @@ impl JsConfig {
     /// The first of these config files that a site has.
     pub(crate) fn read(
         root: &str,
-        files: impl IntoIterator<Item = &'static str> + Clone,
+        files: impl IntoIterator<Item = impl AsRef<str>> + Clone,
         io: &dyn ProjectIo,
     ) -> Self {
         let arena = Arena::default();
@@ -256,16 +280,24 @@ impl JsConfig {
             ignores: Vec::new(),
             plugins: Vec::new(),
             packages: Vec::new(),
+            problem: None,
         };
-        let mut paths = files.into_iter().map(|name| format!("{root}/{name}"));
+        let paths = files.into_iter();
+        let mut paths = paths.map(|name| format!("{root}/{}", name.as_ref()));
         let found = paths.find_map(|path| Some((modules.module(&path)?, path)));
         if let Some((module, path)) = found {
             let added = Added::read(&evaluator, &path);
             (config.collections, config.ignores) = (added.collections, added.ignores);
-            let imports = module.imports().into_iter();
-            config.packages = imports.map(|import| import.spec).collect();
+            let exported = evaluator.export(&path, &ExportName::Default);
+            config.problem = match exported {
+                _ if !module.valid => Some(ConfigProblem::Syntax),
+                Some(exported) if !is_plain(&exported) => Some(ConfigProblem::Unknown),
+                _ => None,
+            };
             let mut calls = Calls::new(module);
             calls.visit_program(module.program);
+            let imports = module.imports().into_iter().map(|import| import.spec);
+            config.packages = imports.chain(calls.required).collect();
             (config.calls, config.plugins) = (calls.found, calls.plugins);
         }
         config
@@ -281,6 +313,17 @@ impl JsConfig {
             }
             value => value.get(name),
         })
+    }
+
+    /// Whether there's a setting at a path, also one that isn't known.
+    pub(crate) fn has(&self, path: &[&str]) -> bool {
+        let Some((name, above)) = path.split_last() else {
+            return true;
+        };
+        match self.get(above) {
+            JsValue::Object(entries) => entries.iter().any(|(known, _)| known == name),
+            _ => false,
+        }
     }
 
     pub(crate) fn text(&self, path: &[&str]) -> Option<String> {
@@ -322,6 +365,10 @@ impl JsConfig {
         self.plugins.iter().any(|plugin| plugin.ends_with(name))
     }
 
+    pub(crate) fn problem(&self) -> Option<ConfigProblem> {
+        self.problem
+    }
+
     pub(crate) fn imports(&self, package: &str) -> bool {
         self.packages.iter().any(|name| name == package)
     }
@@ -338,6 +385,8 @@ struct Calls<'a> {
     module: Module<'a>,
     found: Vec<(String, Vec<JsValue>)>,
     plugins: Vec<String>,
+    /// What `require` was given.
+    required: Vec<String>,
 }
 
 impl<'a> Calls<'a> {
@@ -346,6 +395,7 @@ impl<'a> Calls<'a> {
             module,
             found: Vec::new(),
             plugins: Vec::new(),
+            required: Vec::new(),
         }
     }
 }
@@ -355,6 +405,13 @@ impl<'a> Visit<'a> for Calls<'a> {
         // The calls before it in a chain are inside of it.
         walk::walk_call_expression(self, call);
         let given = call.arguments.first().and_then(Argument::as_expression);
+        if let (Expression::Identifier(name), Some(Expression::StringLiteral(package))) =
+            (&call.callee, given)
+        {
+            if name.name == "require" {
+                self.required.push(string_value(package));
+            }
+        }
         let (Expression::StaticMemberExpression(method), Some(given)) = (&call.callee, given)
         else {
             return;

@@ -19,7 +19,7 @@ use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
-use config::{eleventy_output, eleventy_server, CONFIGS};
+use config::{eleventy_output, eleventy_server, CONFIGS, TYPESCRIPT_CONFIGS};
 use content::load_eleventy_config;
 use layout::eleventy_layout;
 use routes::{eleventy_page_list, eleventy_routes};
@@ -37,7 +37,8 @@ impl ProjectAdapter for EleventyAdapter {
     }
 
     fn markers(&self) -> Vec<Marker> {
-        let configs = CONFIGS.into_iter().map(Marker::Config);
+        let configs = CONFIGS.into_iter().chain(TYPESCRIPT_CONFIGS);
+        let configs = configs.map(Marker::Config);
         configs.chain([Marker::Package("@11ty/eleventy")]).collect()
     }
 
@@ -59,27 +60,28 @@ impl ProjectAdapter for EleventyAdapter {
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
         // The config and data files can be made of other scripts.
-        const DATA: [&str; 7] = [
-            "**.js", "**.cjs", "**.mjs", "**.json", "**.yml", "**.yaml", "**.toml",
+        const DATA: [&str; 10] = [
+            "**.js", "**.cjs", "**.mjs", "**.ts", "**.cts", "**.mts", "**.json", "**.yml",
+            "**.yaml", "**.toml",
         ];
         let rule = |refresh, paths: &[&[&str]]| {
-            let settings = CONFIGS.iter().chain(paths.iter().copied().flatten());
+            // Its scripts say which config Eleventy reads.
+            let settings = CONFIGS.iter().chain(&TYPESCRIPT_CONFIGS);
+            let settings = settings.chain(&["package.json"]);
+            let settings = settings.chain(paths.iter().copied().flatten());
             InvalidationRule::new(refresh, settings.copied())
         };
         vec![
-            rule(InvalidationScope::SiteUrl, &[&["package.json", "**CNAME"]]),
+            rule(InvalidationScope::SiteUrl, &[&["**CNAME"]]),
             rule(
                 InvalidationScope::Routes,
-                &[&DATA, &["**.njk", "**.liquid", "**.html"]],
+                &[&DATA, &["**.njk", "**.liquid", "**.html", "**.webc"]],
             ),
             rule(
                 InvalidationScope::DerivedConfig,
                 &[&DATA, &["**ignore", "**_includes/**", "**_layouts/**"]],
             ),
-            rule(
-                InvalidationScope::ComponentSchemas,
-                &[&["**.js", "**.cjs", "**.mjs", "**.ts"]],
-            ),
+            rule(InvalidationScope::ComponentSchemas, &[&DATA[..6]]),
         ]
     }
 

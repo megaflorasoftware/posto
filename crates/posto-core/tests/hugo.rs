@@ -449,3 +449,32 @@ fn a_cascade_stays_in_its_language() {
     assert_eq!(value("trip/index.md").as_deref(), Some("en-type"));
     assert_eq!(value("trip/index.fr.md").as_deref(), Some("fr-type"));
 }
+
+#[test]
+fn a_dot_in_a_name_is_not_a_language() {
+    let ids = HUGO_ADAPTER.capabilities().entry_ids.unwrap();
+    for (path, id, unique) in [
+        ("a/first.md", "a/first", "a/first."),
+        ("a/first.fr.md", "a/first", "a/first.fr"),
+        ("a/first.pt-br.md", "a/first", "a/first.pt-br"),
+        ("a/index.fr.md", "a", "a.fr"),
+        ("news-3.6.md", "news-3.6", "news-3.6."),
+        ("news-3.6.fr.md", "news-3.6", "news-3.6.fr"),
+    ] {
+        assert_eq!(ids.derive(path, None), id);
+        assert_eq!(ids.unique(path, None), unique);
+    }
+    let io = MemoryIo::new([("/site/hugo.toml", "")]);
+    let names = HUGO_ADAPTER.page_names("/site", &io).unwrap();
+    assert_eq!(
+        (names.of)("a/news-3.6.md"),
+        [
+            "/a/news-3.6",
+            "a/news-3.6",
+            "news-3.6",
+            "/a/news-3.6.md",
+            "a/news-3.6.md",
+            "news-3.6.md"
+        ]
+    );
+}

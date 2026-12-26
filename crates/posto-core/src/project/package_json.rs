@@ -33,6 +33,15 @@ impl PackageJson {
         self.0.get("workspaces").is_some()
     }
 
+    /// What the scripts run, in order.
+    pub fn scripts(&self) -> impl Iterator<Item = &str> {
+        let scripts = self.0.get("scripts").and_then(Value::as_object);
+        scripts
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, script)| script.as_str())
+    }
+
     /// The script that starts the site's dev server.
     pub fn dev_script(&self) -> Option<&str> {
         let scripts = self.0.get("scripts")?;

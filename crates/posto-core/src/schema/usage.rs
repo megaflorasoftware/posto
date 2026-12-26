@@ -3,18 +3,101 @@
 //! value may be. [`fields_in`] shows a file that differs as it is.
 
 use crate::document::is_date_text;
+use crate::frontmatter::FrontMatter;
 use crate::types::{Field, ListOption, UNSUPPORTED};
+use chrono::NaiveDate;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How many of a collection's entries to read for its fields. They're alike,
 /// and one in a few hundred with a key of its own doesn't make a field.
 const SAMPLE: usize = 300;
 
-/// Some of a collection's entries, from all over it.
-pub fn sample<T>(entries: &[T]) -> impl Iterator<Item = &T> {
-    let step = entries.len().div_ceil(SAMPLE).max(1);
-    entries.iter().step_by(step)
+/// How many of those are the newest, which the next one will be like. That's
+/// enough for a key that only they have to count.
+const NEWEST: usize = 100;
+
+/// Some of a collection's entries: the newest, by what `day` says of them, and
+/// others from all over it. The same entries always give the same ones.
+pub fn sample<T>(entries: &[T], day: impl Fn(&T) -> Option<NaiveDate>) -> Vec<&T> {
+    if entries.len() <= SAMPLE {
+        return entries.iter().collect();
+    }
+    let days = entries.iter().enumerate();
+    let mut days: Vec<_> = days
+        .filter_map(|(at, entry)| Some((day(entry)?, at)))
+        .collect();
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    days.truncate(NEWEST);
+    let mut picked = vec![false; entries.len()];
+    for (_, at) in &days {
+        picked[*at] = true;
+    }
+    let others: Vec<usize> = (0..entries.len()).filter(|at| !picked[*at]).collect();
+    // One from each of as many equal parts. A different place in each, as every
+    // other entry can be a translation, or every twelfth a December.
+    let parts = SAMPLE - days.len();
+    for part in 0..parts {
+        let start = part * others.len() / parts;
+        let end = (part + 1) * others.len() / parts;
+        // The golden ratio spreads multiples of it evenly.
+        let place = (part as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+        let place = (place * (end - start) as u64) >> 32;
+        picked[others[start + place as usize]] = true;
+    }
+    let entries = entries.iter().zip(picked);
+    entries
+        .filter_map(|(entry, picked)| picked.then_some(entry))
+        .collect()
+}
+
+/// The day that text starts with: `2024-02-03`, or `2024/2` for the first of
+/// a month.
+fn leading_day(text: &str) -> Option<NaiveDate> {
+    let number = |text: &str, most: usize| {
+        let digits = text.bytes().take(most).take_while(u8::is_ascii_digit);
+        let digits = digits.count();
+        Some((text[..digits].parse::<u32>().ok()?, digits))
+    };
+    let (year, 4) = number(text, 4)? else {
+        return None;
+    };
+    let rest = text[4..].strip_prefix(['-', '/'])?;
+    let (month, digits) = number(rest, 2)?;
+    let day = rest[digits..].strip_prefix(['-', '/']);
+    let day = day.and_then(|rest| number(rest, 2));
+    NaiveDate::from_ymd_opt(year as i32, month, day.map_or(1, |(day, _)| day))
+}
+
+/// The day in a path, as in `2024-02-03-a.md` or `2024/02/a.md`.
+fn day_in(path: &str) -> Option<NaiveDate> {
+    let starts = path.match_indices('/').map(|(at, _)| at + 1);
+    let mut starts = std::iter::once(0).chain(starts);
+    starts.find_map(|start| leading_day(&path[start..]))
+}
+
+/// The day an entry is from: the one in its path, or else in what `front`
+/// reads.
+pub fn day_of(path: &str, front: impl FnOnce() -> Option<Arc<FrontMatter>>) -> Option<NaiveDate> {
+    day_in(path).or_else(|| {
+        let front = front()?;
+        let is_date = |name: &str| {
+            let names = ["date", "pubdate", "publishdate", "published"];
+            names.iter().any(|known| known.eq_ignore_ascii_case(name))
+        };
+        let mut dates = front.values.iter().filter(|(name, _)| is_date(name));
+        dates.find_map(|(_, value)| leading_day(value.as_str()?))
+    })
+}
+
+/// The entries that [`sample`] has to read to know their day, for them to be
+/// read at once.
+pub fn read_for_days<'a>(paths: impl ExactSizeIterator<Item = &'a str>) -> Vec<&'a str> {
+    match paths.len() > SAMPLE {
+        true => paths.filter(|path| day_in(path).is_none()).collect(),
+        false => Vec::new(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -668,9 +751,54 @@ mod tests {
 
     #[test]
     fn samples_entries_from_all_over() {
-        let many: Vec<_> = (0..1000).collect();
-        assert_eq!(sample(&many).count(), 250);
-        assert_eq!(sample(&many).last(), Some(&996));
-        assert_eq!(sample(&many[..3]).count(), 3);
+        let first = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        let undated = |_: &usize| None;
+        for count in [301, 600, 1000, 1200, 7000] {
+            // In no order of time.
+            let day =
+                |at: &usize| first.checked_add_days(chrono::Days::new((at * 7919 % count) as u64));
+            let many: Vec<usize> = (0..count).collect();
+            for (sampled, evenly) in [(sample(&many, day), 200), (sample(&many, undated), 300)] {
+                assert_eq!(sampled.len(), 300);
+                assert!(sampled.is_sorted());
+                // None of what alternates is missed, or nearly.
+                for every in [2, 3, 4, 7, 12] {
+                    for rest in 0..every {
+                        let found = sampled.iter().filter(|at| **at % every == rest).count();
+                        assert!(found * every * 2 > evenly, "{found} of {every} in {count}");
+                    }
+                }
+                // Nor any stretch of them.
+                let gap = sampled.windows(2).map(|pair| pair[1] - pair[0]).max();
+                assert!(
+                    gap.unwrap() <= count.div_ceil(200) * 2,
+                    "{gap:?} in {count}"
+                );
+            }
+            let newest = many.iter().filter(|at| *at * 7919 % count >= count - 100);
+            let sampled = sample(&many, day);
+            assert!(
+                newest.clone().count() == 100 && newest.clone().all(|at| sampled.contains(&at))
+            );
+            assert_eq!(sample(&many, day), sampled);
+        }
+        assert_eq!(sample(&[1, 2, 3], undated), [&1, &2, &3]);
+    }
+
+    #[test]
+    fn entries_have_their_day_in_their_path_or_their_fields() {
+        let day = |path: &str, source: &str| {
+            let found = day_of(path, || FrontMatter::read(source).map(Arc::new));
+            found.map(|day| day.to_string())
+        };
+        let dated = "---\ntitle: 2020-01-01\nPubDate: 2021-02-03T10:00:00Z\n---\n";
+        assert_eq!(day("a/2024-1-5-b.md", dated).as_deref(), Some("2024-01-05"));
+        assert_eq!(day("a/2024/12/b.md", dated).as_deref(), Some("2024-12-01"));
+        assert_eq!(
+            day("a/v2024-13-05.md", dated).as_deref(),
+            Some("2021-02-03")
+        );
+        assert_eq!(day("a/b.md", "---\ntitle: A\n---\n"), None);
+        assert_eq!(day("a/b.md", ""), None);
     }
 }

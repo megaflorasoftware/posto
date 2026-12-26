@@ -10,6 +10,7 @@
 use posto_backend::NativeIo;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::hugo::HUGO_ADAPTER;
+use posto_core::project::routes::SiteFiles;
 use posto_core::schema::matching::{match_entry, new_entry_folder, takes_entries};
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use posto_engine::entry_files::{deletion, rename_entry, translation_renames};
@@ -127,6 +128,24 @@ fn check(site: &Site) {
         })
         .collect();
     assert_eq!(missing, Vec::<&String>::new(), "pages in no collection");
+
+    // Where the rules say a page is, Hugo has it.
+    let routes = HUGO_ADAPTER.file_routes(&SiteFiles {
+        root: &site.root,
+        config: &config,
+        groups: &groups,
+        io: &NativeIo,
+    });
+    let told: Vec<_> = routes
+        .iter()
+        .filter_map(|page| {
+            let path = &page.file[site.root.len() + 1..];
+            Some((path, page.route.as_str(), before.get(path)?.as_str()))
+        })
+        .collect();
+    let wrong = told.iter().filter(|(_, own, hugo)| own != hugo);
+    assert_eq!(wrong.collect::<Vec<_>>(), Vec::<&(&str, &str, &str)>::new());
+    println!("routes: {} of {} known", told.len(), before.len());
 
     // An edit changes one line, and nothing else, in every kind of page.
     let mut edited = Vec::new();

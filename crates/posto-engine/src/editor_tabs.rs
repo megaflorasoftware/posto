@@ -146,7 +146,7 @@ mod tests {
         }))
         .expect("entry");
         for (path, content) in [
-            ("/site/pages/a.md", "---js\n{}\n---\n"),
+            ("/site/pages/a.md", "---js\n{ a: 1 }\n---\n"),
             ("/site/pages/a.njk", "---\ntitle: x\n"),
         ] {
             assert_eq!(

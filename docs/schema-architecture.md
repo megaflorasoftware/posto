@@ -133,6 +133,9 @@ all of the guess.
 `schema::usage` makes those fields. `FieldUsage` counts what a sample of at most
 300 entries has under each key, and a key becomes a field if a template for new
 entries has it, the framework knows it, or more than one in ten entries use it.
+A third of the sample are the newest entries, by the day in their path or their
+front matter, as a new one will be like those. The others are from all over the
+collection, at uneven steps, so that no pattern in it is missed.
 `fields_in` then fits the fields to one file: a value of another kind gets a
 field of its own kind, or an `unsupported` one, and so does a key that only this
 file has.
@@ -260,7 +263,10 @@ frontmatter is YAML, TOML or JSON at the top of the file.
 - **Frontmatter** isn't up to adapters, except for the format that new files
   have without others to go by (`SiteConfig.usual_frontmatter`). Posto parses
   YAML (`---`), TOML (`+++`) and JSON, remembers which one a file used, and
-  writes the same one back.
+  writes the same one back. Eleventy's `---js` is kept as it is. Of a plain
+  object the values are read (`FrontMatter::read`), and one that's also JSON is
+  edited as that. `FrontMatter.unread` says that there's a block whose values
+  aren't known, so that no address is worked out without them.
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.
@@ -319,6 +325,10 @@ each section, the pages in none (`_pages`), the pages of sections (`_index`),
 terms and data files. Text files beside a bundle's index are part of its
 section, though Hugo calls them resources: people edit them.
 
+Routes follow Hugo's own rules (`hugo::routes`, `hugo::permalinks`), which its
+tests take from what Hugo 0.173 lists. An address that depends on what Posto
+can't tell gives no route, until Hugo has listed its pages.
+
 Archetypes are evaluated in Rust (`hugo::archetype`), not with `hugo new
 content`. That fails when any page of the site has an error, and leaves a
 placeholder in the content folder when it does. Its tests compare with what Hugo
@@ -339,7 +349,11 @@ in use is an entry's key, and what a new entry has in common with its siblings.
 
 `project::jekyll` follows Jekyll's own rules for which part a file has
 (`JekyllSite::part`), which the routes use too. `project::eleventy` reads the
-config and JavaScript data files with `js::eval`. Its collections are folders,
+config and JavaScript data files with `js::eval`. Which config that is, and what
+goes over it, comes from the command line in the site's scripts
+(`eleventy::config::Given`). The preview, the list of pages and the layout all
+use that one reading. A config that Eleventy won't read, or that Posto can't,
+gives a diagnostic. Its collections are folders,
 because a file's place is what a sidebar and new entries need, while Eleventy
 goes by tags. They have the tag's name where a data file gives it to all of the
 folder.
