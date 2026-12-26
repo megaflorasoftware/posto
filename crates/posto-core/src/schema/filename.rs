@@ -1,6 +1,7 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
+use super::names::value_named;
 use super::validate::validate_value;
 use super::values::starting_value;
 use crate::jsext::js_trim;
@@ -124,26 +125,12 @@ static FIELD_TEMPLATE_TOKEN: LazyLock<Regex> =
 
 /// Expands field tokens shared by filename and media-folder templates.
 /// `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
+/// A dot leads into an object, unless a field has the whole name.
 /// Returns `None` while any referenced field is missing or empty.
 pub fn expand_field_template(template: &str, values: &Map<String, Value>) -> Option<String> {
     let mut missing = false;
     let expanded = FIELD_TEMPLATE_TOKEN.replace_all(template, |captures: &Captures| {
-        let name = &captures[1];
-        let mut value = values.get(name);
-        if value.is_none() && name.contains('.') {
-            let mut current: Option<&Value> = None;
-            let mut container = Some(values);
-            for part in name.split('.') {
-                let Some(object) = container else {
-                    current = None;
-                    break;
-                };
-                current = object.get(part);
-                container = current.and_then(Value::as_object);
-            }
-            value = current;
-        }
-        let text = scalar_string(value);
+        let text = scalar_string(value_named(values, &captures[1]));
         if js_trim(&text).is_empty() {
             missing = true;
             return String::new();
@@ -226,7 +213,7 @@ pub fn generate_filename(
                 return "untitled".to_string(); // `{primary}` with no primary field
             };
             let alias = !explicit_field && (token == "primary" || token == "slug");
-            let text = scalar_string(values.get(&name));
+            let text = scalar_string(value_named(values, &name));
             if text.is_empty() {
                 let missing = if alias { "untitled" } else { "" };
                 return missing.to_string();
@@ -417,7 +404,7 @@ fn renamed(
         _ => current_name.to_string(),
     };
     for token in filename_field_tokens(pattern, entry) {
-        let text = scalar_string(values.get(&token.name));
+        let text = scalar_string(value_named(values, &token.name));
         if js_trim(&text).is_empty() || (token.slugged && slugify(&text).is_empty()) {
             return None;
         }

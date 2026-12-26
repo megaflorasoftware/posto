@@ -39,6 +39,7 @@ use posto_engine::editor_pane::{
     EditorHeader, PaneContent,
 };
 use posto_engine::editor_tabs::{default_editor_tab_for_file, EditorTab};
+use posto_engine::field_templates::FILENAME;
 use posto_engine::file_paths::moved_path;
 use posto_engine::form::{unsaved_in, Form, FormChange, FormNotice, LeftForms, Unsaved};
 use props::DocumentContext;
@@ -53,8 +54,8 @@ pub enum EditorEvent {
     /// Name the file after its collection's template.
     RegenerateFilename(String),
     /// Developer mode: edit the template behind a field, or `filename`.
-    EditTemplate(String),
-    EditRows(String),
+    EditTemplate(Vec<String>),
+    EditRows(Vec<String>),
     /// The pointer went onto the button that chooses what this pane shows, a
     /// file or a media library, or off it.
     HoverChooser(SidebarView, bool),
@@ -969,7 +970,7 @@ impl EditorPane {
                         cx,
                     )
                     .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(EditorEvent::EditTemplate("filename".to_string()));
+                        cx.emit(EditorEvent::EditTemplate(vec![FILENAME.to_string()]));
                     })),
                 )
             });

@@ -7,7 +7,7 @@ mod project_support;
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_collection, parse_posto_index, update_posto_collection_source,
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
-    PostoConfig, PostoFile, PostoIndex,
+    PostoConfig, PostoFile, PostoIndex, POSTO_CONFIG_VERSION,
 };
 use posto_core::project::adapter::ProjectAdapter as _;
 use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
@@ -194,7 +194,7 @@ fn site_settings_rewrites_match_typescript() {
                         .iter()
                         .find(|(name, _)| name == field)
                         .and_then(|(_, schema)| schema.as_ref());
-                    update_posto_field_template_source(&file, field, schema)
+                    update_posto_field_template_source(&file, &[field], schema)
                 }
                 None => update_posto_collection_source(&file, &settings),
             }
@@ -203,11 +203,12 @@ fn site_settings_rewrites_match_typescript() {
             assert!(output.is_err(), "{rewrite}");
             continue;
         }
-        assert_eq!(
-            output.as_deref(),
-            Ok(rewrite["output"].as_str().unwrap()),
-            "{rewrite}"
-        );
+        let recorded = rewrite["output"].as_str().unwrap();
+        let expected = match name {
+            "index.json" => with_version(recorded),
+            _ => recorded.to_string(),
+        };
+        assert_eq!(output, Ok(expected), "{rewrite}");
     }
 }
 
@@ -239,6 +240,13 @@ fn settings(value: &Value) -> PostoCollectionSettings {
     }
 }
 
+/// The TypeScript kept a version of 0, which is 1 now, and gave it to new files.
+fn with_version(recorded: &str) -> String {
+    let written = recorded.replacen("\"version\": 0", "\"version\": 1", 1);
+    assert_ne!(written, recorded);
+    written
+}
+
 /// The TypeScript started afresh when it couldn't read a file, wrote over ones of
 /// a newer version, rounded long numbers and kept one of two equal keys.
 fn can_be_given_back(source: &str) -> bool {
@@ -248,7 +256,12 @@ fn can_be_given_back(source: &str) -> bool {
         source if source.contains("12345678901234567890") => return false,
         source => serde_json::from_str(source).unwrap_or_default(),
     };
-    let known = [json!(null), json!(0)].contains(&doc["version"]);
+    let known = match &doc["version"] {
+        Value::Null => true,
+        version => version
+            .as_f64()
+            .is_some_and(|version| version <= f64::from(POSTO_CONFIG_VERSION)),
+    };
     doc.is_object() && known
 }
 
@@ -269,7 +282,7 @@ fn posto_writers_match_typescript_byte_for_byte() {
                 let schema = (!case["schema"].is_null()).then(|| template(&case["schema"]));
                 update_posto_field_template_source(
                     &file,
-                    case["field"].as_str().unwrap(),
+                    &[case["field"].as_str().unwrap()],
                     schema.as_ref(),
                 )
             }
@@ -289,11 +302,12 @@ fn posto_writers_match_typescript_byte_for_byte() {
         let whole = source.is_none_or(can_be_given_back) && !(list && case["writer"] == "index");
         assert_eq!(output.is_ok(), whole, "{case}: {output:?}");
         if whole {
-            assert_eq!(
-                output.as_deref(),
-                Ok(case["output"].as_str().unwrap()),
-                "{case}"
-            );
+            let recorded = case["output"].as_str().unwrap();
+            let expected = match case["writer"] == "index" {
+                true => with_version(recorded),
+                false => recorded.to_string(),
+            };
+            assert_eq!(output, Ok(expected), "{case}");
         }
     }
 }

@@ -36,7 +36,8 @@ fn read_opening(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&opening).into_owned())
 }
 
-/// A file's top-level scalar frontmatter, for sidebar labels and sort keys.
+/// A file's scalar frontmatter by the names that templates have for it, for
+/// sidebar labels and sort keys.
 fn frontmatter_scalars(path: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let scalars = front_matter(path)?.scalars.clone();
     (!scalars.is_empty()).then(|| scalars.into_iter().collect())
@@ -1639,7 +1640,9 @@ mod tests {
             ("enabled".to_string(), "true".to_string()),
             ("hexadecimal".to_string(), "31".to_string()),
             ("hexadecimal_uppercase".to_string(), "0X1F".to_string()),
+            ("inline_map.child".to_string(), "value".to_string()),
             ("integer".to_string(), "12".to_string()),
+            ("nested.child".to_string(), "value".to_string()),
             ("leading_zero".to_string(), "01".to_string()),
             ("legacy_boolean".to_string(), "yes".to_string()),
             ("octal".to_string(), "15".to_string()),

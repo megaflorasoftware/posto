@@ -7,6 +7,7 @@ use crate::jsext::js_trim;
 use crate::paths::capitalized;
 use crate::schema::filename::bundle_pattern;
 use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type};
+use crate::schema::names::{field_path_named, splits};
 use crate::types::{
     Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
     MediaEntry, UNSUPPORTED,
@@ -25,6 +26,10 @@ const FIELD_TYPES: [&str; 9] = [
     "reference",
     "object",
 ];
+
+/// The keys that say where a collection is. It's in one place, so the first of
+/// these that a file has counts.
+pub(super) const PLACES: [&str; 3] = ["path", "dataFile", "file"];
 
 /// Where a collection's entries are, relative to the site.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,14 +147,13 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
         (!globs.is_empty()).then_some(globs)
     };
     Definition {
-        place: path("path")
-            .map(Place::Folder)
-            .or_else(|| path("dataFile").and_then(data_file))
-            .or_else(|| {
-                path("file")
-                    .filter(|path| !path.is_empty())
-                    .map(Place::File)
-            }),
+        place: match PLACES.into_iter().find(|key| doc.contains_key(*key)) {
+            Some("path") => path("path").map(Place::Folder),
+            Some("dataFile") => path("dataFile").and_then(data_file),
+            _ => path("file")
+                .filter(|path| !path.is_empty())
+                .map(Place::File),
+        },
         include: globs("include"),
         exclude: globs("exclude"),
         layout: take(doc, "layout"),
@@ -191,12 +195,13 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
     let mut options = FieldOptions::from(options);
     options.other.clear();
     let kind: Option<String> = take(map, "type");
+    let kind = kind
+        .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
+        .unwrap_or_default();
     let children = map.get("fields").and_then(Value::as_object);
+    let children = children.map(|children| parse_fields(children, false));
     Field {
         name: name.to_string(),
-        kind: kind
-            .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
-            .unwrap_or_default(),
         label: take(map, "label").filter(|label| *label != Label::Hidden(true)),
         description: take(map, "description"),
         required: take(map, "required"),
@@ -205,7 +210,9 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
         list: take(map, "list"),
         pattern: take(map, "pattern"),
         options,
-        fields: children.map(|children| parse_fields(children, false)),
+        // Templates in there say nothing of the object itself.
+        fields: children.filter(|children| !kind.is_empty() || !children.is_empty()),
+        kind,
     }
 }
 
@@ -345,57 +352,77 @@ fn report_untyped(fields: &[Field], key: &str, report: &mut Report) {
     for field in fields {
         let key = child(key, &field.name);
         if field.kind.is_empty() {
-            report.add("missing-key", &key, "needs a \"type\" to be a field");
+            match dotted_key(fields, &field.name) {
+                Some(reason) => report.add(DOTTED_KEY, &key, reason),
+                None => report.add("missing-key", &key, "needs a \"type\" to be a field"),
+            }
         }
         report_untyped(field.fields.as_deref().unwrap_or_default(), &key, report);
     }
 }
 
-/// The field a name or a dotted path leads to.
-pub(super) fn field_mut<'a>(fields: &'a mut [Field], path: &str) -> Option<&'a mut Field> {
-    if let Some(index) = fields.iter().position(|field| field.name == path) {
-        return fields.get_mut(index);
-    }
-    let (parent, rest) = path.split_once('.')?;
-    let parent = fields.iter_mut().find(|field| field.name == parent)?;
-    field_mut(parent.fields.as_mut()?, rest)
+/// Code of the diagnostic for a key with a dot in it that looks like a path.
+const DOTTED_KEY: &str = "dotted-key";
+
+/// The names of the object and the field in it that a dotted key could be meant
+/// for: one that's there, or a new one.
+fn nested_names<'a>(fields: &'a [Field], key: &'a str) -> Option<Vec<&'a str>> {
+    splits(key).find_map(|(parent, rest)| {
+        let parent = fields.iter().find(|field| field.name == parent)?;
+        let children = parent.fields.as_deref()?;
+        let mut names = match field_path_named(children, rest) {
+            Some(path) => path.iter().map(|field| field.name.as_str()).collect(),
+            None if rest.contains('.') => nested_names(children, rest)?,
+            None => vec![rest],
+        };
+        names.insert(0, &parent.name);
+        Some(names)
+    })
 }
 
-/// The same, only to look at it.
-pub(super) fn field_at<'a>(fields: &'a [Field], path: &str) -> Option<&'a Field> {
-    if let Some(field) = fields.iter().find(|field| field.name == path) {
-        return Some(field);
+/// What to say of a dotted key where a path would lead into an object, which
+/// keys once were: how to write that.
+fn dotted_key(fields: &[Field], key: &str) -> Option<String> {
+    let names = nested_names(fields, key)?;
+    let (field, objects) = names.split_last()?;
+    let nested = format!("\"{field}\": {{ … }}");
+    let nested = objects.iter().rev().fold(nested, |nested, object| {
+        format!("\"{object}\": {{ \"fields\": {{ {nested} }} }}")
+    });
+    Some(format!(
+        "is a field with a dot in its name, not \"{field}\" in \"{}\". For that, write {nested}",
+        objects.join(".")
+    ))
+}
+
+/// Says why settings for a field do nothing.
+pub(super) fn report_unknown_field(fields: &[Field], name: &str, key: &str, report: &mut Report) {
+    match dotted_key(fields, name) {
+        Some(reason) => report.add(DOTTED_KEY, key, reason),
+        None => report.add("unknown-field", key, NO_SUCH_FIELD),
     }
-    let (parent, rest) = path.split_once('.')?;
-    let parent = fields.iter().find(|field| field.name == parent)?;
-    field_at(parent.fields.as_ref()?, rest)
 }
 
 /// What to say of settings for a field that isn't there.
-pub(super) const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
+const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
 
 fn adjust_fields(fields: &mut Vec<Field>, changes: &[Field], key: &str, report: &mut Report) {
     for change in changes {
         let key = child(key, &change.name);
-        if let Some(field) = field_mut(fields, &change.name) {
+        let known = fields.iter_mut().find(|field| field.name == change.name);
+        if let Some(field) = known {
             adjust_field(field, change, &key, report);
-        } else if change.kind.is_empty() {
-            report.add("unknown-field", &key, NO_SUCH_FIELD);
-        } else {
-            report_untyped(change.fields.as_deref().unwrap_or_default(), &key, report);
-            let added = typed(std::slice::from_ref(change));
-            let nested = change.name.rsplit_once('.').and_then(|(parent, name)| {
-                let parent = field_mut(fields, parent)?.fields.as_mut()?;
-                Some((parent, name))
-            });
-            match nested {
-                Some((parent, name)) => parent.extend(added.into_iter().map(|field| Field {
-                    name: name.to_string(),
-                    ..field
-                })),
-                None => fields.extend(added),
-            }
+            continue;
         }
+        if change.kind.is_empty() {
+            report_unknown_field(fields, &change.name, &key, report);
+            continue;
+        }
+        if let Some(reason) = dotted_key(fields, &change.name) {
+            report.add(DOTTED_KEY, &key, reason);
+        }
+        report_untyped(change.fields.as_deref().unwrap_or_default(), &key, report);
+        fields.extend(typed(std::slice::from_ref(change)));
     }
 }
 

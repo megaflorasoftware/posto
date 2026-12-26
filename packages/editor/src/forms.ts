@@ -12,6 +12,7 @@
 import {
   expandFieldTemplate,
   frontmatterFields,
+  namesInKey,
   plainDateField,
   UNSUPPORTED,
   type Collection,
@@ -255,7 +256,7 @@ abstract class DocumentForm implements FormStore {
     const controlled = Object.entries(this.currentEntry()?.fieldSchemas ?? {}).flatMap(
       ([name, { template, editBehavior }]) =>
         name !== "filename" && template && editBehavior === "controlled"
-          ? [{ path: name.split("."), template }]
+          ? [{ path: namesInKey(name), template }]
           : [],
     );
     // Controlled fields can feed one another.
@@ -265,6 +266,10 @@ abstract class DocumentForm implements FormStore {
         const values = this.fileValues();
         const expanded = expandFieldTemplate(template, values);
         if (expanded === null || valueAt(values, path) === expanded) continue;
+        // A template in a list has no item to fill.
+        const parents = path.slice(1).map((_, end) => valueAt(values, path.slice(0, end + 1)));
+        const isObject = (value: unknown) => typeof value === "object" && !Array.isArray(value);
+        if (!parents.every((value) => value === undefined || isObject(value))) continue;
         this.write(path, expanded, false);
         changed = true;
       }

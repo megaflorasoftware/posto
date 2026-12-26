@@ -22,6 +22,8 @@ const expected = {
   disabled: "false",
   legacy_boolean: "yes",
   plain_with_comment: "visible",
+  "nested.child": "value",
+  "inline_map.child": "value",
 };
 
 describe("scalarFrontmatter", () => {

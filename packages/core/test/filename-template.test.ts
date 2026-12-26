@@ -1,8 +1,11 @@
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import {
   DEFAULT_FILENAME_PATTERN,
   entryFilenamePattern,
+  expandFieldTemplate,
+  fieldKey,
   generateFilename,
+  namesInKey,
   renamedFilename,
   type Collection,
 } from "../src/site/config";
@@ -52,4 +55,32 @@ test("filename defaults come from neutral entry metadata", () => {
     entryFilenamePattern({ ...blog, filename: "{fields.slug}.md" }) === "{fields.slug}.md",
     "explicit configuration wins over the adapter fallback",
   );
+});
+
+test("a dot leads into an object, unless a field has the whole name", () => {
+  const nested = { seo: { title: "Nested", "a.b": 1 }, "og.meta": { title: "Og" } };
+  const both = { ...nested, "seo.title": "Whole" };
+  for (const expand of [
+    expandFieldTemplate,
+    (template: string, given: Record<string, unknown>) => generateFilename(template, blog, given),
+  ]) {
+    expect(expand("{fields.seo.title|slug}.md", nested)).toBe("nested.md");
+    expect(expand("{seo.title|slug}.md", both)).toBe("whole.md");
+    expect(expand("{fields.seo.a.b}-{og.meta.title}", nested)).toBe("1-Og");
+  }
+  expect(expandFieldTemplate("{seo.title}", { ...nested, "seo.title": null })).toBeNull();
+  expect(renamedFilename("{fields.seo.title|slug}.md", blog, nested, "a.md")).toBe("nested.md");
+});
+
+test("keys tell a dotted name from a path, as Rust's do", () => {
+  for (const [names, key] of [
+    [["title"], "title"],
+    [["seo", "title"], "seo.title"],
+    [["seo.title"], "seo\\.title"],
+    [["a\\", "b.c"], "a\\\\.b\\.c"],
+    [["a", ""], "a."],
+  ] as [string[], string][]) {
+    expect(fieldKey(names)).toBe(key);
+    expect(namesInKey(key)).toEqual(names);
+  }
 });

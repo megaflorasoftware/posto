@@ -4,7 +4,13 @@
  * "choose image" affordance) so SwiftUI can render without re-deriving them.
  */
 import { stringify } from "yaml";
-import { UNSUPPORTED, type Collection, type Field, type SiteConfig } from "@posto/core/site/config";
+import {
+  fieldKey,
+  UNSUPPORTED,
+  type Collection,
+  type Field,
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { isLockedField } from "@posto/core/posto/annotations";
 import {
   controlValue,
@@ -31,7 +37,7 @@ export interface FieldView {
   list: boolean;
   listMin: number | null;
   listMax: number | null;
-  /** Dotted schema path without list indices, e.g. `images.alt`. */
+  /** Its key among the schema's fields (`fieldKey`), e.g. `images.alt`. */
   schemaPath: string;
   fields: FieldView[];
   locked: boolean;
@@ -118,7 +124,7 @@ export function fieldViews(
     .filter((field) => field.name !== "body" || base.length > 0)
     .map((field) => {
       const path = [...base, field.name];
-      const schemaPath = path.join(".");
+      const schemaPath = fieldKey(path);
       const schema = entry?.fieldSchemas?.[schemaPath];
       const limits = typeof field.list === "object" ? field.list : null;
       const referenceCollection =

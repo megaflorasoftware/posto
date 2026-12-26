@@ -38,7 +38,7 @@ import {
   setNotifier,
   setTransport,
 } from "./host";
-import { expandFieldTemplate } from "@posto/core/site/config";
+import { expandFieldTemplate, fieldKey } from "@posto/core/site/config";
 import { dateControls, dateFromControl } from "./dates";
 import { rememberConvertedSource } from "./ipc";
 import {
@@ -390,8 +390,8 @@ const methods: Record<string, Method> = {
   /** Manual field templates: writes the template's current expansion. */
   "form.regenerate": (args) => {
     const document = requireOpen(args.session);
-    const schemaPath = (args.path as ValuePath).filter((key) => typeof key === "string").join(".");
-    const template = document.entry?.fieldSchemas?.[schemaPath]?.template;
+    const names = (args.path as ValuePath).filter((key): key is string => typeof key === "string");
+    const template = document.entry?.fieldSchemas?.[fieldKey(names)]?.template;
     const value = template ? expandFieldTemplate(template, document.formValues) : null;
     if (value === null) return document.view();
     return methods["form.edit"]({ ...args, value });

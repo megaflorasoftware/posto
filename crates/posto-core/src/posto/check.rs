@@ -6,7 +6,7 @@
 
 use super::config::{newer_version, posto_collection_path, POSTO_CONFIG_VERSION, POSTO_INDEX_PATH};
 use super::definition::{
-    data_format, field_option_applies, is_negated, media_folder, site_path, takes_children,
+    data_format, field_option_applies, is_negated, media_folder, site_path, takes_children, PLACES,
 };
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
@@ -53,12 +53,16 @@ impl Report {
     /// sentence about.
     pub(super) fn add(&mut self, code: &str, key: &str, text: impl AsRef<str>) {
         let subject = if key.is_empty() { "the file" } else { key };
-        self.found.push(Diagnostic {
+        let problem = Diagnostic {
             feature: "posto-config".into(),
             collection: self.collection.clone(),
             code: code.into(),
             message: format!("{}: {subject} {}", self.file, text.as_ref()),
-        });
+        };
+        // A field's label and its template can be wrong for one reason.
+        if !self.found.contains(&problem) {
+            self.found.push(problem);
+        }
     }
 }
 
@@ -149,7 +153,7 @@ pub fn check_posto_collection(name: &str, source: &str) -> Vec<Diagnostic> {
 
 fn check_place(doc: &Map<String, Value>, report: &mut Report) {
     let text = |key: &str| doc.get(key).and_then(Value::as_str);
-    let places: Vec<&str> = ["path", "dataFile", "file"]
+    let places: Vec<&str> = PLACES
         .into_iter()
         .filter(|key| doc.contains_key(*key))
         .collect();

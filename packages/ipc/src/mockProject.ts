@@ -8,6 +8,7 @@ import { Document } from "yaml";
 import {
   entryFilenamePattern,
   frontmatterFields,
+  fieldKey,
   generateFilename,
   newEntryValues,
   plainDateField,
@@ -92,7 +93,7 @@ function withSettings(entry: Collection, files: MockFiles): Collection {
   const schemas = Object.entries((settings.fields ?? {}) as Record<string, Json | null>).flatMap(
     ([name, field]) =>
       field && (field.template || field.rows)
-        ? [[name, { editBehavior: "manual", ...pickTemplate(field) }] as const]
+        ? [[fieldKey([name]), { editBehavior: "manual", ...pickTemplate(field) }] as const]
         : [],
   );
   if (schemas.length > 0) next.fieldSchemas = Object.fromEntries(schemas);
@@ -631,7 +632,7 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "save_field_template":
       return changeSettings(settingsPath(), files, (doc) => {
         const fields = (doc.fields ?? {}) as Record<string, Json | null>;
-        const name = args.path as string;
+        const [name] = args.path as string[];
         const field = { ...fields[name], template: undefined, editBehavior: undefined };
         const schema = (args.schema ?? {}) as Json;
         return { fields: { ...fields, [name]: { ...field, rows: undefined, ...schema } } };

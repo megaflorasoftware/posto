@@ -305,7 +305,8 @@ pub fn serialize_file(parsed: &ParsedFile) -> String {
 pub struct FrontMatter {
     /// Empty when the block can't be read.
     pub values: Map<String, Value>,
-    /// The top-level scalars as the sidebar shows them.
+    /// The scalars as the sidebar shows and sorts them, by the names that
+    /// templates have for them: `title`, and `seo.title` for one in an object.
     pub scalars: Vec<(String, String)>,
 }
 
@@ -321,7 +322,7 @@ impl FrontMatter {
         }
         Some(Self {
             values: parsed.doc.plain_values(),
-            scalars: parsed.doc.scalars(),
+            scalars: parsed.doc.named_scalars(),
         })
     }
 }

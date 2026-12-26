@@ -4,7 +4,13 @@
  * without waiting: ask when the answer can change, and keep it.
  */
 import { invoke, type FileEntry, type FileGroup, type SiteListing } from "@posto/ipc";
-import type { Collection, Field, FieldTemplateSchema, SiteConfig } from "@posto/core/site/config";
+import {
+  namesInKey,
+  type Collection,
+  type Field,
+  type FieldTemplateSchema,
+  type SiteConfig,
+} from "@posto/core/site/config";
 import type { SelectValue } from "./formModel";
 import { POSTO_COLLECTIONS_DIR } from "@posto/core/posto/config";
 import {
@@ -306,13 +312,14 @@ export function saveCollectionPreferences(
   return invoke("save_collection_preferences", { root, collection, preferences });
 }
 
+/** `field` is the field's key: see `fieldKey`. */
 export function saveFieldTemplate(
   root: string,
   collection: string,
   field: string,
   schema: FieldTemplateSchema | null,
 ): Promise<void> {
-  return invoke("save_field_template", { root, collection, path: field, schema });
+  return invoke("save_field_template", { root, collection, path: namesInKey(field), schema });
 }
 
 export function saveCollectionOrder(root: string, order: string[]): Promise<void> {

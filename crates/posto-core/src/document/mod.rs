@@ -8,6 +8,7 @@ pub mod json;
 mod plain;
 mod toml;
 
+use crate::schema::names::texts_by_name;
 use crate::schema::plain_date_field;
 use crate::types::{Field, PathSegment};
 use crate::yaml::{EditError, StringStyle, YamlDoc};
@@ -553,30 +554,40 @@ impl EditableDoc {
     /// Non-empty top-level scalars as the sidebar shows and sorts them, in
     /// document order. Maps, lists and nulls are left out.
     pub fn scalars(&self) -> Vec<(String, String)> {
-        self.plain_values()
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let text = match &value {
-                    // JavaScript's `trim` also takes the byte order mark.
-                    Value::String(text) => text
-                        .chars()
-                        .any(|c| !c.is_whitespace() && c != '\u{feff}')
-                        .then(|| text.clone())?,
-                    Value::Number(_) => self
-                        .leading_zero_integer(&key)
-                        .unwrap_or_else(|| crate::js::scalar_string(&value)),
-                    Value::Bool(_) => crate::js::scalar_string(&value),
-                    _ => return None,
-                };
-                Some((key, text))
-            })
+        let values = self.plain_values().into_iter();
+        values
+            .filter_map(|(key, value)| Some((key.clone(), self.scalar_text(&[&key], &value)?)))
             .collect()
     }
 
+    /// The same with those in objects, by the names that templates and `sort`
+    /// have for them (`seo.title`).
+    pub fn named_scalars(&self) -> Vec<(String, String)> {
+        texts_by_name(&self.plain_values(), &|path, value| {
+            self.scalar_text(path, value)
+        })
+    }
+
+    fn scalar_text(&self, path: &[&str], value: &Value) -> Option<String> {
+        match value {
+            // JavaScript's `trim` also takes the byte order mark.
+            Value::String(text) => text
+                .chars()
+                .any(|c| !c.is_whitespace() && c != '\u{feff}')
+                .then(|| text.clone()),
+            Value::Number(_) => self
+                .leading_zero_integer(path)
+                .or_else(|| Some(crate::js::scalar_string(value))),
+            Value::Bool(_) => Some(crate::js::scalar_string(value)),
+            _ => None,
+        }
+    }
+
     /// `007` as written: YAML reads a number, but it's meant as an ID.
-    fn leading_zero_integer(&self, key: &str) -> Option<String> {
+    fn leading_zero_integer(&self, path: &[&str]) -> Option<String> {
         let Self::Yaml(doc) = self else { return None };
-        let source = doc.scalar_source(&[key.into()])?;
+        let path: Vec<PathSegment> = path.iter().map(|key| (*key).into()).collect();
+        let source = doc.scalar_source(&path)?;
         let digits = source.strip_prefix(['+', '-']).unwrap_or(&source);
         let leading_zero = digits.len() > 1
             && digits.starts_with('0')

@@ -7,8 +7,9 @@ use posto_core::project::data_document::{
     collection_entries, data_entry_values, is_positional, parse_data_document,
 };
 use posto_core::project::entry_identity::identify;
+use posto_core::schema::names::texts_by_name;
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The backend's folder listing for `root`. Blocks.
@@ -32,6 +33,15 @@ pub fn load_data_groups(root: &str, config: Option<&SiteConfig>) -> Vec<FileGrou
         .collect()
 }
 
+/// The values that labels and sorting can name, as text.
+pub(crate) fn named_scalars(values: &Map<String, Value>) -> BTreeMap<String, String> {
+    let text = |_: &[&str], value: &Value| {
+        let scalar = matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_));
+        scalar.then(|| scalar_string(value))
+    };
+    texts_by_name(values, &text).into_iter().collect()
+}
+
 /// A data collection's group from its document's text; `None` when the
 /// collection has no data file or the document doesn't parse.
 pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<FileGroup> {
@@ -48,13 +58,7 @@ pub fn data_group(root: &str, collection: &Collection, source: &str) -> Option<F
         .zip(identities)
         .filter_map(|(locator, identity)| {
             let values = data_entry_values(&parsed, &locator)?;
-            let frontmatter: BTreeMap<String, String> = values
-                .iter()
-                .filter(|(_, value)| {
-                    matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
-                })
-                .map(|(key, value)| (key.clone(), scalar_string(value)))
-                .collect();
+            let frontmatter = named_scalars(&values);
             let title = entry_title(&values, is_positional(collection));
             let title = title.map_or_else(|| locator.id.clone(), str::to_string);
             let entry = DataEntryRef {

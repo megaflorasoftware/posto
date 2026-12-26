@@ -11,6 +11,7 @@ import type { Collection, Field, MediaEntry, SiteConfig } from "@posto/core/site
 import {
   entryFilenamePattern,
   expandFieldTemplate,
+  fieldKey,
   fieldApplies,
   mediaInputPath,
   mediaOutputPath,
@@ -319,9 +320,9 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
   // Cleared text-like inputs delete the key so optional fields don't leave
   // `key: ""` litter behind in the frontmatter.
   const editText = (raw: string) => props.ctx.edit(props.path, raw === "" ? undefined : raw);
-  const schemaName = props.path
-    .filter((part): part is string => typeof part === "string")
-    .join(".");
+  const schemaName = fieldKey(
+    props.path.filter((part): part is string => typeof part === "string"),
+  );
   const templateSchema = props.ctx.entry?.fieldSchemas?.[schemaName];
   const fieldLabel = typeof props.field.label === "string" ? props.field.label : props.field.name;
   const templatable = !props.path.some((part) => typeof part === "number");

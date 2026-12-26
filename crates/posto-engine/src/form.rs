@@ -23,6 +23,7 @@ use crate::date_values::{
     date_control_value, date_time_control_value, date_time_value_from_control,
     date_value_from_control, has_time_of_day,
 };
+use crate::field_templates::field_schema;
 use crate::form_model::{
     apply_controlled_templates, as_string, field_for, new_item_value, select_value, select_values,
     write_nulls, SelectValue,
@@ -256,14 +257,15 @@ pub enum FieldAction {
         media: MediaEntry,
         cdn_source: Option<CdnSource>,
     },
-    /// The collection template for this field (developer mode).
+    /// The collection template for this field (developer mode), which is known
+    /// by the names of the objects it's in and its own.
     Template {
-        field_name: String,
+        names: Vec<String>,
         has_template: bool,
     },
     /// Rows for this string input (developer mode).
     Rows {
-        field_name: String,
+        names: Vec<String>,
         customized: bool,
     },
     /// Creates an entry in the referenced collection. `None` when the
@@ -1778,20 +1780,15 @@ impl Form {
         } else {
             self.effective_value(&path)
         };
-        let schema_name = path
+        let names: Vec<String> = path
             .iter()
             .filter_map(|segment| match segment {
-                PathSegment::Key(key) => Some(key.as_str()),
+                PathSegment::Key(key) => Some(key.clone()),
                 PathSegment::Index(_) => None,
             })
-            .collect::<Vec<_>>()
-            .join(".");
-        let template_schema = self
-            .entry
-            .as_ref()
-            .and_then(|entry| entry.field_schemas.as_ref())
-            .and_then(|schemas| schemas.iter().find(|(name, _)| *name == schema_name))
-            .map(|(_, schema)| schema);
+            .collect();
+        let entry = self.entry.as_ref();
+        let template_schema = entry.and_then(|entry| field_schema(entry, &names));
         let templatable = !path
             .iter()
             .any(|segment| matches!(segment, PathSegment::Index(_)));
@@ -1800,13 +1797,13 @@ impl Form {
         let props = matches!(self.document, Document::Props { .. });
         if templatable && self.entry.is_some() && context.developer_mode && !props {
             actions.push(FieldAction::Template {
-                field_name: schema_name.clone(),
+                names: names.clone(),
                 has_template: template_schema
                     .and_then(|schema| schema.template.as_deref())
                     .is_some_and(|template| !template.is_empty()),
             });
             actions.push(FieldAction::Rows {
-                field_name: schema_name.clone(),
+                names,
                 customized: template_schema.and_then(|schema| schema.rows).unwrap_or(1) > 1,
             });
         }

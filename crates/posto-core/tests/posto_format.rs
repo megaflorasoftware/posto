@@ -136,8 +136,9 @@ fn settings_change_how_a_frameworks_field_looks() {
                 "title": { "type": "string", "label": "Headline", "description": "Short", "required": true },
                 "kind": { "hidden": true, "options": { "values": [{ "value": "b", "label": "Bee" }] } },
                 "cover": { "options": { "media": "default" } },
-                "seo": { "fields": { "title": { "label": false }, "image": { "type": "image" } } },
-                "seo.title": { "description": "For search engines" },
+                "seo": { "fields": {
+                    "title": { "label": false, "description": "For search engines" },
+                    "image": { "type": "image" } } },
                 "meta": { "type": "object", "fields": { "a": { "type": "number" } } },
                 "extra": { "type": "boolean", "default": true }
             } }),
@@ -301,6 +302,7 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "sort": {} }), "sort needs \"by\""),
         (json!({ "path": "../posts" }), "path must be a path in the site"),
         (json!({ "path": "posts", "dataFile": "a.json" }), "dataFile isn't used beside path: a collection is in one place"),
+        (json!({ "file": "a.md", "dataFile": "a.json" }), "file isn't used beside dataFile: a collection is in one place"),
         (json!({ "dataFile": "a.json", "include": ["*"] }), "include isn't used: dataFile is a single file"),
         (json!({ "dataFile": "a.md" }), "dataFile must be a JSON, YAML or TOML file"),
         (json!({ "file": "a.png" }), "file must be a Markdown, JSON, YAML or TOML file"),
@@ -530,6 +532,138 @@ fn templates_have_to_name_fields_that_are_there() {
     assert_eq!(problems(json!({}), unknown), Vec::<String>::new());
 }
 
+/// A dot in a key is part of the field's name. Files from before could name a
+/// field in an object that way, which is said now.
+#[test]
+fn a_dot_in_a_key_is_part_of_the_name() {
+    let says = |field: &str| {
+        format!(
+            "fields.seo.{field} is a field with a dot in its name, not \"{field}\" in \"seo\". \
+             For that, write \"seo\": {{ \"fields\": {{ \"{field}\": {{ … }} }} }}"
+        )
+    };
+    for settings in [
+        json!({ "label": "SEO" }),
+        json!({ "template": "{fields.title}" }),
+        // Said once for the field, not for each of its keys.
+        json!({ "label": "SEO", "template": "{fields.title}", "rows": 2 }),
+    ] {
+        let doc = json!({ "fields": { "seo.title": settings } });
+        assert_eq!(problems(astro(), doc.clone()), [says("title")]);
+        let (config, _) = merged(astro(), &[("posts", doc.clone())]);
+        let before: SiteConfig = serde_json::from_value(astro()).unwrap();
+        assert_eq!(config.content[0].fields, before.content[0].fields);
+
+        let mut defined = doc;
+        defined["path"] = json!("posts");
+        defined["fields"]["title"] = json!({ "type": "string" });
+        defined["fields"]["seo"] =
+            json!({ "type": "object", "fields": { "title": { "type": "string" } } });
+        assert_eq!(problems(json!({}), defined), [says("title")]);
+    }
+
+    // With a type it's a field of its own, also where it was one in an object.
+    let doc = json!({ "fields": { "seo.image": { "type": "image" }, "a.b": { "type": "text" } } });
+    assert_eq!(problems(astro(), doc.clone()), [says("image")]);
+    let (config, _) = merged(astro(), &[("posts", doc)]);
+    let names = config.content[0].fields.iter().map(|field| &*field.name);
+    assert_eq!(names.skip(5).collect::<Vec<_>>(), ["seo.image", "a.b"]);
+
+    // Where no object could have it, it's as any other that isn't there.
+    let doc = json!({ "fields": { "title.x": { "label": "X" }, "og.title": { "rows": 2 } } });
+    let unknown = "isn't a field of this collection. Give it a type to add it";
+    let expected = ["title.x", "og.title"].map(|name| format!("fields.{name} {unknown}"));
+    assert_eq!(problems(astro(), doc), expected);
+
+    let doc = json!({ "fields": { "seo.title": { "rows": 2 },
+        "seo": { "fields": { "title": { "rows": 3 } } } } });
+    let settings = parse_posto_collection(&doc.to_string()).unwrap();
+    let fields = settings.fields.unwrap().into_iter();
+    let rows: Vec<_> = fields
+        .map(|(key, schema)| (key, schema.unwrap().rows.unwrap()))
+        .collect();
+    assert_eq!(rows, [(r"seo\.title".into(), 2), ("seo.title".into(), 3)]);
+}
+
+#[test]
+fn a_template_goes_where_its_field_is() {
+    let schema = template();
+    let write = |source: Value, names: &[&str]| {
+        let text = source.to_string();
+        let file = PostoFile::collection("posts", Some(&text), None);
+        let written = update_posto_field_template_source(&file, names, Some(&schema)).unwrap();
+        serde_json::from_str::<Value>(&written).unwrap()
+    };
+    let saved = json!({ "template": "{fields.title}", "editBehavior": "controlled" });
+    let in_seo = json!({ "seo": { "fields": { "title": saved } } });
+    for source in [json!({}), json!({ "fields": { "seo": null } })] {
+        let written = write(source, &["seo", "title"]);
+        assert_eq!(written, json!({ "fields": in_seo }));
+    }
+    let deep = json!({ "a": { "fields": { "b": { "fields": { "c": saved } } } } });
+    assert_eq!(write(json!({}), &["a", "b", "c"])["fields"], deep);
+
+    // A key with a dot is another field.
+    let dotted = json!({ "fields": { "seo.title": { "label": "Old" }, "x": { "future": 1 } } });
+    let mut expected = dotted.clone();
+    expected["fields"]["seo"] = in_seo["seo"].clone();
+    assert_eq!(write(dotted.clone(), &["seo", "title"]), expected);
+    let written = write(dotted, &["seo.title"]);
+    assert_eq!(written["fields"]["seo.title"]["label"], "Old");
+    assert_eq!(written["fields"]["seo.title"]["template"], "{fields.title}");
+    assert_eq!(written["fields"].get("seo"), None);
+
+    // It's read as the same field, and says nothing of the object around it.
+    let doc = json!({ "fields": in_seo });
+    let settings = parse_posto_collection(&doc.to_string()).unwrap();
+    assert_eq!(
+        settings.fields,
+        Some(vec![("seo.title".into(), Some(template()))])
+    );
+    assert_eq!(settings.definition.fields, []);
+    let guessed = json!({ "content": [{ "name": "posts", "path": "posts", "fields": [] }] });
+    assert_eq!(problems(guessed, doc), Vec::<String>::new());
+}
+
+/// The first key that says where a collection is counts, even with a mistake.
+#[test]
+fn a_collection_is_in_one_place() {
+    let both = json!({ "path": "posts", "dataFile": "a.json", "file": "b.md" });
+    let (config, found) = merged(json!({}), &[("posts", both)]);
+    assert_eq!(config.content[0].path, "posts");
+    assert_eq!(config.content[0].data_file, None);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let wrong = json!({ "path": "../posts", "dataFile": "a.json" });
+    let (config, found) = merged(json!({}), &[("posts", wrong)]);
+    assert_eq!(config.content, []);
+    let unused = "dataFile isn't used beside path: a collection is in one place";
+    assert!(found[0].ends_with(unused), "{found:?}");
+}
+
+#[test]
+fn files_without_a_version_are_of_the_first() {
+    for version in [
+        "",
+        r#""version": 0,"#,
+        r#""version": 0.5,"#,
+        r#""version": 1,"#,
+    ] {
+        let source = format!(r#"{{ {version} "project": "hugo", "dev": {{ "command": "a" }} }}"#);
+        assert_eq!(check_posto_index(&source), []);
+        assert!(!parse_posto_index(&source).newer);
+        let index = PostoFile::index(Some(&source));
+        let written = update_posto_index_source(&index, &["posts".into()]).unwrap();
+        let written: Value = serde_json::from_str(&written).unwrap();
+        let expected = json!({ "version": 1, "project": "hugo", "dev": { "command": "a" },
+            "collections": { "order": ["posts"] } });
+        assert_eq!(written, expected);
+        // A collection's file needs none.
+        let file = PostoFile::collection("posts", Some("{}"), Some(&source));
+        let written = update_posto_field_template_source(&file, &["a"], Some(&template()));
+        assert!(!written.unwrap().contains("version"));
+    }
+}
+
 #[test]
 fn media_folders_join_the_frameworks() {
     let index = parse_posto_index(
@@ -568,22 +702,22 @@ fn writers_keep_what_a_file_defines() {
         rows: None,
     };
     let file = PostoFile::collection("posts", Some(&text), None);
-    let write = |field: &str, schema| {
-        parsed(&update_posto_field_template_source(&file, field, schema).unwrap())
+    let write = |names: &[&str], schema| {
+        parsed(&update_posto_field_template_source(&file, names, schema).unwrap())
     };
 
-    let written = write("slug", Some(&schema));
+    let written = write(&["slug"], Some(&schema));
     assert_eq!(
         written["fields"]["slug"],
         json!({ "type": "string", "label": "Slug", "template": "{fields.title}", "editBehavior": "controlled" })
     );
     assert_eq!(written["fields"]["seo"], source["fields"]["seo"]);
-    let written = write("slug", None);
+    let written = write(&["slug"], None);
     assert_eq!(
         written["fields"]["slug"],
         json!({ "type": "string", "label": "Slug" })
     );
-    let written = write("seo.title", Some(&schema));
+    let written = write(&["seo", "title"], Some(&schema));
     assert_eq!(
         written["fields"]["seo"]["fields"]["title"]["type"],
         "string"
@@ -606,7 +740,7 @@ fn writers_keep_what_a_file_defines() {
         expected
     );
 
-    let index = json!({ "version": 0, "frontmatter": "toml",
+    let index = json!({ "version": POSTO_CONFIG_VERSION, "frontmatter": "toml",
         "media": { "folders": [{ "name": "a", "input": "static", "output": "/" }] } });
     let mut expected = index.clone();
     expected["collections"] = json!({ "order": ["posts"] });
@@ -630,7 +764,7 @@ fn written(source: &str) -> [Result<String, String>; 3] {
     [
         update_posto_index_source(&index, &["posts".into()]),
         update_posto_collection_source(&posts, &PostoCollectionSettings::default()),
-        update_posto_field_template_source(&posts, "slug", Some(&template())),
+        update_posto_field_template_source(&posts, &["slug"], Some(&template())),
     ]
 }
 
@@ -685,7 +819,7 @@ fn a_newer_version_is_read_and_not_written() {
         let posts = PostoFile::collection("posts", Some("{}"), Some(index));
         let settings = PostoCollectionSettings::default();
         assert!(update_posto_collection_source(&posts, &settings).is_err());
-        assert!(update_posto_field_template_source(&posts, "a", Some(&template())).is_err());
+        assert!(update_posto_field_template_source(&posts, &["a"], Some(&template())).is_err());
     }
     let known = json!({ "version": POSTO_CONFIG_VERSION }).to_string();
     assert!(written(&known).iter().all(Result::is_ok));
@@ -695,28 +829,39 @@ fn a_newer_version_is_read_and_not_written() {
 /// user cleared it.
 #[test]
 fn writers_keep_the_mistakes_they_are_not_asked_about() {
-    let template_in = |source: &str, field: &str| {
+    let template_in = |source: &str, names: &[&str]| {
         let file = PostoFile::collection("posts", Some(source), None);
-        update_posto_field_template_source(&file, field, Some(&template()))
+        update_posto_field_template_source(&file, names, Some(&template()))
     };
-    for (source, field, key) in [
-        (r#"{"fields":[{"name":"title"}]}"#, "slug", "fields must be"),
+    let seo = ["seo", "title"];
+    for (source, names, key) in [
+        (
+            r#"{"fields":[{"name":"title"}]}"#,
+            &["slug"][..],
+            "fields must be",
+        ),
         (
             r#"{"fields":{"slug":"string"}}"#,
-            "slug",
+            &["slug"],
             "fields.slug must be",
         ),
         (
             r#"{"fields":{"seo":{"fields":{"title":["a"]}}}}"#,
-            "seo.title",
+            &seo,
             "fields.seo.title must be",
         ),
+        (r#"{"fields":{"seo":"object"}}"#, &seo, "fields.seo must be"),
+        (
+            r#"{"fields":{"seo":{"fields":[]}}}"#,
+            &seo,
+            "fields.seo.fields must be",
+        ),
     ] {
-        let error = template_in(source, field).expect_err(source);
+        let error = template_in(source, names).expect_err(source);
         assert!(error.contains(key), "{error}");
     }
     // Another field's is none of its business.
-    let beside = template_in(r#"{"fields":{"title":"string"}}"#, "slug").unwrap();
+    let beside = template_in(r#"{"fields":{"title":"string"}}"#, &["slug"]).unwrap();
     assert!(beside.contains("\"title\": \"string\""));
 
     let order = PostoFile::index(Some(r#"{"collections":["posts"]}"#));
