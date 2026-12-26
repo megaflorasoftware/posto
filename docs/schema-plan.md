@@ -67,13 +67,9 @@ today still means the same later. Versions, dots in keys, `indexName` and
 
 ## 4. Content libraries
 
-In this order, each read from its config without running it, with the reader for
-Zod schemas that Astro's fallback uses:
-
-1. **Nuxt Content 3** is built: see `schema-architecture.md`.
-2. **Content Collections** and **Velite**: Zod-like schemas, used with Next.js,
-   SvelteKit and others.
-3. **Fumadocs** (`source.config.ts`).
+Nuxt Content, Content Collections and Velite are built: see
+`schema-architecture.md`. What's left is **Fumadocs** (`source.config.ts`), read from
+its config without running it, as the others are.
 
 ## Not planned
 

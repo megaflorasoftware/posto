@@ -103,7 +103,10 @@ export default defineConfig({
             { label: "Next.js, Nuxt, and other apps", slug: "frameworks/app-frameworks" },
             {
               label: "Content libraries",
-              items: [{ label: "Nuxt Content", slug: "frameworks/nuxt-content" }],
+              items: [
+                { label: "Nuxt Content", slug: "frameworks/nuxt-content" },
+                { label: "Content Collections and Velite", slug: "frameworks/content-libraries" },
+              ],
             },
             {
               label: "Describing collections",

@@ -530,6 +530,18 @@ file.
 Its own docs, and those of Nuxt and Nuxt UI, were read and saved as a test: Posto's
 patterns for MDC take the same blocks as `remark-mdc`.
 
+## Content Collections and Velite
+
+`project::content_collections` and `project::velite` have a file each, as neither has
+conventions for pages. An entry's ID is what they call its path: without the
+extension, and without the `index` of a folder (`entry_ids::STEM_ENTRY_IDS`).
+
+Velite has a zod of its own, version 3 with more to it. What it fills in for a file
+isn't in a form (`x-computed`). It leaves out an entry whose `s.image()` has an
+address, so such a field has a media folder of the library's own, whose images are
+named by their path from the document. Media that a library names come after the
+site's.
+
 ## Eleventy and Jekyll
 
 Neither has schemas. `project::conventions` has what their adapters share: a

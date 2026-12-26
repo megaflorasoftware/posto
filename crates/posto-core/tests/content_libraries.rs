@@ -1,8 +1,9 @@
-//! Sites with Content Collections. What's expected of files and IDs is what
-//! version 0.15 makes of the same configs.
+//! Sites with Content Collections or Velite. What's expected of files and IDs is
+//! what Content Collections 0.15 and Velite 0.4 make of the same configs.
 
 mod project_support;
 
+use posto_core::media::paths::resolve_media;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::Project;
 use posto_core::schema::matching::{belongs, match_entry};
@@ -16,7 +17,7 @@ struct Site {
 }
 
 impl Site {
-    /// A Next.js app with a library.
+    /// A Next.js app with one of the libraries.
     fn new(library: &str, files: &[(&str, &str)]) -> Self {
         let package = format!(
             r#"{{"scripts": {{"dev": "next dev"}}, "dependencies": {{"next": "16", "zod": "^4.0.0", "{library}": "0"}}}}"#
@@ -171,4 +172,120 @@ fn what_content_collections_leaves_open_is_said() {
     );
     // Its files are still listed.
     assert!(site.has("posts", "posts/a.md"));
+}
+
+const VELITE: &str = r#"
+import { defineConfig, defineCollection, defineSchema, s } from 'velite'
+const label = defineSchema(() => s.string().optional())
+const posts = defineCollection({ name: 'Post', pattern: 'posts/**/*.md', schema: s.object({
+  title: s.string().max(99), slug: s.slug('post'), date: s.isodate(), cover: s.image().optional(),
+  banner: s.image({ absoluteRoot: 'public' }), label: label(), path: s.path(), meta: s.metadata(),
+  excerpt: s.excerpt(), toc: s.toc(), body: s.markdown(), code: s.mdx(), raw: s.raw(),
+}).transform(data => ({ ...data, permalink: `/blog/${data.slug}` })) })
+export default defineConfig({
+  root: './content',
+  collections: {
+    posts,
+    tags: { name: 'Tag', pattern: 'tags/index.yml', schema: s.object({ name: s.string() }) },
+    options: { name: 'Options', pattern: 'options/index.yml', single: true, schema: s.object({ name: s.string() }) },
+    people: { name: 'Person', pattern: ['people/*.yml', '!people/x.yml'], schema: s.object({ bio: s.markdown() }) },
+  },
+})
+"#;
+
+fn velite() -> Site {
+    Site::new(
+        "velite",
+        &[
+            ("/site/velite.config.ts", VELITE),
+            ("/site/content/tags/index.yml", "- name: One\n- name: Two\n"),
+            ("/site/content/options/index.yml", "name: One\n"),
+        ],
+    )
+}
+
+#[test]
+fn velite_has_patterns_from_its_root() {
+    let site = velite();
+    assert_eq!(site.said(), []);
+    for (path, id) in [
+        ("content/posts/a.md", "posts/a"),
+        ("content/posts/_d/i.md", "posts/_d/i"),
+        ("content/posts/x/index.md", "posts/x"),
+    ] {
+        assert_eq!(site.id(path), id);
+    }
+    // Velite always leaves these out.
+    assert!(!site.has("posts", "content/posts/_a.md"));
+    // A list has an entry for each of its items.
+    let tags = site.collection("tags");
+    assert!(tags.kind == EntryType::Collection && tags.data_file.is_some());
+    let options = site.collection("options");
+    assert!(options.kind == EntryType::File && options.data_file.is_some());
+    let schemas = site.config.collection_schemas.as_ref().unwrap();
+    let people = schemas.iter().find(|schema| schema.name == "people");
+    let people = people.unwrap();
+    assert_eq!(
+        people.files.as_ref().unwrap().exclude,
+        ["people/x.yml", "**/_*"]
+    );
+    // Without a body, it's a field like others.
+    assert_eq!(kinds(&people.fields), [("bio", "text")]);
+}
+
+#[test]
+fn velite_fills_in_what_it_makes_of_a_document() {
+    let site = velite();
+    let posts = site.collection("posts");
+    assert_eq!(
+        kinds(&posts.fields),
+        [
+            ("title", "string"),
+            ("slug", "string"),
+            ("date", "date"),
+            ("cover", "image"),
+            ("banner", "image"),
+            ("label", "string"),
+            ("excerpt", "text"),
+        ]
+    );
+    let required = |name: &str| {
+        let mut fields = posts.fields.iter();
+        fields.find(|field| field.name == name).unwrap().required
+    };
+    assert_eq!(required("slug"), Some(true));
+    assert_eq!(required("excerpt"), None);
+}
+
+/// `s.image()` can't have an address: Velite then leaves out the whole entry.
+#[test]
+fn velite_images_are_named_by_their_path() {
+    let site = velite();
+    let media = |name: &str| {
+        let fields = &site.collection("posts").fields;
+        let field = fields.iter().find(|field| field.name == name).unwrap();
+        resolve_media(&site.config, field, None)
+    };
+    let cover = media("cover").unwrap();
+    assert_eq!(
+        (cover.input.as_str(), cover.relative),
+        ("content", Some(true))
+    );
+    let banner = media("banner").unwrap();
+    assert_eq!((banner.input.as_str(), banner.relative), ("public", None));
+}
+
+#[test]
+fn what_velite_writes_is_not_content() {
+    let site = velite();
+    let output = site.project.output_paths("/site", &site.io);
+    assert!(output.contains(&".velite".to_string()));
+    assert!(output.contains(&"public/static".to_string()));
+    // One at the top has the site's own files too.
+    let config = "import { defineConfig } from 'velite'
+        export default defineConfig({ output: { data: 'generated/data', assets: 'public' }, collections: {} })";
+    let site = Site::new("velite", &[("/site/velite.config.ts", config)]);
+    let output = site.project.output_paths("/site", &site.io);
+    assert!(output.contains(&"generated/data".to_string()));
+    assert!(!output.contains(&"public".to_string()));
 }

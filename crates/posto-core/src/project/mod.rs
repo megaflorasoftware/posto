@@ -30,6 +30,7 @@ pub mod routes;
 pub mod schemas;
 mod settings;
 mod site;
+pub mod velite;
 pub mod workspace;
 pub mod zola;
 
