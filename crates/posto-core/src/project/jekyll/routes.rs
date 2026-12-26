@@ -6,7 +6,7 @@ use crate::project::routes::{split_path, FileRoute, SiteFiles};
 use crate::project::settings::folder_or;
 use crate::schema::inherited::is_for;
 use crate::types::FileEntry;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::LazyLock;

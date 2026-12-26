@@ -22,6 +22,8 @@ pub struct DataEntryLocator {
 pub struct ParsedDataDocument {
     pub doc: EditableDoc,
     pub error: Option<String>,
+    /// The file's last line has no line break.
+    is_open: bool,
 }
 
 impl ParsedDataDocument {
@@ -62,7 +64,12 @@ pub fn data_document_format(path: &str) -> Option<DocumentFormat> {
 pub fn parse_data_document(source: &str, format: DocumentFormat) -> ParsedDataDocument {
     let doc = EditableDoc::parse(source, format);
     let error = doc.error().map(str::to_string);
-    ParsedDataDocument { doc, error }
+    let is_open = !source.is_empty() && !source.ends_with('\n');
+    ParsedDataDocument {
+        doc,
+        error,
+        is_open,
+    }
 }
 
 /// Entry objects accepted by Astro's file loader: a root array with id/slug,
@@ -194,11 +201,26 @@ pub fn move_data_list_item(
     parsed.doc.move_item(path, from, to);
 }
 
+/// The document's text, which ends as the file did: with a line break, or
+/// without.
 pub fn serialize_data_document(parsed: &ParsedDataDocument) -> String {
-    match &parsed.doc {
+    let mut text = match &parsed.doc {
         EditableDoc::Yaml(doc) => doc.to_yaml(),
         doc => doc.source().to_string(),
+    };
+    if !parsed.is_open {
+        return text;
     }
+    let end = text.strip_suffix('\n');
+    let end = end.map(|text| text.strip_suffix('\r').unwrap_or(text));
+    if let Some(end) = end {
+        // It can be a part of the last value.
+        let same = EditableDoc::parse(end, parsed.doc.format());
+        if same.error() == parsed.doc.error() && same.to_value() == parsed.doc.to_value() {
+            text.truncate(end.len());
+        }
+    }
+    text
 }
 
 pub fn remove_data_entry(parsed: &mut ParsedDataDocument, locator: &DataEntryLocator) {
