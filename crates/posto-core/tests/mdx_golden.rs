@@ -1,7 +1,13 @@
 //! Compares the MDX scanners and prop-field helpers with output recorded from
-//! the TypeScript by `scripts/golden/mdx.mjs`.
+//! the TypeScript by `scripts/golden/mdx.mjs`. Where Posto deliberately does
+//! something else now, the case is listed with what it does.
 
+mod project_support;
+
+use posto_core::js::ast::{Arena, Module};
+use posto_core::js::modules::Modules;
 use posto_core::mdx::*;
+use project_support::MemoryIo;
 use serde_json::{json, Value};
 
 fn golden() -> Value {
@@ -21,6 +27,12 @@ fn str_of(value: &Value) -> &str {
 
 fn to_json<T: serde::Serialize>(value: T) -> Value {
     serde_json::to_value(value).expect("serializable")
+}
+
+/// What to expect of a case: the recorded result, unless it's in `changed`.
+fn expected(recorded: &Value, key: &str, changed: &[(&str, Value)]) -> Value {
+    let change = changed.iter().find(|(case, _)| *case == key);
+    change.map_or_else(|| recorded.clone(), |(_, value)| value.clone())
 }
 
 /// The generator's tagged encoding of a JavaScript value.
@@ -150,6 +162,18 @@ fn props_and_values() {
             .collect();
         assert_eq!(Value::Array(values), case["values"], "values {source:?}");
     }
+    // Anything the JavaScript parser says is a literal.
+    let changed = [
+        (
+            "{ b: 1, 2: 'two', a: 3, 1: 'one' }",
+            json!({"value": {"object": [
+                ["1", {"scalar": "one"}], ["2", {"scalar": "two"}],
+                ["b", {"number": "1"}], ["a", {"number": "3"}]
+            ]}}),
+        ),
+        ("`tpl`", json!({"value": {"scalar": "tpl"}})),
+        ("1.", json!({"value": {"number": "1"}})),
+    ];
     for case in cases(&golden, "literals") {
         let src = str_of(&case["src"]);
         let prop = MdxProp {
@@ -161,7 +185,11 @@ fn props_and_values() {
             PropValue::Unparsed => json!({ "unparsed": true }),
             PropValue::Value(value) => json!({ "value": encode(&value) }),
         };
-        assert_eq!(actual, case["value"], "literal {src:?}");
+        assert_eq!(
+            actual,
+            expected(&case["value"], src, &changed),
+            "literal {src:?}"
+        );
     }
     for case in cases(&golden, "jsValueProps") {
         let value = decode(&case["value"]);
@@ -177,43 +205,77 @@ fn props_and_values() {
 #[test]
 fn imports() {
     let golden = golden();
+    let changed = [
+        (
+            "import * as ns from \"z\";",
+            json!({"names": ["ns"], "spec": "z"}),
+        ),
+        (
+            "import type { T } from \"t\";",
+            json!({"names": ["T"], "spec": "t"}),
+        ),
+        // Not JavaScript, so nothing is known about it.
+        (
+            "import { alias as } from \"a\"",
+            json!({"names": [], "spec": null}),
+        ),
+    ];
     for case in cases(&golden, "importInfo") {
         let statement = str_of(&case["statement"]);
         assert_eq!(
             to_json(import_info(statement)),
-            case["info"],
+            expected(&case["info"], statement, &changed),
             "{statement:?}"
         );
     }
     for case in cases(&golden, "extractImports") {
         let markdown = str_of(&case["markdown"]);
         assert_eq!(
-            to_json(extract_imports(markdown)),
-            case["imports"],
-            "{markdown:?}"
-        );
-        assert_eq!(
             to_json(split_leading_imports(markdown)),
             case["leading"],
             "{markdown:?}"
         );
     }
-    for case in cases(&golden, "resolveImportPath") {
-        let (file, spec) = (str_of(&case["file"]), str_of(&case["spec"]));
-        assert_eq!(to_json(resolve_import_path(file, spec)), case["result"]);
-    }
     for case in cases(&golden, "relativeImportPath") {
         let (from, to) = (str_of(&case["from"]), str_of(&case["to"]));
         assert_eq!(relative_import_path(from, to), str_of(&case["result"]));
     }
+    // Always a name JSX and the body editor take.
+    let changed = [
+        (".hidden", json!("Component")),
+        ("über-card.astro", json!("UberCard")),
+        ("ßeta.astro", json!("Eta")),
+        ("😀-face.astro", json!("Face")),
+        ("", json!("Component")),
+    ];
     for case in cases(&golden, "componentName") {
         let file = str_of(&case["file"]);
         assert_eq!(
-            component_name_from_file(file),
-            str_of(&case["name"]),
+            to_json(component_name_from_file(file)),
+            expected(&case["name"], file, &changed),
             "{file:?}"
         );
     }
+}
+
+/// The props of a component, as the TypeScript lists them.
+fn declared(source: &str) -> (Value, Value) {
+    let io = MemoryIo::new([("/site/Card.astro", source)]);
+    let arena = Arena::default();
+    let found = component_props("/site/Card.astro", &Modules::new(&arena, &io));
+    let props = found
+        .props
+        .iter()
+        .filter(|prop| is_prop_name(&prop.name))
+        .map(|prop| json!({"name": prop.name, "optional": prop.optional, "type": prop.text}));
+    let data = match found.data.as_slice() {
+        [ContentType::Entry { collection, path }] => {
+            let path: String = path.iter().map(|name| format!("['{name}']")).collect();
+            json!(format!("CollectionEntry<'{collection}'>{path}"))
+        }
+        _ => Value::Null,
+    };
+    (props.collect(), data)
 }
 
 #[test]
@@ -226,24 +288,37 @@ fn astro_sources() {
             case["slots"],
             "{source:?}"
         );
-        assert_eq!(
-            to_json(parse_astro_props(source, &[])),
-            case["props"],
-            "{source:?}"
-        );
-        assert_eq!(
-            to_json(parse_astro_props_type(source, &[])),
-            case["propsType"],
-            "{source:?}"
-        );
-        assert_eq!(
-            to_json(parse_astro_exported_type(source, "Props")),
-            case["exportedProps"],
-            "{source:?}"
-        );
+        // Without frontmatter there is no script.
+        let fenced = match source.starts_with("interface") {
+            true => format!("---\n{source}\n---"),
+            false => source.to_string(),
+        };
+        let (props, data) = declared(&fenced);
+        assert_eq!(props, case["props"], "{source:?}");
+        assert_eq!(data, case["propsType"], "{source:?}");
     }
+    let changed = [
+        // The arrow's `>` no longer hides the rest.
+        (
+            "fn: (x: number) => void; g: Array<string>",
+            json!([
+                {"name": "fn", "optional": false, "type": "(x: number) => void"},
+                {"name": "g", "optional": false, "type": "Array<string>"}
+            ]),
+        ),
+        // Not TypeScript.
+        ("a: string;;;", json!([])),
+    ];
     for case in cases(&golden, "typeMembers") {
         let body = str_of(&case["body"]);
-        assert_eq!(to_json(parse_type_members(body)), case["defs"], "{body:?}");
+        let (props, _) = declared(&format!("---\ninterface Props {{\n{body}\n}}\n---"));
+        assert_eq!(props, expected(&case["defs"], body, &changed), "{body:?}");
     }
+}
+
+#[test]
+fn statements_with_syntax_errors_bind_nothing() {
+    let arena = Arena::default();
+    assert!(!Module::parse(&arena, "a.ts", "import {").valid);
+    assert!(import_bindings("import {").is_empty());
 }

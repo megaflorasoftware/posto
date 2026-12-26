@@ -11,15 +11,15 @@ use crate::backend::run;
 use crate::file_session::FileSession;
 use crate::github::{self, GitHub};
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::notify_error;
+use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
 use posto_backend::git::ChangedFile;
 use posto_backend::paths::PathExt as _;
-use posto_core::{FileGroup, PagesConfig};
-use posto_engine::current_file::{FileEvent, RequestId};
+use posto_core::{FileGroup, SiteConfig};
+use posto_engine::current_file::{FileChanges, FileEvent, RequestId};
 use posto_engine::media::media_io::MediaCredential;
 use posto_engine::publish::branches::{self, BranchPick, Branches, SwitchResult};
 use posto_engine::publish::deployment::{
@@ -92,6 +92,7 @@ pub fn notify_status(status: StatusMessage, window: &mut Window, cx: &mut App) {
     match status.severity {
         Severity::Error => notify_error(status.text, window, cx),
         Severity::Success => window.push_notification(Notification::success(status.text), cx),
+        Severity::Warning => notify_warning(status.text, window, cx),
         Severity::Progress => window.push_notification(Notification::info(status.text), cx),
     }
 }
@@ -160,7 +161,7 @@ impl SiteGit {
             .map(str::to_string)
     }
 
-    fn config(&self, cx: &App) -> Option<Arc<PagesConfig>> {
+    fn config(&self, cx: &App) -> Option<Arc<SiteConfig>> {
         self.site
             .as_ref()
             .map(|site| site.read(cx).data.schemas.config.clone())
@@ -312,13 +313,13 @@ impl SiteGit {
             return;
         }
         self.site_url_revision = Some(revision);
-        let (root, adapter) = (site.root(), site.data.adapter());
+        let (root, project) = (site.root(), site.data.project.clone());
         let read = run(cx, {
             let root = root.clone();
             move |_| {
                 let io = &posto_backend::NativeIo;
-                let configured = configured_site_url(&root, adapter, io).ok().flatten();
-                let url = resolve_site_url(&root, adapter, io).ok().flatten();
+                let configured = configured_site_url(&root, &project, io);
+                let url = resolve_site_url(&root, &project, io).ok().flatten();
                 (url, configured.as_deref().and_then(site_host))
             }
         });
@@ -353,6 +354,30 @@ impl SiteGit {
         }
     }
 
+    /// Runs git work that rewrites the site's files. What's typed meanwhile is
+    /// saved after it: git puts unpublished edits aside for a moment, and a save
+    /// just then would be merged with files that don't have them.
+    fn change_files<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>> {
+        let media = self.site.as_ref().map(|site| site.read(cx).media.clone());
+        if let Some(media) = &media {
+            media.update(cx, |media, cx| media.hold(cx));
+        }
+        let work = self
+            .session
+            .update(cx, |session, cx| session.change_files(cx, move |_| work()));
+        cx.spawn(async move |_, cx| {
+            let result = work.await;
+            if let Some(media) = media {
+                media.update(cx, |media, cx| media.release(cx));
+            }
+            result
+        })
+    }
+
     /// Reads the site and the open file again after the working tree changed
     /// underneath them (`afterPull` in `useGitSync.ts`).
     fn reload_content(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -385,6 +410,8 @@ impl SiteGit {
             this.update_in(cx, |this, window, cx| {
                 this.show_publish_dialog(window, cx);
                 this.load_changes(root, cx);
+                // Builds aren't watched, so what's left out may have changed.
+                this.refresh_local_changes(cx);
             })
             .ok();
         })
@@ -395,7 +422,7 @@ impl SiteGit {
         if self.sync.begin_load_changes(&root) {
             let changed = run(cx, {
                 let root = root.clone();
-                move |_| posto_backend::git::changed_files(root)
+                move |_| posto_backend::git::working_changes(root)
             });
             cx.spawn({
                 let root = root.clone();
@@ -458,13 +485,17 @@ impl SiteGit {
                 let (root, file, open) = (root.clone(), file.clone(), open.clone());
                 move |_| {
                     let result = git_sync::revert_change(&root, &file);
-                    let content = match (&result, open) {
+                    let content = match (&result, &open) {
                         (Ok(()), Some(open)) if reverting_open && !deleted => {
-                            Some(posto_backend::fs::read_text_file(open))
+                            Some(posto_backend::fs::read_text_file(open.clone()))
                         }
                         _ => None,
                     };
-                    (result, content)
+                    let mut changes = FileChanges::default();
+                    if result.is_ok() && deleted {
+                        changes.removed.extend(open.filter(|_| reverting_open));
+                    }
+                    ((result, content), changes)
                 }
             })
         });
@@ -489,12 +520,31 @@ impl SiteGit {
                             Some(Ok(content)) => {
                                 open.set_content_from_disk(content);
                             }
-                            // Deleted, or gone missing: nothing left to show.
-                            _ => open.close_file(),
+                            // Gone missing: nothing left to show.
+                            Some(Err(_)) => open.close_file(),
+                            None => {}
                         })
                     });
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds what the publish leaves out to `.gitignore`, which is then a
+    /// change of its own to publish.
+    pub fn ignore_left_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        let ignored = run(cx, move |_| posto_backend::git::ignore_left_out(root));
+        cx.spawn_in(window, async move |this, cx| {
+            let ignored = ignored.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(error) = ignored {
+                    notify_error(error, window, cx);
+                }
+                this.refresh_local_changes(cx);
             })
             .ok();
         })
@@ -642,13 +692,22 @@ impl SiteGit {
             }) else {
                 return;
             };
-            let status = cx
-                .background_executor()
-                .spawn({
-                    let root = root.clone();
-                    async move { git_sync::fetch_changes(&root) }
-                })
-                .await;
+            let downloaded = cx.background_executor().spawn({
+                let root = root.clone();
+                async move { git_sync::download_changes(&root) }
+            });
+            let status = match downloaded.await {
+                Err(failed) => failed,
+                Ok(()) => {
+                    let applied = this.update(cx, |this, cx| {
+                        let root = root.clone();
+                        this.change_files(move || git_sync::apply_changes(&root), cx)
+                    });
+                    let Ok(applied) = applied else { return };
+                    let Some(status) = applied.await else { return };
+                    status
+                }
+            };
             cx.update(|window, cx| notify_status(status.clone(), window, cx))
                 .ok();
             // Whatever the result, the pull may have changed files.
@@ -750,12 +809,13 @@ impl SiteGit {
             return;
         };
         cx.notify();
-        let outcome = run(cx, {
-            let (root, name) = (root.clone(), name.clone());
-            move |_| branches::checkout(&root, &name, create, force)
-        });
+        let (switch_root, switch_name) = (root.clone(), name.clone());
+        let outcome = self.change_files(
+            move || branches::checkout(&switch_root, &switch_name, create, force),
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = outcome.await;
+            let Some(outcome) = outcome.await else { return };
             let refreshed = this.update_in(cx, |this, window, cx| {
                 let result = this.branches.switch_finished(&root, &name, outcome);
                 cx.notify();

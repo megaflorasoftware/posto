@@ -4,9 +4,14 @@
 
 use crate::date_values::js_trim;
 use crate::sidebar_tree::sidebar_display_groups;
-use posto_core::{FileEntry, FileGroup, PagesConfig};
+use posto_backend::NativeIo;
+use posto_core::project::detect::detect_project;
+use posto_core::project::layout::SiteLayout;
+use posto_core::project::Project;
+use posto_core::{FileEntry, FileGroup, SiteConfig};
 use regex::RegexBuilder;
 use std::ops::Range;
+use std::path::Path;
 
 /// One palette row.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +57,7 @@ pub fn spotlight_filter<'a, T>(
 pub fn open_file_items(
     root: &str,
     groups: &[FileGroup],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Vec<SpotlightItem<FileEntry>> {
     let prefix = format!("{root}/");
     let prefix = prefix.as_str();
@@ -89,15 +94,28 @@ pub fn open_file_items(
 }
 
 /// Favicons a recent project's row tries, in order (the Astro default
-/// first), under `<work dir>/public/`.
-pub const FAVICON_CANDIDATES: [&str; 3] = ["favicon.svg", "favicon.ico", "favicon.png"];
+/// first), in its static folders.
+const FAVICON_CANDIDATES: [&str; 4] = [
+    "favicon.svg",
+    "favicon.ico",
+    "favicon.png",
+    "apple-touch-icon.png",
+];
 
 /// Paths to try for a project's favicon.
-pub fn favicon_paths(work_dir: &str) -> Vec<String> {
+fn favicon_paths(work_dir: &str, layout: &SiteLayout) -> Vec<String> {
     FAVICON_CANDIDATES
         .iter()
-        .map(|name| format!("{work_dir}/public/{name}"))
+        .flat_map(|name| layout.files_at(work_dir, &format!("/{name}")))
         .collect()
+}
+
+/// The favicon of the site at `work_dir`, if it has one. Blocks.
+pub fn find_favicon(work_dir: &str) -> Option<String> {
+    let project = detect_project(work_dir, &NativeIo).ok()?;
+    let layout = Project::from(project).layout(work_dir, &NativeIo);
+    let mut paths = favicon_paths(work_dir, &layout).into_iter();
+    paths.find(|path| Path::new(path).is_file())
 }
 
 /// Recently opened repositories, newest first: all but the open one, at
@@ -186,7 +204,10 @@ mod tests {
         let items = recent_project_items(&roots, Some("/code/site-0/"));
         assert_eq!(items.len(), 10);
         assert_eq!(items[0].label, "site-1");
-        assert_eq!(favicon_paths("/w")[0], "/w/public/favicon.svg");
+        assert_eq!(
+            favicon_paths("/w", &SiteLayout::default())[0],
+            "/w/public/favicon.svg"
+        );
     }
 
     #[test]

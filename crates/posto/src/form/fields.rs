@@ -9,21 +9,35 @@ use crate::spelling;
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::pagescms::config::media_output_path;
-use posto_core::{CdnSource, FileEntry, MediaEntry, MediaLibrary, PathSegment, ValuePath};
+use posto_core::media::paths::media_output_path;
+use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
-    reference_listings, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,
-    FormContext, ImageControl,
+    first_unsaved, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext,
+    ImageControl, Unsaved,
 };
+use posto_engine::media::files::page_media;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+
+actions!(posto, [NextSuggestion, PreviousSuggestion]);
+
+/// A field whose suggestions are shown.
+const SUGGESTIONS: &str = "Suggestions";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextSuggestion, Some(SUGGESTIONS)),
+        KeyBinding::new("shift-tab", PreviousSuggestion, Some(SUGGESTIONS)),
+    ]);
+}
 
 pub enum FormEvent {
     Changed(FormChange),
@@ -31,9 +45,9 @@ pub enum FormEvent {
     /// Show an image where it is in its library.
     OpenMedia(MediaReference),
     /// Developer mode: edit the template that fills this field.
-    EditTemplate(String),
+    EditTemplate(Vec<String>),
     /// Developer mode: set how many rows this field has.
-    EditRows(String),
+    EditRows(Vec<String>),
 }
 
 /// An image of a library, as fields refer to it.
@@ -95,13 +109,19 @@ pub struct FieldForm {
     only_editable: bool,
     /// Whether images can be shown in their library from here.
     opens_media: bool,
+    /// A field to scroll to once it's drawn, by its key, and what scrolls.
+    showing: Option<(String, ScrollHandle)>,
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
-    /// The files in each collection that a reference can point to.
-    pub(super) listings: HashMap<String, Vec<FileEntry>>,
-    _listing: Task<()>,
     _site: Subscription,
+}
+
+/// Where Tab stops at a field with suggestions.
+struct SuggestionStops {
+    /// All of it.
+    group: FocusHandle,
+    buttons: Vec<FocusHandle>,
 }
 
 impl EventEmitter<FormEvent> for FieldForm {}
@@ -116,7 +136,6 @@ impl FieldForm {
         let subscription = cx.subscribe(&site, |this, _, event, cx| {
             if matches!(event, SiteEvent::Refreshed) {
                 this.refresh(cx);
-                this.list_references(cx);
             }
         });
         // Developer mode adds controls to some rows.
@@ -130,14 +149,12 @@ impl FieldForm {
             hints: HashMap::new(),
             only_editable: false,
             opens_media: false,
+            showing: None,
             controls: HashMap::new(),
             previous: HashMap::new(),
-            listings: HashMap::new(),
-            _listing: Task::ready(()),
             _site: subscription,
         };
         this.refresh(cx);
-        this.list_references(cx);
         this
     }
 
@@ -155,6 +172,34 @@ impl FieldForm {
 
     pub fn form(&self) -> &Form {
         &self.form
+    }
+
+    /// The values here that couldn't be saved, by file: this form's, called
+    /// `name`, and those of the library images its fields show.
+    pub fn unsaved(&self, name: &str, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let mut files = vec![(name.to_string(), self.form.unsaved())];
+        files.extend(self.unsaved_details(cx));
+        files
+    }
+
+    /// Those of the library images alone.
+    pub fn unsaved_details(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let libraries = self.controls.values().filter_map(ControlState::library);
+        libraries
+            .filter_map(|library| library.read(cx).unsaved(cx))
+            .collect()
+    }
+
+    /// Whether a value here can only be changed in the raw file.
+    pub fn needs_raw(&self) -> bool {
+        self.form.needs_raw()
+    }
+
+    /// Scrolls to the first field whose value isn't in the file.
+    pub fn show_unsaved(&mut self, scroll: &ScrollHandle, cx: &mut Context<Self>) {
+        self.update_form(cx, Form::open_unsaved);
+        let field = first_unsaved(&self.rows).map(str::to_string);
+        self.showing = field.map(|field| (field, scroll.clone()));
     }
 
     /// Changes the form because of something other than its own controls, and
@@ -180,7 +225,6 @@ impl FieldForm {
         self.form = form;
         self.hints = hints;
         self.refresh(cx);
-        self.list_references(cx);
     }
 
     /// Makes one of the user's edits and tells the owner.
@@ -211,38 +255,12 @@ impl FieldForm {
             config: &data.schemas.config,
             root: &root,
             groups: &data.groups,
-            entry_ids: data.adapter().capabilities().entry_ids,
+            project: &data.project,
             developer_mode: crate::preferences::developer_mode(cx),
-            reference_files: &self.listings,
+            choices: Some(&data.choices),
         };
         self.rows = self.form.rows(&context).into();
         cx.notify();
-    }
-
-    /// Reads the folders that reference fields choose from. The sidebar only
-    /// knows text files, but a reference can point at any kind.
-    fn list_references(&mut self, cx: &mut Context<Self>) {
-        let site = self.site.read(cx);
-        let config = &site.data.schemas.config;
-        let listings = reference_listings(&self.form.fields(), config, &site.root());
-        if listings.is_empty() {
-            return;
-        }
-        let listed = cx.background_executor().spawn(async move {
-            let files = listings.into_iter().map(|listing| {
-                let files = listing.load();
-                (listing.collection, files)
-            });
-            files.collect::<HashMap<_, _>>()
-        });
-        self._listing = cx.spawn(async move |this, cx| {
-            let listings = listed.await;
-            this.update(cx, |this, cx| {
-                this.listings = listings;
-                this.refresh(cx);
-            })
-            .ok();
-        });
     }
 
     /// `id` names the field's controls for as long as it's in the form, even
@@ -262,9 +280,13 @@ impl FieldForm {
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
+        let shown = self.showing.take_if(|(key, _)| *key == row.key);
         let theme = cx.theme();
         v_flex()
             .gap_1()
+            .when_some(shown, |shell, (_, scroll)| {
+                shell.relative().child(scroll_here(scroll))
+            })
             .map(|shell| match self.layout {
                 FormLayout::Card if !wide && row.path.len() == 1 => shell.flex_1().min_w(px(180.)),
                 _ => shell.w_full(),
@@ -288,16 +310,28 @@ impl FieldForm {
                     .children(actions)
             }))
             .child(control)
-            .children(row.description.clone().map(|description| {
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(description)
+            .children(
+                [&row.inherited, &row.description]
+                    .into_iter()
+                    .flatten()
+                    .map(|text| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(text.clone())
+                    }),
+            )
+            .children(row.error.clone().map(|error| {
+                let error = match row.unsaved {
+                    true => format!("Not saved: {error}"),
+                    false => error,
+                };
+                div().text_xs().text_color(theme.danger).child(error)
             }))
             .children(
-                row.error
+                row.hint
                     .clone()
-                    .map(|error| div().text_xs().text_color(theme.danger).child(error)),
+                    .map(|hint| div().text_xs().text_color(theme.warning).child(hint)),
             )
             .into_any_element()
     }
@@ -364,28 +398,25 @@ impl FieldForm {
                     }))
             }
             FieldAction::Template {
-                field_name,
+                names,
                 has_template,
             } => {
                 let verb = if *has_template { "Edit" } else { "Add" };
                 let title = format!("{verb} {} template", field_label(row));
-                let field = field_name.clone();
+                let names = names.clone();
                 button("template", IconName::Braces, title)
                     .selected(*has_template)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::EditTemplate(field.clone()));
+                        cx.emit(FormEvent::EditTemplate(names.clone()));
                     }))
             }
-            FieldAction::Rows {
-                field_name,
-                customized,
-            } => {
-                let field = field_name.clone();
+            FieldAction::Rows { names, customized } => {
+                let names = names.clone();
                 let title = format!("Configure {} rows", field_label(row));
                 button("rows", IconName::Rows3, title)
                     .selected(*customized)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::EditRows(field.clone()));
+                        cx.emit(FormEvent::EditRows(names.clone()));
                     }))
             }
             FieldAction::CreateReference { collection, title } => {
@@ -416,18 +447,20 @@ impl FieldForm {
             prose: !expression && spelling::is_prose_field(&row.name, &row.kind),
         };
         let label = SharedString::from(row.label.clone().unwrap_or_else(|| row.name.clone()));
+        let placeholder = row.placeholder.clone();
         match &row.control {
             Control::Text {
                 value,
                 rows,
                 disabled,
                 regenerate,
+                suggestions,
             } => {
                 let regenerate = regenerate
                     .clone()
                     .map(|template| self.regenerate_button(&label, slot, template, cx));
                 if *rows > 1 {
-                    let area = self.area(slot, value, Some(*rows), window, cx);
+                    let area = self.area(slot, value, Some(*rows), placeholder, window, cx);
                     let area = Textarea::new(&area).aria_label(label).disabled(*disabled);
                     return h_flex()
                         .items_start()
@@ -437,7 +470,7 @@ impl FieldForm {
                         .into_any_element();
                 }
                 let hint = self.hints.get(&row.key).cloned().unwrap_or_default();
-                let input = self.text(slot, value, hint.placeholder, window, cx);
+                let input = self.text(slot, value, hint.placeholder.or(placeholder), window, cx);
                 Input::new(&input)
                     .aria_label(label)
                     .disabled(*disabled || hint.read_only)
@@ -451,10 +484,10 @@ impl FieldForm {
                         )
                     })
                     .when_some(regenerate, |input, button| input.suffix(button))
-                    .into_any_element()
+                    .map(|field| self.suggested(slot, &input, suggestions, field, window, cx))
             }
             Control::LongText { value } => {
-                let area = self.area(slot, value, None, window, cx);
+                let area = self.area(slot, value, None, placeholder, window, cx);
                 Textarea::new(&area).aria_label(label).into_any_element()
             }
             Control::Number {
@@ -468,7 +501,7 @@ impl FieldForm {
                     min: *min,
                     max: *max,
                 };
-                let input = self.number(slot, text, range, window, cx);
+                let input = self.number(slot, text, range, placeholder, window, cx);
                 number_field(&input, label, *disabled, window, cx).into_any_element()
             }
             Control::Date {
@@ -554,6 +587,36 @@ impl FieldForm {
                     .into_any_element()
             }
             Control::List(list) => self.list(row, id, list, window, cx),
+            Control::Unsupported { value } => {
+                let theme = cx.theme();
+                let lines = value.lines().map(|line| div().child(line.to_string()));
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .when(!value.is_empty(), |shown| {
+                        shown.child(
+                            v_flex()
+                                .id(SharedString::from(format!("unsupported-{id}")))
+                                .p_2()
+                                .max_h(px(160.))
+                                .overflow_y_scroll()
+                                .bg(theme.muted)
+                                .rounded(theme.radius)
+                                .font_family(theme.mono_font_family.clone())
+                                .children(lines),
+                        )
+                    })
+                    .child(match &row.error {
+                        // The error says what it isn't.
+                        Some(_) => "It's kept as it is. Edit it in the raw file.",
+                        None => {
+                            "Posto has no control for this kind of value. Edit it in the raw file."
+                        }
+                    })
+                    .into_any_element()
+            }
         }
     }
 
@@ -563,7 +626,7 @@ impl FieldForm {
         slot: Slot,
         label: SharedString,
         value: &Option<String>,
-        options: &[posto_engine::form_model::SelectValue],
+        options: &Arc<Vec<posto_engine::form_model::SelectValue>>,
         clearable: bool,
         placeholder: Option<String>,
         window: &mut Window,
@@ -582,6 +645,113 @@ impl FieldForm {
                     .text_color(cx.theme().muted_foreground)
                     .child("No matches")
             })
+            .into_any_element()
+    }
+
+    /// A text field with the values it suggests below it, while it's being
+    /// typed in.
+    fn suggested(
+        &mut self,
+        slot: Slot,
+        input: &Entity<InputState>,
+        suggestions: &[String],
+        field: Input,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if suggestions.is_empty() {
+            return field.into_any_element();
+        }
+        let stops = window.use_keyed_state(
+            SharedString::from(format!("suggestions-{}", slot.id)),
+            cx,
+            |_, cx| SuggestionStops {
+                group: cx.focus_handle(),
+                buttons: Vec::new(),
+            },
+        );
+        let (group, buttons) = stops.update(cx, |stops, cx| {
+            let count = suggestions.len().max(stops.buttons.len());
+            stops.buttons.resize_with(count, || cx.focus_handle());
+            (
+                stops.group.clone(),
+                stops.buttons[..suggestions.len()].to_vec(),
+            )
+        });
+        // Tab goes on to the suggestions, which stay while one has the focus.
+        let shown = group.contains_focused(window, cx);
+        let focus = input.focus_handle(cx);
+        let choices = suggestions.iter().zip(&buttons).enumerate();
+        let choices = choices.map(|(index, (value, stop))| {
+            let (path, value) = (slot.path.clone(), value.clone());
+            let (label, input) = (SharedString::from(value.clone()), focus.clone());
+            Button::new(SharedString::from(format!(
+                "suggestion-{}-{index}",
+                slot.id
+            )))
+            .outline()
+            .xsmall()
+            .track_focus(stop)
+            .label(label.clone())
+            .accessibility_label(format!("Use {label}"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.edit(cx, |form| form.set_text(&path, &value));
+                input.focus(window, cx);
+            }))
+        });
+        let theme = cx.theme();
+        // Over the page: it would move otherwise, also under a click on it,
+        // which ends the suggestions.
+        let menu = shown.then(|| {
+            let menu = h_flex()
+                .absolute()
+                .top_full()
+                .left_0()
+                .mt_1()
+                .p_1()
+                .max_w_full()
+                .flex_wrap()
+                .gap_1()
+                .occlude()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(theme.radius)
+                .shadow_md()
+                .children(choices);
+            deferred(menu)
+        });
+        // What's drawn over the page comes last in it for Tab.
+        let stops: Vec<_> = std::iter::once(focus.clone()).chain(buttons).collect();
+        let step = move |forward: bool, window: &mut Window, cx: &mut App| {
+            let at = stops.iter().position(|stop| stop.is_focused(window));
+            let next = match (at, forward) {
+                (Some(at), true) => stops.get(at + 1),
+                (Some(at), false) => at.checked_sub(1).map(|before| &stops[before]),
+                (None, _) => None,
+            };
+            match next {
+                Some(stop) => stop.focus(window, cx),
+                None => {
+                    // On from the field itself.
+                    stops[0].focus(window, cx);
+                    cx.propagate();
+                }
+            }
+        };
+        let back = step.clone();
+        div()
+            .relative()
+            .w_full()
+            .track_focus(&group)
+            .when(shown, |field| {
+                field
+                    .key_context(SUGGESTIONS)
+                    .on_action(move |_: &NextSuggestion, window, cx| step(true, window, cx))
+                    .on_action(move |_: &PreviousSuggestion, window, cx| back(false, window, cx))
+            })
+            .child(field)
+            .children(menu)
             .into_any_element()
     }
 
@@ -654,12 +824,24 @@ impl FieldForm {
             let Some(pick) = drag.selection.media.first() else {
                 return;
             };
-            let output = match (&pick.source_path, &media) {
-                (Some(source), Some(media)) => {
-                    let root = this.site.read(cx).root();
-                    media_output_path(&root, media, source, Some(this.form.path()))
+            let output = match &pick.source_path {
+                Some(source) => {
+                    let site = this.site.read(cx);
+                    let (root, document) = (site.root(), this.form.path());
+                    let config = &site.data.schemas.config;
+                    // A page's own images come before the field's folder.
+                    page_media(&root, config, document)
+                        .iter()
+                        .chain(&media)
+                        .find_map(|media| media_output_path(&root, media, source, Some(document)))
+                        .or_else(|| {
+                            // Media the site has elsewhere is no use to a field that
+                            // only takes paths from the document.
+                            let rooted = media.as_ref().is_none_or(|m| m.relative != Some(true));
+                            rooted.then(|| config.layout.url_of(&root, source))?
+                        })
                 }
-                _ => Some(pick.output_path.clone()),
+                None => Some(pick.output_path.clone()),
             };
             if let Some(output) = output {
                 this.set_image(&path, Some(&output), cx);
@@ -696,6 +878,19 @@ impl Render for FieldForm {
     }
 }
 
+/// Scrolls to where it's drawn, a little below the top.
+fn scroll_here(scroll: ScrollHandle) -> impl IntoElement {
+    const ABOVE: Pixels = px(12.);
+    let measure = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let mut offset = scroll.offset();
+        offset.y -= bounds.top() - scroll.bounds().top() - ABOVE;
+        offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(offset);
+        window.request_animation_frame();
+    };
+    canvas(measure, |_, _, _, _| {}).absolute().size_full()
+}
+
 /// Whether a field can't be changed, unless something is wrong with it, which
 /// has to be seen.
 fn is_fixed(row: &FieldRow) -> bool {
@@ -703,6 +898,7 @@ fn is_fixed(row: &FieldRow) -> bool {
         Control::Text { disabled, .. }
         | Control::Number { disabled, .. }
         | Control::Date { disabled, .. } => *disabled,
+        Control::Unsupported { .. } => true,
         _ => false,
     };
     disabled && row.error.is_none()

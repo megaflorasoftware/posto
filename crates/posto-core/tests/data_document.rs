@@ -1,12 +1,12 @@
 //! Port of `packages/core/test/data-document.test.ts`, plus data documents
 //! edited the way scripts/golden/yaml.mjs edits them with the TypeScript.
 
-use posto_core::pagescms::frontmatter::SetOptions;
+use posto_core::frontmatter::SetOptions;
 use posto_core::project::data_document::{
     append_data_entry, append_data_list_item, data_document_entries, data_entry_values,
     delete_data_value, move_data_list_item, parse_data_document, remove_data_entry,
-    remove_data_list_item, serialize_data_document, set_data_value, DataDocumentFormat,
-    DataEntryLocator, ParsedDataDocument,
+    remove_data_list_item, serialize_data_document, set_data_value, DataEntryLocator,
+    DocumentFormat, ParsedDataDocument,
 };
 use posto_core::PathSegment;
 use serde_json::{json, Map, Value};
@@ -35,7 +35,7 @@ fn record(value: Value) -> Map<String, Value> {
 fn edits_appends_and_removes_json_array_entries() {
     let mut json = parse_data_document(
         "[{\"id\":\"one\",\"title\":\"One\"}]\n",
-        DataDocumentFormat::Json,
+        DocumentFormat::Json,
     );
     let entry = data_document_entries(&json).remove(0);
     assert_eq!(entry.id, "one");
@@ -69,7 +69,7 @@ fn edits_appends_and_removes_json_array_entries() {
 fn preserves_comments_across_yaml_edits() {
     let mut yaml = parse_data_document(
         "# authors\n- id: one\n  title: One # keep me\n",
-        DataDocumentFormat::Yaml,
+        DocumentFormat::Yaml,
     );
     let entry = data_document_entries(&yaml).remove(0);
     set_data_value(
@@ -82,7 +82,7 @@ fn preserves_comments_across_yaml_edits() {
     let source = serialize_data_document(&yaml);
     assert!(source.contains("# authors"));
     assert_eq!(
-        data_document_entries(&parse_data_document(&source, DataDocumentFormat::Yaml)).len(),
+        data_document_entries(&parse_data_document(&source, DocumentFormat::Yaml)).len(),
         2
     );
 }
@@ -91,7 +91,7 @@ fn preserves_comments_across_yaml_edits() {
 fn round_trips_toml_keyed_records() {
     let mut toml = parse_data_document(
         "[one]\ntitle = \"One\"\n\n[two]\ntitle = \"Two\"\n",
-        DataDocumentFormat::Toml,
+        DocumentFormat::Toml,
     );
     assert_eq!(ids(&toml), "one,two");
     let one = data_document_entries(&toml).remove(0);
@@ -101,7 +101,7 @@ fn round_trips_toml_keyed_records() {
         &json!("Updated"),
         SetOptions::default(),
     );
-    let reread = parse_data_document(&serialize_data_document(&toml), DataDocumentFormat::Toml);
+    let reread = parse_data_document(&serialize_data_document(&toml), DocumentFormat::Toml);
     assert_eq!(
         data_entry_values(&reread, &one).unwrap()["title"],
         "Updated"
@@ -112,14 +112,14 @@ fn round_trips_toml_keyed_records() {
 fn round_trips_toml_arrays_of_tables() {
     let mut toml = parse_data_document(
         "[[authors]]\nid = \"one\"\ntitle = \"One\"\n\n[[authors]]\nid = \"two\"\ntitle = \"Two\"\n",
-        DataDocumentFormat::Toml,
+        DocumentFormat::Toml,
     );
     assert_eq!(ids(&toml), "one,two");
     append_data_entry(
         &mut toml,
         &record(json!({ "id": "three", "title": "Three" })),
     );
-    let reread = parse_data_document(&serialize_data_document(&toml), DataDocumentFormat::Toml);
+    let reread = parse_data_document(&serialize_data_document(&toml), DocumentFormat::Toml);
     assert_eq!(data_document_entries(&reread).len(), 3);
 }
 
@@ -127,7 +127,7 @@ fn round_trips_toml_arrays_of_tables() {
 fn toml_keeps_comments_and_untouched_formatting() {
     let source =
         "# people\n[[authors]]\nid = \"one\" # first\ncount = 1_000\n\n[[authors]]\nid = 'two'\n";
-    let mut toml = parse_data_document(source, DataDocumentFormat::Toml);
+    let mut toml = parse_data_document(source, DocumentFormat::Toml);
     set_data_value(
         &mut toml,
         &[key("authors"), PathSegment::Index(1), key("title")],
@@ -141,16 +141,22 @@ fn toml_keeps_comments_and_untouched_formatting() {
     );
 }
 
+/// The TypeScript wrote all of the file anew, which laid it out differently and
+/// rounded numbers that JavaScript can't hold.
 #[test]
-fn json_writes_like_json_stringify() {
-    let mut doc = parse_data_document(
-        "{\"b\": 1.50, \"2\": [], \"a\": {\"x\": 1e21, \"y\": \"é\\n\"}}",
-        DataDocumentFormat::Json,
-    );
-    set_data_value(&mut doc, &[key("c")], &json!(0.1), SetOptions::default());
+fn json_keeps_what_is_not_edited() {
+    let source = "[\n\t{ \"id\": \"a\", \"n\": 1234567890123456789, \"b\": 1.50 },\n\t{ \"id\": \"b\", \"big\": [1e21, 0.10] }\n]";
+    let mut doc = parse_data_document(source, DocumentFormat::Json);
+    let entries = data_document_entries(&doc);
+    let title = with(&entries[1].path, &[key("title")]);
+    set_data_value(&mut doc, &title, &json!("B"), SetOptions::default());
+    let written = serialize_data_document(&doc);
+    assert!(written.starts_with(&source[..source.find("0.10] }").unwrap()]));
+    assert!(written.contains("\"title\": \"B\""), "{written}");
+    remove_data_entry(&mut doc, &entries[1]);
     assert_eq!(
         serialize_data_document(&doc),
-        "{\n  \"2\": [],\n  \"b\": 1.5,\n  \"a\": {\n    \"x\": 1e+21,\n    \"y\": \"é\\n\"\n  },\n  \"c\": 0.1\n}\n"
+        "[\n\t{ \"id\": \"a\", \"n\": 1234567890123456789, \"b\": 1.50 }\n]"
     );
 }
 
@@ -158,11 +164,11 @@ fn golden() -> Value {
     serde_json::from_str(include_str!("golden/yaml.json")).expect("golden/yaml.json parses")
 }
 
-fn format(name: &str) -> DataDocumentFormat {
+fn format(name: &str) -> DocumentFormat {
     match name {
-        "json" => DataDocumentFormat::Json,
-        "yaml" => DataDocumentFormat::Yaml,
-        _ => DataDocumentFormat::Toml,
+        "json" => DocumentFormat::Json,
+        "yaml" => DocumentFormat::Yaml,
+        _ => DocumentFormat::Toml,
     }
 }
 
@@ -222,7 +228,7 @@ fn data_documents_match_the_typescript() {
         );
         let expected_added: Option<DataEntryLocator> =
             serde_json::from_value(case["added"].clone()).unwrap();
-        let nested_yaml = fmt == DataDocumentFormat::Yaml
+        let nested_yaml = fmt == DocumentFormat::Yaml
             && expected_added.as_ref().is_some_and(|a| a.path.len() == 2);
         if nested_yaml {
             // The TypeScript points at the item before the new one here.
@@ -241,11 +247,10 @@ fn data_documents_match_the_typescript() {
         );
         let output = serialize_data_document(&parsed);
         match fmt {
-            DataDocumentFormat::Json => assert_eq!(output, case["output"].as_str().unwrap()),
-            // TOML is merged into the original text, so only its meaning
-            // matches smol-toml's output.
-            DataDocumentFormat::Toml => {}
-            DataDocumentFormat::Yaml => {
+            // These edit the original text, where the TypeScript writes all of
+            // it anew, so only what it means matches.
+            DocumentFormat::Json | DocumentFormat::Toml => {}
+            DocumentFormat::Yaml => {
                 let npm = case["output"].as_str().unwrap();
                 if source.contains('#') {
                     // npm `yaml` drops the comment on an edited line.
@@ -267,12 +272,93 @@ fn data_documents_match_the_typescript() {
                 Some(&case["after_remove"]),
                 "{source:?}"
             );
-            if fmt == DataDocumentFormat::Json {
-                assert_eq!(
-                    serialize_data_document(&parsed),
-                    case["output_after_remove"].as_str().unwrap()
-                );
-            }
         }
     }
+}
+
+/// Each edit of each format, on a file whose last line has no line break and
+/// on the same one with it.
+#[test]
+fn files_end_as_they_did() {
+    let yaml = "- id: a\n  n: 1\n- id: b\n  n: 2";
+    let cases = [
+        (DocumentFormat::Yaml, yaml.to_string()),
+        (DocumentFormat::Yaml, yaml.replace('\n', "\r\n")),
+        (DocumentFormat::Yaml, "a: {n: 1}\nb: {n: 2} # last".into()),
+        (
+            DocumentFormat::Yaml,
+            "a:\n  n: 1\nb:\n  n: 2\n  l:\n    - x".into(),
+        ),
+        (
+            DocumentFormat::Json,
+            "{\n  \"a\": {\"n\": 1},\n  \"b\": {\"n\": 2}\n}".into(),
+        ),
+        (
+            DocumentFormat::Json,
+            "[{\"id\": \"a\"}, {\"id\": \"b\", \"n\": 2}]".into(),
+        ),
+        (DocumentFormat::Toml, "[a]\nn = 1\n\n[b]\nn = 2".into()),
+        (
+            DocumentFormat::Toml,
+            "[[x]]\nid = \"a\"\r\n\r\n[[x]]\r\nid = \"b\"\r\nn = 2".into(),
+        ),
+    ];
+    type Change = fn(&mut ParsedDataDocument, &DataEntryLocator);
+    let changes: [(&str, Change); 5] = [
+        ("nothing", |_, _| {}),
+        ("a value", |doc, last| {
+            set_data_value(
+                doc,
+                &with(&last.path, &[key("n")]),
+                &json!(3),
+                SetOptions::default(),
+            );
+        }),
+        ("a new key", |doc, last| {
+            let path = with(&last.path, &[key("more")]);
+            set_data_value(doc, &path, &json!({ "x": ["y"] }), SetOptions::default());
+        }),
+        ("a new entry", |doc, _| {
+            append_data_entry(doc, &record(json!({ "id": "c", "n": 3 })));
+        }),
+        ("the last entry", |doc, last| remove_data_entry(doc, last)),
+    ];
+    for (format, open) in cases {
+        let newline = if open.contains("\r\n") { "\r\n" } else { "\n" };
+        for (what, change) in changes {
+            let written = |source: &str| {
+                let mut doc = parse_data_document(source, format);
+                let last = data_document_entries(&doc).pop().unwrap();
+                change(&mut doc, &last);
+                let text = serialize_data_document(&doc);
+                let reread = parse_data_document(&text, format).current_value();
+                assert_eq!(reread, doc.current_value(), "{what} of {source:?}");
+                text
+            };
+            let text = written(&open);
+            assert!(!text.ends_with('\n'), "{what} of {open:?}: {text:?}");
+            assert_eq!(
+                written(&format!("{open}{newline}")).trim_end(),
+                text.trim_end(),
+                "{what} of {open:?}"
+            );
+            let closed = written(&format!("{open}{newline}"));
+            assert!(closed.ends_with(newline), "{what} of {open:?}: {closed:?}");
+        }
+    }
+}
+
+/// Without its line break, the text would be another.
+#[test]
+fn a_line_break_that_belongs_to_a_value_stays() {
+    let mut doc = parse_data_document("a: 1\nb: x", DocumentFormat::Yaml);
+    let path = [key("b")];
+    set_data_value(&mut doc, &path, &json!("one\ntwo\n"), SetOptions::default());
+    let text = serialize_data_document(&doc);
+    let reread = parse_data_document(&text, DocumentFormat::Yaml);
+    assert_eq!(reread.doc.get(&path), Some(json!("one\ntwo\n")), "{text:?}");
+    let source = "a: 1\nb: |\n  one";
+    let mut doc = parse_data_document(source, DocumentFormat::Yaml);
+    set_data_value(&mut doc, &[key("a")], &json!(2), SetOptions::default());
+    assert_eq!(serialize_data_document(&doc), source.replace('1', "2"));
 }

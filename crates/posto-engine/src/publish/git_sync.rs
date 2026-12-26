@@ -15,9 +15,9 @@ use crate::media::media_io::{
     MediaCredential, MediaIo, MediaPublishProgress, MediaPublishRequest, PublishDelete,
     PublishWrite,
 };
-use posto_backend::git::{ChangedFile, PreviewWrite};
+use posto_backend::git::{ChangedFile, LeftOut, PreviewWrite, WorkingChanges};
 use posto_backend::media::publish::RecoveryOutcome;
-use posto_core::{CdnSource, FileGroup, PagesConfig};
+use posto_core::{CdnSource, FileGroup, SiteConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,6 +37,7 @@ pub const PUBLISHING_STATUS: &str = "Publishing…";
 pub enum Severity {
     Progress,
     Success,
+    Warning,
     Error,
 }
 
@@ -95,7 +96,7 @@ pub struct CredentialRequest {
 }
 
 /// The config when it has CDN sources; media planning is skipped otherwise.
-pub fn media_config(config: Option<&PagesConfig>) -> Option<&PagesConfig> {
+pub fn media_config(config: Option<&SiteConfig>) -> Option<&SiteConfig> {
     config.filter(|config| {
         config
             .cdn_sources
@@ -110,8 +111,8 @@ pub fn check_upstream(root: &str) -> bool {
     posto_backend::git::fetch_upstream(root.to_string()).unwrap_or(false)
 }
 
-/// What to tell the user about a publish that stopped partway, such as when
-/// the app quit while uploading. When `reload` is set the working tree
+/// What to tell the user about a publish or an update that stopped partway,
+/// such as when the app quit while uploading. When `reload` is set the working tree
 /// changed: reload open content and image libraries, then refresh local
 /// changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,14 +121,19 @@ pub struct RecoveryNotice {
     pub reload: bool,
 }
 
-/// Resolves a publish that stopped partway. `None` when there was none, or
-/// when recovery itself couldn't run.
+/// Resolves a publish that stopped partway, and puts back changes that an
+/// update had set aside when it did. `None` when there was neither, or when
+/// recovery itself couldn't run.
 pub fn recover_interrupted_publish(root: &str) -> Option<RecoveryNotice> {
     match posto_backend::media::media_publish_recover(root.to_string()).ok()? {
         RecoveryOutcome::Clean => None,
         RecoveryOutcome::Blocked { message } => Some(RecoveryNotice {
             status: StatusMessage::new(message, Severity::Error),
             reload: false,
+        }),
+        RecoveryOutcome::Restored { message } => Some(RecoveryNotice {
+            status: StatusMessage::new(message, Severity::Success),
+            reload: true,
         }),
         RecoveryOutcome::RolledBack => Some(RecoveryNotice {
             status: StatusMessage::new(
@@ -148,36 +154,64 @@ pub fn recover_interrupted_publish(root: &str) -> Option<RecoveryNotice> {
 pub struct LocalChanges {
     /// `None` when git can't say, such as outside a repository.
     pub changed: Option<Vec<ChangedFile>>,
+    /// What isn't published because the site's tools wrote it.
+    pub left_out: Vec<LeftOut>,
     /// Only counted when the tree is clean: any change already enables
     /// Publish.
     pub pending_media_count: usize,
 }
 
 /// Reads local changes, and pending CDN media when there are none.
-pub fn local_changes(root: &str, config: Option<&PagesConfig>) -> LocalChanges {
-    let Ok(changed) = posto_backend::git::changed_files(root.to_string()) else {
+pub fn local_changes(root: &str, config: Option<&SiteConfig>) -> LocalChanges {
+    let Ok(changes) = posto_backend::git::working_changes(root.to_string()) else {
         return LocalChanges {
             changed: None,
+            left_out: Vec::new(),
             pending_media_count: 0,
         };
     };
+    let WorkingChanges { changed, left_out } = changes;
     let pending_media_count = match media_config(config) {
         Some(config) if changed.is_empty() => count_pending_cdn_media(root, config).unwrap_or(0),
         _ => 0,
     };
     LocalChanges {
         changed: Some(changed),
+        left_out,
         pending_media_count,
     }
 }
 
-/// Pulls upstream. Save open edits to disk first so the pull carries them,
-/// show [`FETCHING_STATUS`], and reload open content afterwards whatever the
-/// result.
+/// Pulls upstream: [`download_changes`], then [`apply_changes`].
 pub fn fetch_changes(root: &str) -> StatusMessage {
-    match posto_backend::git::pull_upstream(root.to_string()) {
+    match download_changes(root) {
+        Ok(()) => apply_changes(root),
+        Err(failed) => failed,
+    }
+}
+
+fn fetch_failed(error: String) -> StatusMessage {
+    StatusMessage::new(format!("Fetch failed: {error}"), Severity::Error)
+}
+
+/// Gets what's new upstream, without changing any files. Show
+/// [`FETCHING_STATUS`] meanwhile.
+pub fn download_changes(root: &str) -> Result<(), StatusMessage> {
+    let fetched = posto_backend::git::fetch_upstream(root.to_string());
+    fetched.map(|_| ()).map_err(fetch_failed)
+}
+
+/// Brings the site's files up to date with that. Save open edits to disk first
+/// so they're carried along, keep others from being saved until it's done, and
+/// reload open content afterwards whatever the result.
+pub fn apply_changes(root: &str) -> StatusMessage {
+    match posto_backend::git::pull_fetched(root.to_string()) {
+        // Where to find one's own version is worth a second look.
+        Ok(message) if message != posto_backend::git::UPDATED => {
+            StatusMessage::new(message, Severity::Warning)
+        }
         Ok(message) => StatusMessage::new(message, Severity::Success),
-        Err(error) => StatusMessage::new(format!("Fetch failed: {error}"), Severity::Error),
+        Err(error) => fetch_failed(error),
     }
 }
 
@@ -195,7 +229,7 @@ pub struct MediaPreview {
 /// Plans CDN media and previews the change list it would commit.
 pub fn preview_media_plan(
     root: &str,
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
     groups: &[FileGroup],
     media: &dyn MediaIo,
 ) -> MediaPreview {
@@ -287,7 +321,7 @@ pub enum PublishStep {
 pub struct PublishRun {
     root: String,
     message: String,
-    config: Option<PagesConfig>,
+    config: Option<SiteConfig>,
     groups: Vec<FileGroup>,
     on_stage: StageSink,
     plan: Option<CdnPublishPlan>,
@@ -300,7 +334,7 @@ impl PublishRun {
     pub fn new(
         root: &str,
         message: &str,
-        config: Option<PagesConfig>,
+        config: Option<SiteConfig>,
         groups: Vec<FileGroup>,
         on_stage: StageSink,
     ) -> Self {
@@ -544,6 +578,8 @@ pub struct GitSync {
     /// `None` while the Publish dialog loads its change list.
     pub changes: Option<Vec<ChangedFile>>,
     pub changes_error: Option<String>,
+    /// What the change list doesn't hold because the site's tools wrote it.
+    pub left_out: Vec<LeftOut>,
     cached: Option<(String, Vec<ChangedFile>)>,
     pub media: MediaPublishState,
 }
@@ -555,13 +591,13 @@ impl GitSync {
 
     /// Opens another site (or none). Run [`recover_interrupted_publish`] and
     /// [`check_upstream`] for it next, then every [`FETCH_INTERVAL`].
-    pub fn set_root(&mut self, root: Option<&str>, config: Option<&PagesConfig>) {
+    pub fn set_root(&mut self, root: Option<&str>, config: Option<&SiteConfig>) {
         self.root = root.map(str::to_string);
         self.set_sources(config);
     }
 
     /// Keeps the sources the dialog names in step with the site's config.
-    pub fn set_sources(&mut self, config: Option<&PagesConfig>) {
+    pub fn set_sources(&mut self, config: Option<&SiteConfig>) {
         self.media.sources = media_config(config)
             .and_then(|config| config.cdn_sources.clone())
             .unwrap_or_default();
@@ -606,6 +642,7 @@ impl GitSync {
                     self.changes = Some(changed.clone());
                 }
                 self.cached = Some((root.to_string(), changed));
+                self.left_out = local.left_out;
                 self.pending_media_count = local.pending_media_count;
             }
             None => self.has_local_changes = true,
@@ -627,7 +664,7 @@ impl GitSync {
     }
 
     /// Opens the Publish dialog's list. Returns true when the change list
-    /// must be read with `changed_files`; preview the media plan either way.
+    /// must be read with `working_changes`; preview the media plan either way.
     pub fn begin_load_changes(&mut self, root: &str) -> bool {
         self.changes_error = None;
         self.media.publish_error = None;
@@ -646,9 +683,10 @@ impl GitSync {
         }
     }
 
-    pub fn changes_loaded(&mut self, root: &str, changed: Result<Vec<ChangedFile>, String>) {
-        match changed {
-            Ok(changed) => {
+    pub fn changes_loaded(&mut self, root: &str, changes: Result<WorkingChanges, String>) {
+        match changes {
+            Ok(WorkingChanges { changed, left_out }) => {
+                self.left_out = left_out;
                 self.has_local_changes = !changed.is_empty();
                 self.changes = Some(changed.clone());
                 self.cached = Some((root.to_string(), changed));

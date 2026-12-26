@@ -1,44 +1,22 @@
+import type { SiteConfig } from "@posto/core/site/config";
 import { useReducer, useState } from "react";
-import { Alert, Button, Group, Stack, Text, TextInput } from "@mantine/core";
+import { Button, Group, Text, TextInput } from "@mantine/core";
 import { Trash2 } from "lucide-react";
-import {
-  deleteFileMediaDirectory,
-  deleteFileMediaItem,
-  renameFileMediaItem,
-  type FileEntry,
-  type FileGroup,
-} from "@posto/ipc";
-import {
-  applyImageLibraryReferenceUpdates,
-  planMarkdownMediaReferenceUpdates,
-} from "../imageLibraryReferences";
-import { filePathDirname, normalizeFilePath } from "../filePaths";
-import { moveFileMediaItems } from "../mediaMoves";
-import { publicMediaOutputPath } from "../markdownMedia";
+import { siteFolder } from "@posto/core/media/layout";
+import type { FileEntry } from "@posto/ipc";
+import type { RunChange } from "../fileChanges";
+import { deleteMedia, moveMedia, renameMedia } from "../mediaChanges";
 import { Dialog } from "./Dialog";
+import { MediaChangeNotice, useMediaChange } from "./MediaChange";
 import { FileMediaBrowser, FileMediaPreview } from "./PublicMediaBrowser";
-
-function markdownReferenceReplacements(
-  root: string,
-  relocations: Array<{ from: string; to: string }>,
-): Map<string, string> {
-  const replacements = new Map<string, string>();
-  for (const relocation of relocations) {
-    const from = publicMediaOutputPath(root, relocation.from);
-    const to = publicMediaOutputPath(root, relocation.to);
-    if (!from || !to || from === to) continue;
-    replacements.set(from, to);
-    replacements.set(from.replace(/^\//, ""), to.replace(/^\//, ""));
-  }
-  return replacements;
-}
 
 export function FileMediaEditDialog(props: {
   root: string;
-  mediaRoot: string;
-  groups: FileGroup[];
+  config: SiteConfig;
+  /** The folder of static files it's in, relative to the site. */
+  folder: string;
   file: FileEntry;
-  onBeforeChange: () => Promise<void>;
+  onChange: RunChange;
   onClose: () => void;
   onChanged: (options?: { silent?: boolean }) => void;
 }) {
@@ -46,9 +24,6 @@ export function FileMediaEditDialog(props: {
     (_current: string, next: string) => next,
     props.file.name,
   );
-  const [pending, setPending] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const originalExtension = props.file.name.slice(props.file.name.lastIndexOf(".") + 1);
   const candidateExtension = filename.slice(filename.lastIndexOf(".") + 1);
   const filenameError =
@@ -61,70 +36,36 @@ export function FileMediaEditDialog(props: {
       ? `Use a visible filename ending in .${originalExtension}`
       : null;
 
-  const save = async () => {
-    if (filenameError) return;
-    if (filename === props.file.name) {
-      props.onClose();
-      return;
-    }
-    setPending(true);
-    setError(null);
-    const sourcePath = normalizeFilePath(props.file.path);
-    const targetPath = `${filePathDirname(sourcePath)}/${filename}`;
-    try {
-      await props.onBeforeChange();
-      const referencePlan = await planMarkdownMediaReferenceUpdates({
-        groups: props.groups,
-        root: props.root,
-        relocations: [{ from: sourcePath, to: targetPath }],
-        replacements: markdownReferenceReplacements(props.root, [
-          { from: sourcePath, to: targetPath },
-        ]),
-      });
-      await renameFileMediaItem({
-        mediaRoot: props.mediaRoot,
-        path: sourcePath,
-        targetPath,
-      });
-      try {
-        await applyImageLibraryReferenceUpdates(referencePlan);
-      } catch (caught) {
-        await renameFileMediaItem({
-          mediaRoot: props.mediaRoot,
-          path: targetPath,
-          targetPath: sourcePath,
-        }).catch(() => undefined);
-        throw caught;
-      }
+  const renaming = useMediaChange({
+    change: (agreed) => {
+      const { folder, file } = props;
+      const change = { folder, path: file.path, filename, agreed };
+      return props.onChange(() => renameMedia(props.root, props.config, change));
+    },
+    onDone: () => {
       props.onChanged();
       props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setPending(false);
-    }
+    },
+  });
+  const save = () => {
+    if (filenameError) return;
+    if (filename === props.file.name) props.onClose();
+    else void renaming.run();
   };
 
-  const remove = async () => {
-    setDeleting(true);
-    setError(null);
-    try {
-      await deleteFileMediaItem({ mediaRoot: props.mediaRoot, path: props.file.path });
+  const deleting = useMediaChange({
+    change: (agreed) => {
+      const change = { folder: props.folder, files: [props.file.path], folders: [], agreed };
+      return props.onChange(() => deleteMedia(props.root, props.config, change));
+    },
+    onDone: () => {
       props.onChanged({ silent: true });
       props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setDeleting(false);
-    }
-  };
+    },
+  });
   return (
     <Dialog opened onClose={props.onClose} title={`Edit ${props.file.name}`} size="xl">
-      {error && (
-        <Alert color="red" mb="sm">
-          {error}
-        </Alert>
-      )}
+      <MediaChangeNotice error={deleting.error ?? renaming.error} question={renaming.question} />
       <div className="image-library-import-details">
         <div className="image-library-import-preview">
           <FileMediaPreview file={props.file} />
@@ -135,25 +76,28 @@ export function FileMediaEditDialog(props: {
             label="Filename"
             value={filename}
             error={filenameError}
-            onChange={(event) => setFilename(event.currentTarget.value)}
+            onChange={(event) => {
+              renaming.forget();
+              setFilename(event.currentTarget.value);
+            }}
           />
           <Group justify="space-between" mt="md">
             <Button
               color="red"
               variant="subtle"
               leftSection={<Trash2 size={16} />}
-              loading={deleting}
-              disabled={pending}
-              onClick={() => void remove()}
+              loading={deleting.pending}
+              disabled={renaming.pending}
+              onClick={() => void deleting.run()}
             >
               Delete file
             </Button>
             <Button
-              loading={pending}
-              disabled={!!filenameError || deleting}
-              onClick={() => void save()}
+              loading={renaming.pending}
+              disabled={!!filenameError || deleting.pending}
+              onClick={save}
             >
-              Save changes
+              {renaming.question ? "Rename anyway" : "Save changes"}
             </Button>
           </Group>
         </div>
@@ -162,118 +106,40 @@ export function FileMediaEditDialog(props: {
   );
 }
 
-export function DeleteFileMediaItemsDialog(props: {
-  mediaRoot: string;
-  files: FileEntry[];
-  directories: string[];
-  onClose: () => void;
-  onDeleted: () => void;
-}) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const count = props.files.length + props.directories.length;
-
-  const remove = async () => {
-    setPending(true);
-    setError(null);
-    let deletedAny = false;
-    try {
-      for (const file of props.files) {
-        await deleteFileMediaItem({ mediaRoot: props.mediaRoot, path: file.path });
-        deletedAny = true;
-      }
-      for (const directoryPath of props.directories) {
-        await deleteFileMediaDirectory({
-          mediaRoot: props.mediaRoot,
-          path: directoryPath,
-        });
-        deletedAny = true;
-      }
-      props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (deletedAny) props.onDeleted();
-      setPending(false);
-    }
-  };
-
-  return (
-    <Dialog
-      opened
-      onClose={props.onClose}
-      title={count === 1 ? "Delete item?" : `Delete ${count} items?`}
-      size="sm"
-    >
-      <Stack gap="sm">
-        {error && <Alert color="red">{error}</Alert>}
-        <Text size="sm">
-          This deletes the selected {count === 1 ? "item" : "items"} and everything inside selected
-          folders from the project. This cannot be undone in Posto.
-        </Text>
-        <Group justify="flex-end">
-          <Button variant="default" onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button
-            color="red"
-            leftSection={<Trash2 size={16} />}
-            loading={pending}
-            onClick={() => void remove()}
-          >
-            {count === 1 ? "Delete item" : "Delete items"}
-          </Button>
-        </Group>
-      </Stack>
-    </Dialog>
-  );
-}
-
 export function MoveFileMediaItemsDialog(props: {
   root: string;
-  mediaRoot: string;
-  groups: FileGroup[];
+  config: SiteConfig;
+  /** The folder of static files they're in, relative to the site. */
+  folder: string;
   directories: string[];
   files: FileEntry[];
   movingFiles: FileEntry[];
   movingDirectories: string[];
-  onBeforeChange: () => Promise<void>;
+  onChange: RunChange;
   onClose: () => void;
   onRefresh: () => void;
   onMoved: () => void;
 }) {
   const [currentDirectory, setCurrentDirectory] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const count = props.movingFiles.length + props.movingDirectories.length;
-
-  const move = async () => {
-    setPending(true);
-    setError(null);
-    const destination = [normalizeFilePath(props.mediaRoot).replace(/\/+$/, ""), currentDirectory]
-      .filter(Boolean)
-      .join("/");
-    try {
-      await moveFileMediaItems({
-        root: props.root,
-        mediaRoot: props.mediaRoot,
-        groups: props.groups,
-        directories: props.directories,
-        files: props.files,
-        movingFiles: props.movingFiles,
-        movingDirectories: props.movingDirectories,
-        destinationDirectory: destination,
-        onBeforeChange: props.onBeforeChange,
-      });
+  const mediaRoot = siteFolder(props.root, props.folder);
+  const moving = useMediaChange({
+    change: (agreed) => {
+      const change = {
+        folder: props.folder,
+        files: props.movingFiles.map((file) => file.path),
+        folders: props.movingDirectories,
+        destination: [mediaRoot, currentDirectory].filter(Boolean).join("/"),
+        agreed,
+      };
+      return props.onChange(() => moveMedia(props.root, props.config, change));
+    },
+    onDone: () => {
       props.onMoved();
       props.onClose();
-    } catch (caught) {
-      props.onRefresh();
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setPending(false);
-    }
-  };
+    },
+    onFailed: props.onRefresh,
+  });
 
   return (
     <Dialog
@@ -282,23 +148,22 @@ export function MoveFileMediaItemsDialog(props: {
       title={count === 1 ? "Move item" : `Move ${count} items`}
       size="xl"
     >
-      {error && (
-        <Alert color="red" mb="sm">
-          {error}
-        </Alert>
-      )}
+      <MediaChangeNotice error={moving.error} question={moving.question} />
       <Text size="sm" c="dimmed" mb="sm">
         Choose a destination folder.
       </Text>
       <FileMediaBrowser
-        rootDirectory={props.mediaRoot}
+        rootDirectory={mediaRoot}
         currentDirectory={currentDirectory}
         directories={props.directories}
         files={props.files}
-        onDirectoryChange={setCurrentDirectory}
+        onDirectoryChange={(directory) => {
+          moving.forget();
+          setCurrentDirectory(directory);
+        }}
       />
-      <Button fullWidth mt="md" loading={pending} onClick={() => void move()}>
-        Move here
+      <Button fullWidth mt="md" loading={moving.pending} onClick={() => void moving.run()}>
+        {moving.question ? "Move anyway" : "Move here"}
       </Button>
     </Dialog>
   );

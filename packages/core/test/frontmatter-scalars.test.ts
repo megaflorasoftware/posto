@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
-import { scalarFrontmatter } from "../src/pagescms/frontmatterScalars";
+import { scalarFrontmatter } from "../src/site/frontmatterScalars";
 
 const fixture = readFileSync(
   fileURLToPath(new URL("./fixtures/frontmatter-scalars.md", import.meta.url)),
@@ -22,6 +22,8 @@ const expected = {
   disabled: "false",
   legacy_boolean: "yes",
   plain_with_comment: "visible",
+  "nested.child": "value",
+  "inline_map.child": "value",
 };
 
 describe("scalarFrontmatter", () => {

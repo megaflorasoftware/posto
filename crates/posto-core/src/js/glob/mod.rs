@@ -13,10 +13,11 @@ mod chars;
 mod extglob;
 mod parse;
 mod regex_js;
+mod simple;
 
 use fancy_regex::Regex;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The regex source `picomatch.makeRe(pattern, { dot: false, windows:
 /// false })` builds, as a JavaScript source string (before `RegExp`
@@ -66,6 +67,9 @@ pub fn is_match(pattern: &str, path: &str) -> bool {
     if path == pattern {
         return true;
     }
+    if let Some(matches) = simple::is_match(pattern, path) {
+        return matches;
+    }
     match compiled(pattern) {
         Some(regex) => regex.is_match(&regex_js::code_units(path)).unwrap_or(false),
         None => false,
@@ -75,8 +79,8 @@ pub fn is_match(pattern: &str, path: &str) -> bool {
 /// Callers match one pattern against every file in a project, so each
 /// pattern is compiled once. A pattern picomatch can't compile is cached
 /// as `None`, which like picomatch's fallback regex matches nothing.
-fn compiled(pattern: &str) -> Option<Regex> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+fn compiled(pattern: &str) -> Option<Arc<Regex>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Regex>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.lock() {
         if let Some(entry) = cache.get(pattern) {
@@ -85,7 +89,8 @@ fn compiled(pattern: &str) -> Option<Regex> {
     }
     let regex = unit_source(&regex_js::code_units(pattern))
         .and_then(|source| regex_js::translate(&source))
-        .and_then(|source| Regex::new(&source).ok());
+        .and_then(|source| Regex::new(&source).ok())
+        .map(Arc::new);
     if let Ok(mut cache) = cache.lock() {
         cache.insert(pattern.to_owned(), regex.clone());
     }

@@ -10,7 +10,7 @@ import {
   type ImageDetails,
   type MediaImportPlan,
 } from "@posto/core/project/mediaLibrary";
-import type { MediaLibrary, MediaLibraryMetadataExtension } from "@posto/core/pagescms/config";
+import type { MediaLibrary, MediaLibraryMetadataExtension } from "@posto/core/site/config";
 import {
   importImageLibraryAsset,
   invoke,

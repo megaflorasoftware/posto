@@ -2,7 +2,7 @@
 
 use super::drag::DragContents;
 use super::grid::{file_cards, library_cards, CardGrid, CardState, GridEvent};
-use super::index::{FolderListing, MediaFolder, MediaIndex};
+use super::index::{FolderListing, MediaIndex};
 use super::{problem, MediaContext, MediaDrag};
 use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
@@ -16,8 +16,8 @@ use posto_engine::media::media_browser::{
     default_library_media, file_media_view, library_view, CardModes, FileMediaView, LibraryView,
     MarkdownMediaPick, MediaDragItem, MediaDragSelection, RichTextImagePicker,
 };
+use posto_engine::media::public_media_files::MediaFolder;
 use posto_richtext::markdown::media::{media_kind, MediaKind};
-use serde_json::Map;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -45,15 +45,23 @@ impl Place {
                 format!("{site}/{}", library.base)
             }
             Self::Library { library, subset } => format!("{site}/{}/{subset}", library.base),
-            Self::Folder(folder) => format!("{site}/{}", folder.name()),
+            Self::Folder(folder) => folder.root(site),
+        }
+    }
+
+    /// Whether its media can be added to, moved and deleted.
+    pub fn is_editable(&self) -> bool {
+        match self {
+            Self::Library { .. } => true,
+            Self::Folder(folder) => folder.is_editable(),
         }
     }
 
     /// Names this place for dragging things around inside it.
-    fn scope(&self) -> String {
+    pub fn scope(&self) -> String {
         match self {
             Self::Library { library, .. } => format!("library:{}", library.collection),
-            Self::Folder(folder) => folder.name().to_string(),
+            Self::Folder(folder) => format!("folder:{}", folder.path()),
         }
     }
 }
@@ -98,6 +106,51 @@ struct Cached {
     listing: Listing,
     directory: String,
     view: View,
+}
+
+/// What dragging these items and folders of a place carries, by their paths.
+pub fn media_drag(
+    root: &str,
+    place: &Place,
+    items: &[&MediaItem],
+    folders: Vec<String>,
+) -> Option<MediaDrag> {
+    let media: Vec<_> = items
+        .iter()
+        .filter_map(|item| media_pick(root, place, item))
+        .collect();
+    let drag_items: Vec<_> = items
+        .iter()
+        .map(|item| MediaDragItem {
+            id: item.id().to_string(),
+            kind: Some(match item {
+                MediaItem::File(file) => media_kind(&file.path),
+                MediaItem::Asset(_) => MediaKind::Image,
+            }),
+        })
+        .chain(
+            folders
+                .into_iter()
+                .map(|id| MediaDragItem { id, kind: None }),
+        )
+        .collect();
+    let entry = match (items, place) {
+        ([MediaItem::Asset(asset)], Place::Library { library, .. }) => {
+            Some((library.collection.clone(), asset.entry_id.clone()))
+        }
+        _ => None,
+    };
+    (!drag_items.is_empty()).then(|| {
+        MediaDrag::new(DragContents {
+            selection: MediaDragSelection {
+                media,
+                items: drag_items,
+                from_sidebar: true,
+            },
+            scope: place.scope(),
+            entry,
+        })
+    })
 }
 
 pub struct MediaBrowser {
@@ -258,7 +311,7 @@ impl MediaBrowser {
             Place::Library { library, .. } => {
                 Listing::Library(MediaIndex::library(&index, library, cx))
             }
-            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, *folder, cx)),
+            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, folder, cx)),
         }
     }
 
@@ -298,14 +351,8 @@ impl MediaBrowser {
                     subset,
                 },
             ) => {
-                let picker = RichTextImagePicker::new(
-                    &self.context.root(cx),
-                    "",
-                    &self.context.config(cx),
-                    None,
-                    &Map::new(),
-                    false,
-                );
+                let config = self.context.config(cx);
+                let picker = RichTextImagePicker::new(&self.context.root(cx), "", &config);
                 let assets = match subset.is_empty() {
                     true => library.assets.clone(),
                     false => picker.library_assets(of, subset, &library.assets),
@@ -387,43 +434,7 @@ impl MediaBrowser {
 
     /// What dragging one item, the whole selection, or a folder carries.
     fn drag(&self, items: &[&MediaItem], folders: Vec<String>, cx: &App) -> Option<MediaDrag> {
-        let root = self.context.root(cx);
-        let media: Vec<_> = items
-            .iter()
-            .filter_map(|item| media_pick(&root, &self.place, item))
-            .collect();
-        let drag_items: Vec<_> = items
-            .iter()
-            .map(|item| MediaDragItem {
-                id: item.id().to_string(),
-                kind: Some(match item {
-                    MediaItem::File(file) => media_kind(&file.path),
-                    MediaItem::Asset(_) => MediaKind::Image,
-                }),
-            })
-            .chain(
-                folders
-                    .into_iter()
-                    .map(|id| MediaDragItem { id, kind: None }),
-            )
-            .collect();
-        let entry = match (items, &self.place) {
-            ([MediaItem::Asset(asset)], Place::Library { library, .. }) => {
-                Some((library.collection.clone(), asset.entry_id.clone()))
-            }
-            _ => None,
-        };
-        (!drag_items.is_empty()).then(|| {
-            MediaDrag::new(DragContents {
-                selection: MediaDragSelection {
-                    media,
-                    items: drag_items,
-                    from_sidebar: true,
-                },
-                scope: self.place.scope(),
-                entry,
-            })
-        })
+        media_drag(&self.context.root(cx), &self.place, items, folders)
     }
 
     /// Everything selected, wherever it is, for dragging it together.
@@ -512,12 +523,7 @@ impl MediaBrowser {
             }
             Listing::Folder(folder) => {
                 let error = folder.error.as_ref()?;
-                match self.place {
-                    Place::Folder(MediaFolder::Source) => {
-                        format!("Could not read src images: {error}")
-                    }
-                    _ => format!("Could not read public media: {error}"),
-                }
+                format!("Could not read the media: {error}")
             }
         })
     }
@@ -525,29 +531,22 @@ impl MediaBrowser {
 
 /// What a document stores for an item, and where it is on disk.
 fn media_pick(root: &str, place: &Place, item: &MediaItem) -> Option<MarkdownMediaPick> {
-    let picker = RichTextImagePicker::new(
-        root,
-        "",
-        &posto_core::PagesConfig::default(),
-        None,
-        &Map::new(),
-        false,
-    );
     match (item, place) {
         (MediaItem::Asset(asset), Place::Library { library, .. }) => {
-            picker.pick_asset(&default_library_media(library), asset)
+            let config = posto_core::SiteConfig::default();
+            RichTextImagePicker::new(root, "", &config)
+                .pick_asset(&default_library_media(library), asset)
         }
-        (MediaItem::File(file), Place::Folder(MediaFolder::Public)) => picker
-            .pick_public(&file.path, &file.name)
-            .filter(|pick| pick.kind == MediaKind::Image),
-        // Where it's dropped decides the path, from the source.
-        (MediaItem::File(file), _) => Some(MarkdownMediaPick {
-            output_path: file.path.clone(),
-            source_path: Some(file.path.clone()),
-            label: file.name.clone(),
-            kind: MediaKind::Image,
-            alt: None,
-        }),
+        // The document it's dropped in decides the path, from the source.
+        (MediaItem::File(file), _) => {
+            (media_kind(&file.path) == MediaKind::Image).then(|| MarkdownMediaPick {
+                output_path: file.path.clone(),
+                source_path: Some(file.path.clone()),
+                label: file.name.clone(),
+                kind: MediaKind::Image,
+                alt: None,
+            })
+        }
         (MediaItem::Asset(_), Place::Folder(_)) => None,
     }
 }

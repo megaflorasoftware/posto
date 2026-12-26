@@ -5,6 +5,7 @@ import SwiftUI
 struct EditorView: View {
     @Bindable var document: DocumentModel
     @State private var confirmingDelete = false
+    @State private var deletion: EntryDeletion?
     @State private var controller = MarkdownEditorController()
     @State private var rawController = MarkdownEditorController()
     @State private var insertingMedia = false
@@ -53,14 +54,17 @@ struct EditorView: View {
             }
         } then: {
             Button(role: .destructive) {
-                confirmingDelete = true
+                Task {
+                    deletion = await document.repo.deletion(of: document.key)
+                    confirmingDelete = deletion != nil
+                }
             } label: {
                 Label("Delete \(view.name)", systemImage: "trash")
             }
         }
-        .confirmationDialog("Delete \(view.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+        .deletionDialog(isPresented: $confirmingDelete, deletion, title: "Delete \(view.name)?") { deletion in
             Button("Delete File", role: .destructive) {
-                Task { await document.repo.deleteOpenFile() }
+                Task { await document.repo.deleteFile(document.key, deletion) }
             }
         } message: {
             Text("This file will be permanently deleted.")
@@ -242,13 +246,20 @@ struct EditorView: View {
                         NoticeRow(message: "This entry no longer exists in its data file.", systemImage: "questionmark.folder", tint: .orange)
                     }
                 } else {
+                    if let readOnly = form.readOnly {
+                        Section {
+                            NoticeRow(message: readOnly, systemImage: "lock", tint: .secondary)
+                        }
+                        Section { FilenameRow(document: document) }
+                    }
                     FieldSections(
                         sink: document,
                         state: form,
                         fields: form.fields,
                         document: document,
-                        header: AnyView(FilenameRow(document: document))
+                        header: form.readOnly == nil ? AnyView(FilenameRow(document: document)) : nil
                     )
+                    .disabled(form.readOnly != nil)
                 }
             } else {
                 Section { FilenameRow(document: document) }

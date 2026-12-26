@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Posto collection",
+  "description": "`.posto/collections/<name>.json`: a collection's settings, and what it is when the site's framework doesn't say.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": {
+      "description": "Version of this format, as in `.posto/index.json`, which has it for all files.",
+      "type": "number"
+    },
+    "displayName": {
+      "description": "The collection's label in Posto.",
+      "type": "string"
+    },
+    "entryName": {
+      "description": "Label of each entry, such as `{fields.title}`.",
+      "type": "string"
+    },
+    "filename": {
+      "description": "Filename template of new entries, such as `{fields.title|slug}.md`. A field can have the filters that `route` has.",
+      "type": "string"
+    },
+    "sort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by"],
+      "properties": {
+        "by": {
+          "description": "`fields.<name>`, or `label` for the entry's label. A field in an object goes by its path, such as `fields.seo.order`.",
+          "type": "string"
+        },
+        "direction": { "enum": ["asc", "desc"] }
+      }
+    },
+    "pinned": {
+      "description": "Filenames of entries to keep on top.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "route": {
+      "description": "The page that each entry makes, such as `/blog/{path}`, or `false` if they make none. Posto uses it once the site's server has that page. `{path}` is the file's path in the collection without its extension, language and index name, `{name}` is the last part of that, and `{folder}` the rest. `{id}` is the entry's ID, `{lang}` its language unless that's the default one, and `{fields.x}` a field. A field without a value means no page. Filters: `|slug`, `|unnumbered` to drop the number in `01-intro`, and `|year`, `|month` and `|day` for a field that is a date.",
+      "anyOf": [{ "type": "string" }, { "const": false }]
+    },
+    "path": {
+      "description": "Folder that holds one file per entry, relative to the site. A collection has one of `path`, `dataFile` and `file`.",
+      "type": "string"
+    },
+    "dataFile": {
+      "description": "JSON, YAML or TOML file that holds all entries, relative to the site.",
+      "type": "string"
+    },
+    "file": {
+      "description": "The only file, such as the site's settings or home page, relative to the site.",
+      "type": "string"
+    },
+    "include": {
+      "description": "Globs for the files that belong, relative to `path`. All Markdown and other text files without it. Data files only belong where a glob names their type, as `*.yml` does.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
+    "exclude": {
+      "description": "Globs for files that don't belong, relative to `path`.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "layout": {
+      "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file, `mixed` for both.",
+      "enum": ["file", "bundle", "mixed"]
+    },
+    "indexName": {
+      "description": "What the file of an entry that is a folder is called, without its extension: `+page` for SvelteKit's `+page.md`, `page` for Next.js's `page.mdx`. `index` without it. For a `layout` of `bundle` or `mixed`.",
+      "type": "string"
+    },
+    "fields": { "$ref": "#/$defs/fields" }
+  },
+  "$defs": {
+    "fields": {
+      "description": "Fields by name. A dot is part of a name: the fields of an object are in its own `fields`.",
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [{ "$ref": "#/$defs/field" }, { "type": "null" }]
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "description": "Needed for a field the framework doesn't define. `object` groups `fields`. `block` is an object of one of the kinds in `blocks`, or with `list` any number of them.",
+          "enum": [
+            "string",
+            "text",
+            "number",
+            "boolean",
+            "date",
+            "select",
+            "image",
+            "reference",
+            "object",
+            "block"
+          ]
+        },
+        "label": {
+          "description": "`false` shows no label.",
+          "anyOf": [{ "type": "string" }, { "const": false }]
+        },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "default": { "description": "Value in new entries." },
+        "list": {
+          "description": "The field holds several values.",
+          "anyOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min": { "type": "number" },
+                "max": { "type": "number" }
+              }
+            }
+          ]
+        },
+        "pattern": {
+          "description": "Regular expression the value has to match.",
+          "anyOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["regex"],
+              "properties": {
+                "regex": { "type": "string" },
+                "message": { "type": "string" }
+              }
+            }
+          ]
+        },
+        "options": { "$ref": "#/$defs/options" },
+        "fields": { "$ref": "#/$defs/fields" },
+        "blocks": {
+          "description": "The kinds of block that a field of type `block` takes, by the name that files have for each. A new block starts as the first. A block of any other kind is shown and kept as it is.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/block" }
+        },
+        "blockKey": {
+          "description": "The key in a block that has the name of its kind. `type` without it.",
+          "type": "string"
+        },
+        "template": {
+          "description": "Builds the value from other fields, such as `{fields.title|slug}`, or `{fields.seo.title}` for one in an object. A field can have the filters that `route` has.",
+          "type": "string"
+        },
+        "editBehavior": {
+          "description": "`controlled` keeps the value in step with its template. `manual` applies it on request.",
+          "enum": ["controlled", "manual", "disabled"]
+        },
+        "rows": {
+          "description": "Lines the text box shows.",
+          "type": "number",
+          "minimum": 1
+        }
+      }
+    },
+    "block": {
+      "description": "One kind of block.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "What the form calls this kind. Its name in files without it.",
+          "type": "string"
+        },
+        "fields": {
+          "description": "What a block of this kind has besides its name, in the form's order. Two kinds can have a field of the same name with different types.",
+          "$ref": "#/$defs/fields"
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "values": {
+          "description": "A select's choices.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              { "type": ["string", "number", "boolean"] },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value"],
+                "properties": {
+                  "value": { "type": ["string", "number", "boolean"] },
+                  "label": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "collection": {
+          "description": "The collection a reference picks from.",
+          "type": "string"
+        },
+        "value": {
+          "description": "What a reference stores, such as `{filename}`, or `{id}` for the entry's ID in the site's framework or content library. Its path without it.",
+          "type": "string"
+        },
+        "label": {
+          "description": "How a reference shows an entry, such as `{primary}`.",
+          "type": "string"
+        },
+        "media": {
+          "description": "The media folder an image is picked from, by name.",
+          "type": "string"
+        },
+        "mediaSource": {
+          "description": "The CDN source an image is published to, by name.",
+          "type": "string"
+        },
+        "time": {
+          "description": "A date also has a time.",
+          "type": "boolean"
+        },
+        "quoted": {
+          "description": "Write a date as quoted text.",
+          "type": "boolean"
+        },
+        "min": { "description": "Smallest number.", "type": "number" },
+        "max": { "description": "Largest number.", "type": "number" },
+        "minlength": { "description": "Fewest characters.", "type": "number" },
+        "maxlength": { "description": "Most characters.", "type": "number" }
+      }
+    }
+  }
+}

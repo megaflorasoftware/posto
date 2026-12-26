@@ -1,5 +1,5 @@
-//! Gets a site's dev server running: checks Node and the site's packages,
-//! installs what's missing once the user agrees, starts it and waits for it.
+//! Gets a site's dev server running: checks what it needs, installs what's
+//! missing once the user agrees, starts it and waits for it.
 
 use super::{ServerStatus, SetupStep, StepId, StepStatus};
 use crate::backend::backend;
@@ -83,19 +83,9 @@ impl DevServer {
     pub fn start(&mut self, root: String, cx: &mut Context<Self>) {
         let run = self.begin_run();
         self.root = Some(root.clone());
-        let checking = |id, label: &'static str| step(id, label, StepStatus::Active, "Checking…");
+        // What it needs is known once that's done.
         let status = ServerStatus::Setup {
-            steps: vec![
-                checking(StepId::Node, "Node.js"),
-                checking(StepId::PackageManager, "Package manager"),
-                step(
-                    StepId::Dependencies,
-                    "Project dependencies",
-                    StepStatus::Pending,
-                    "",
-                ),
-                step(StepId::Server, "Dev server", StepStatus::Pending, ""),
-            ],
+            steps: vec![server_step(StepStatus::Active, "Checking…")],
             awaiting_install: false,
         };
         self.set_status(status, cx);
@@ -116,10 +106,17 @@ impl DevServer {
         self.task = Some(cx.spawn(async move |this, cx| {
             let environment = check.await;
             this.update(cx, |this, cx| {
-                let steps = setup_steps(&environment);
-                let awaiting_install = steps
-                    .iter()
-                    .any(|step| step.id != StepId::Server && step.status == StepStatus::Pending);
+                let steps = match &environment {
+                    Ok(environment) => setup_steps(environment),
+                    Err(error) => vec![server_step(StepStatus::Error, error.clone())],
+                };
+                let has = |status| {
+                    let mut needed = steps.iter().filter(|step| step.id != StepId::Server);
+                    needed.any(|step| step.status == status)
+                };
+                // What the user has to install comes first.
+                let failed = environment.is_err() || has(StepStatus::Error);
+                let awaiting_install = !failed && has(StepStatus::Pending);
                 this.set_status(
                     ServerStatus::Setup {
                         steps,
@@ -127,12 +124,24 @@ impl DevServer {
                     },
                     cx,
                 );
-                if !awaiting_install {
+                if !failed && !awaiting_install {
                     this.run_setup(run, cx);
                 }
             })
             .ok();
         }));
+    }
+
+    /// The file, in full, that kept the server from starting.
+    pub fn failed_file(&self) -> Option<String> {
+        let ServerStatus::Setup { steps, .. } = &self.status else {
+            return None;
+        };
+        let failed = steps
+            .iter()
+            .any(|step| step.id == StepId::Server && step.status == StepStatus::Error);
+        let root = self.root.as_ref().filter(|_| failed)?;
+        Some(format!("{root}/{}", self.session.failed_file()?))
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
@@ -254,6 +263,7 @@ impl DevServer {
                 }
                 StepId::Dependencies => env::install_dependencies(&backend, root)
                     .map(|()| StepOutcome::Installed(String::new())),
+                StepId::Tool => unreachable!("only the user can install it"),
                 StepId::Server => runs
                     .change_process(run, || session.start_dev_server(root))
                     .map(StepOutcome::Started),
@@ -307,72 +317,118 @@ fn step(
     }
 }
 
+fn server_step(status: StepStatus, detail: impl Into<SharedString>) -> SetupStep {
+    step(StepId::Server, "Dev server", status, detail)
+}
+
 fn setup_steps(environment: &env::EnvCheck) -> Vec<SetupStep> {
-    let tool = |id, label: String, version: &Option<String>| match version {
-        Some(version) => step(id, label, StepStatus::Done, version.clone()),
-        None => step(
-            id,
-            label,
-            StepStatus::Pending,
-            "Not found — will be installed",
-        ),
-    };
-    let dependencies = if environment.needs_node_modules {
-        (StepStatus::Pending, "Will be installed")
-    } else {
-        (StepStatus::Done, "")
-    };
-    vec![
-        tool(
-            StepId::Node,
-            "Node.js".to_string(),
-            &environment.node_version,
-        ),
-        tool(
-            StepId::PackageManager,
-            format!("Package manager ({})", environment.package_manager),
-            &environment.package_manager_version,
-        ),
-        step(
-            StepId::Dependencies,
-            "Project dependencies",
-            dependencies.0,
-            dependencies.1,
-        ),
-        step(StepId::Server, "Dev server", StepStatus::Pending, ""),
-    ]
+    let mut steps = Vec::new();
+    if let Some(tool) = &environment.tool {
+        let (status, detail) = match &tool.version {
+            Ok(version) => (StepStatus::Done, version.clone()),
+            Err(missing) => (StepStatus::Error, missing.to_string()),
+        };
+        steps.push(step(StepId::Tool, tool.label, status, detail));
+    }
+    if let Some(node) = &environment.node {
+        let tool = |id, label: String, version: &Option<String>, missing: Option<&'static str>| {
+            let (status, detail) = match (version, missing) {
+                (Some(version), _) => (StepStatus::Done, version.clone()),
+                (None, Some(missing)) => (StepStatus::Error, missing.to_string()),
+                (None, None) => {
+                    let detail = "Not found — will be installed";
+                    (StepStatus::Pending, detail.to_string())
+                }
+            };
+            step(id, label, status, detail)
+        };
+        let dependencies = if node.needs_install {
+            (StepStatus::Pending, "Will be installed")
+        } else {
+            (StepStatus::Done, "")
+        };
+        steps.extend([
+            tool(StepId::Node, "Node.js".to_string(), &node.version, None),
+            tool(
+                StepId::PackageManager,
+                format!("Package manager ({})", node.package_manager),
+                &node.package_manager_version,
+                node.package_manager_missing,
+            ),
+            step(
+                StepId::Dependencies,
+                "Project dependencies",
+                dependencies.0,
+                dependencies.1,
+            ),
+        ]);
+    }
+    steps.push(server_step(StepStatus::Pending, ""));
+    steps
 }
 
 #[cfg(test)]
 mod tests {
     use super::{env, setup_steps, Ordering, Runs, StepStatus};
 
-    fn environment(node: bool, modules: bool) -> env::EnvCheck {
-        env::EnvCheck {
-            node_version: node.then(|| "v22.0.0".to_string()),
+    fn node(installed: bool, modules: bool) -> env::NodeCheck {
+        env::NodeCheck {
+            version: installed.then(|| "v22.0.0".to_string()),
             package_manager: "pnpm".to_string(),
             package_manager_version: Some("10.0.0".to_string()),
-            needs_node_modules: !modules,
+            package_manager_missing: None,
+            needs_install: !modules,
         }
+    }
+
+    fn statuses(
+        node: Option<env::NodeCheck>,
+        tool: Option<Result<String, &'static str>>,
+    ) -> Vec<StepStatus> {
+        let tool = tool.map(|version| env::ToolCheck {
+            label: "Hugo",
+            version,
+        });
+        setup_steps(&env::EnvCheck { node, tool })
+            .iter()
+            .map(|step| step.status)
+            .collect()
     }
 
     #[test]
     fn only_missing_tools_are_pending() {
-        let statuses = |environment| -> Vec<StepStatus> {
-            setup_steps(&environment)
-                .iter()
-                .map(|step| step.status)
-                .collect()
-        };
         use StepStatus::{Done, Pending};
         assert_eq!(
-            statuses(environment(true, true)),
+            statuses(Some(node(true, true)), None),
             [Done, Done, Done, Pending]
         );
         assert_eq!(
-            statuses(environment(false, false)),
+            statuses(Some(node(false, false)), None),
             [Pending, Done, Pending, Pending]
         );
+    }
+
+    #[test]
+    fn a_package_manager_posto_cannot_install_is_left_to_the_user() {
+        use StepStatus::{Done, Error, Pending};
+        let missing = env::NodeCheck {
+            package_manager_version: None,
+            package_manager_missing: Some("Install it"),
+            ..node(true, false)
+        };
+        assert_eq!(
+            statuses(Some(missing), None),
+            [Done, Error, Pending, Pending]
+        );
+    }
+
+    #[test]
+    fn only_what_the_site_needs_is_shown() {
+        use StepStatus::{Done, Error, Pending};
+        let hugo = |version| statuses(None, Some(version));
+        assert_eq!(hugo(Ok("0.173.1".to_string())), [Done, Pending]);
+        assert_eq!(hugo(Err("Install it")), [Error, Pending]);
+        assert_eq!(statuses(None, None), [Pending]);
     }
 
     #[test]

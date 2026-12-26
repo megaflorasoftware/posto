@@ -32,8 +32,11 @@ struct RepoSidebarView: View {
                     ForEach(view.tree) { node in
                         TreeSection(repo: repo, node: node)
                     }
-                    if repo.app.developerMode {
-                        developerSection(view)
+                    if !view.notices.isEmpty {
+                        siteNotices(view.notices)
+                    }
+                    if repo.app.developerMode, view.orderableCollections.count > 1 {
+                        developerSection
                     }
                 }
             }
@@ -179,11 +182,6 @@ struct RepoSidebarView: View {
                 .id(status.id)
             }
             #endif
-            if let diagnostic = view.projectDiagnostic {
-                Section("Project adapter fallback") {
-                    NoticeRow(message: diagnostic, systemImage: "exclamationmark.triangle", tint: .orange)
-                }
-            }
             if let error = view.error {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -213,7 +211,7 @@ struct RepoSidebarView: View {
         if let view = repo.view, !view.loading {
             if let results = searchResults(view) {
                 if results.isEmpty { ContentUnavailableView.search(text: query) }
-            } else if listedFileCount(view) == 0, view.error == nil, view.repairError == nil, view.workspaceCandidates == nil {
+            } else if view.tree.isEmpty, listedFileCount(view) == 0, view.error == nil, view.repairError == nil, view.workspaceCandidates == nil {
                 #if os(iOS)
                 let readme = view.readme
                 #else
@@ -237,30 +235,28 @@ struct RepoSidebarView: View {
         }
     }
 
-    @ViewBuilder
-    private func developerSection(_ view: RepoView) -> some View {
-        if view.orderableCollections.count > 1 || !view.diagnostics.isEmpty {
-            Section("Developer") {
-                if view.orderableCollections.count > 1 {
-                    Button {
-                        repo.collectionOrderOpen = true
-                    } label: {
-                        Label("Collection Order", systemImage: "slider.horizontal.3")
+    /// Mistakes in the site's settings and the like, in one row that opens them.
+    private func siteNotices(_ notices: [SiteNotice]) -> some View {
+        Section {
+            DisclosureGroup {
+                ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(notice.collection ?? "Project").font(.caption.weight(.semibold))
+                        Text(notice.message).font(.caption)
                     }
                 }
-                if !view.diagnostics.isEmpty {
-                    DisclosureGroup {
-                        ForEach(Array(view.diagnostics.enumerated()), id: \.offset) { _, diagnostic in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(diagnostic.collection.map { "\($0) · \(diagnostic.feature)" } ?? diagnostic.feature)
-                                    .font(.caption.weight(.semibold))
-                                Text(diagnostic.message).font(.caption)
-                            }
-                        }
-                    } label: {
-                        Label("\(view.diagnostics.count) schema \(view.diagnostics.count == 1 ? "notice" : "notices")", systemImage: "exclamationmark.triangle")
-                    }
-                }
+            } label: {
+                Label("\(notices.count) site \(notices.count == 1 ? "notice" : "notices")", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    private var developerSection: some View {
+        Section("Developer") {
+            Button {
+                repo.collectionOrderOpen = true
+            } label: {
+                Label("Collection Order", systemImage: "slider.horizontal.3")
             }
         }
     }
@@ -401,29 +397,26 @@ private struct FileRow: View {
     /// Where it sits, in search results.
     var subtitle: String?
     @State private var confirmingDelete = false
+    @State private var deletion: EntryDeletion?
 
     var body: some View {
         link
         // Not a destructive role: that would take the row out before the
         // deletion is confirmed.
         .swipeActions(edge: .trailing) {
-            Button {
-                confirmingDelete = true
-            } label: {
+            Button(action: askToDelete) {
                 Label("Delete", systemImage: "trash")
             }
             .tint(.red)
         }
         .contextMenu {
-            Button(role: .destructive) {
-                confirmingDelete = true
-            } label: {
+            Button(role: .destructive, action: askToDelete) {
                 Label("Delete…", systemImage: "trash")
             }
         }
-        .confirmationDialog("Delete \(file.label)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+        .deletionDialog(isPresented: $confirmingDelete, deletion, title: "Delete \(file.label)?") { deletion in
             Button(isDataEntry ? "Delete Entry" : "Delete File", role: .destructive) {
-                Task { await repo.deleteFile(file.key) }
+                Task { await repo.deleteFile(file.key, deletion) }
             }
         } message: {
             Text(isDataEntry
@@ -431,6 +424,14 @@ private struct FileRow: View {
                  : "\(file.name) will be permanently deleted.")
         }
         .tag(file.key)
+    }
+
+    /// Finds out first what else goes with it.
+    private func askToDelete() {
+        Task {
+            deletion = await repo.deletion(of: file.key)
+            confirmingDelete = deletion != nil
+        }
     }
 
     /// iPhone pushes the file's editor; the split view selects the row,
@@ -466,6 +467,32 @@ private struct FileRow: View {
 
     /// An entry of a data file (its key adds the entry to the file's path).
     private var isDataEntry: Bool { file.key != file.path }
+}
+
+extension View {
+    /// Asks before a file is deleted: with what else goes, if anything does,
+    /// and otherwise with `title` and `message`.
+    func deletionDialog<Message: View>(
+        isPresented: Binding<Bool>,
+        _ deletion: EntryDeletion?,
+        title: String,
+        @ViewBuilder actions: @escaping (EntryDeletion) -> some View,
+        @ViewBuilder message: @escaping () -> Message
+    ) -> some View {
+        confirmationDialog(
+            deletion?.question?.title ?? title,
+            isPresented: isPresented,
+            titleVisibility: .visible,
+            presenting: deletion,
+            actions: actions
+        ) { deletion in
+            if let question = deletion.question {
+                Text(question.message)
+            } else {
+                message()
+            }
+        }
+    }
 }
 
 struct PublishButton: View {

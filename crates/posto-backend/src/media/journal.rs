@@ -1,7 +1,9 @@
 //! The on-disk record that lets an interrupted media publish be undone or
 //! finished. It lives in the git directory, so it is never part of the site.
 
+use crate::fs::{link_target, path_for_yours};
 use crate::paths::PathExt as _;
+use crate::save::merge_over;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -21,12 +23,19 @@ pub enum Phase {
 }
 
 /// A local file and the backup that restores it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackedUpFile {
     /// Relative to the working directory; absolute in older journals.
     pub path: PathBuf,
     pub backup: String,
+    /// A copy of what the publish writes to it. With that, edits made since can
+    /// be told from the publish's own.
+    #[serde(default)]
+    pub written: Option<String>,
+    /// The publish removes it.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 /// Paths in a journal are relative to the repository, so the journal still
@@ -92,7 +101,9 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 /// Replaces a file in one step, so a crash leaves the old or new content intact.
+/// Of a link, that's the file it leads to.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = &link_target(path)?;
     let staged = staged_path(path);
     let permissions = std::fs::metadata(path).ok().map(|file| file.permissions());
     let result = write_durably(&staged, bytes)
@@ -105,6 +116,13 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&staged);
     }
     result
+}
+
+/// A file without what a publish did to it, and with what was edited since.
+fn undone(written: Option<Vec<u8>>, current: &[u8], original: &[u8]) -> Option<String> {
+    let written = String::from_utf8(written?).ok()?;
+    let (current, original) = (std::str::from_utf8(current), std::str::from_utf8(original));
+    Some(merge_over(&written, current.ok()?, original.ok()?))
 }
 
 impl Journal {
@@ -188,21 +206,41 @@ impl Journal {
         Some(written)
     }
 
-    /// Puts every changed file back. A backup that is already gone was restored
-    /// by an earlier attempt, so recovery can safely run more than once.
+    /// Puts every changed file back, but for edits that were made to it since.
+    /// A backup that is already gone was restored by an earlier attempt, so
+    /// recovery can safely run more than once.
     pub fn restore_files(&self, roots: &Roots) -> Result<(), String> {
         let backups = directory(&roots.git_dir);
         let files = self
             .files
             .iter()
-            .map(|file| Ok((self.file_location(file, roots)?, &file.backup)))
+            .map(|file| Ok((self.file_location(file, roots)?, file)))
             .collect::<Result<Vec<_>, String>>()?;
-        for (path, backup) in files {
+        for (path, file) in files {
+            let path = link_target(&path).unwrap_or(path);
             // A crash mid-write can strand the staged copy beside the file.
             let _ = std::fs::remove_file(staged_path(&path));
-            let backup = backups.join(backup);
+            let backup = backups.join(&file.backup);
             if !backup.exists() {
                 continue;
+            }
+            let failed =
+                |error: std::io::Error| format!("Could not restore {}: {error}", path.display());
+            let written = file.written.as_ref().map(|name| backups.join(name));
+            let current = std::fs::read(&path).ok();
+            if let Some(current) = current.filter(|_| file.removed || written.is_some()) {
+                let original = std::fs::read(&backup).map_err(failed)?;
+                let written = written.and_then(|written| std::fs::read(written).ok());
+                if current != original && written.as_ref() != Some(&current) {
+                    match undone(written, &current, &original) {
+                        Some(content) => replace_file(&path, content.as_bytes()),
+                        // Another file is there now, so this goes beside it.
+                        None => std::fs::copy(&backup, path_for_yours(&path)).map(|_| ()),
+                    }
+                    .map_err(failed)?;
+                    std::fs::remove_file(&backup).map_err(failed)?;
+                    continue;
+                }
             }
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
@@ -327,6 +365,7 @@ mod tests {
             vec![BackedUpFile {
                 path: roots.relative_file(&file),
                 backup: "file-0".to_string(),
+                ..BackedUpFile::default()
             }],
         );
 
@@ -335,6 +374,55 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
         assert!(!staged_path(&file).exists());
+    }
+
+    /// Such as in another editor, after a crash and before Posto is back.
+    #[test]
+    fn restoring_keeps_edits_made_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path(), "site");
+        let backups = prepare_directory(&roots.git_dir).unwrap();
+        let (page, image) = (
+            roots.workdir.join("post.md"),
+            roots.workdir.join("harbor.jpg"),
+        );
+        std::fs::write(&page, "image: ./harbor.jpg\n\nFirst.\n\nSecond.\n").unwrap();
+        std::fs::write(&image, "original").unwrap();
+        back_up(&backups, &page, "file-0").unwrap();
+        back_up(&backups, &image, "file-1").unwrap();
+        let published = "image: https://cdn/harbor.jpg\n\nFirst.\n\nSecond.\n";
+        write_backup(&backups, "file-0-written", published.as_bytes()).unwrap();
+        std::fs::write(&page, published.replace("Second.", "Second, edited.")).unwrap();
+        std::fs::write(&image, "another").unwrap();
+        let file = |path: &Path, backup: &str| BackedUpFile {
+            path: roots.relative_file(path),
+            backup: backup.to_string(),
+            ..BackedUpFile::default()
+        };
+        let journal = journal(
+            PathBuf::from("index"),
+            vec![
+                BackedUpFile {
+                    written: Some("file-0-written".into()),
+                    ..file(&page, "file-0")
+                },
+                BackedUpFile {
+                    removed: true,
+                    ..file(&image, "file-1")
+                },
+            ],
+        );
+
+        journal.restore_files(&roots).unwrap();
+        journal.restore_files(&roots).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&page).unwrap(),
+            "image: ./harbor.jpg\n\nFirst.\n\nSecond, edited.\n"
+        );
+        let read = |name: &str| std::fs::read_to_string(roots.workdir.join(name)).unwrap();
+        assert_eq!(read("harbor.jpg"), "another");
+        assert_eq!(read("harbor (yours).jpg"), "original");
     }
 
     #[test]
@@ -361,6 +449,7 @@ mod tests {
             vec![BackedUpFile {
                 path: roots.relative_file(&file),
                 backup: "file-0".to_string(),
+                ..BackedUpFile::default()
             }],
         );
         assert_eq!(
@@ -390,6 +479,7 @@ mod tests {
             vec![BackedUpFile {
                 path: old.join("src/photo.yaml"),
                 backup: "file-0".to_string(),
+                ..BackedUpFile::default()
             }],
         );
 
@@ -413,6 +503,7 @@ mod tests {
             vec![BackedUpFile {
                 path: file.clone(),
                 backup: "file-0".to_string(),
+                ..BackedUpFile::default()
             }],
         );
         assert_eq!(
@@ -431,6 +522,7 @@ mod tests {
             vec![BackedUpFile {
                 path: PathBuf::from("../elsewhere.yaml"),
                 backup: "file-0".to_string(),
+                ..BackedUpFile::default()
             }],
         );
         assert!(journal.file_location(&journal.files[0], &roots).is_err());

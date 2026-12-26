@@ -151,6 +151,7 @@ struct TreeNode: Codable, Hashable, Identifiable, Sendable {
     let label: String
     let path: String
     let kind: String?
+    let dataCollection: String?
     let canCreate: Bool
     let collection: CollectionRef?
     let defaultOpen: Bool
@@ -158,10 +159,6 @@ struct TreeNode: Codable, Hashable, Identifiable, Sendable {
     let children: [TreeNode]
 
     var isData: Bool { kind == "data" }
-    var dataCollection: String? {
-        guard isData, let hash = id.lastIndex(of: "#") else { return nil }
-        return String(id[id.index(after: hash)...])
-    }
 }
 
 struct CollectionRef: Codable, Hashable, Identifiable, Sendable {
@@ -184,10 +181,23 @@ struct StatusNotice: Codable, Hashable, Sendable {
     var isError: Bool { severity == "error" }
 }
 
-struct SchemaDiagnostic: Codable, Hashable, Sendable {
-    let feature: String
+/// What deleting a file takes with it.
+struct EntryDeletion: Codable, Hashable, Sendable {
+    struct Question: Codable, Hashable, Sendable {
+        let title: String
+        let message: String
+    }
+
+    /// The folder that goes, if that is all of the entry.
+    let folder: String?
+    /// What to ask first, if more goes than the entry's own file.
+    let question: Question?
+}
+
+/// A mistake in the site's settings, or something of its schemas that Posto
+/// can't use.
+struct SiteNotice: Codable, Hashable, Sendable {
     let collection: String?
-    let code: String
     let message: String
 }
 
@@ -214,7 +224,6 @@ struct RepoView: Codable, Sendable {
     let workspaceCandidates: [WorkspaceCandidate]?
     /// The chooser was opened over a project it can go back to.
     let canCancelWorkspaceChooser: Bool
-    let projectDiagnostic: String?
     let projectType: String
     let error: String?
     let repairError: String?
@@ -226,7 +235,7 @@ struct RepoView: Codable, Sendable {
     let hasMediaLibraries: Bool
     let showSourceMedia: Bool
     let orderableCollections: [CollectionRef]
-    let diagnostics: [SchemaDiagnostic]
+    let notices: [SiteNotice]
     let git: GitStatus
     let branch: String?
     let branchSwitching: Bool
@@ -313,8 +322,18 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     let label: String
     let showLabel: Bool
     let description: String?
+    /// What the site has while the file has no text here.
+    var placeholder: String? = nil
     let required: Bool
     let hidden: Bool
+    /// The field belongs to one branch of a union: it's only there while the
+    /// one beside it has one of these values.
+    var when: FieldCondition? = nil
+    /// The field is for blocks of several kinds, and this key says which kind
+    /// one is.
+    var blockKey: String? = nil
+    /// It's in a block, whose fields have no templates.
+    var inBlock: Bool? = nil
     let list: Bool
     let listMin: Int?
     let listMax: Int?
@@ -340,6 +359,18 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     var fetchesSelectValues: Bool { (selectCount ?? 0) > selectValues.count }
     var controlled: Bool { template?.controlled == true && template?.template != nil }
     var disabled: Bool { locked || controlled }
+
+    /// Whether the field is shown in `record`, the object it's in.
+    func isShown(in record: JSONValue?) -> Bool {
+        guard !hidden else { return false }
+        guard let when else { return true }
+        return record?[when.field].map(when.values.contains) ?? false
+    }
+}
+
+struct FieldCondition: Codable, Hashable, Sendable {
+    let field: String
+    let values: [JSONValue]
 }
 
 /// Date controls for each date value, keyed by dotted path.
@@ -351,11 +382,15 @@ struct DateControl: Codable, Hashable, Sendable {
 
 struct FormState: Codable, Hashable, Sendable {
     var parseError: String?
+    /// Why the fields can be seen but not edited.
+    var readOnly: String? = nil
     var missing: Bool?
     var fields: [FieldView]
     var values: JSONValue
     var errors: [String: String]
     var dates: [String: DateControl]
+    /// What the file inherits for its fields, by dotted path.
+    var inherited: [String: String]? = nil
 }
 
 struct FilenameState: Codable, Hashable, Sendable {
@@ -398,6 +433,7 @@ struct FormValues: Codable, Sendable {
     let values: JSONValue
     let errors: [String: String]
     let dates: [String: DateControl]
+    var inherited: [String: String]? = nil
 }
 
 struct ImagePreview: Codable, Hashable, Sendable {
@@ -527,6 +563,15 @@ struct DeploymentStatus: Codable, Sendable {
     }
 }
 
+/// What to ask before a change to media: some files can't follow it, or go with
+/// it. Nothing has changed yet; the same change goes on when `agreed` has these
+/// files.
+struct MediaQuestion: Codable, Hashable, Sendable {
+    let title: String
+    let message: String
+    let files: [String]
+}
+
 struct MediaTab: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let label: String
@@ -643,7 +688,6 @@ struct ComponentRef: Codable, Hashable, Identifiable, Sendable {
 
 struct ComponentList: Codable, Sendable {
     let components: [ComponentRef]
-    let directories: [String]
 }
 
 struct ComponentFormView: Codable, Sendable {

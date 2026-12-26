@@ -10,11 +10,12 @@ import { markdownMediaKind } from "../../../../packages/editor/src/markdownMedia
 import { listMediaObjects, saveMediaCredential } from "./ipc";
 import {
   expandFieldTemplate,
-  type ContentEntry,
+  namesInKey,
+  type Collection,
   type Field,
   type FieldTemplateSchema,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
+  type SiteConfig,
+} from "@posto/core/site/config";
 import {
   assembleSlotChildren,
   dedent,
@@ -25,23 +26,21 @@ import {
   type MdxProp,
 } from "@posto/core/mdx/mdx";
 import { jsValueProp, propJsValue, UNPARSED, valueFits } from "@posto/core/mdx/propFields";
+import { LABEL_SORT } from "@posto/core/posto/config";
 import {
-  LABEL_SORT,
-  parsePostoCollection,
-  POSTO_COLLECTIONS_DIR,
-  POSTO_INDEX_PATH,
-  updatePostoCollectionSource,
-  updatePostoFieldTemplateSource,
-  updatePostoIndexSource,
-  type PostoCollectionSettings,
-} from "@posto/core/posto/config";
-import { orderableCollections } from "../../../../packages/editor/src/sidebarTree";
+  componentFields,
+  listComponents as componentsOf,
+  loadCollectionPreferences,
+  saveCollectionOrder as saveOrder,
+  saveCollectionPreferences,
+  saveFieldTemplate as saveTemplate,
+} from "../../../../packages/editor/src/project";
 import { scanBodyEmbeds } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
-import { fieldViews, type FieldView } from "./fieldViews";
+import { fieldViews, shownValues, type FieldView } from "./fieldViews";
 import { errorMessage, invoke } from "./host";
 import { MetadataForm } from "./metadataForm";
-import { ipcProjectIO, type RepoSession } from "./repo";
+import type { RepoSession } from "./repo";
 import { siteUrl } from "./site";
 
 // --- Deployments -----------------------------------------------------------
@@ -104,7 +103,7 @@ export function deploymentRing(
 
 // --- Collection settings ---------------------------------------------------
 
-function collection(repo: RepoSession, name: string): ContentEntry {
+function collection(repo: RepoSession, name: string): Collection {
   const entry = repo.config.content.find((candidate) => candidate.name === name);
   if (!entry) throw new Error(`Unknown collection ${name}`);
   return entry;
@@ -112,13 +111,8 @@ function collection(repo: RepoSession, name: string): ContentEntry {
 
 export async function collectionSettings(repo: RepoSession, name: string) {
   const entry = collection(repo, name);
-  const path = `${repo.root}/${POSTO_COLLECTIONS_DIR}/${entry.name}.json`;
-  const source = await invoke<string | null>("read_text_file_optional", { path });
-  const settings: PostoCollectionSettings = (source && parsePostoCollection(source)) || {};
-  const group = repo.files.groups.find(
-    (candidate) =>
-      candidate.path === `${repo.root}/${entry.path}` || candidate.dataCollection === entry.name,
-  );
+  const settings = await loadCollectionPreferences(repo.root, entry.name);
+  const node = repo.files.sidebar.nodes.find(({ collection: own }) => own?.name === entry.name);
   return {
     name: entry.name,
     label: entry.label ?? entry.name,
@@ -136,7 +130,7 @@ export async function collectionSettings(repo: RepoSession, name: string) {
           label: typeof field.label === "string" ? field.label : field.name,
         })),
     ],
-    fileNames: group?.files.map((file) => file.name) ?? [],
+    fileNames: node?.files.map((file) => file.name) ?? [],
   };
 }
 
@@ -152,32 +146,22 @@ export async function saveCollectionSettings(
   },
 ): Promise<void> {
   const entry = collection(repo, input.name);
-  const path = `${repo.root}/${POSTO_COLLECTIONS_DIR}/${entry.name}.json`;
-  const source = await invoke<string | null>("read_text_file_optional", { path });
-  const content = updatePostoCollectionSource(source, {
+  await saveCollectionPreferences(repo.root, entry.name, {
     displayName: input.displayName.trim() || undefined,
     entryName: input.entryName.trim() || undefined,
     sort: input.sortBy ? { by: input.sortBy, direction: input.sortDirection } : undefined,
     pinned: input.pinned.length > 0 ? input.pinned : undefined,
   });
-  await invoke("write_text_file", { path, content });
-  await repo.schemas.reloadPosto(repo.root);
-  repo.changed();
+  await repo.refreshContent();
 }
 
 export function collectionOrder(repo: RepoSession) {
-  return orderableCollections(repo.config).map((entry) => ({
-    name: entry.name,
-    label: entry.label ?? entry.name,
-  }));
+  return repo.files.sidebar.collections;
 }
 
 export async function saveCollectionOrder(repo: RepoSession, order: string[]): Promise<void> {
-  const path = `${repo.root}/${POSTO_INDEX_PATH}`;
-  const source = await invoke<string | null>("read_text_file_optional", { path });
-  await invoke("write_text_file", { path, content: updatePostoIndexSource(source, order) });
-  await repo.schemas.reloadPosto(repo.root);
-  repo.changed();
+  await saveOrder(repo.root, order);
+  await repo.refreshContent();
 }
 
 /** Developer mode: saves (or removes) a field's template or row count in
@@ -194,18 +178,12 @@ export async function saveFieldTemplate(
   if (!entry) throw new Error("Only collection entries have field templates.");
   if (document.dataEntry && fieldName === "filename")
     throw new Error("Data collection entries have no filename template.");
-  const path = `${repo.root}/${POSTO_COLLECTIONS_DIR}/${entry.name}.json`;
-  const source = await invoke<string | null>("read_text_file_optional", { path });
-  await invoke("write_text_file", {
-    path,
-    content: updatePostoFieldTemplateSource(source, fieldName, schema),
-  });
-  await repo.schemas.reloadPosto(repo.root);
-  repo.changed();
+  await saveTemplate(repo.root, entry.name, fieldName, schema);
+  await repo.refreshContent();
   if (!schema?.template || schema.editBehavior !== "controlled") return null;
   if (fieldName === "filename") return repo.refreshFilename();
-  const value = expandFieldTemplate(schema.template, document.view().form?.values ?? {});
-  if (value !== null) document.edit(fieldName.split("."), value);
+  const value = expandFieldTemplate(schema.template, document.formValues);
+  if (value !== null) document.edit(namesInKey(fieldName), value);
   return null;
 }
 
@@ -244,16 +222,14 @@ export function saveCdnCredential(source: CdnSource, credential: MediaCredential
 // --- MDX components --------------------------------------------------------
 
 export async function listComponents(repo: RepoSession) {
-  const source = repo.adapter.capabilities.componentBlocks;
-  if (!source) return { components: [], directories: [] };
-  const components = await source.listComponents(repo.root, ipcProjectIO);
+  const { path: documentPath } = repo.requireDocument();
+  const found = await componentsOf(repo.root, repo.project, documentPath);
   return {
-    components: components.map((component) => ({
-      name: component.name,
-      path: component.path,
-      relativePath: component.path.slice(repo.root.length + 1),
+    components: found.map(({ name, path }) => ({
+      name,
+      path,
+      relativePath: path.slice(repo.root.length + 1),
     })),
-    directories: source.componentDirs(repo.root).map((dir) => dir.slice(repo.root.length + 1)),
   };
 }
 
@@ -266,6 +242,8 @@ export interface SlotText {
 let componentForm: {
   name: string;
   path: string;
+  /** Imports it into the document. Null when it's there already. */
+  importStatement: string | null;
   form: MetadataForm;
   slots: string[];
   hasDefaultSlot: boolean;
@@ -276,7 +254,7 @@ let componentForm: {
   /** What the props' fields resolve against: the site's config (image
    * libraries, collections) and whether entry ids exist, so a
    * `CollectionEntry<'media'>['id']` prop is an image-library picker. */
-  context: { config: PagesConfig; hasEntryIds: boolean };
+  context: { config: SiteConfig; hasEntryIds: boolean };
   /** The component declares its props (a type definition Posto read), so
    * the form covers every option, as the desktop card's typed indicator. */
   typed: boolean;
@@ -333,19 +311,16 @@ export async function openComponentAt(
     );
   }
   const document = repo.requireDocument();
-  const source = repo.adapter.capabilities.componentBlocks;
-  const path = document.importPathFor(block.name);
-  const schema =
-    source && path
-      ? await source.componentFields({ name: block.name, path }, ipcProjectIO, repo.config)
-      : null;
+  const component = await document.importedComponent(block.name);
+  const schema = component?.schema ?? null;
   const { fields, values, rawProps, kept } = propsForm(schema?.fields ?? [], props);
   const slots = schema?.slots ?? [];
   const hasDefaultSlot = schema?.hasDefaultSlot ?? true;
   const form = new MetadataForm(fields, values);
   componentForm = {
     name: block.name,
-    path: path ?? "",
+    path: component?.path ?? "",
+    importStatement: null,
     form,
     rawProps,
     slots,
@@ -477,13 +452,20 @@ function childrenFrom(slotTexts: SlotText[], multiline: boolean): string | null 
 }
 
 export async function openComponentForm(repo: RepoSession, name: string, path: string) {
-  const source = repo.adapter.capabilities.componentBlocks;
-  if (!source) throw new Error("This project doesn't support component blocks.");
-  const schema = await source.componentFields({ name, path }, ipcProjectIO, repo.config);
+  const { project } = repo;
+  if (!project.capabilities.componentBlocks) {
+    throw new Error("This project doesn't support component blocks.");
+  }
+  const document = repo.requireDocument();
+  const components = await componentsOf(repo.root, project, document.path);
+  const listed = components.find((found) => found.name === name && found.path === path);
+  if (!listed) throw new Error(`${name} is no longer in the site's components.`);
+  const [schema = null] = await componentFields(project, [listed]);
   const { fields, rawProps } = propsForm(schema?.fields ?? [], []);
   componentForm = {
     name,
     path,
+    importStatement: listed.import,
     form: new MetadataForm(fields, {}),
     rawProps,
     slots: schema?.slots ?? [],
@@ -496,7 +478,7 @@ export async function openComponentForm(repo: RepoSession, name: string, path: s
 }
 
 function fieldContext(repo: RepoSession) {
-  return { config: repo.config, hasEntryIds: repo.adapter.capabilities.entryIds !== null };
+  return { config: repo.config, hasEntryIds: repo.project.capabilities.entryIds };
 }
 
 export function componentFormView(): {
@@ -521,7 +503,10 @@ export function componentFormView(): {
       componentForm.context.hasEntryIds,
       [],
     ),
-    values: componentForm.form.values(),
+    values: shownValues(componentForm.form.fields, componentForm.form.values()) as Record<
+      string,
+      unknown
+    >,
     errors: Object.fromEntries(componentForm.form.errors()),
     dates: dateControls(componentForm.form.fields, componentForm.form.values()),
     slots: componentForm.slots,
@@ -552,7 +537,6 @@ export function finishComponent(
   if (!pending) throw new Error("No component is being inserted");
   if (!pending.form.valid) throw new Error("Fix the highlighted fields first.");
   const document = repo.requireDocument();
-  const source = repo.adapter.capabilities.componentBlocks;
   const values = pending.form.values();
   const props = pending.form.fields.flatMap((field): MdxProp[] => {
     const raw = pending.rawProps.find((candidate) => candidate.name === field.name);
@@ -588,8 +572,8 @@ export function finishComponent(
   }
   const empty = !inline && (pending.hasDefaultSlot || pending.slots.length > 0) ? "\n" : null;
   const children = edited ? (childrenFrom(slots!, !inline) ?? empty) : empty;
-  if (source && !document.hasImportFor(pending.name)) {
-    document.addImport(source.importFor({ name: pending.name, path: pending.path }, document.path));
+  if (pending.importStatement && !document.hasImportFor(pending.name)) {
+    document.addImport(pending.importStatement);
   }
   return { snippet: serializeJsx(pending.name, props, children), range: null };
 }

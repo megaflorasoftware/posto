@@ -1,46 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Group, List, Loader, Stack, Text, TextInput } from "@mantine/core";
 import { Image as ImageIcon, Trash2 } from "lucide-react";
-import {
-  serializeImageLibraryMetadata,
-  type ImageLibraryAsset,
-} from "@posto/core/project/mediaLibrary";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
-import { pathEntryId } from "@posto/core/project/entryIds";
-import { validateForm } from "@posto/core/pagescms/validate";
-import { cdnObjectForUrl, type CdnSource } from "@posto/core/media/sources";
+import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
+import type { LoadedProject } from "@posto/core/project/project";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
+import { validateForm } from "@posto/core/site/validate";
+import type { CdnSource } from "@posto/core/media/sources";
 import {
   createFileMediaDirectory,
-  deleteFileMediaItem,
   invoke,
-  recordMediaDelete,
   saveMediaCredential,
+  validateLibraryImages,
   type FileGroup,
+  type LibraryValidation,
   type MediaCredential,
 } from "@posto/ipc";
+import { editValueAtPath, imageLibraryMetadataFields, valueAtPath } from "../imageLibraryMetadata";
+import type { RunChange } from "../fileChanges";
 import {
-  editValueAtPath,
-  imageLibraryMetadataFields,
-  metadataExtension,
-  valueAtPath,
-} from "../imageLibraryMetadata";
-import {
-  applyImageLibraryReferenceUpdates,
-  planImageLibraryReferenceUpdates,
-} from "../imageLibraryReferences";
-import { moveImageLibraryItems } from "../mediaMoves";
-import {
-  hasImageDetailFields,
-  validateImageLibraryAssets,
-  validationSources,
-  type ImageLibraryValidation,
-} from "../imageLibraryValidation";
+  deleteLibraryImages,
+  libraryValidationNeeds,
+  moveLibraryImages,
+  saveLibraryImage,
+  type ChosenImages,
+} from "../mediaChanges";
 import { CdnCredentialForm } from "./CdnCredentialForm";
 import { CachedImage } from "./CachedImage";
 import { Dialog } from "./Dialog";
 import { FieldEditor, type FieldContext } from "./FieldEditor";
 import { ImageLibraryBrowser } from "./ImageLibraryBrowser";
+import { MediaChangeNotice, useMediaChange } from "./MediaChange";
 
 export function CreateImageLibraryFolderDialog(props: {
   libraryRoot: string;
@@ -119,173 +109,40 @@ export function CreateImageLibraryFolderDialog(props: {
   );
 }
 
-function metadataAlt(metadata: Record<string, unknown>): string | undefined {
-  return Object.prototype.hasOwnProperty.call(metadata, "alt") && typeof metadata.alt === "string"
-    ? metadata.alt
-    : undefined;
-}
-
-/** Where deleted CDN images are recorded so Publish can remove them. */
-export interface CdnDeleteContext {
-  root: string;
-  sources: CdnSource[];
-}
-
-async function recordCdnDelete(cdn: CdnDeleteContext | undefined, asset: ImageLibraryAsset) {
-  const object = cdn && asset.imageUrl ? cdnObjectForUrl(cdn.sources, asset.imageUrl) : null;
-  if (!cdn || !object) return;
-  await recordMediaDelete(cdn.root, {
-    sourceName: object.source.name,
-    key: object.key,
-    url: asset.imageUrl!,
-    metadataPath: asset.metadataPath,
-  });
-}
-
-async function deleteAsset(
-  libraryRoot: string,
-  asset: ImageLibraryAsset,
-  cdn?: CdnDeleteContext,
-): Promise<void> {
-  // A published image has no local file. Its metadata entry is removed now,
-  // and its CDN object is deleted once Publish confirms the removal.
-  if (asset.imageUrl) {
-    await recordCdnDelete(cdn, asset);
-    await deleteFileMediaItem({ mediaRoot: libraryRoot, path: asset.metadataPath });
-    return;
-  }
-  if (!asset.imagePath) throw new Error(`${asset.entryId} has no image to delete.`);
-  await invoke("delete_image_library_asset", {
-    libraryRoot,
-    imagePath: asset.imagePath,
-    metadataPath: asset.metadataPath,
-  });
-}
-
-export function DeleteImageLibraryAssetsDialog(props: {
-  libraryRoot: string;
-  assets: ImageLibraryAsset[];
-  directories?: string[];
-  /** Every asset in the library, so deleted folders record their CDN images. */
-  libraryAssets?: ImageLibraryAsset[];
-  cdn?: CdnDeleteContext;
-  onClose: () => void;
-  onDeleted: () => void;
-}) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const directories = props.directories ?? [];
-  const count = props.assets.length + directories.length;
-
-  const remove = async () => {
-    setPending(true);
-    setError(null);
-    let deletedAny = false;
-    try {
-      for (const asset of props.assets) {
-        await deleteAsset(props.libraryRoot, asset, props.cdn);
-        deletedAny = true;
-      }
-      for (const directoryPath of directories) {
-        for (const asset of props.libraryAssets ?? []) {
-          if (asset.metadataPath.startsWith(`${directoryPath}/`)) {
-            await recordCdnDelete(props.cdn, asset);
-          }
-        }
-        await invoke("delete_image_library_directory", {
-          libraryRoot: props.libraryRoot,
-          directoryPath,
-        });
-        deletedAny = true;
-      }
-      props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (deletedAny) props.onDeleted();
-      setPending(false);
-    }
-  };
-
-  return (
-    <Dialog
-      opened
-      onClose={props.onClose}
-      title={count === 1 ? "Delete item?" : `Delete ${count} items?`}
-      size="sm"
-    >
-      <Stack gap="sm">
-        {error && <Alert color="red">{error}</Alert>}
-        <Text size="sm">
-          This deletes the selected {count === 1 ? "item" : "items"} and everything inside selected
-          folders from the project. This cannot be undone in Posto.
-        </Text>
-        <Group justify="flex-end">
-          <Button variant="default" onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button
-            color="red"
-            leftSection={<Trash2 size={16} />}
-            loading={pending}
-            onClick={() => void remove()}
-          >
-            {count === 1 ? "Delete item" : "Delete items"}
-          </Button>
-        </Group>
-      </Stack>
-    </Dialog>
-  );
-}
-
 export function MoveImageLibraryAssetsDialog(props: {
   root: string;
   library: MediaLibrary;
-  config: PagesConfig;
-  groups: FileGroup[];
+  project: LoadedProject;
   libraryRoot: string;
   directories: string[];
   assets: ImageLibraryAsset[];
   movingAssets: ImageLibraryAsset[];
   movingDirectories?: string[];
   onClose: () => void;
-  onBeforeMove: () => Promise<void>;
+  onChange: RunChange;
   onRefresh: () => void;
   onMoved: () => void;
 }) {
   const [currentDirectory, setCurrentDirectory] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const movingDirectories = props.movingDirectories ?? [];
   const count = props.movingAssets.length + movingDirectories.length;
-
-  const move = async () => {
-    setPending(true);
-    setError(null);
-    const destinationDirectory = [props.libraryRoot, currentDirectory].filter(Boolean).join("/");
-    try {
-      await moveImageLibraryItems({
-        root: props.root,
-        library: props.library,
-        config: props.config,
-        groups: props.groups,
-        libraryRoot: props.libraryRoot,
-        directories: props.directories,
-        assets: props.assets,
-        movingAssets: props.movingAssets,
-        movingDirectories,
-        destinationDirectory,
-        onBeforeMove: props.onBeforeMove,
-      });
+  const moving = useMediaChange({
+    change: (agreed) => {
+      const change = {
+        library: props.library.collection,
+        entries: props.movingAssets.map((asset) => asset.metadataPath),
+        folders: movingDirectories,
+        destination: [props.libraryRoot, currentDirectory].filter(Boolean).join("/"),
+        agreed,
+      };
+      return props.onChange(() => moveLibraryImages(props.root, props.project, change));
+    },
+    onDone: () => {
       props.onMoved();
       props.onClose();
-    } catch (caught) {
-      props.onRefresh();
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setPending(false);
-    }
-  };
+    },
+    onFailed: props.onRefresh,
+  });
 
   return (
     <Dialog
@@ -294,11 +151,7 @@ export function MoveImageLibraryAssetsDialog(props: {
       title={count === 1 ? "Move item" : `Move ${count} items`}
       size="xl"
     >
-      {error && (
-        <Alert color="red" mb="sm">
-          {error}
-        </Alert>
-      )}
+      <MediaChangeNotice error={moving.error} question={moving.question} />
       <Text size="sm" c="dimmed" mb="sm">
         Choose a destination folder.
       </Text>
@@ -307,10 +160,13 @@ export function MoveImageLibraryAssetsDialog(props: {
         currentDirectory={currentDirectory}
         directories={props.directories}
         assets={props.assets}
-        onDirectoryChange={setCurrentDirectory}
+        onDirectoryChange={(directory) => {
+          moving.forget();
+          setCurrentDirectory(directory);
+        }}
       />
-      <Button fullWidth mt="md" loading={pending} onClick={() => void move()}>
-        Move here
+      <Button fullWidth mt="md" loading={moving.pending} onClick={() => void moving.run()}>
+        {moving.question ? "Move anyway" : "Move here"}
       </Button>
     </Dialog>
   );
@@ -319,29 +175,45 @@ export function MoveImageLibraryAssetsDialog(props: {
 export function ImageLibraryEditDialog(props: {
   root: string;
   library: MediaLibrary;
-  config: PagesConfig;
+  project: LoadedProject;
   groups: FileGroup[];
   asset: ImageLibraryAsset;
-  onBeforeChange: () => Promise<void>;
+  onChange: RunChange;
   onClose: () => void;
   onChanged: (options?: { silent?: boolean }) => void;
 }) {
   const [metadata, setMetadata] = useState<Record<string, unknown>>(() =>
     structuredClone(props.asset.metadata),
   );
-  const [pending, setPending] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const imageReference = props.asset.imagePath ?? props.asset.imageUrl;
   const originalFilename =
     props.asset.imagePath?.split("/").pop() ?? props.asset.entryId.split("/").pop() ?? "";
   const [filename, setFilename] = useState(originalFilename);
   const fields = useMemo(() => imageLibraryMetadataFields(props.library), [props.library]);
   const errors = validateForm(fields, metadata);
-  const update = (path: ValuePath, value: unknown) =>
+  const saving = useMediaChange({
+    change: (agreed) => {
+      const { asset, library } = props;
+      const change = {
+        library: library.collection,
+        asset,
+        metadata,
+        filename: asset.imagePath ? filename : null,
+        agreed,
+      };
+      return props.onChange(() => saveLibraryImage(props.root, props.project, change));
+    },
+    onDone: () => {
+      props.onChanged();
+      props.onClose();
+    },
+  });
+  const update = (path: ValuePath, value: unknown) => {
+    saving.forget();
     setMetadata((current) => editValueAtPath(current, path, value));
+  };
   const fieldCtx: FieldContext = {
-    config: props.config,
+    config: props.project.config,
     root: props.root,
     entry: null,
     groups: props.groups,
@@ -371,123 +243,6 @@ export function ImageLibraryEditDialog(props: {
     },
   };
 
-  const save = async () => {
-    if (errors.size > 0 || filenameError) return;
-    setPending(true);
-    setError(null);
-    try {
-      if (!props.asset.imagePath || filename === originalFilename) {
-        const serializedMetadata = serializeImageLibraryMetadata(
-          metadata,
-          metadataExtension(props.asset.metadataPath),
-        );
-        const nextAlt = metadataAlt(metadata);
-        if (!imageReference || nextAlt === undefined) {
-          await invoke("write_text_file", {
-            path: props.asset.metadataPath,
-            content: serializedMetadata,
-          });
-        } else {
-          await props.onBeforeChange();
-          const referencePlan = await planImageLibraryReferenceUpdates({
-            root: props.root,
-            config: props.config,
-            groups: props.groups,
-            library: props.library,
-            relocations: [
-              {
-                oldEntryId: props.asset.entryId,
-                newEntryId: props.asset.entryId,
-                oldImagePath: imageReference,
-                newImagePath: imageReference,
-                newAlt: nextAlt,
-              },
-            ],
-          });
-          await invoke("write_text_file", {
-            path: props.asset.metadataPath,
-            content: serializedMetadata,
-          });
-          try {
-            await applyImageLibraryReferenceUpdates(referencePlan);
-          } catch (caught) {
-            await invoke("write_text_file", {
-              path: props.asset.metadataPath,
-              content: props.asset.metadataSource,
-            }).catch(() => undefined);
-            throw caught;
-          }
-        }
-      } else {
-        await props.onBeforeChange();
-        const imageDirectory = props.asset.imagePath.slice(
-          0,
-          props.asset.imagePath.lastIndexOf("/"),
-        );
-        const metadataDirectory = props.asset.metadataPath.slice(
-          0,
-          props.asset.metadataPath.lastIndexOf("/"),
-        );
-        const imageExtension = originalFilename.slice(originalFilename.lastIndexOf(".") + 1);
-        const stem = filename.slice(0, -(imageExtension.length + 1));
-        const targetImagePath = `${imageDirectory}/${filename}`;
-        const targetMetadataPath = `${metadataDirectory}/${stem}.${metadataExtension(props.asset.metadataPath)}`;
-        const nextMetadata = editValueAtPath(
-          metadata,
-          props.library.imageFieldPath,
-          `./${filename}`,
-        );
-        const serializedMetadata = serializeImageLibraryMetadata(
-          nextMetadata,
-          metadataExtension(props.asset.metadataPath),
-        );
-        const referencePlan = await planImageLibraryReferenceUpdates({
-          root: props.root,
-          config: props.config,
-          groups: props.groups,
-          library: props.library,
-          relocations: [
-            {
-              oldEntryId: props.asset.entryId,
-              newEntryId: pathEntryId(targetMetadataPath.slice(libraryRoot.length + 1)),
-              oldImagePath: props.asset.imagePath,
-              newImagePath: targetImagePath,
-              newAlt: metadataAlt(nextMetadata),
-            },
-          ],
-        });
-        await invoke("rename_image_library_asset", {
-          libraryRoot,
-          imagePath: props.asset.imagePath,
-          metadataPath: props.asset.metadataPath,
-          targetImagePath,
-          targetMetadataPath,
-          serializedMetadata,
-        });
-        try {
-          await applyImageLibraryReferenceUpdates(referencePlan);
-        } catch (caught) {
-          await invoke("rename_image_library_asset", {
-            libraryRoot,
-            imagePath: targetImagePath,
-            metadataPath: targetMetadataPath,
-            targetImagePath: props.asset.imagePath,
-            targetMetadataPath: props.asset.metadataPath,
-            serializedMetadata: props.asset.metadataSource,
-          }).catch(() => undefined);
-          throw caught;
-        }
-      }
-      props.onChanged();
-      props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setPending(false);
-    }
-  };
-
-  const libraryRoot = `${props.root}/${props.library.base}`;
   const originalExtension = originalFilename.slice(originalFilename.lastIndexOf(".") + 1);
   const candidateExtension = filename.slice(filename.lastIndexOf(".") + 1);
   const filenameError =
@@ -500,29 +255,20 @@ export function ImageLibraryEditDialog(props: {
       candidateExtension.toLowerCase() !== originalExtension.toLowerCase())
       ? `Use a visible filename ending in .${originalExtension}`
       : null;
-  const remove = async () => {
-    setDeleting(true);
-    setError(null);
-    try {
-      await deleteAsset(libraryRoot, props.asset, {
-        root: props.root,
-        sources: props.config.cdnSources ?? [],
-      });
+  const deleting = useMediaChange({
+    change: (agreed) => {
+      const entries = [props.asset.metadataPath];
+      const change = { library: props.library.collection, entries, folders: [], agreed };
+      return props.onChange(() => deleteLibraryImages(props.root, props.project.config, change));
+    },
+    onDone: () => {
       props.onChanged({ silent: true });
       props.onClose();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setDeleting(false);
-    }
-  };
+    },
+  });
   return (
     <Dialog opened onClose={props.onClose} title={`Edit ${filename}`} size="xl">
-      {error && (
-        <Alert color="red" mb="sm">
-          {error}
-        </Alert>
-      )}
+      <MediaChangeNotice error={deleting.error ?? saving.error} question={saving.question} />
       <div className="image-library-import-details">
         <div className="image-library-import-preview">
           <CachedImage path={imageReference} alt="" fallback={<ImageIcon size={28} />} />
@@ -536,7 +282,10 @@ export function ImageLibraryEditDialog(props: {
               label="Filename"
               value={filename}
               error={filenameError}
-              onChange={(event) => setFilename(event.currentTarget.value)}
+              onChange={(event) => {
+                saving.forget();
+                setFilename(event.currentTarget.value);
+              }}
             />
           )}
           <div className="form-fields image-library-metadata-fields">
@@ -549,18 +298,18 @@ export function ImageLibraryEditDialog(props: {
               color="red"
               variant="subtle"
               leftSection={<Trash2 size={16} />}
-              loading={deleting}
-              disabled={pending}
-              onClick={() => void remove()}
+              loading={deleting.pending}
+              disabled={saving.pending}
+              onClick={() => void deleting.run()}
             >
               Delete image
             </Button>
             <Button
-              loading={pending}
-              disabled={errors.size > 0 || !!filenameError || deleting}
-              onClick={() => void save()}
+              loading={saving.pending}
+              disabled={errors.size > 0 || !!filenameError || deleting.pending}
+              onClick={() => void saving.run()}
             >
-              Save changes
+              {saving.question ? "Save anyway" : "Save changes"}
             </Button>
           </Group>
         </div>
@@ -576,18 +325,16 @@ function count(value: number, one: string, many: string): string {
 /** Updates the chosen entries' image-derived fields from their images, and
  * reports what changed. */
 export function ValidateImageLibraryAssetsDialog(props: {
-  library: MediaLibrary;
-  assets: ImageLibraryAsset[];
-  /** The site's CDN sources, for entries whose images are already uploaded. */
-  sources?: CdnSource[];
-  /** Saves open edits first, so they can't overwrite the updated files. */
-  onBeforeChange: () => Promise<void>;
+  root: string;
+  config: SiteConfig;
+  chosen: ChosenImages;
+  onChange: RunChange;
   onClose: () => void;
   onValidated: () => void;
 }) {
-  const applicable = hasImageDetailFields(props.library);
-  const [progress, setProgress] = useState(0);
-  const [result, setResult] = useState<ImageLibraryValidation | null>(null);
+  const [notApplicable, setNotApplicable] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [result, setResult] = useState<LibraryValidation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [credential, setCredential] = useState<{
     source: CdnSource;
@@ -616,9 +363,12 @@ export function ValidateImageLibraryAssetsDialog(props: {
   }
 
   async function run() {
-    await props.onBeforeChange();
+    const { root, config, chosen } = props;
+    const needs = await libraryValidationNeeds(root, config, chosen);
+    setNotApplicable(needs.notApplicable);
+    if (needs.notApplicable) return;
     // Images already on a CDN get their sizes by uploading them there.
-    for (const source of validationSources(props.library, props.assets, props.sources ?? [])) {
+    for (const source of needs.sources) {
       if (!(await ensureCredential(source))) {
         setCredential(null);
         throw new Error(
@@ -627,18 +377,17 @@ export function ValidateImageLibraryAssetsDialog(props: {
       }
     }
     setCredential(null);
-    const validation = await validateImageLibraryAssets({
-      library: props.library,
-      assets: props.assets,
-      sources: props.sources,
-      onProgress: (done) => setProgress(done),
-    });
+    const validation = await props.onChange(async () => ({
+      ...(await validateLibraryImages({ root, config, ...chosen }, setProgress)),
+      moved: [],
+      removed: [],
+    }));
     setResult(validation);
     if (validation.updated.length > 0) props.onValidated();
   }
 
   useEffect(() => {
-    if (!applicable || started.current) return;
+    if (started.current) return;
     started.current = true;
     void run().catch((caught) =>
       setError(caught instanceof Error ? caught.message : String(caught)),
@@ -647,17 +396,11 @@ export function ValidateImageLibraryAssetsDialog(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const total = props.assets.length;
-  const imageField = props.library.imageFieldPath.join(".");
   return (
     <Dialog opened onClose={props.onClose} title="Validate items" size="sm">
       <Stack gap="sm">
-        {!applicable ? (
-          <Text size="sm">
-            {props.library.collection} has no fields that take a value from its image, such as{" "}
-            <code>value=schema.{imageField}.width</code> or{" "}
-            <code>initial=schema.{imageField}.capture-date</code>.
-          </Text>
+        {notApplicable ? (
+          <Text size="sm">{notApplicable}</Text>
         ) : error ? (
           <Alert color="red">{error}</Alert>
         ) : credential ? (
@@ -672,7 +415,9 @@ export function ValidateImageLibraryAssetsDialog(props: {
           <Group gap="xs">
             <Loader size="xs" />
             <Text size="sm">
-              Checking {progress} of {count(total, "item", "items")}…
+              {progress
+                ? `Checking ${progress.done} of ${count(progress.total, "item", "items")}…`
+                : "Checking…"}
             </Text>
           </Group>
         ) : (
@@ -700,7 +445,7 @@ export function ValidateImageLibraryAssetsDialog(props: {
         <Group justify="flex-end">
           <Button
             variant="default"
-            disabled={applicable && !result && !error}
+            disabled={!notApplicable && !result && !error}
             onClick={props.onClose}
           >
             Close

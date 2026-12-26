@@ -1,0 +1,571 @@
+{
+  "$ref": "#/definitions/things",
+  "definitions": {
+    "things": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "flagged": {
+          "type": "string",
+          "pattern": "^[a-z]+$"
+        },
+        "cover": {
+          "type": "string"
+        },
+        "day": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "integer",
+              "format": "unix-time"
+            }
+          ]
+        },
+        "stamp": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "integer",
+              "format": "unix-time"
+            }
+          ],
+          "default": "2026-12-25T06:07:05.650Z"
+        },
+        "textDay": {
+          "type": "string",
+          "format": "date"
+        },
+        "textTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "offsetTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "localTime": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "positive": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "below": {
+          "type": "number",
+          "exclusiveMaximum": 6
+        },
+        "whole": {
+          "type": "integer"
+        },
+        "site": {
+          "type": "string",
+          "format": "uri"
+        },
+        "mail": {
+          "type": "string",
+          "format": "email"
+        },
+        "maybeText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maybeCount": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maybeDay": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "integer",
+                  "format": "unix-time"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maybeTag": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "a",
+                "b"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nullish": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "s",
+            "m"
+          ]
+        },
+        "columns": {
+          "type": "number",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "width": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "const": "full"
+            }
+          ]
+        },
+        "mixed": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "draft": {
+          "type": "boolean",
+          "default": true
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "new",
+            "old"
+          ],
+          "default": "old"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "x"
+          ]
+        },
+        "seo": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "noindex": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "og": {
+          "$ref": "#/definitions/things/properties/seo"
+        },
+        "first": {
+          "$ref": "#/definitions/things/properties/maybeTag/anyOf/0"
+        },
+        "picks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/things/properties/maybeTag/anyOf/0"
+          }
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "collection"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slug",
+                "collection"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "meta": {
+          "type": "object",
+          "properties": {
+            "author": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "collection": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "collection"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "slug": {
+                      "type": "string"
+                    },
+                    "collection": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "collection"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "author"
+          ],
+          "additionalProperties": false
+        },
+        "both": {
+          "allOf": [
+            {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "b": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "b"
+              ]
+            }
+          ]
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "url"
+                },
+                "href": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "href",
+                "label"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "entry"
+                },
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "collection": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "collection"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "slug": {
+                          "type": "string"
+                        },
+                        "collection": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "slug",
+                        "collection"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "to",
+                "label"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "text"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "count"
+                  },
+                  "value": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "person": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "age": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "name",
+                "age"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "nav": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/things/properties/nav"
+              }
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        "scores": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "point": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "matrix": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "toggle": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "min"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "extra": {},
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "maybeText",
+        "maybeCount",
+        "maybeDay",
+        "maybeTag",
+        "seo"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

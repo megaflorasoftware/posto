@@ -1,6 +1,7 @@
 //! What the editor's pane has shown, to go back and forward through.
 
 use posto_core::FileEntry;
+use posto_engine::file_paths::{move_entry, moved_path};
 use std::time::{Duration, Instant};
 
 /// A file of a library that was shown for less than this was on the way to
@@ -9,6 +10,8 @@ const PASSING: Duration = Duration::from_secs(1);
 
 /// Something the pane can show.
 #[derive(Clone, Debug)]
+// There are only as many as the user went to.
+#[allow(clippy::large_enum_variant)]
 pub enum Place {
     File(FileEntry),
     Library {
@@ -23,7 +26,7 @@ impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             // The rest of a file's entry changes with what's in it.
-            (Self::File(one), Self::File(two)) => one.key() == two.key(),
+            (Self::File(one), Self::File(two)) => one.is_same(two),
             (
                 Self::Library { library, file },
                 Self::Library {
@@ -104,31 +107,32 @@ impl History {
         self.tidy();
     }
 
+    /// The entry shown now was edited, or is elsewhere in its file.
+    pub fn entry_changed(&mut self, entry: &FileEntry) {
+        if let Some(Place::File(file)) = &mut self.now {
+            if file.path == entry.path && file.data_entry.is_some() {
+                *file = entry.clone();
+            }
+        }
+    }
+
     /// Notes what the pane still shows, as it couldn't go elsewhere.
     pub fn stay(&mut self, place: Option<Place>) {
         self.now = place;
         self.tidy();
     }
 
-    /// Keeps to a file that has another path now.
-    pub fn file_renamed(&mut self, from: &str, to: &str) {
+    /// Keeps to a file that has another path now, or those in a folder that
+    /// does.
+    pub fn moved(&mut self, from: &str, to: &str) {
         for place in self.places() {
-            if let Place::File(file) = place {
-                if file.path == from {
-                    file.key.take_if(|key| key == from);
-                    file.name = to.rsplit('/').next().unwrap_or(to).to_string();
-                    file.path = to.to_string();
+            match place {
+                Place::File(file) => {
+                    move_entry(file, from, to);
                 }
-            }
-        }
-    }
-
-    /// The same for a file of a library.
-    pub fn media_renamed(&mut self, from: &str, to: &str) {
-        for place in self.places() {
-            if let Place::Library { file, .. } = place {
-                if file.as_deref() == Some(from) {
-                    *file = Some(to.to_string());
+                Place::Library { file, .. } => {
+                    let moved = file.as_deref().and_then(|file| moved_path(file, from, to));
+                    *file = moved.or_else(|| file.take());
                 }
             }
         }
@@ -183,6 +187,16 @@ mod tests {
             history.visit(place.clone(), now);
         }
         (history, now + PASSING * 2)
+    }
+
+    #[test]
+    fn follows_every_file_in_a_folder() {
+        let (mut history, _) = history(&[file("trip/a"), file("trips/a"), file("trip/b")]);
+        history.moved("/site/trip", "/site/tour");
+        assert_eq!(history.go_back(), Some(file("trips/a")));
+        assert_eq!(history.go_back(), Some(file("tour/a")));
+        assert_eq!(history.go_forward(), Some(file("trips/a")));
+        assert_eq!(history.go_forward(), Some(file("tour/b")));
     }
 
     #[test]
@@ -249,10 +263,40 @@ mod tests {
     #[test]
     fn keeps_to_what_is_renamed() {
         let (mut history, _) = history(&[file("a"), image("x"), file("b")]);
-        history.file_renamed("/site/a", "/site/z");
-        history.media_renamed("x", "y");
+        history.moved("/site/a", "/site/z");
+        history.moved("x", "y");
         assert_eq!(history.go_back(), Some(image("y")));
         assert_eq!(history.go_back(), Some(file("z")));
+    }
+
+    #[test]
+    fn keeps_to_what_a_moved_folder_has() {
+        let (mut history, _) = history(&[image("/a/x"), image("/ab/x"), file("b")]);
+        history.moved("/a", "/c/a");
+        assert_eq!(history.go_back(), Some(image("/ab/x")));
+        assert_eq!(history.go_back(), Some(image("/c/a/x")));
+    }
+
+    #[test]
+    fn keeps_to_an_entry_that_moves_in_its_file() {
+        let entry = |id: &str, index: usize| {
+            FileEntry {
+            path: "/site/people.json".into(),
+            key: Some(format!("/site/people.json#people:{index}")),
+            data_entry: serde_json::from_value(serde_json::json!({
+                "collection": "people", "id": id, "path": [index], "format": "json",
+                "identity": {"positional": false, "id": id, "content": "0", "shared": false, "list": "0"}
+            }))
+            .expect("an entry"),
+            ..FileEntry::default()
+        }
+        };
+        let (mut history, now) = history(&[file("a"), Place::File(entry("bob", 1))]);
+        // Its place is another's now.
+        history.entry_changed(&entry("bob", 0));
+        history.visit(Place::File(entry("cy", 1)), now);
+        assert_eq!(history.go_back(), Some(Place::File(entry("bob", 0))));
+        assert_eq!(history.go_back(), Some(file("a")));
     }
 
     #[test]

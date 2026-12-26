@@ -2,12 +2,14 @@
 
 mod project_support;
 
-use posto_core::astro::collections::{build_astro_config, parse_loader_config, Loaders};
-use posto_core::{CollectionSchema, Field, ListOption, PagesConfig};
-use project_support::field;
+use posto_core::project::astro::collections::build_astro_config;
+use posto_core::project::astro::load_astro_derived_config;
+use posto_core::project::schemas::content_config::ContentConfig;
+use posto_core::{Field, IdScheme, ListOption, SiteConfig};
+use project_support::{content_config, field, schemas, MemoryIo};
 
-fn loaders() -> Loaders {
-    parse_loader_config(
+fn site() -> ContentConfig {
+    content_config(
         r#"
 export const imageSchema = ({ image }) => z.object({
   asset: z.object({ source: image(), alt: z.string() }),
@@ -18,23 +20,23 @@ const images = defineCollection({
 });
 const jsonImages = defineCollection({
   loader: glob({ pattern: "**/*.json", base: "./src/data/json-images" }),
-  schema: z.object({ image: image(), caption: z.string().optional() }),
+  schema: ({ image }) => z.object({ image: image(), caption: z.string().optional() }),
 });
 const gallery = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/gallery" }),
-  schema: z.object({ before: image(), after: image() }),
+  schema: ({ image }) => z.object({ before: image(), after: image() }),
 });
 const imageList = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/image-list" }),
-  schema: z.object({ images: z.array(image()) }),
+  schema: ({ image }) => z.object({ images: z.array(image()) }),
 });
 const generatedImages = defineCollection({
   loader: glob({ pattern: "**/*.yml", base: "./src/data/generated", generateId: ({ data }) => data.key }),
-  schema: z.object({ image: image() }),
+  schema: ({ image }) => z.object({ image: image() }),
 });
 const blog = defineCollection({
   loader: glob({ pattern: "**/*.md", base: "./src/blog" }),
-  schema: z.object({
+  schema: ({ image }) => z.object({
     hero: reference("images"),
     heroImage: z.optional(image()),
     cards: z.array(z.object({ art: reference("images") })),
@@ -43,25 +45,17 @@ const blog = defineCollection({
 export const collections = { images, jsonImages, gallery, imageList, generatedImages, blog };
 "#,
     )
-    .loaders
 }
 
 #[test]
 fn parses_image_schema_paths_from_loader_config() {
-    let loaders = loaders();
+    let collections = site().collections;
     assert_eq!(
-        loaders["images"].images.as_ref().unwrap()[0].path.join("."),
+        collections["images"].images[0].path.join("."),
         "asset.source"
     );
-    assert_eq!(loaders["gallery"].images.as_ref().unwrap().len(), 2);
-    assert!(!loaders["imageList"].images.as_ref().unwrap()[0].writable);
-}
-
-fn schema(name: &str, fields: Vec<Field>) -> CollectionSchema {
-    CollectionSchema {
-        name: name.into(),
-        fields,
-    }
+    assert_eq!(collections["gallery"].images.len(), 2);
+    assert!(!collections["imageList"].images[0].writable);
 }
 
 fn required(field: Field) -> Field {
@@ -71,7 +65,7 @@ fn required(field: Field) -> Field {
     }
 }
 
-fn config() -> PagesConfig {
+fn config() -> SiteConfig {
     let nested = Field {
         fields: Some(vec![
             required(field("source", "string")),
@@ -80,25 +74,25 @@ fn config() -> PagesConfig {
         ..field("asset", "object")
     };
     build_astro_config(
-        &[
-            schema("images", vec![nested]),
-            schema(
+        &schemas([
+            ("images", vec![nested]),
+            (
                 "jsonImages",
                 vec![field("image", "string"), field("caption", "string")],
             ),
-            schema(
+            (
                 "gallery",
                 vec![field("before", "string"), field("after", "string")],
             ),
-            schema(
+            (
                 "imageList",
                 vec![Field {
                     list: Some(ListOption::Enabled(true)),
                     ..field("images", "string")
                 }],
             ),
-            schema("generatedImages", vec![field("image", "string")]),
-            schema(
+            ("generatedImages", vec![field("image", "string")]),
+            (
                 "blog",
                 vec![
                     field("hero", "reference"),
@@ -110,9 +104,8 @@ fn config() -> PagesConfig {
                     },
                 ],
             ),
-        ],
-        &loaders(),
-        &[],
+        ]),
+        &site(),
     )
 }
 
@@ -143,16 +136,10 @@ fn discovers_image_libraries_and_their_diagnostics() {
         .iter()
         .find(|entry| entry.name == "blog")
         .unwrap();
-    let id_scheme = |field: &Field| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get("idScheme"))
-            .cloned()
-    };
+    let id_scheme = |field: &Field| field.options.id_scheme;
     assert_eq!(
         id_scheme(&blog.fields[0]),
-        Some("framework".into()),
+        Some(IdScheme::Framework),
         "top-level reference keeps Astro ID semantics"
     );
     assert_eq!(
@@ -161,7 +148,50 @@ fn discovers_image_libraries_and_their_diagnostics() {
     );
     assert_eq!(
         id_scheme(&blog.fields[2].fields.as_ref().unwrap()[0]),
-        Some("framework".into()),
+        Some(IdScheme::Framework),
         "nested reference keeps Astro ID semantics"
     );
+}
+
+/// Both have a file each with an image, and only the files say which of them
+/// are photos.
+#[test]
+fn authors_with_a_portrait_are_no_image_library() {
+    let config = r#"import { defineCollection, z } from 'astro:content';
+import { glob } from 'astro/loaders';
+const people = defineCollection({
+  loader: glob({ pattern: '**/*.{yml,json}', base: './src/people' }),
+  schema: ({ image }) => z.object({ name: z.string(), avatar: image().optional() }),
+});
+export const collections = { people };"#;
+    let is_library = |entries: &[(&str, &str)]| {
+        let site = [
+            ("/site/astro.config.mjs", "export default {}"),
+            ("/site/src/content.config.ts", config),
+        ];
+        let io = MemoryIo::new(site.into_iter().chain(entries.iter().copied()));
+        let derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
+        let listed = derived.config.content.iter().any(|it| it.name == "people");
+        let library = derived.config.media_libraries.iter().flatten().count() == 1;
+        // It's one or the other, and nothing to complain about.
+        assert!(listed != library && derived.diagnostics.is_empty());
+        library
+    };
+    let ada = |avatar: &'static str| ("/site/src/people/ada.yml", avatar);
+    let bob = |avatar: &'static str| ("/site/src/people/more/bob.json", avatar);
+    // Photos: beside their file, or published to a CDN.
+    assert!(is_library(&[ada("name: A\navatar: ./ada.jpg\n")]));
+    assert!(is_library(&[
+        ada("name: A\navatar: https://cdn.example.com/x.jpg\n"),
+        bob(r#"{"name": "B", "avatar": "bob.png"}"#),
+    ]));
+    // Portraits: elsewhere, by another name, or not even there.
+    assert!(!is_library(&[ada("name: A\navatar: ../assets/ada.jpg\n")]));
+    assert!(!is_library(&[ada("name: A\navatar: ./portrait.jpg\n")]));
+    assert!(!is_library(&[ada("name: A\n"), bob(r#"{"name": "B"}"#)]));
+    // Most of them decide, and a new collection has nothing to go by.
+    let photo = bob(r#"{"name": "B", "avatar": "./bob.png"}"#);
+    let third = ("/site/src/people/c.yml", "name: C\navatar: ./c.webp\n");
+    assert!(is_library(&[ada("name: A\n"), photo, third]));
+    assert!(is_library(&[]));
 }

@@ -1,14 +1,14 @@
 //! Markdown that the TypeScript editor damages on save and this one keeps.
 
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::{normalize, round_trip, serialize, MarkdownOptions};
+use posto_richtext::markdown::{normalize, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{check, MarkKind, NodeKind};
 
-const MARKDOWN: MarkdownOptions = MarkdownOptions::MARKDOWN;
+const MARKDOWN: &BodySyntax = &BodySyntax::MARKDOWN;
 
 #[track_caller]
 fn keeps(markdown: &str) {
-    for options in [MARKDOWN, MarkdownOptions::MDX] {
+    for options in [MARKDOWN, &BodySyntax::MDX] {
         let report = round_trip(markdown, options);
         assert_eq!(report.output.trim_end(), markdown);
         assert!(!report.loses_content, "{:?}", report.reasons);
@@ -108,6 +108,11 @@ fn what_ends_a_numbered_list() {
 fn words_that_look_like_letters_of_a_list() {
     keeps("Mr. Smith and\nDr. Jones");
     keeps("a. first\nb. second");
+    keeps("A. Smith wrote this.\n\ni. e. that");
+    let doc = LoadedBody::load("A. Smith\n\n1. a\n2) b", MARKDOWN).doc;
+    let kinds: Vec<_> = doc.content.iter().map(|node| node.kind).collect();
+    use NodeKind::{OrderedList, Paragraph};
+    assert_eq!(kinds, [Paragraph, OrderedList, OrderedList]);
 }
 
 #[test]
@@ -141,8 +146,11 @@ fn footnotes() {
     keeps("Text[^1].\n\n[^1]: One\n    - a\n    - b\n\nAfter");
     // Files where the TypeScript editor escaped them work again.
     becomes("Text\\[^1\\].\n\n\\[^1\\]: One", "Text[^1].\n\n[^1]: One");
-    // Other brackets stay escaped.
-    keeps("\\[a\\] and \\[^\\] and \\[^a\\](/b)");
+    // Other brackets are escaped where they'd make a link.
+    becomes(
+        "\\[a\\] and \\[^\\] and \\[^a\\](/b)",
+        "[a] and [^] and \\[^a\\](/b)",
+    );
 }
 
 #[test]
@@ -158,7 +166,7 @@ fn entities() {
     keeps("&#123;a&#125; &lbrace;");
     keeps("&amp;copy; is how to write &copy;");
     becomes("&quot;a&quot; &#39;b&#39;", "\"a\" 'b'");
-    becomes("&#42;a&#42; &notit;", "\\*a\\* &amp;notit;");
+    becomes("&#42;a&#42; &notit;", "\\*a\\* &notit;");
 }
 
 #[test]
@@ -176,9 +184,41 @@ fn text_that_looks_like_other_blocks() {
     keeps("**a** - b\n\n1. - a\n   - b\n2. # c");
 }
 
+#[test]
+fn bare_addresses() {
+    keeps_in_markdown("See <https://a.b/c_d>, **<https://e.f>** and <me@a.b>.");
+    keeps("See https://a.b/c_d and www.a.b/c_d_e, or me_too@a.b.");
+    keeps("[https://a.b](https://c.d) and [a](https://a.b)");
+    // MDX takes the brackets for a component.
+    let mdx = round_trip("See https://a.b/c_d.", &BodySyntax::MDX);
+    assert_eq!(mdx.output, "See https://a.b/c_d.");
+}
+
+#[test]
+fn imports_of_several_lines() {
+    keeps_mdx("a\n\nimport Card\n  from '../Card.astro'\n\nb");
+    keeps_mdx("a\n\nimport {\n  A,\n  B\n} from '../Card.astro'\n\nimport C from 'c'\n\nb");
+    let markdown = "a\n\nimport Card\n  from '../Card.astro'\n\nb";
+    let doc = LoadedBody::load(markdown, &BodySyntax::MDX).doc;
+    assert_eq!(doc.content[1].kind, NodeKind::MdxImport);
+    assert_eq!(doc.content.len(), 3);
+}
+
+#[track_caller]
+fn keeps_in_markdown(markdown: &str) {
+    let report = round_trip(markdown, MARKDOWN);
+    assert_eq!(report.output.trim_end(), markdown);
+    assert!(!report.loses_content, "{:?}", report.reasons);
+}
+
+#[test]
+fn headings_of_several_lines() {
+    becomes("a\nb\n===", "# a b");
+}
+
 #[track_caller]
 fn keeps_mdx(markdown: &str) {
-    let report = round_trip(markdown, MarkdownOptions::MDX);
+    let report = round_trip(markdown, &BodySyntax::MDX);
     assert_eq!(report.output.trim_end(), markdown);
     assert!(!report.loses_content, "{:?}", report.reasons);
 }
@@ -207,10 +247,30 @@ fn expressions() {
     keeps_mdx("[^1]: a\n\n    b {a +\n  c_d} e\n\nf");
     keeps_mdx("{/* block */}\n\n{\n  a_b\n}\n\nafter");
     // Markdown has text there.
-    becomes("{a_b} {c < d}", "{a\\_b} {c &lt; d}");
+    keeps("Use {a_b} and {c}.");
     // Braces that don't close are text, for the page being typed in.
-    assert_eq!(normalize("a { b_c", MarkdownOptions::MDX), "a { b\\_c");
+    assert_eq!(normalize("a { b_c", &BodySyntax::MDX), "a { b_c");
 
-    let doc = LoadedBody::load("- {a}\n\n1. {b}", MarkdownOptions::MDX).doc;
+    let doc = LoadedBody::load("- {a}\n\n1. {b}", &BodySyntax::MDX).doc;
     check(&doc).unwrap();
+}
+
+/// `<https://x.com/>` isn't an element that closes itself.
+#[test]
+fn addresses_in_brackets_are_links() {
+    for markdown in [
+        "<https://x.com/>",
+        "a <https://x.com/a/> b",
+        "1. At [https://x.com/][r] with\n\n[r]: https://x.com/",
+        "[https://x.com/](https://x.com/)",
+    ] {
+        let body = LoadedBody::load(markdown, &BodySyntax::MARKDOWN);
+        assert_eq!(body.loss(), None, "{markdown}");
+        let mut links = 0;
+        body.doc.descendants(|node, _, _, _| {
+            links += usize::from(node.marks.iter().any(|mark| mark.kind == MarkKind::Link));
+            true
+        });
+        assert_eq!(links, 1, "{markdown}");
+    }
 }

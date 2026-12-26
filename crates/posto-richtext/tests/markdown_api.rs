@@ -2,15 +2,15 @@
 //! insertion (ported from `packages/editor/test/markdownMedia*.test.ts`) and
 //! the round-trip loss report.
 
-use posto_richtext::document::{body_component_names, LoadedBody, ManagedImports};
-use posto_richtext::markdown::media::{
-    media_html, media_kind, media_node, media_output_path, public_media_output_path, MediaKind,
-    MediaPick,
-};
-use posto_richtext::markdown::{
-    ensure_trailing_paragraph, round_trip, serialize, would_lose_content, MarkdownOptions,
-};
+use posto_core::project::adapter::ComponentRef;
+use posto_core::project::astro::ASTRO_ADAPTER;
+use posto_core::project::content_source::ContentSource as _;
+use posto_core::{DirFile, PathKind, ProjectIo};
+use posto_richtext::document::{used_names, LoadedBody, ManagedImports};
+use posto_richtext::markdown::media::{media_html, media_kind, media_node, MediaKind, MediaPick};
+use posto_richtext::markdown::{ensure_trailing_paragraph, round_trip, serialize, BodySyntax};
 use posto_richtext::model::{Attrs, Node, NodeKind};
+use posto_richtext::state::{EditorConfig, EditorState, Selection};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ fn render_pick(pick: &MediaPick) -> String {
     } else {
         Arc::new(Node::new(NodeKind::Doc, Attrs::new(), vec![node]))
     };
-    serialize(&ensure_trailing_paragraph(&doc), MarkdownOptions::MARKDOWN)
+    serialize(&ensure_trailing_paragraph(&doc), &BodySyntax::MARKDOWN)
 }
 
 #[test]
@@ -97,61 +97,16 @@ fn media_markdown_output() {
 }
 
 #[test]
-fn media_paths() {
-    assert_eq!(
-        public_media_output_path("/site", "/site/public/files/Guide (final) #1.pdf").as_deref(),
-        Some("/files/Guide%20%28final%29%20%231.pdf")
-    );
-    assert_eq!(
-        public_media_output_path("/site", "/outside/guide.pdf"),
-        None
-    );
-    assert_eq!(
-        public_media_output_path(
-            "C:\\Projects\\Site",
-            "C:\\Projects\\Site\\public\\files\\Guide (final) #1.pdf"
-        )
-        .as_deref(),
-        Some("/files/Guide%20%28final%29%20%231.pdf")
-    );
-    assert_eq!(
-        public_media_output_path("C:\\Projects\\Site", "D:\\outside\\guide.pdf"),
-        None
-    );
-    assert_eq!(
-        public_media_output_path("C:\\Projects\\Site", "c:\\projects\\site\\public\\hero.png")
-            .as_deref(),
-        Some("/hero.png")
-    );
-    assert_eq!(
-        media_output_path(
-            "/site",
-            "/site/src/content/posts/hello.mdx",
-            "/site/public/images/hero.png"
-        ),
-        "/images/hero.png"
-    );
-    assert_eq!(
-        media_output_path(
-            "/site",
-            "/site/src/content/posts/hello.mdx",
-            "/site/src/assets/hero.png"
-        ),
-        "../../assets/hero.png"
-    );
-}
-
-#[test]
 fn managed_imports() {
     let value = "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n";
-    let mut loaded = LoadedBody::load(value, MarkdownOptions::MDX);
+    let mut loaded = LoadedBody::load(value, &BodySyntax::MDX);
     assert_eq!(loaded.body, "<Card />\n");
     assert_eq!(loaded.imports.list().len(), 3);
     // Unused imports stay pinned; used ones and side-effect ones are kept.
     let doc = loaded.doc.clone();
     assert_eq!(
         loaded.compose(&doc),
-        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
+        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n"
     );
     // Once the body stops using Card, its import goes for good.
     assert_eq!(
@@ -162,22 +117,181 @@ fn managed_imports() {
         loaded.imports.compose("<Card />"),
         "import Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
     );
-    loaded
-        .imports
-        .add("import Card from \"../Card.astro\";", "Card");
-    assert!(loaded.imports.imports("Card"));
-
-    let mut plain = ManagedImports::new(&[], "", MarkdownOptions::MARKDOWN);
+    let mut plain = ManagedImports::new(&[], "", &BodySyntax::MARKDOWN);
     assert_eq!(plain.compose("import x"), "import x");
-    let names: Vec<String> = body_component_names("<A.B x/> <C> <d> <E\n")
-        .into_iter()
-        .collect();
+    let names: Vec<String> = used_names("<A.B x/> <C> <d> <E\n").into_iter().collect();
     assert_eq!(names, ["A", "C", "E"]);
+}
+
+/// What saving gives once `body` is all that's left below `imports`.
+fn compose_after(value: &str, body: &str) -> String {
+    let mut loaded = LoadedBody::load(value, &BodySyntax::MDX);
+    loaded.imports.compose(body)
+}
+
+#[test]
+fn an_import_stays_while_any_of_its_names_is_used() {
+    let import = "import Chart, { rows } from \"../Chart.astro\";";
+    let value = format!("{import}\n\n<Chart />\n\n{{rows.length}}");
+    let kept = [
+        "{rows.length}",
+        "Text {rows.length} more",
+        "<Other data={rows} />",
+        "{list.map(() => <p>Don't {rows[0]}</p>)}",
+        "{/* it's } */ rows}",
+        "export const total = [\n  1,\n\n  ...rows,\n];",
+        "<Chart.Legend />",
+    ];
+    for body in kept {
+        assert_eq!(compose_after(&value, body), format!("{import}\n\n{body}"));
+    }
+    for body in ["Two rows", "\\{rows}", "import { rows } from './other';"] {
+        assert_eq!(compose_after(&value, body), body);
+    }
+
+    let namespace = "import * as ui from '../ui';";
+    let value = format!("{namespace}\n\n<ui.Button />");
+    assert_eq!(compose_after(&value, "<ui.Button />"), value);
+    assert_eq!(compose_after(&value, "Text"), "Text");
+}
+
+#[test]
+fn import_statements_keep_their_lines_and_comments() {
+    for imports in [
+        "import Card\n  from '../Card.astro';",
+        "import A from './a'; // {\nimport B from './b';\n// about b\n/* and\n more */",
+        "import {\n  // one }\n  a,\n} from './a';",
+    ] {
+        let value = format!("{imports}\n\n<A /><B /><Card />{{a}}");
+        let mut loaded = LoadedBody::load(&value, &BodySyntax::MDX);
+        assert_eq!(loaded.body, "<A /><B /><Card />{a}");
+        let body = loaded.body.clone();
+        assert_eq!(loaded.imports.compose(&body), value);
+    }
+}
+
+#[test]
+fn deleting_a_component_keeps_an_import_an_expression_uses() {
+    let after = |used: &str| {
+        let markdown = format!(
+            "Text\n\nimport Chart, {{ rows }} from './Chart.astro';\n\n<Chart />\n\n{used}"
+        );
+        let doc = LoadedBody::load(&markdown, &BodySyntax::MDX).doc;
+        let mut chart = None;
+        doc.descendants(|node, position, _, _| {
+            if node.kind == NodeKind::MdxComponent {
+                chart = Some((position, position + node.node_size()));
+            }
+            true
+        });
+        let (from, to) = chart.expect("a component");
+        let config = EditorConfig {
+            syntax: BodySyntax::MDX,
+            ..EditorConfig::default()
+        };
+        let state = EditorState::with_selection(doc, Selection::text_unchecked(1, 1), config);
+        let mut tr = state.tr();
+        tr.delete(from, to).expect("deletes");
+        serialize(&state.apply(tr).doc, &BodySyntax::MDX)
+    };
+    assert!(after("{rows.length}").contains("import Chart"));
+    assert!(!after("rows").contains("import Chart"));
+}
+
+struct Files(Vec<(&'static str, &'static str)>);
+
+impl ProjectIo for Files {
+    fn path_exists(&self, path: &str, _: Option<PathKind>) -> Result<bool, String> {
+        Ok(self.0.iter().any(|(known, _)| *known == path))
+    }
+    fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String> {
+        let found = self.0.iter().find(|(known, _)| *known == path);
+        Ok(found.map(|(_, text)| text.to_string()))
+    }
+    fn list_dir_files_optional(&self, _: &str, _: &[&str]) -> Result<Option<Vec<DirFile>>, String> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn inserted_components_get_a_name_of_their_own() {
+    let io = Files(vec![
+        (
+            "/site/tsconfig.json",
+            r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}"#,
+        ),
+        ("/site/src/components/blog/Card.astro", ""),
+        ("/site/src/components/home/Card.astro", ""),
+        (
+            "/site/src/components/index.ts",
+            "export { default as Promo } from './blog/Card.astro';",
+        ),
+        ("/site/src/components/ui.tsx", "export function Button() {}"),
+    ]);
+    let source = ASTRO_ADAPTER
+        .capabilities()
+        .component_blocks
+        .expect("blocks");
+    let component = |name: &str, file: &str, export: Option<&str>| ComponentRef {
+        name: name.into(),
+        path: format!("/site/src/components/{file}"),
+        export: export.map(str::to_string),
+    };
+    let insert = |value: &str, component: &ComponentRef| {
+        let mut loaded = LoadedBody::load(value, &BodySyntax::MDX);
+        let doc = loaded.doc.clone();
+        let path = "/site/src/pages/a.mdx";
+        let name = loaded
+            .imports
+            .add_component(component, source, path, &doc, &io);
+        let statements = loaded.imports.list().iter();
+        let last = statements.last().map(|import| import.statement.clone());
+        (name, last.unwrap_or_default())
+    };
+    let blog = component("Card", "blog/Card.astro", None);
+    let home = component("Card", "home/Card.astro", None);
+    let written = |name: &str, statement: &str| (name.to_string(), statement.to_string());
+
+    let blog_import = "import Card from '../components/blog/Card.astro';";
+    assert_eq!(insert("", &blog), written("Card", blog_import));
+    let value = format!("{blog_import}\n\n<Card />");
+    assert_eq!(insert(&value, &blog), written("Card", blog_import));
+    assert_eq!(
+        insert(&value, &home),
+        written(
+            "Card2",
+            "import Card2 from '../components/home/Card.astro';"
+        )
+    );
+    // The same component by another name, an alias or an index file.
+    let aliased = "import Post from '@/components/blog/Card.astro';";
+    assert_eq!(insert(aliased, &blog), written("Post", aliased));
+    let promo = "import { Promo } from '../components';";
+    assert_eq!(insert(promo, &blog), written("Promo", promo));
+    // Names an export or a later import has, or that MDX uses itself.
+    let value = "Text\n\nexport const Card = 1;\n\nText\n\nimport Card2 from './x.astro';";
+    assert_eq!(insert(value, &home).0, "Card3");
+    assert_eq!(
+        insert("", &component("Content", "Content.astro", None)).0,
+        "Content2"
+    );
+    let button = component("Button", "ui.tsx", Some("Button"));
+    assert_eq!(
+        insert("", &button),
+        written("Button", "import { Button } from '../components/ui.tsx';")
+    );
+    assert_eq!(
+        insert("import Button from './b.astro';", &button),
+        written(
+            "Button2",
+            "import { Button as Button2 } from '../components/ui.tsx';"
+        )
+    );
 }
 
 #[test]
 fn round_trip_report() {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = &BodySyntax::MARKDOWN;
     let clean = round_trip("# Title\n\nSome *text* and [a link](/x).", options);
     assert!(clean.unchanged && !clean.loses_content);
 
@@ -186,20 +300,18 @@ fn round_trip_report() {
     assert!(!rewritten.unchanged);
     assert!(!rewritten.loses_content, "{:?}", rewritten.reasons);
 
-    // A document the schema rejects.
-    assert!(would_lose_content("**`code` in bold**", options));
+    // Bold code isn't in TipTap's schema, but nothing happens to it.
+    let code = round_trip("**`code` in bold**", options);
+    assert!(!code.loses_content, "{:?}", code.reasons);
 
     // MDX cards come back verbatim.
-    let mdx = round_trip(
-        "<Card title=\"x\">\n\nHello\n\n</Card>",
-        MarkdownOptions::MDX,
-    );
+    let mdx = round_trip("<Card title=\"x\">\n\nHello\n\n</Card>", &BodySyntax::MDX);
     assert!(!mdx.loses_content, "{:?}", mdx.reasons);
 }
 
 #[test]
 fn images_side_by_side_stay_separate() {
-    let options = MarkdownOptions::for_path("post.mdx");
+    let options = &BodySyntax::for_path("post.mdx");
     let markdown = "![b](b.png)![a](a.png)\n\nText";
     let doc = LoadedBody::load(markdown, options).doc;
     let kinds: Vec<_> = doc.content[0]

@@ -10,22 +10,15 @@ import type {
   CloneProgress,
   DeviceAuthorization,
   FileDropDetails,
-  FileMediaImportRequest,
-  FileMediaItemRequest,
   ImageDetails,
   ImageLibraryImportRequest,
   ImageLibraryImportResult,
+  LibraryValidation,
   MediaCredential,
-  MediaDeleteIntent,
-  MediaFileInspection,
   MediaListing,
   MediaPublishProgress,
   MediaPublishRequest,
   MediaPublishSummary,
-  MoveFileMediaItemRequest,
-  PublicMediaImportRequest,
-  RemoteDeriveRequest,
-  RenameFileMediaItemRequest,
 } from "../../../../packages/ipc/src/index";
 
 export type * from "../../../../packages/ipc/src/index";
@@ -68,14 +61,6 @@ export function saveMediaCredential(
   return invoke("media_credential_save", { source, credential, prefix });
 }
 
-export function recordMediaDelete(root: string, intent: MediaDeleteIntent): Promise<void> {
-  return invoke("media_record_delete", { root, intent });
-}
-
-export function pendingMediaDeletes(root: string): Promise<MediaDeleteIntent[]> {
-  return invoke("media_pending_deletes", { root });
-}
-
 export function changedFilesPreview(
   root: string,
   writes: Array<{ path: string; content: string }>,
@@ -84,35 +69,39 @@ export function changedFilesPreview(
   return invoke("changed_files_preview", { root, writes, removals });
 }
 
-export async function publishMedia(
-  request: MediaPublishRequest,
-  onProgress: (progress: MediaPublishProgress) => void,
-): Promise<MediaPublishSummary> {
+/** Runs a command that says how far it is. */
+async function invokeWithProgress<T, Progress>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: Progress) => void,
+): Promise<T> {
   const id = nextChannelId++;
   channels.set(id, onProgress as (message: unknown) => void);
   try {
-    return await invoke("media_publish", { request, onProgress: id });
+    return await invoke(command, { ...args, onProgress: id });
   } finally {
     channels.delete(id);
   }
+}
+
+export function publishMedia(
+  request: MediaPublishRequest,
+  onProgress: (progress: MediaPublishProgress) => void,
+): Promise<MediaPublishSummary> {
+  return invokeWithProgress("media_publish", { request }, onProgress);
+}
+
+export function validateLibraryImages(
+  args: { root: string; config: unknown; library: string; entries: string[]; folders: string[] },
+  onProgress: (progress: { done: number; total: number }) => void,
+): Promise<LibraryValidation> {
+  return invokeWithProgress("validate_library_images", args, onProgress);
 }
 
 export function importImageLibraryAsset(
   plan: ImageLibraryImportRequest,
 ): Promise<ImageLibraryImportResult> {
   return invoke("import_image_library_asset", { plan });
-}
-
-export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
-  return invoke("media_inspect_file", { path });
-}
-
-export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return importFileMediaItem({ ...request, mediaRoot: `${request.repositoryRoot}/public` });
-}
-
-export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {
-  return invoke("import_file_media_item", { request });
 }
 
 export function createFileMediaDirectory(request: {
@@ -123,53 +112,8 @@ export function createFileMediaDirectory(request: {
   return invoke("create_file_media_directory", request);
 }
 
-export function deleteFileMediaItem(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_file", { mediaRoot: request.mediaRoot, filePath: request.path });
-}
-
-export function renameFileMediaItem(request: RenameFileMediaItemRequest): Promise<void> {
-  return invoke("rename_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    targetFilePath: request.targetPath,
-  });
-}
-
-export function deleteFileMediaDirectory(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-  });
-}
-
-export function moveFileMediaItem(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
-}
-
-export function moveFileMediaDirectory(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
-}
-
-export function readRemoteImageDetails(url: string, needsDate: boolean): Promise<ImageDetails> {
-  return invoke("media_remote_image_details", { url, needsDate });
-}
-
 export function mediaPlaceholder(path: string): Promise<string> {
   return invoke("media_placeholder", { path });
-}
-
-export function deriveRemoteMedia(
-  request: RemoteDeriveRequest,
-): Promise<{ placeholder: string | null; uploaded: number }> {
-  return invoke("media_derive_remote", { request });
 }
 
 /** Swift converts HEIC photos to JPEG before they reach the engine and

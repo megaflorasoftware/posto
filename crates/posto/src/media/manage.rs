@@ -2,7 +2,7 @@
 
 use super::browser::{MediaBrowser, MediaItem, Place};
 use super::credential::{CredentialInput, CredentialSubmitted};
-use super::{media_changed, problem, MediaContext};
+use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent, FormLayout};
 use crate::ui::Thumbnail;
@@ -14,8 +14,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
+use posto_engine::current_file::FileChanges;
 use posto_engine::form::Form;
+use posto_engine::media::image_library_assets::load_library;
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
+use posto_engine::media::image_library_references::{left_behind_text, LeftBehind, MediaOutcome};
 use posto_engine::media::image_library_validation::{
     has_image_detail_fields, not_applicable_text, validate_image_library_assets,
     validation_failures, validation_progress_text, validation_summary, ImageLibraryValidation,
@@ -27,13 +30,12 @@ use posto_engine::media::media_manage::{
     create_media_folder, delete_button_label, delete_dialog_text, delete_dialog_title,
     delete_file_media_items, delete_library_items, edit_dialog_title, filename_error,
     folder_name_error, folder_name_invalid, library_filename_error, move_dialog_title,
-    original_library_filename, rename_file_media_item, save_library_edit, CdnDeleteContext,
-    DeleteOutcome, LibraryEdit,
+    original_library_filename, other_files, other_files_text, rename_file_media_item,
+    save_library_edit, CdnDeleteContext, DeleteOutcome, LibraryEdit,
 };
 use posto_engine::media::media_moves::{
     prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
 };
-use posto_engine::media::{image_library_assets::load_library, public_media_files as files};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,79 +51,196 @@ impl Moving {
     pub fn len(&self) -> usize {
         self.items.len() + self.folders.len()
     }
+
+    /// What was dragged, by the paths it had then.
+    pub fn dragged(drag: &MediaDrag) -> Self {
+        let mut moving = Self::default();
+        for item in &drag.selection.items {
+            match item.kind {
+                Some(_) => moving.items.push(item.id.clone()),
+                None => moving.folders.push(item.id.clone()),
+            }
+        }
+        moving
+    }
+
+    /// Without what's in `folder` already. A folder can't go into itself, nor
+    /// anything along with it.
+    pub fn into_folder(mut self, folder: &str) -> Option<Self> {
+        let inside = |moving: &String| {
+            let below = folder.strip_prefix(moving.as_str());
+            below.is_some_and(|below| below.is_empty() || below.starts_with('/'))
+        };
+        if self.folders.iter().any(inside) {
+            return None;
+        }
+        let elsewhere = |path: &String| path.rsplit_once('/').map(|(at, _)| at) != Some(folder);
+        self.items.retain(elsewhere);
+        self.folders.retain(elsewhere);
+        (self.len() > 0).then_some(self)
+    }
+
+    /// The path something will have once this is in `folder`, if it moves.
+    pub fn moved_path(&self, path: &str, folder: &str) -> Option<String> {
+        self.items.iter().chain(&self.folders).find_map(|moving| {
+            let below = path.strip_prefix(moving.as_str())?;
+            let name = moving.rsplit('/').next()?;
+            (below.is_empty() || below.starts_with('/')).then(|| format!("{folder}/{name}{below}"))
+        })
+    }
+
+    /// Nothing is moved without the rest.
+    fn all_there(&self, found: usize) -> Result<(), String> {
+        match found == self.items.len() {
+            true => Ok(()),
+            false => Err("Some of these files aren't there any more.".to_string()),
+        }
+    }
 }
 
-/// Moves things into a folder, updating whatever mentions them.
+/// Moves things into a folder, updating whatever mentions them. Whether they
+/// moved: the user may not want to, given what can't be updated.
 pub fn move_media(
     context: &MediaContext,
     place: &Place,
     moving: Moving,
     destination: String,
+    window: &mut Window,
     cx: &mut App,
-) -> Task<Result<(), String>> {
-    let root = context.root(cx);
+) -> Task<Result<bool, String>> {
     let (config, groups) = (context.config(cx), context.groups(cx));
-    let media_root = place.root(&root);
+    let root = context.root(cx);
+    let entry_ids = context.library_ids_of(place, cx);
     let place = place.clone();
-    let moved = context.change(
-        move |_| match place {
-            Place::Library { library, .. } => {
-                let (assets, directories) = load_library(&root, &library)?;
-                let moving_assets = assets
-                    .iter()
-                    .filter(|asset| moving.items.contains(&asset.metadata_path))
-                    .cloned()
-                    .collect();
-                prepare_image_library_move(ImageLibraryMoveInput {
-                    library_root: format!("{root}/{}", library.base),
-                    root,
-                    library,
-                    config: (*config).clone(),
-                    groups: groups.to_vec(),
-                    directories,
-                    assets,
-                    moving_assets,
-                    moving_directories: moving.folders,
-                    destination_directory: destination,
-                })?
-                .execute()
-            }
-            Place::Folder(_) => {
-                let listed = files::public_media_files(&root)?;
-                let moving_files = listed
-                    .files
-                    .iter()
-                    .filter(|file| moving.items.contains(&file.path))
-                    .cloned()
-                    .collect();
-                prepare_file_media_move(FileMediaMoveInput {
-                    root,
-                    media_root,
-                    groups: groups.to_vec(),
-                    directories: listed.directories,
-                    files: listed.files,
-                    moving_files,
-                    moving_directories: moving.folders,
-                    destination_directory: destination,
-                })?
-                .execute()
-            }
-        },
-        cx,
-    );
-    finished(moved, cx)
+    let work = move |left_behind| match &place {
+        Place::Library { library, .. } => {
+            let (assets, directories) = load_library(&root, library)?;
+            let moving_assets: Vec<_> = assets
+                .iter()
+                .filter(|asset| moving.items.contains(&asset.metadata_path))
+                .cloned()
+                .collect();
+            moving.all_there(moving_assets.len())?;
+            prepare_image_library_move(ImageLibraryMoveInput {
+                library_root: format!("{root}/{}", library.base),
+                root: root.clone(),
+                library: library.clone(),
+                entry_ids,
+                config: (*config).clone(),
+                groups: groups.to_vec(),
+                directories,
+                assets,
+                moving_assets,
+                moving_directories: moving.folders.clone(),
+                destination_directory: destination.clone(),
+            })?
+            .execute(left_behind)
+        }
+        Place::Folder(folder) => {
+            let listed = folder.list(&root)?;
+            let moving_files: Vec<_> = listed
+                .files
+                .iter()
+                .filter(|file| moving.items.contains(&file.path))
+                .cloned()
+                .collect();
+            moving.all_there(moving_files.len())?;
+            prepare_file_media_move(FileMediaMoveInput {
+                root: root.clone(),
+                config: (*config).clone(),
+                media_root: folder.root(&root),
+                groups: groups.to_vec(),
+                directories: listed.directories,
+                files: listed.files,
+                moving_files,
+                moving_directories: moving.folders.clone(),
+                destination_directory: destination.clone(),
+            })?
+            .execute(left_behind)
+        }
+    };
+    change_media(context, work, window, cx)
 }
 
-/// The result of work on the open file's queue, which the window closing
-/// cuts short.
-fn finished<T: 'static>(
-    work: Task<Option<Result<T, String>>>,
-    cx: &App,
-) -> Task<Result<T, String>> {
-    cx.spawn(async move |_| {
-        work.await
-            .unwrap_or_else(|| Err("The window closed.".to_string()))
+/// Makes a change that rewrites what mentions the media, once the user agrees
+/// to what can't be rewritten. Whether it was made.
+pub fn change_media(
+    context: &MediaContext,
+    work: impl Fn(LeftBehind) -> Result<MediaOutcome, String> + Send + Sync + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<bool, String>> {
+    let (context, work) = (context.clone(), Arc::new(work));
+    window.spawn(cx, async move |cx| {
+        let run = |left_behind, cx: &mut AsyncWindowContext| {
+            let work = work.clone();
+            let changed = cx.update(|_, cx| {
+                context.change(move |_| super::with_changes(work(left_behind)), cx)
+            });
+            async move {
+                let changed = changed.map_err(|error| error.to_string())?.await;
+                changed.unwrap_or_else(|| Err("The window closed.".to_string()))
+            }
+        };
+        let MediaOutcome::Asks(files) = run(LeftBehind::Ask, cx).await? else {
+            return Ok(true);
+        };
+        let agreed = cx
+            .update(|window, cx| ask_to_leave(files, window, cx))
+            .map_err(|error| error.to_string())?;
+        // Closing the question is a no.
+        if agreed.recv().await.is_err() {
+            return Ok(false);
+        }
+        run(LeftBehind::Leave, cx).await.map(|_| true)
     })
+}
+
+/// Shows the files that would keep a file's old address. The answer comes when
+/// the user wants to go on regardless.
+pub fn ask_to_leave(
+    files: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> async_channel::Receiver<()> {
+    const SHOWN: usize = 8;
+    let (agree, agreed) = async_channel::bounded(1);
+    let text = left_behind_text(&files);
+    let more = files.len().saturating_sub(SHOWN);
+    window.open_dialog(cx, move |frame, _, cx| {
+        let agree = agree.clone();
+        let muted = cx.theme().muted_foreground;
+        let names = files.iter().take(SHOWN).cloned();
+        let names = names.chain((more > 0).then(|| format!("and {more} more")));
+        frame
+            .title("Some files can't be updated")
+            .w(px(440.))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(div().text_sm().child(text.clone()))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .children(names.map(|name| div().child(name))),
+                    )
+                    .child(
+                        h_flex().justify_end().gap_2().child(cancel_button()).child(
+                            Button::new("leave-behind")
+                                .primary()
+                                .small()
+                                .label("Continue anyway")
+                                .on_click(move |_, window, cx| {
+                                    agree.try_send(()).ok();
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                    ),
+            )
+    });
+    agreed
 }
 
 struct NewFolder {
@@ -272,6 +391,8 @@ struct DeleteDialog {
     /// Of the button that deletes, for Enter to press.
     button: FocusHandle,
     deleted: Moved,
+    /// What's in the folders besides media, once that's known.
+    others: Vec<String>,
     error: Option<String>,
     busy: bool,
 }
@@ -289,32 +410,27 @@ pub fn confirm_delete(
     let title = delete_dialog_title(deleting.len());
     let button = cx.focus_handle();
     let before = window.focused(cx);
-    let dialog = cx.new(|_| DeleteDialog {
-        context: context.clone(),
-        button: button.clone(),
-        place,
-        deleting,
-        deleted: std::rc::Rc::new(deleted),
-        error: None,
-        busy: false,
+    let dialog = cx.new(|cx| {
+        let mut dialog = DeleteDialog {
+            context: context.clone(),
+            button: button.clone(),
+            place,
+            deleting,
+            deleted: std::rc::Rc::new(deleted),
+            others: Vec::new(),
+            error: None,
+            busy: false,
+        };
+        dialog.find_others(cx);
+        dialog
     });
-    let delete = button.clone();
     window.open_dialog(cx, move |frame, _, _| {
-        let (confirmed, delete) = (dialog.clone(), delete.clone());
         let before = before.clone();
         frame
             .title(title.clone())
             .w(px(380.))
             .child(dialog.clone())
-            // Enter comes here whatever button has the keyboard.
-            .on_ok(move |_, window, cx| {
-                if !delete.is_focused(window) {
-                    return true;
-                }
-                confirmed.update(cx, |dialog, cx| dialog.delete(window, cx));
-                false
-            })
-            // Which doesn't find the way back by itself after the Tab key.
+            // The keyboard doesn't find the way back by itself after Tab.
             .on_close(move |_, window, cx| {
                 let before = before.clone();
                 window.defer(cx, move |window, cx| {
@@ -328,22 +444,54 @@ pub fn confirm_delete(
 }
 
 impl DeleteDialog {
+    /// Looks for files in the folders that the library doesn't show. Deleting
+    /// looks again, and asks about any that weren't mentioned.
+    fn find_others(&mut self, cx: &mut Context<Self>) {
+        if self.deleting.folders.is_empty() {
+            return;
+        }
+        let root = self.context.root(cx);
+        let (place, folders) = (self.place.clone(), self.deleting.folders.clone());
+        let found = cx.background_executor().spawn(async move {
+            let assets = match &place {
+                Place::Library { library, .. } => load_library(&root, library),
+                Place::Folder(_) => Ok(Default::default()),
+            };
+            let assets = assets.map(|(assets, _)| assets).unwrap_or_default();
+            other_files(&place.root(&root), &folders, &assets)
+        });
+        cx.spawn(async move |this, cx| {
+            let others = found.await;
+            this.update(cx, |this, cx| {
+                this.others = others;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
-        let deleted = delete_media(&self.context, &self.place, self.deleting.clone(), cx);
+        let (deleting, agreed) = (self.deleting.clone(), self.others.clone());
+        let deleted = delete_media(&self.context, &self.place, deleting, agreed, cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = deleted.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                if !outcome.asks.is_empty() {
+                    this.others = outcome.asks;
+                    return cx.notify();
+                }
                 if outcome.error.is_none() {
                     window.close_dialog(cx);
                 }
                 // What did go is gone, whatever happened after.
-                if outcome.deleted_any {
+                if !outcome.deleted.is_empty() {
                     (this.deleted)(window, cx);
                 }
                 this.error = outcome.error;
@@ -367,6 +515,7 @@ impl Render for DeleteDialog {
                     .map(|error| problem("delete-error", error)),
             )
             .child(div().text_sm().child(delete_dialog_text(count)))
+            .children(other_files_text(&self.others).map(|text| div().text_sm().child(text)))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("delete-items")
@@ -382,55 +531,64 @@ impl Render for DeleteDialog {
     }
 }
 
-/// Deletes without asking. What did go is gone, whatever failed after.
+/// Deletes without asking, unless there's more in the folders than media and
+/// the files `agreed` to. What did go is gone, whatever failed after.
 pub fn delete_media(
     context: &MediaContext,
     place: &Place,
     deleting: Moving,
+    agreed: Vec<String>,
     cx: &mut App,
 ) -> Task<DeleteOutcome> {
     let root = context.root(cx);
     let sources = context.config(cx).cdn_sources.clone().unwrap_or_default();
     let place = place.clone();
-    let work = context.change(
-        move |_| match place {
-            Place::Library { library, .. } => {
-                let assets = match load_library(&root, &library) {
-                    Ok((assets, _)) => assets,
-                    Err(error) => {
-                        return DeleteOutcome {
-                            deleted_any: false,
-                            error: Some(error),
-                        }
+    let delete = move || match place {
+        Place::Library { library, .. } => {
+            let assets = match load_library(&root, &library) {
+                Ok((assets, _)) => assets,
+                Err(error) => {
+                    return DeleteOutcome {
+                        error: Some(error),
+                        ..DeleteOutcome::default()
                     }
-                };
-                let chosen: Vec<_> = assets
-                    .iter()
-                    .filter(|asset| deleting.items.contains(&asset.metadata_path))
-                    .cloned()
-                    .collect();
-                let library_root = format!("{root}/{}", library.base);
-                let cdn = CdnDeleteContext { root, sources };
-                delete_library_items(
-                    &library_root,
-                    &chosen,
-                    &deleting.folders,
-                    &assets,
-                    Some(&cdn),
-                )
-            }
-            Place::Folder(folder) => delete_file_media_items(
-                &format!("{root}/{}", folder.name()),
-                &deleting.items,
+                }
+            };
+            let chosen: Vec<_> = assets
+                .iter()
+                .filter(|asset| deleting.items.contains(&asset.metadata_path))
+                .cloned()
+                .collect();
+            let library_root = format!("{root}/{}", library.base);
+            let cdn = CdnDeleteContext { root, sources };
+            delete_library_items(
+                &library_root,
+                &chosen,
                 &deleting.folders,
-            ),
+                &assets,
+                Some(&cdn),
+                &agreed,
+            )
+        }
+        Place::Folder(folder) => delete_file_media_items(
+            &folder.root(&root),
+            &deleting.items,
+            &deleting.folders,
+            &agreed,
+        ),
+    };
+    let work = context.change(
+        move |_| {
+            let outcome = delete();
+            let changes = outcome.changes();
+            (outcome, changes)
         },
         cx,
     );
     cx.spawn(async move |_| {
         work.await.unwrap_or_else(|| DeleteOutcome {
-            deleted_any: false,
             error: Some("The window closed.".to_string()),
+            ..DeleteOutcome::default()
         })
     })
 }
@@ -477,13 +635,21 @@ impl MoveDialog {
             let browser = self.browser.read(cx);
             (browser.place.clone(), browser.open_directory(cx))
         };
-        let moved = move_media(&self.context, &place, self.moving.clone(), destination, cx);
+        let moved = move_media(
+            &self.context,
+            &place,
+            self.moving.clone(),
+            destination,
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let moved = moved.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match moved {
-                    Ok(()) => {
+                    Ok(false) => {}
+                    Ok(true) => {
                         window.close_dialog(cx);
                         (this.moved)(window, cx);
                         media_changed(window, cx);
@@ -558,10 +724,10 @@ pub fn edit_item(
         .detach();
         let fields = match (&item, &place) {
             (MediaItem::Asset(asset), Place::Library { library, .. }) => {
-                let form = Form::props(
+                let form = Form::record(
                     &asset.metadata_path,
                     image_library_metadata_fields(library),
-                    asset.metadata.clone(),
+                    &asset.metadata,
                 );
                 Some(metadata_form(&context, form, window, cx))
             }
@@ -622,12 +788,14 @@ impl EditDialog {
         }
     }
 
+    /// Whether all of it can be saved. What was wrong with the entry before
+    /// doesn't count.
     fn valid(&self, cx: &App) -> bool {
         self.filename_error(cx).is_none()
             && self
                 .fields
                 .as_ref()
-                .is_none_or(|fields| fields.read(cx).form().is_valid())
+                .is_none_or(|fields| fields.read(cx).form().unsaved().is_empty())
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -644,37 +812,42 @@ impl EditDialog {
                     return;
                 }
                 let (path, media_root) = (file.path.clone(), place.root(&root));
-                self.context.change(
-                    move |_| {
-                        rename_file_media_item(&root, &media_root, &groups, &path, &filename)
-                            .map(drop)
-                    },
-                    cx,
-                )
+                let config = self.context.config(cx);
+                let work = move |left_behind| {
+                    rename_file_media_item(
+                        &root,
+                        &media_root,
+                        &config,
+                        &groups,
+                        &path,
+                        &filename,
+                        left_behind,
+                    )
+                };
+                change_media(&self.context, work, window, cx)
             }
             (MediaItem::Asset(asset), Place::Library { library, .. }, Some(fields)) => {
-                let metadata = fields.read(cx).form().values().clone();
+                let metadata = fields.read(cx).form().draft_values();
                 let (asset, library) = (asset.clone(), library.clone());
                 let config = self.context.config(cx);
-                self.context.change(
-                    move |_| {
-                        save_library_edit(LibraryEdit {
-                            root: &root,
-                            config: &config,
-                            groups: &groups,
-                            library: &library,
-                            asset: &asset,
-                            metadata: &metadata,
-                            filename: &filename,
-                        })
-                        .map(drop)
-                    },
-                    cx,
-                )
+                let entry_ids = self.context.entry_ids(&library.collection, cx);
+                let work = move |left_behind| {
+                    save_library_edit(LibraryEdit {
+                        root: &root,
+                        config: &config,
+                        groups: &groups,
+                        library: &library,
+                        entry_ids,
+                        asset: &asset,
+                        metadata: &metadata,
+                        filename: &filename,
+                        left_behind,
+                    })
+                };
+                change_media(&self.context, work, window, cx)
             }
             _ => return,
         };
-        let saved = finished(saved, cx);
         self.busy = true;
         self.error = None;
         cx.spawn_in(window, async move |this, cx| {
@@ -682,7 +855,8 @@ impl EditDialog {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match saved {
-                    Ok(()) => {
+                    Ok(false) => {}
+                    Ok(true) => {
                         window.close_dialog(cx);
                         media_changed(window, cx);
                     }
@@ -703,7 +877,7 @@ impl EditDialog {
         };
         self.busy = true;
         self.error = None;
-        let deleted = delete_media(&self.context, &self.place, deleting, cx);
+        let deleted = delete_media(&self.context, &self.place, deleting, Vec::new(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let deleted = deleted.await;
             this.update_in(cx, |this, window, cx| {
@@ -780,7 +954,7 @@ impl Render for EditDialog {
         v_flex()
             .gap_3()
             .children(self.error.clone().map(|error| problem("edit-error", error)))
-            .child(beside_preview(preview_box(preview, cx), form))
+            .child(beside_preview(preview_box(preview, cx), form, None))
     }
 }
 
@@ -811,19 +985,28 @@ pub fn preview_box(path: Option<String>, cx: &App) -> Div {
         })
 }
 
-pub fn beside_preview(preview: impl IntoElement, form: impl IntoElement) -> impl IntoElement {
+/// `end` stays below the form while that scrolls.
+pub fn beside_preview(
+    preview: impl IntoElement,
+    form: impl IntoElement,
+    end: Option<AnyElement>,
+) -> impl IntoElement {
+    let form = div()
+        .id("item-details")
+        .max_h(px(480.))
+        .overflow_y_scroll()
+        .child(form);
     h_flex()
         .items_start()
         .gap_5()
         .child(div().flex_1().min_w_0().child(preview))
         .child(
-            div()
-                .id("item-details")
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .max_h(px(480.))
-                .overflow_y_scroll()
-                .child(form),
+                .gap_3()
+                .child(form)
+                .children(end),
         )
 }
 
@@ -956,13 +1139,14 @@ impl ValidateDialog {
         let checked = self.checked.clone();
         let result = self.context.change(
             move |_| {
-                validate_image_library_assets(
+                let checked = validate_image_library_assets(
                     &library,
                     &assets,
                     &sources,
                     &BackendMediaIo,
                     &mut |done, _| checked.store(done, Ordering::Relaxed),
-                )
+                );
+                (checked, FileChanges::default())
             },
             cx,
         );
@@ -1041,5 +1225,45 @@ impl Render for ValidateDialog {
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not everything, as that would have GPUI's `test` with it.
+    use super::Moving;
+
+    fn moving(items: &[&str], folders: &[&str]) -> Moving {
+        let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+        Moving {
+            items: owned(items),
+            folders: owned(folders),
+        }
+    }
+
+    #[test]
+    fn only_moves_what_is_elsewhere() {
+        let both = moving(&["/s/a/one.png", "/s/two.png"], &["/s/b"]);
+        let into = both.clone().into_folder("/s/a").unwrap();
+        assert_eq!(
+            (into.items, into.folders),
+            (vec!["/s/two.png".into()], vec!["/s/b".into()])
+        );
+        assert!(moving(&["/s/a/one.png"], &[]).into_folder("/s/a").is_none());
+        assert!(moving(&[], &["/s/b"]).into_folder("/s").is_none());
+        // Not into itself, nor anything in it, but beside it.
+        assert!(both.clone().into_folder("/s/b").is_none());
+        assert!(both.clone().into_folder("/s/b/c").is_none());
+        assert!(both.into_folder("/s/bc").is_some());
+    }
+
+    #[test]
+    fn knows_where_things_go() {
+        let both = moving(&["/s/one.png"], &["/s/b"]);
+        let to = |path| both.moved_path(path, "/s/a");
+        assert_eq!(to("/s/one.png").as_deref(), Some("/s/a/one.png"));
+        assert_eq!(to("/s/b/c/deep.png").as_deref(), Some("/s/a/b/c/deep.png"));
+        assert_eq!(to("/s/b").as_deref(), Some("/s/a/b"));
+        assert_eq!(to("/s/bc/x.png"), None);
     }
 }

@@ -1,0 +1,486 @@
+{
+  "$ref": "#/definitions/objects",
+  "definitions": {
+    "objects": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "cover": {
+          "type": "object",
+          "properties": {
+            "src": {
+              "type": "string"
+            },
+            "alt": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "additionalProperties": false
+        },
+        "published": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "integer",
+              "format": "unix-time"
+            }
+          ]
+        },
+        "updated": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "integer",
+              "format": "unix-time"
+            }
+          ]
+        },
+        "seo": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "maxLength": 60
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "noindex": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "maybeSeo": {
+          "$ref": "#/definitions/objects/properties/seo"
+        },
+        "order": {
+          "type": "number"
+        },
+        "merged": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/seo/properties/title"
+            },
+            "description": {
+              "$ref": "#/definitions/objects/properties/seo/properties/description"
+            },
+            "noindex": {
+              "$ref": "#/definitions/objects/properties/seo/properties/noindex"
+            },
+            "canonical": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "canonical"
+          ],
+          "additionalProperties": false
+        },
+        "picked": {
+          "type": "object",
+          "properties": {
+            "draft": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "omitted": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            }
+          },
+          "required": [
+            "title",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "partial": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "additionalProperties": false
+        },
+        "partialSome": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "required": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "title",
+            "draft",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "requiredSome": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "title",
+            "draft",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "strict": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "title",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "passthrough": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "title",
+            "order"
+          ],
+          "additionalProperties": true
+        },
+        "strip": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "$ref": "#/definitions/objects/properties/order"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "title",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "catchall": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "empty": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "extended": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "type": "string"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            },
+            "last": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "title",
+            "order",
+            "last"
+          ],
+          "additionalProperties": false
+        },
+        "spread": {
+          "type": "object",
+          "properties": {
+            "first": {
+              "type": "string"
+            },
+            "title": {
+              "$ref": "#/definitions/objects/properties/picked/properties/title"
+            },
+            "draft": {
+              "$ref": "#/definitions/objects/properties/picked/properties/draft"
+            },
+            "order": {
+              "type": "boolean"
+            },
+            "note": {
+              "$ref": "#/definitions/objects/properties/partial/properties/note"
+            }
+          },
+          "required": [
+            "first",
+            "title",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        "member": {
+          "$ref": "#/definitions/objects/properties/picked/properties/title"
+        },
+        "record": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "recordOfObjects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "a"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "photos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "image": {
+                "type": "string"
+              },
+              "caption": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "image"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "collection"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slug",
+                "collection"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "either": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "format": "uri"
+            }
+          ]
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "published",
+        "seo",
+        "order",
+        "merged",
+        "picked",
+        "omitted",
+        "partial",
+        "partialSome",
+        "required",
+        "requiredSome",
+        "strict",
+        "passthrough",
+        "strip",
+        "catchall",
+        "empty",
+        "extended",
+        "spread",
+        "member",
+        "record",
+        "recordOfObjects",
+        "photos",
+        "by",
+        "either"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

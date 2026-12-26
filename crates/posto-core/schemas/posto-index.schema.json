@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Posto site settings",
+  "description": "`.posto/index.json`: how Posto treats this site.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": {
+      "description": "Version of this format, which is 1. Posto writes it. A file without it, or with 0, is of version 1.",
+      "type": "number"
+    },
+    "project": {
+      "description": "The site's framework, when Posto doesn't recognize it.",
+      "enum": [
+        "astro",
+        "eleventy",
+        "hugo",
+        "jekyll",
+        "zola",
+        "next",
+        "nuxt",
+        "sveltekit",
+        "tanstack-start",
+        "react-router",
+        "solid-start",
+        "vite",
+        "generic"
+      ]
+    },
+    "site": {
+      "description": "How the site is built and served, where Posto can't tell from its framework.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "static": {
+          "description": "The folders whose files the site serves as they are, instead of those that Posto worked out. New images go in the first.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/static" }
+        },
+        "output": {
+          "description": "Folders that the site's build writes, relative to the site, besides those that Posto knows. They aren't listed or watched, and not published unless they're committed. One with a collection or a static folder in it isn't followed.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "base": {
+          "description": "The path that all of the site is under, such as `/docs`. `/` for a site at the top of its domain.",
+          "type": "string"
+        },
+        "address": {
+          "description": "The site's public address, such as `https://example.com`.",
+          "type": "string"
+        }
+      }
+    },
+    "languages": {
+      "description": "The languages that the site's content is in, the default one first. An entry's language is in its name, as in `first.fr.md`, or in its folder.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/language" }
+    },
+    "collections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "description": "Collection names in sidebar order. Others follow by label.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "frontmatter": {
+      "description": "Frontmatter format of new files. Without it, they get the one that most files beside them have. `json` is a bare object, `fenced-json` is between `---json` and `---`.",
+      "enum": ["yaml", "toml", "json", "fenced-json"]
+    },
+    "dev": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Command that serves the site for the preview. `{port}` stands for the port to serve on.",
+          "type": "string"
+        }
+      }
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "folders": {
+          "description": "Folders that images are picked from. The first is the default. One with the name of a folder the framework defines replaces it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/folder" }
+        },
+        "sources": {
+          "description": "CDN storage that images are published to.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/source" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "static": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "description": "The folder, relative to the site. `.` is the site itself.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The address its files are under, such as `/images`. `/` without it. The site's `base` isn't part of it.",
+          "type": "string"
+        }
+      }
+    },
+    "language": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "description": "As files have it in their names: `fr` in `first.fr.md`.",
+          "type": "string"
+        },
+        "folder": {
+          "description": "The folder with this language's content, relative to the site, if it has one of its own.",
+          "type": "string"
+        }
+      }
+    },
+    "folder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "input"],
+      "properties": {
+        "name": {
+          "description": "What a field's `media` option calls it.",
+          "type": "string"
+        },
+        "label": { "type": "string" },
+        "input": {
+          "description": "The folder, relative to the site. `{fields.x}` stands for a field's value.",
+          "type": "string"
+        },
+        "output": {
+          "description": "The address its files have on the site, which is what content stores.",
+          "type": "string"
+        },
+        "relative": {
+          "description": "Store paths relative to the document instead of an address.",
+          "type": "boolean"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "provider", "bucket", "publicUrl"],
+      "properties": {
+        "name": {
+          "description": "Letters, digits, `-` and `_`.",
+          "type": "string"
+        },
+        "label": { "type": "string" },
+        "provider": { "enum": ["bunny", "s3"] },
+        "bucket": {
+          "description": "Bunny storage zone or S3 bucket.",
+          "type": "string"
+        },
+        "region": { "type": "string" },
+        "prefix": {
+          "description": "Folder in the bucket.",
+          "type": "string"
+        },
+        "publicUrl": {
+          "description": "The https address that serves the bucket.",
+          "type": "string"
+        },
+        "endpoint": {
+          "description": "The https address of an S3 service.",
+          "type": "string"
+        },
+        "pathStyle": {
+          "description": "Address S3 buckets by path instead of by host.",
+          "type": "boolean"
+        },
+        "images": {
+          "description": "Smaller copies made of each image.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["widths"],
+          "properties": {
+            "widths": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 16383 }
+            },
+            "format": { "enum": ["webp", "jpeg"] },
+            "quality": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        }
+      }
+    }
+  }
+}

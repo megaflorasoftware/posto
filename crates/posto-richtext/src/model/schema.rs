@@ -35,8 +35,8 @@ pub const SCHEMA_ORDER: [NodeKind; 21] = [
     NodeKind::MdxImport,
     NodeKind::MdxComponent,
     NodeKind::MdxSlot,
-    NodeKind::MdxRawBlock,
-    NodeKind::MdxRawInline,
+    NodeKind::RawBlock,
+    NodeKind::RawInline,
     NodeKind::MarkdownBlock,
 ];
 
@@ -92,7 +92,7 @@ pub const BLOCK_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::HtmlBlock)
     .with(NodeKind::MdxImport)
     .with(NodeKind::MdxComponent)
-    .with(NodeKind::MdxRawBlock)
+    .with(NodeKind::RawBlock)
     .with(NodeKind::MarkdownBlock);
 
 pub const INLINE_GROUP: KindSet = KindSet::EMPTY
@@ -100,7 +100,7 @@ pub const INLINE_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::Text)
     .with(NodeKind::Image)
     .with(NodeKind::HtmlInline)
-    .with(NodeKind::MdxRawInline);
+    .with(NodeKind::RawInline);
 
 pub const LIST_GROUP: KindSet = KindSet::EMPTY
     .with(NodeKind::BulletList)
@@ -149,8 +149,8 @@ impl NodeKind {
             Self::MdxImport => "mdxImport",
             Self::MdxComponent => "mdxComponent",
             Self::MdxSlot => "mdxSlot",
-            Self::MdxRawBlock => "mdxRawBlock",
-            Self::MdxRawInline => "mdxRawInline",
+            Self::RawBlock => "mdxRawBlock",
+            Self::RawInline => "mdxRawInline",
             Self::HtmlBlock => "htmlBlock",
             Self::HtmlInline => "htmlInline",
             Self::MarkdownBlock => "markdownBlock",
@@ -268,8 +268,8 @@ impl NodeKind {
                 ("raw", Value::Null),
             ],
             Self::MdxSlot => vec![("slot", Value::Null)],
-            Self::MdxRawBlock
-            | Self::MdxRawInline
+            Self::RawBlock
+            | Self::RawInline
             | Self::HtmlBlock
             | Self::HtmlInline
             | Self::MarkdownBlock => vec![("source", json!(""))],
@@ -285,11 +285,23 @@ impl NodeKind {
             let value = given.get(name).cloned().unwrap_or(default);
             attrs.insert(name.to_string(), value);
         }
-        // Only tasks have this, so other items stay as TipTap has them.
-        if let (Self::ListItem, Some(Value::Bool(checked))) = (self, given.get("checked")) {
-            attrs.insert("checked".into(), json!(checked));
+        for name in self.optional_attrs() {
+            if let Some(value) = given.get(*name).filter(|value| !value.is_null()) {
+                attrs.insert(name.to_string(), value.clone());
+            }
         }
         attrs
+    }
+
+    /// Attributes that TipTap doesn't have, which only some nodes have here: a
+    /// task's checkbox, how a component is written if that's not as JSX, and
+    /// what's between its tags if that isn't Markdown.
+    pub(crate) fn optional_attrs(self) -> &'static [&'static str] {
+        match self {
+            Self::ListItem => &["checked"],
+            Self::MdxComponent => &["form", "content"],
+            _ => &[],
+        }
     }
 }
 
@@ -368,6 +380,16 @@ impl std::error::Error for SchemaError {}
 /// excluded pairs, text only in text nodes and never empty, and no unknown
 /// attributes.
 pub fn check(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, true)
+}
+
+/// [`check`] without the rules on which marks go together. Bold code is common
+/// in Markdown, and does no harm.
+pub fn check_content(node: &Node) -> Result<(), SchemaError> {
+    check_with(node, false)
+}
+
+fn check_with(node: &Node, marks: bool) -> Result<(), SchemaError> {
     let kind = node.kind;
     if kind.is_text() {
         match &node.text {
@@ -385,15 +407,17 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
     }
     let defaults = kind.attr_defaults();
     for name in node.attrs.keys() {
-        let task = kind == NodeKind::ListItem && name == "checked";
-        if !task && !defaults.iter().any(|(known, _)| known == name) {
+        let optional = kind.optional_attrs().contains(&name.as_str());
+        if !optional && !defaults.iter().any(|(known, _)| known == name) {
             return Err(SchemaError(format!(
                 "unknown attribute {name} on {}",
                 kind.name()
             )));
         }
     }
-    check_mark_set(&node.marks)?;
+    if marks {
+        check_mark_set(&node.marks)?;
+    }
     if !super::content::valid_content(kind, &node.content) {
         let names: Vec<_> = node.content.iter().map(|child| child.kind.name()).collect();
         return Err(SchemaError(format!(
@@ -416,7 +440,7 @@ pub fn check(node: &Node) -> Result<(), SchemaError> {
                 ));
             }
         }
-        check(child)?;
+        check_with(child, marks)?;
     }
     Ok(())
 }

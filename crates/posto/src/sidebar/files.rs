@@ -5,11 +5,13 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, Diagnostic, FileEntry, FileGroup, PagesConfig};
+use posto_core::project::layout::SiteLayout;
+use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
+use posto_engine::notices::Notice;
 use posto_engine::sidebar_tree::{
-    can_create_file_in_group, menu_rows, orderable_collections, sidebar_display_tree, tree_cursor,
-    tree_step, visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey,
-    TreeRow, TreeRowContent, TreeStep,
+    can_create_file_in_group, menu_rows, orderable_collections, tree_cursor, tree_step,
+    visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey, TreeRow,
+    TreeRowContent, TreeStep,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,7 +24,7 @@ pub enum FilesEvent {
     Open(Arc<FileEntry>),
     Delete(Arc<FileEntry>),
     NewFile(FileGroup),
-    CollectionSettings(Arc<ContentEntry>, Vec<FileEntry>),
+    CollectionSettings(Arc<Collection>, Vec<FileEntry>),
     /// Developer mode: the order of collections.
     CollectionOrder,
 }
@@ -30,18 +32,19 @@ pub enum FilesEvent {
 /// The site's files as a tree.
 pub struct FilesSidebar {
     root: String,
-    tree: Vec<DisplayGroupNode>,
+    layout: SiteLayout,
+    tree: Arc<Vec<DisplayGroupNode>>,
     open: OpenFolders,
     rows: Rc<Vec<TreeRow>>,
     /// Key of the file being edited.
     active: Option<String>,
-    /// Key of the row whose delete button was pressed once.
-    confirming_delete: Option<String>,
+    /// The row whose delete button was pressed once.
+    confirming_delete: Option<Arc<FileEntry>>,
     developer_mode: bool,
     /// How many collections the order dialog would list.
     orderable: usize,
-    /// What reading the site's schemas had to say.
-    notices: Rc<Vec<Diagnostic>>,
+    /// What there is to know about the project and its schemas.
+    notices: Vec<Notice>,
     scroll: UniformListScrollHandle,
     /// The tree takes one stop of Tab; arrow keys move between its rows.
     focus: FocusHandle,
@@ -65,14 +68,15 @@ impl FilesSidebar {
         .detach();
         Self {
             root: String::new(),
-            tree: Vec::new(),
+            layout: SiteLayout::default(),
+            tree: Arc::default(),
             open: OpenFolders::default(),
             rows: Rc::default(),
             active: None,
             confirming_delete: None,
             developer_mode: false,
             orderable: 0,
-            notices: Rc::default(),
+            notices: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             cursor: None,
@@ -83,22 +87,23 @@ impl FilesSidebar {
     pub fn set_files(
         &mut self,
         root: &str,
-        groups: &[FileGroup],
-        config: Option<&PagesConfig>,
+        tree: Arc<Vec<DisplayGroupNode>>,
+        config: &SiteConfig,
         cx: &mut Context<Self>,
     ) {
         if self.root != root {
             self.root = root.to_string();
             self.open = OpenFolders::default();
         }
-        self.tree = sidebar_display_tree(groups, config, root);
-        self.orderable = orderable_collections(config).len();
-        self.notices = Rc::new(
-            config
-                .and_then(|config| config.diagnostics.clone())
-                .unwrap_or_default(),
-        );
+        self.layout = config.layout.clone();
+        self.tree = tree;
+        self.orderable = orderable_collections(Some(config)).len();
         self.refresh_rows(cx);
+    }
+
+    pub fn set_notices(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {
+        self.notices = notices;
+        cx.notify();
     }
 
     /// What's in the folder that `path` leads to.
@@ -261,20 +266,23 @@ impl FilesSidebar {
             }))
             .child(row_icon(icon, cx))
             .child(row_label(row, group.label.clone()))
-            .when(can_create_file_in_group(&self.root, group), |row| {
-                let label = format!("New file in {}", group.label);
-                row.child(
-                    row_action("new", IconName::Plus, label, "New file", &line, cx).on_click(
-                        cx.listener({
-                            let display = display.clone();
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(FilesEvent::NewFile(display.group.clone()));
-                            }
-                        }),
-                    ),
-                )
-            })
+            .when(
+                can_create_file_in_group(&self.root, &self.layout, display),
+                |row| {
+                    let label = format!("New file in {}", group.label);
+                    row.child(
+                        row_action("new", IconName::Plus, label, "New file", &line, cx).on_click(
+                            cx.listener({
+                                let display = display.clone();
+                                move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(FilesEvent::NewFile(display.group.clone()));
+                                }
+                            }),
+                        ),
+                    )
+                },
+            )
             .when_some(settings, |row, collection| {
                 let label = format!("Settings for {}", group.label);
                 let action = row_action(
@@ -305,7 +313,9 @@ impl FilesSidebar {
     ) -> impl IntoElement {
         let row = line.row;
         let active = self.active.as_deref() == Some(file.key());
-        let confirming = self.confirming_delete.as_ref() == Some(&row.key);
+        // Another entry can have the row since.
+        let confirming = self.confirming_delete.as_ref();
+        let confirming = confirming.is_some_and(|asked| asked.is_same(file));
         let theme = cx.theme();
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         let delete = if confirming {
@@ -350,10 +360,10 @@ impl FilesSidebar {
                         .group_hover("row", |style| style.visible())
                 })
                 .on_click(cx.listener({
-                    let key = row.key.clone();
+                    let file = file.clone();
                     move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.confirming_delete = Some(key.clone());
+                        this.confirming_delete = Some(file.clone());
                         // A keyboard user lands on it, to press it again.
                         if window.last_input_was_keyboard() {
                             this.confirm_focus.focus(window, cx);
@@ -408,25 +418,25 @@ impl FilesSidebar {
     }
 }
 
-/// What to know about the site's schemas, in a popover.
-fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
+/// What to know about the site: one row that opens the list.
+fn site_notices(notices: Rc<Vec<Notice>>, cx: &App) -> impl IntoElement {
     let count = notices.len();
     let noun = if count == 1 { "notice" } else { "notices" };
-    let label = SharedString::from(format!("{count} schema {noun}"));
-    let trigger = Button::new("schema-notices-button")
+    let label = SharedString::from(format!("{count} site {noun}"));
+    let trigger = Button::new("site-notices-button")
         .ghost()
         .small()
         .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
         .label(label.clone())
         .accessibility_label(label.clone());
     h_flex().flex_none().mb_2().child(
-        Popover::new("schema-notices")
+        Popover::new("site-notices")
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
             .content(move |_, _, cx| {
                 let warning = cx.theme().warning;
                 v_flex()
-                    .id("schema-notices-list")
+                    .id("site-notices-list")
                     .role(Role::Group)
                     .aria_label(label.clone())
                     // Where the preview covers menus, this stays off it.
@@ -439,7 +449,7 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
                     .overflow_y_scroll()
                     .gap_3()
                     .children(notices.iter().map(|notice| {
-                        let subject = notice.collection.clone();
+                        let subject = notice.diagnostic.collection.clone();
                         v_flex()
                             .child(
                                 div()
@@ -448,7 +458,7 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
                                     .text_color(warning)
                                     .child(subject.unwrap_or_else(|| "Project".to_string())),
                             )
-                            .child(div().text_sm().child(notice.message.clone()))
+                            .child(div().text_sm().child(notice.diagnostic.message.clone()))
                     }))
             }),
     )
@@ -554,6 +564,9 @@ fn row_action(
 
 impl Render for FilesSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Someone who writes `.posto/` by hand needn't be in developer mode.
+        let shown = |notice: &&Notice| notice.is_shown(self.developer_mode);
+        let notices: Vec<_> = self.notices.iter().filter(shown).cloned().collect();
         v_flex()
             .size_full()
             .child(
@@ -581,8 +594,8 @@ impl Render for FilesSidebar {
             .when(self.developer_mode && self.orderable > 1, |sidebar| {
                 sidebar.child(self.render_footer(cx))
             })
-            .when(self.developer_mode && !self.notices.is_empty(), |sidebar| {
-                sidebar.child(schema_notices(self.notices.clone(), cx))
+            .when(!notices.is_empty(), |sidebar| {
+                sidebar.child(site_notices(Rc::new(notices), cx))
             })
     }
 }

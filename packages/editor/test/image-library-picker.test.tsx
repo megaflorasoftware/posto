@@ -4,7 +4,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, expect, test, vi } from "vitest";
-import type { MediaLibrary } from "@posto/core/pagescms/config";
+import type { MediaLibrary } from "@posto/core/site/config";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
 import { ImageLibraryBrowser } from "../src/components/ImageLibraryBrowser";
 import { ImageLibraryImportDialog } from "../src/components/ImageLibraryImportDialog";

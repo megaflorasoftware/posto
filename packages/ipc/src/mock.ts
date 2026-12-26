@@ -9,7 +9,10 @@ import {
   type ManagedRepo,
   type WorkflowRun,
 } from "./index";
-import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
+import demoSite from "./demo-site.json";
+import { mockMediaCommand, type MockMediaFiles } from "./mockMedia";
+import { mockProjectCommand } from "./mockProject";
+import { scalarFrontmatter } from "@posto/core/site/frontmatterScalars";
 
 /**
  * Browser development backend.
@@ -19,257 +22,11 @@ import { scalarFrontmatter } from "@posto/core/pagescms/frontmatterScalars";
  * and may only be installed explicitly by a browser app entrypoint.
  */
 
-const mockFiles: Record<string, string> = {
-  "/mock/site/.pages.yml": [
-    "media: public/images",
-    "content:",
-    "  - name: blog",
-    "    label: Blog",
-    "    type: collection",
-    "    path: src/blog",
-    "    fields:",
-    "      - { name: title, label: Title, type: string, required: true }",
-    "      - { name: slug, label: Slug, type: string, pattern: '^[a-z0-9-]+$' }",
-    "      - { name: publish_date, label: Publish Date, type: date }",
-    "      - { name: draft, label: Draft, type: boolean }",
-    "      - { name: tags, label: Tags, type: string, list: true }",
-    "      - { name: cover, label: Cover, type: image }",
-    "      - name: images",
-    "        label: Images",
-    "        type: object",
-    "        list: true",
-    "        fields:",
-    "          - { name: src, label: Image, type: image }",
-    "          - { name: alt, label: Description, type: string }",
-    "      - { name: related, label: Related post, type: reference, options: { collection: blog } }",
-    "      - { name: see_also, label: See also, type: reference, list: true, options: { collection: blog } }",
-    "      - name: works",
-    "        label: Works (in descending order)",
-    "        type: object",
-    "        list: true",
-    "        fields:",
-    "          - { name: src, label: Work, type: reference, options: { collection: blog } }",
-    "      - { name: body, label: Body, type: rich-text }",
-    "  - name: pages",
-    "    label: Pages",
-    "    type: collection",
-    "    path: src/pages",
-    "    filename: '{title}.mdx'",
-    "    fields:",
-    "      - name: layout",
-    "        label: Layout",
-    "        type: reference",
-    "        required: true",
-    "        options:",
-    "          collection: layouts",
-    "          value: '../layouts/{name}'",
-    "          label: '{filename}'",
-    "      - { name: title, label: Title, type: string, required: true }",
-    "  - name: layouts",
-    "    label: Layouts",
-    "    type: collection",
-    "    path: src/layouts",
-    "    filename: '{primary}.astro'",
-    "",
-  ].join("\n"),
-  // `.posto` overlay fixtures: pages before blog, blog sorted by date with a
-  // templated entry label — exercising the collection-preferences path.
-  "/mock/site/.posto/index.json": JSON.stringify(
-    { version: 0, collections: { order: ["pages", "blog"] } },
-    null,
-    2,
-  ),
-  "/mock/site/.posto/collections/pages.json": JSON.stringify({ pinned: ["index.mdx"] }, null, 2),
-  "/mock/site/.posto/collections/blog.json": JSON.stringify(
-    {
-      displayName: "Writing",
-      entryName: "{fields.title}",
-      filename: "{fields.title}.mdx",
-      sort: { by: "fields.publish_date", direction: "desc" },
-    },
-    null,
-    2,
-  ),
-  // Astro content-collection fixtures: `posts` has no `.pages.yml` entry, so
-  // its form schema comes from the generated JSON Schema (fallback path).
-  "/mock/site/src/content.config.ts": [
-    'import { defineCollection, reference, z } from "astro:content";',
-    'import { glob } from "astro/loaders";',
-    "",
-    "const posts = defineCollection({",
-    '  loader: glob({ pattern: "**/*.md", base: "./posts" }),',
-    '  schema: z.object({ hero: reference("media") }),',
-    "});",
-    "",
-    "const media = defineCollection({",
-    '  loader: glob({ pattern: "**/*.{yaml,yml,json}", base: "./media" }),',
-    "  schema: ({ image }) => z.object({ image: image(), alt: z.string() }),",
-    "});",
-    "",
-    "export const collections = { posts, media };",
-    "",
-  ].join("\n"),
-  "/mock/site/.astro/collections/posts.schema.json": JSON.stringify({
-    $ref: "#/definitions/posts",
-    definitions: {
-      posts: {
-        type: "object",
-        properties: {
-          title: { type: "string", minLength: 3 },
-          hero: {
-            anyOf: [
-              { type: "string" },
-              {
-                type: "object",
-                properties: { id: { type: "string" }, collection: { type: "string" } },
-                required: ["id", "collection"],
-              },
-            ],
-          },
-          published: { type: "boolean", default: false },
-          count: { type: "number", minimum: 0, maximum: 10 },
-          tags: { type: "array", items: { type: "string" }, minItems: 1 },
-          status: { type: "string", enum: ["draft", "review", "published"] },
-          pubDate: {
-            anyOf: [
-              { type: "string", format: "date-time" },
-              { type: "string", format: "date" },
-              { type: "integer", format: "unix-time" },
-            ],
-          },
-          author: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              email: { type: "string", format: "email" },
-            },
-            required: ["name"],
-            additionalProperties: false,
-          },
-          links: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: { label: { type: "string" }, url: { type: "string" } },
-              required: ["label", "url"],
-              additionalProperties: false,
-            },
-          },
-          relatedAuthor: {
-            anyOf: [
-              { type: "string" },
-              {
-                type: "object",
-                properties: { id: { type: "string" }, collection: { type: "string" } },
-                required: ["id", "collection"],
-                additionalProperties: false,
-              },
-              {
-                type: "object",
-                properties: { slug: { type: "string" }, collection: { type: "string" } },
-                required: ["slug", "collection"],
-                additionalProperties: false,
-              },
-            ],
-          },
-          misc: {},
-          $schema: { type: "string" },
-        },
-        required: ["title", "tags", "author"],
-        additionalProperties: false,
-      },
-    },
-    $schema: "http://json-schema.org/draft-07/schema#",
-  }),
-  "/mock/site/.astro/collections/media.schema.json": JSON.stringify({
-    type: "object",
-    properties: {
-      image: { type: "string" },
-      alt: { type: "string" },
-    },
-    required: ["image", "alt"],
-  }),
-  "/mock/site/media/portraits/person.yaml": "image: ./person.jpg\nalt: Portrait\n",
-  "/mock/site/media/portraits/person.jpg": "[mock image]",
-  "/mock/site/public/images/photo.jpg": "[mock image]",
-  "/mock/site/public/images/nested/logo.png": "[mock image]",
-  "/mock/site/public/downloads/guide.pdf": "[mock pdf]",
-  "/mock/site/public/media/theme.mp3": "[mock audio]",
-  "/mock/site/public/media/trailer.mp4": "[mock video]",
-  "/mock/site/.hidden.txt": "hidden fixture",
-  "/mock/site/dist/generated.txt": "build fixture",
-  "/mock/site/node_modules/example/readme.txt": "dependency fixture",
-  "/mock/site/src/layouts/BaseLayout.astro": "<html><slot /></html>",
-  "/mock/site/src/layouts/PostLayout.astro": "<article><slot /></article>",
-  "/mock/site/src/layouts/notes.txt": "not a layout",
-  "/mock/site/index.md": "# Home\n\nWelcome.\n",
-  "/mock/site/posts/first.md":
-    "---\ntitle: First post\nhero: portraits/person\npublished: true\ncount: 3\ntags:\n  - alpha\n  - beta\nauthor:\n  name: Henry\n  email: h@example.com\nlinks:\n  - label: Home\n    url: /\n  - label: About\n    url: /about\n---\n\nHello world.\n",
-  "/mock/site/notes.txt": "Some notes.\n",
-  // Gives the desktop/mobile "Open Site" affordance a URL to resolve in dev.
-  "/mock/site/astro.config.mjs":
-    "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({\n  site: 'https://example.com',\n});\n",
-  "/mock/repos/example-org/posto/astro.config.mjs":
-    "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({\n  site: 'https://example.com',\n});\n",
-  "/mock/site/src/styles/global.css": "body {\n  margin: 0;\n}\n",
-  "/mock/site/public/theme.css": ":root {\n  --accent: rebeccapurple;\n}\n",
-  "/mock/site/src/blog/with-slug.mdx":
-    "---\ntitle: X\nslug: custom-slug\npublish_date: 2026-02-06\nrelated: src/blog/no-slug.mdx\nsee_also:\n  - src/blog/no-slug.mdx\nworks:\n  - src: src/blog/no-slug.mdx\n  - src: src/blog/with-slug.mdx\nimages:\n  - src: /images/photo.jpg\n    alt: A photo\n  - src: /images/nested/logo.png\n    alt: The logo\n---\n\nBody.\n",
-  "/mock/site/src/blog/no-slug.mdx": "---\ntitle: Y\npublish_date: 2026-01-03\n---\n\nBody.\n",
-  "/mock/site/src/blog/mdx-demo.mdx": [
-    "---",
-    "title: MDX demo",
-    "---",
-    "",
-    "import CaptionedImage from '../components/CaptionedImage.astro';",
-    "import Callout from '../components/Callout.astro';",
-    "",
-    "# A post with components",
-    "",
-    'Some **markdown** ahead of a component, with inline <Callout kind="tip" /> JSX.',
-    "",
-    '<CaptionedImage src="/images/photo.jpg" width={640}>',
-    "  A caption with *emphasis*.",
-    "</CaptionedImage>",
-    "",
-    "export const updated = '2026-07-03';",
-    "",
-    "Regular paragraph after.",
-    "",
-  ].join("\n"),
-  "/mock/site/src/components/CaptionedImage.astro": [
-    "---",
-    "interface Props {",
-    "  src: string;",
-    "  alt?: string;",
-    "  width?: number;",
-    "  caption?: string;",
-    "}",
-    "const { src, alt = '', width, caption } = Astro.props;",
-    "---",
-    "<figure><img src={src} alt={alt} width={width} /><figcaption>{caption}</figcaption></figure>",
-  ].join("\n"),
-  "/mock/site/src/components/pull-quote.astro": [
-    "---",
-    "interface Props {",
-    "  author: string;",
-    "  source?: string;",
-    "}",
-    "---",
-    "<blockquote><slot /><cite>{Astro.props.author}</cite></blockquote>",
-  ].join("\n"),
-  "/mock/site/src/components/Callout.astro": [
-    "---",
-    "interface Props {",
-    "  kind: 'tip' | 'warning';",
-    "}",
-    "---",
-    "<aside class={Astro.props.kind}><slot /></aside>",
-  ].join("\n"),
-};
+/** The demo site's files. Rust reads its schemas from them for
+ * `demo-project.json` (crates/posto-engine/tests/mobile.rs). */
+const mockFiles: Record<string, string> = { ...demoSite };
 
-// Files removed via delete_file; list_files' static groups filter these out
-// so deletion is observable in the mock, mirroring the real backend.
+// Files removed; list_files' static groups filter these out so deletion is observable in the mock, mirroring the real backend.
 const mockDeleted = new Set<string>();
 const mockDirectories = new Set<string>();
 
@@ -401,77 +158,119 @@ function listMockDirFiles(dir: string, extensions: string[]) {
     .map((path) => ({ name: path.split("/").pop() as string, path }));
 }
 
-async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  switch (cmd) {
-    case "list_files": {
-      const groups: FileGroup[] = [
-        {
-          label: "",
-          path: "/mock/site",
-          files: [
-            { name: ".pages.yml", path: "/mock/site/.pages.yml" },
-            { name: "index.md", path: "/mock/site/index.md" },
-            { name: "notes.txt", path: "/mock/site/notes.txt" },
-          ],
-        },
-        {
-          label: "src/content/posts",
-          path: "/mock/site/posts",
-          files: [{ name: "first.md", path: "/mock/site/posts/first.md" }],
-        },
-        {
-          label: "src/pages",
-          path: "/mock/site/src/pages",
-          files: [
-            { name: "about.mdx", path: "/mock/site/src/pages/about.mdx" },
-            { name: "index.mdx", path: "/mock/site/src/pages/index.mdx" },
-          ],
-        },
-        {
-          label: "src/pages/blog",
-          path: "/mock/site/src/pages/blog",
-          files: [{ name: "index.mdx", path: "/mock/site/src/pages/blog/index.mdx" }],
-        },
-        {
-          label: "src/blog",
-          path: "/mock/site/src/blog",
-          files: [
-            { name: "no-slug.mdx", path: "/mock/site/src/blog/no-slug.mdx" },
-            { name: "with-slug.mdx", path: "/mock/site/src/blog/with-slug.mdx" },
-            { name: "mdx-demo.mdx", path: "/mock/site/src/blog/mdx-demo.mdx" },
-          ],
-        },
-      ].map((group) => {
-        // Files created through the mock (create_text_file) appear alongside
-        // the static entries, like a real directory re-listing would show.
-        const created = Object.keys(mockFiles)
-          .filter(
-            (path) =>
-              path.startsWith(group.path + "/") &&
-              !path.slice(group.path.length + 1).includes("/") &&
-              /\.(md|mdx|markdown|txt)$/i.test(path) &&
-              !group.files.some((file) => file.path === path),
-          )
-          .map((path) => ({ name: path.split("/").pop() as string, path }));
-        return {
-          ...group,
-          files: [...group.files, ...created]
-            .filter((file) => !mockDeleted.has(file.path))
-            .map((file) => {
-              const frontmatter = mockFrontmatter(file.path);
-              return { ...file, title: mockTitle(frontmatter), frontmatter };
-            }),
-        };
-      });
-      const styles = Object.keys(mockFiles)
-        .filter((path) => path.endsWith(".css") && !mockDeleted.has(path))
-        .sort()
-        .map((path) => ({ name: path.split("/").pop() as string, path }));
-      if (styles.length > 0) {
-        groups.push({ label: "Styles", path: "/mock/site", kind: "styles", files: styles });
-      }
-      return groups;
+function mockGroups(): FileGroup[] {
+  const groups: FileGroup[] = [
+    {
+      label: "",
+      path: "/mock/site",
+      files: [
+        { name: "index.md", path: "/mock/site/index.md" },
+        { name: "notes.txt", path: "/mock/site/notes.txt" },
+      ],
+    },
+    {
+      label: "src/content/posts",
+      path: "/mock/site/posts",
+      files: [{ name: "first.md", path: "/mock/site/posts/first.md" }],
+    },
+    {
+      label: "src/pages",
+      path: "/mock/site/src/pages",
+      files: [
+        { name: "about.mdx", path: "/mock/site/src/pages/about.mdx" },
+        { name: "index.mdx", path: "/mock/site/src/pages/index.mdx" },
+      ],
+    },
+    {
+      label: "src/pages/blog",
+      path: "/mock/site/src/pages/blog",
+      files: [{ name: "index.mdx", path: "/mock/site/src/pages/blog/index.mdx" }],
+    },
+    {
+      label: "src/blog",
+      path: "/mock/site/src/blog",
+      files: [
+        { name: "no-slug.mdx", path: "/mock/site/src/blog/no-slug.mdx" },
+        { name: "with-slug.mdx", path: "/mock/site/src/blog/with-slug.mdx" },
+        { name: "mdx-demo.mdx", path: "/mock/site/src/blog/mdx-demo.mdx" },
+      ],
+    },
+  ].map((group) => {
+    // Files created through the mock appear alongside
+    // the static entries, like a real directory re-listing would show.
+    const created = Object.keys(mockFiles)
+      .filter(
+        (path) =>
+          path.startsWith(group.path + "/") &&
+          !path.slice(group.path.length + 1).includes("/") &&
+          /\.(md|mdx|markdown|txt)$/i.test(path) &&
+          !group.files.some((file) => file.path === path),
+      )
+      .map((path) => ({ name: path.split("/").pop() as string, path }));
+    return {
+      ...group,
+      files: [...group.files, ...created]
+        .filter((file) => !mockDeleted.has(file.path))
+        .map((file) => {
+          const frontmatter = mockFrontmatter(file.path);
+          return { ...file, title: mockTitle(frontmatter), frontmatter };
+        }),
+    };
+  });
+  const styles = Object.keys(mockFiles)
+    .filter((path) => path.endsWith(".css") && !mockDeleted.has(path))
+    .sort()
+    .map((path) => ({ name: path.split("/").pop() as string, path }));
+  if (styles.length > 0) {
+    groups.push({ label: "Styles", path: "/mock/site", kind: "styles", files: styles });
+  }
+  return groups;
+}
+
+const mockSite: MockMediaFiles = {
+  read: (path) => (path in mockFiles && !mockDeleted.has(path) ? mockFiles[path] : null),
+  list: (dir) =>
+    mockDirectories.has(dir) ? listMockDirFiles(dir, []).map(({ path }) => path) : [],
+  groups: mockGroups,
+  write(path, content) {
+    if ((path.split("/").pop() ?? "").startsWith(".")) {
+      throw new Error(`Refusing to create a hidden file: ${path}`);
     }
+    mockFiles[path] = content;
+    rememberMockPath(path);
+    mockDeleted.delete(path);
+  },
+  remove(path) {
+    delete mockFiles[path];
+    mockDeleted.add(path);
+    const below = (other: string) => other.startsWith(`${path}/`);
+    Object.keys(mockFiles)
+      .filter(below)
+      .forEach((other) => mockSite.remove(other));
+    mockDirectories.delete(path);
+    [...mockDirectories].filter(below).forEach((directory) => mockDirectories.delete(directory));
+  },
+  directories: (path) => [...mockDirectories].filter((other) => other.startsWith(`${path}/`)),
+  exists: (path) => (path in mockFiles && !mockDeleted.has(path)) || mockDirectories.has(path),
+  move(from, to) {
+    const within = (path: string) => path === from || path.startsWith(`${from}/`);
+    const paths = Object.keys(mockFiles).filter(within);
+    const contents = paths.map((path) => [to + path.slice(from.length), mockFiles[path]] as const);
+    const directories = [...mockDirectories].filter(within);
+    this.remove(from);
+    for (const [path, content] of contents) this.write(path, content);
+    for (const path of directories) mockDirectories.add(to + path.slice(from.length));
+  },
+};
+
+async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
+  const answer = mockProjectCommand(cmd, args ?? {}, mockSite);
+  if (answer !== undefined) return answer;
+  const changed = mockMediaCommand(cmd, args ?? {}, mockSite);
+  if (changed !== undefined) return changed;
+  switch (cmd) {
+    case "list_files":
+      return mockGroups();
     case "list_dir_files": {
       const dir = args?.dir as string;
       const extensions = (args?.extensions as string[]) ?? [];
@@ -492,12 +291,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       return null;
     case "media_publish_recover":
       return { state: "clean" };
-    case "media_pending_deletes":
-      return [];
     case "media_list_objects":
       return { objects: [], directories: [] };
-    case "media_record_delete":
-      return null;
     case "media_publish": {
       const request = args?.request as {
         writes: Array<{ path: string; content: string }>;
@@ -512,18 +307,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     }
     case "media_placeholder":
       return "data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
-    case "media_derive_remote":
-      return { placeholder: null, uploaded: 0 };
-    case "media_remote_image_details":
     case "media_image_details":
       return { captureDate: null, dimensions: { width: 1200, height: 800 } };
-    case "media_inspect_file":
-      return {
-        sha256: "0123456789abcdef".repeat(4),
-        size: 1024,
-        contentType: "image/jpeg",
-        dimensions: { width: 1200, height: 800 },
-      };
     case "list_directories": {
       const dir = args?.dir as string;
       const directories = new Set<string>([`${dir}/nested`]);
@@ -537,29 +322,8 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       return [...directories].sort();
     }
-    case "import_file_media_item":
-    case "import_public_media_file": {
-      const request = args?.request as {
-        repositoryRoot: string;
-        mediaRoot?: string;
-        sourceFilePath: string;
-        directory: string;
-      };
-      const name = request.sourceFilePath.split("/").pop() as string;
-      const mediaRoot = request.mediaRoot ?? `${request.repositoryRoot}/public`;
-      const target = [mediaRoot, request.directory, name].filter(Boolean).join("/");
-      if (target in mockFiles && !mockDeleted.has(target)) {
-        throw new Error(`File already exists: ${target}`);
-      }
-      mockFiles[target] = "mock binary file";
-      mockDirectories.add(target.slice(0, target.lastIndexOf("/")));
-      mockDeleted.delete(target);
-      return target;
-    }
-    case "create_file_media_directory":
-    case "create_public_media_directory": {
-      const mediaRoot =
-        (args?.mediaRoot as string | undefined) ?? `${args?.repositoryRoot as string}/public`;
+    case "create_file_media_directory": {
+      const mediaRoot = args?.mediaRoot as string;
       const directoryPath = [mediaRoot, args?.directory as string].filter(Boolean).join("/");
       if (mockDirectories.has(directoryPath)) {
         throw new Error(`Folder already exists: ${directoryPath}`);
@@ -579,11 +343,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     }
     case "read_text_file": {
       const path = args?.path as string;
-      // Missing dotfile reads must fail like the real backend so ".pages.yml
-      // absent" is distinguishable from an empty config.
-      if (!(path in mockFiles) && path.endsWith(".pages.yml")) {
-        throw new Error(`Failed to read ${path}`);
-      }
       return mockFiles[path] ?? "";
     }
     case "read_text_file_optional": {
@@ -598,8 +357,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       return path in mockFiles && !mockDeleted.has(path) ? mockFiles[path] : null;
     }
-    case "ignored_paths":
-      return [];
     case "path_exists": {
       const path = args?.path as string;
       const kind = args?.kind;
@@ -619,83 +376,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       // Writing recreates a file that was deleted earlier.
       mockDeleted.delete(args?.path as string);
       return null;
-    case "create_text_file": {
-      const path = args?.path as string;
-      if ((path.split("/").pop() ?? "").startsWith(".")) {
-        throw new Error(`Refusing to create a hidden file: ${path}`);
-      }
-      if (path in mockFiles) throw new Error(`File already exists: ${path}`);
-      mockFiles[path] = args?.content as string;
-      rememberMockPath(path);
-      mockDeleted.delete(path);
-      return null;
-    }
-    case "rename_file": {
-      const from = args?.from as string;
-      const to = args?.to as string;
-      if ((to.split("/").pop() ?? "").startsWith(".")) {
-        throw new Error(`Refusing to create a hidden file: ${to}`);
-      }
-      if (to in mockFiles) throw new Error(`File already exists: ${to}`);
-      mockFiles[to] = mockFiles[from] ?? "";
-      rememberMockPath(to);
-      delete mockFiles[from];
-      mockDeleted.add(from);
-      mockDeleted.delete(to);
-      return null;
-    }
-    case "delete_file": {
-      const path = args?.path as string;
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      return null;
-    }
-    case "delete_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      if (!path.startsWith(`${mediaRoot}/`)) throw new Error("Media file is outside its root");
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      return null;
-    }
-    case "rename_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      const target = args?.targetFilePath as string;
-      if (!path.startsWith(`${mediaRoot}/`) || !target.startsWith(`${mediaRoot}/`)) {
-        throw new Error("Media rename is outside its root");
-      }
-      if (target in mockFiles || mockDirectories.has(target)) {
-        throw new Error(`A file or folder already exists at ${target}`);
-      }
-      mockFiles[target] = mockFiles[path] ?? "";
-      rememberMockPath(target);
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      mockDeleted.delete(target);
-      return null;
-    }
-    case "move_media_file": {
-      const mediaRoot = args?.mediaRoot as string;
-      const path = args?.filePath as string;
-      const destination = args?.destinationDirectory as string;
-      if (
-        !path.startsWith(`${mediaRoot}/`) ||
-        (destination !== mediaRoot && !destination.startsWith(`${mediaRoot}/`))
-      ) {
-        throw new Error("Media move is outside its root");
-      }
-      const target = `${destination}/${path.split("/").pop()}`;
-      if (target in mockFiles || mockDirectories.has(target)) {
-        throw new Error(`A file or folder with that name already exists in ${destination}`);
-      }
-      mockFiles[target] = mockFiles[path] ?? "";
-      rememberMockPath(target);
-      delete mockFiles[path];
-      mockDeleted.add(path);
-      mockDeleted.delete(target);
-      return null;
-    }
     case "create_image_library_directory": {
       const path = args?.directoryPath as string;
       if ((path.split("/").pop() ?? "").startsWith(".")) {
@@ -703,96 +383,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       }
       if (mockDirectories.has(path)) throw new Error(`Folder already exists: ${path}`);
       mockDirectories.add(path);
-      return null;
-    }
-    case "delete_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "move_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      const destination = args?.destinationDirectory as string;
-      const targetImage = `${destination}/${imagePath.split("/").pop()}`;
-      const targetMetadata = `${destination}/${metadataPath.split("/").pop()}`;
-      if (targetImage in mockFiles || targetMetadata in mockFiles) {
-        throw new Error(`A file with that name already exists in ${destination}`);
-      }
-      mockFiles[targetImage] = mockFiles[imagePath] ?? "";
-      mockFiles[targetMetadata] = mockFiles[metadataPath] ?? "";
-      rememberMockPath(targetImage);
-      rememberMockPath(targetMetadata);
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "rename_image_library_asset": {
-      const imagePath = args?.imagePath as string;
-      const metadataPath = args?.metadataPath as string;
-      const targetImagePath = args?.targetImagePath as string;
-      const targetMetadataPath = args?.targetMetadataPath as string;
-      if (targetImagePath in mockFiles || targetMetadataPath in mockFiles) {
-        throw new Error("An image-library destination already exists");
-      }
-      mockFiles[targetImagePath] = mockFiles[imagePath] ?? "";
-      mockFiles[targetMetadataPath] = args?.serializedMetadata as string;
-      rememberMockPath(targetImagePath);
-      rememberMockPath(targetMetadataPath);
-      delete mockFiles[imagePath];
-      delete mockFiles[metadataPath];
-      mockDeleted.add(imagePath);
-      mockDeleted.add(metadataPath);
-      return null;
-    }
-    case "delete_media_directory":
-    case "delete_image_library_directory": {
-      const directory = args?.directoryPath as string;
-      const root = (args?.mediaRoot ?? args?.libraryRoot) as string;
-      if (!directory.startsWith(`${root}/`)) throw new Error("Media folder is outside its root");
-      for (const path of Object.keys(mockFiles)) {
-        if (path.startsWith(`${directory}/`)) {
-          delete mockFiles[path];
-          mockDeleted.add(path);
-        }
-      }
-      for (const path of Array.from(mockDirectories)) {
-        if (path === directory || path.startsWith(`${directory}/`)) mockDirectories.delete(path);
-      }
-      return null;
-    }
-    case "move_media_directory":
-    case "move_image_library_directory": {
-      const directory = args?.directoryPath as string;
-      const destination = args?.destinationDirectory as string;
-      const root = (args?.mediaRoot ?? args?.libraryRoot) as string;
-      if (
-        !directory.startsWith(`${root}/`) ||
-        (destination !== root && !destination.startsWith(`${root}/`))
-      ) {
-        throw new Error("Media move is outside its root");
-      }
-      const target = `${destination}/${directory.split("/").pop()}`;
-      if (mockDirectories.has(target)) throw new Error(`Folder already exists: ${target}`);
-      for (const path of Object.keys(mockFiles)) {
-        if (!path.startsWith(`${directory}/`)) continue;
-        const moved = `${target}${path.slice(directory.length)}`;
-        mockFiles[moved] = mockFiles[path];
-        rememberMockPath(moved);
-        delete mockFiles[path];
-        mockDeleted.add(path);
-      }
-      for (const path of Array.from(mockDirectories)) {
-        if (path !== directory && !path.startsWith(`${directory}/`)) continue;
-        mockDirectories.delete(path);
-        mockDirectories.add(`${target}${path.slice(directory.length)}`);
-      }
       return null;
     }
     case "import_image_library_asset": {
@@ -1049,10 +639,6 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
       const next = [root, ...recents.filter((r) => r !== root)].slice(0, 10);
       localStorage.setItem("posto-recent-roots", JSON.stringify(next));
       return null;
-    }
-    case "scan_projects": {
-      const root = args?.root as string;
-      return [{ dir: root, markers: ["package.json", "astro.config.mjs"] }];
     }
     default:
       throw new Error(`Unknown command: ${cmd}`);

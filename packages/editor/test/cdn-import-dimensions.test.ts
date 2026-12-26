@@ -2,7 +2,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { Field, MediaLibrary } from "@posto/core/pagescms/config";
+import type { Field, MediaLibrary } from "@posto/core/site/config";
 import { mediaPlaceholder, readImageDetails } from "@posto/ipc";
 import { useImageLibraryImport } from "../src/hooks/useImageLibraryImport";
 import { imageLibraryMetadataFields } from "../src/imageLibraryMetadata";

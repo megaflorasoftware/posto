@@ -4,8 +4,8 @@
  * a control value per date path and writes picked values back with
  * dateValues.ts, exactly as the web date inputs do.
  */
-import type { Field } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { Field } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 import {
   dateControlValue,
   dateTimeControlValue,

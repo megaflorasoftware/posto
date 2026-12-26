@@ -1,4 +1,5 @@
-import { relativeMediaPath } from "@posto/core/pagescms/config";
+import { relativeMediaPath } from "@posto/core/site/config";
+import { addressInDocument, staticAddress, type SiteLayout } from "@posto/core/media/layout";
 import { normalizeFilePath } from "./filePaths";
 
 export type MarkdownMediaKind = "image" | "audio" | "video" | "link";
@@ -47,33 +48,40 @@ export function markdownMediaKind(path: string): MarkdownMediaKind {
   return "link";
 }
 
-function encodePathSegment(segment: string): string {
-  return encodeURIComponent(segment).replace(
-    /[!'()*]/g,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
+/** An absolute path relative to the site, or null outside of it. */
+function siteRelative(root: string, absolutePath: string): string | null {
+  const start = `${normalizeFilePath(root).replace(/\/+$/, "")}/`;
+  const path = normalizeFilePath(absolutePath);
+  const windows = /^[A-Za-z]:\//.test(start) || start.startsWith("//");
+  const given = path.slice(0, start.length);
+  const inside = windows ? given.toLowerCase() === start.toLowerCase() : given === start;
+  return inside ? path.slice(start.length) : null;
 }
 
-export function publicMediaOutputPath(root: string, absolutePath: string): string | null {
-  const normalizedRoot = normalizeFilePath(root).replace(/\/+$/, "");
-  const normalizedPath = normalizeFilePath(absolutePath);
-  const prefix = `${normalizedRoot}/public/`;
-  const windowsPath = /^[A-Za-z]:\//.test(normalizedRoot) || normalizedRoot.startsWith("//");
-  const matches = windowsPath
-    ? normalizedPath.toLowerCase().startsWith(prefix.toLowerCase())
-    : normalizedPath.startsWith(prefix);
-  if (!matches) return null;
-  return `/${normalizedPath.slice(prefix.length).split("/").map(encodePathSegment).join("/")}`;
+/** The address the site serves a file at, or null when it doesn't serve it as
+ * it is. */
+export function staticOutputPath(
+  root: string,
+  absolutePath: string,
+  layout: SiteLayout,
+): string | null {
+  const path = siteRelative(root, absolutePath);
+  return path === null ? null : staticAddress(layout, path);
 }
 
-/** Returns the path a Markdown/MDX document should store for an on-disk asset.
- * Public files are site-root URLs; all other files are document-relative. */
+/** Returns what a Markdown/MDX document should store for an on-disk asset: its
+ * address if it has one, else its path from the document. */
 export function markdownMediaOutputPath(
   root: string,
   documentPath: string,
   absolutePath: string,
+  layout: SiteLayout,
 ): string {
-  return publicMediaOutputPath(root, absolutePath) ?? relativeMediaPath(documentPath, absolutePath);
+  const document = siteRelative(root, documentPath);
+  const path = siteRelative(root, absolutePath);
+  const address =
+    document !== null && path !== null ? addressInDocument(layout, document, path) : null;
+  return address ?? relativeMediaPath(documentPath, absolutePath);
 }
 
 function escapeHtmlAttribute(value: string): string {

@@ -13,15 +13,16 @@ crates/
   posto-engine     Headless app logic: sessions, forms, sidebar, media, publishing.
   posto-updater    Checks the release feed, verifies, downloads and installs updates.
   posto            The GPUI app.
-src-tauri          Android only: a thin Tauri wrapper over posto-backend.
+src-tauri          Android only: a thin Tauri wrapper over posto-backend and
+                   posto-engine.
 packages/, apps/ios, apps/mobile
-                   The TypeScript logic, which iOS and Android still run.
+                   The TypeScript that iOS and Android run.
 ```
 
 ## Rules
 
 - **Only `posto` knows about GPUI.** The other crates build and test without a
-  window, and the iOS app can adopt them later. Keep their APIs plain: owned
+  window, and the mobile apps use them. Keep their APIs plain: owned
   data in and out, serde types, no lifetimes in public structs, and no
   callbacks that assume a thread.
 - **Nothing blocks the UI thread.** Functions below `posto` are blocking. The
@@ -29,9 +30,36 @@ packages/, apps/ios, apps/mobile
 - **State belongs to a window.** Each window owns a `Workspace` entity with its
   own site, open file, dev server and preview. The only globals are settings,
   the GitHub session and the update check.
-- **The TypeScript is the specification** while both exist. Ports keep its
-  names (in snake_case) and module boundaries, so a fix on one side is easy to
-  find on the other. Where Rust must differ, a comment says why.
+- **Rust is the specification** for what a site is: detection, schemas,
+  `.posto/`, which files belong to a collection, routes, entry IDs, components,
+  template tags, new files, the sidebar and what a reference offers. The mobile
+  apps ask through `posto_engine::mobile` and derive none of it, so a framework
+  adapter is written once. Its calls are stateless and answer for a whole list or
+  form, because JavaScript has to wait for them.
+- **Some logic exists twice**, in Rust for desktop and in TypeScript for mobile:
+  the form, listing and importing into image libraries, the steps of a publish
+  and the Markdown body. Mobile's form follows desktop's rules for what an edit
+  writes, but Rust gives it its fields: fitted to the values of the one file,
+  with what that inherits (`mobile::form_fields`). It checks values itself, because an edit has to know at
+  once whether the file can take one, and an answer from Rust comes later.
+  `posto-engine/tests/golden/field_rules.json` holds both to the same answers:
+  change the rules in Rust, record it, and follow in `validate.ts` and
+  `formModel.ts`. It only edits YAML frontmatter; other formats can be
+  read there but not changed. Keep names and module boundaries alike, so a fix
+  on one side is easy to find on the other.
+- **Rust makes, renames and deletes entries** for every app, because an entry can
+  be a folder, have translations, or be one of many in a data file.
+- **Rust lists and changes media** for every app: it renames, moves and deletes
+  it with everything on the site that mentions it, validates image libraries, and
+  works out what a publish does with media for a CDN. If files can't follow a
+  change, or pages would go with a folder, it comes back as a question first
+  (`mobile::media::MediaQuestion`). It also says which files moved and went, for
+  the open one to follow: mobile runs such work between that file's saves, as the
+  desktop does (`changeFiles` in `useCurrentFile.ts` and iOS's `document.ts`).
+- **Rust saves files** for every app, with the text that an edit was made from
+  (`posto_backend::save`). What changed in the file since then stays, such as
+  links that followed a rename. Desktop asks when both changed the same lines; on
+  phones the user's edit wins (`mobile::save_file`).
 
 ## Golden fixtures
 
@@ -42,14 +70,47 @@ checked against recorded output from the originals.
 `scripts/golden/` holds the generators, which run the TypeScript with Vitest
 and write JSON to `crates/<crate>/tests/golden/`. The fixtures are committed,
 so `cargo test` needs no Node. Regenerate them after changing the TypeScript.
+What only Rust does has no generator; those fixtures are recorded from Rust.
+
+It goes the other way for the mobile apps' demo, which has no Rust behind it.
+`crates/posto-engine/tests/mobile.rs` records what Rust says of the demo site in
+`packages/ipc/src/demo-project.json`, and fails when that's out of date.
 
 The TypeScript editor, which Android uses, loses some content on save: tables,
 comments, links around images, what's nested under numbered items, task list
-checkboxes, footnotes, entities such as `&copy;`, escapes such as `1986\.`, and
-in MDX escaped braces and expressions inside of text.
-The desktop app keeps it, so
-those records are listed as `KEPT` in `posto-richtext/tests/markdown_golden.rs`
-and must save unchanged.
+checkboxes, footnotes, entities such as `&copy;`, HTML that isn't a whole
+element, escapes such as `1986\.`, and in MDX escaped braces and expressions
+inside of text. It also escapes characters that mean nothing where they are.
+The desktop app keeps all of that, so those records are listed as `KEPT` in
+`posto-richtext/tests/markdown_golden.rs` and must save unchanged.
+
+## Saving a body
+
+A body is never written from the document alone. `markdown::Original` remembers
+the source of each top-level block and of what's between them:
+
+- A block that wasn't edited is written as the file has it.
+- An edit to a block is made in its source, with a three-way merge between what
+  Posto would write for the block before and after it. The result is only used if
+  it reads as the edited block.
+- Otherwise, and for new blocks, `serialize` writes Markdown, with only the
+  escapes the text needs.
+
+`BodySyntax` in `posto-core` says which template tags are kept as opaque nodes
+(`RawBlock`, `RawInline`) and which components are blocks. The adapter gives it
+for each file (`ProjectAdapter::body_syntax`), with the shortcodes the site has.
+When a file is renamed or the shortcodes change, `BodyEditor` reads the body again.
+
+Shortcodes are components like those in MDX: the same nodes, cards, props and
+insert menu, from the same `ComponentSchemaSource`. `TagForm` says how the tag is
+written, and `posto_core::shortcodes` reads and writes those that aren't JSX. A
+shortcode the site doesn't have stays opaque.
+
+`Original::loss` finds the first block that `serialize` would change the meaning
+of. A file that has one opens as text, with a notice.
+
+`tests/corpus/` has bodies as Hugo, Jekyll, Eleventy and Astro sites write them.
+Editing any text in one may change nothing else.
 
 ## Preview and overlays
 

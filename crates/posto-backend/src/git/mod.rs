@@ -2,26 +2,42 @@
 //! (commit and push), and branches. Every function blocks.
 
 pub mod creds;
+mod left_out;
+mod submodules;
+mod unfinished_pull;
 
 use fs2::FileExt;
 use git2::build::CheckoutBuilder;
 use git2::{
     Branch, FetchOptions, IndexAddOption, MergeOptions, PushOptions, Repository, Signature,
-    StashApplyOptions, StashFlags, Status, StatusOptions,
+    StashFlags, Status, StatusOptions,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::media::journal;
 use crate::paths::PathExt as _;
 use creds::{platform_creds, platform_signature, remote_callbacks};
+pub use left_out::LeftOut;
+use submodules::{is_submodule, restage, submodules_in};
+pub(crate) use unfinished_pull::Unfinished;
+use unfinished_pull::{in_the_way, is_folder, kept_text, STASH};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedFile {
     /// Porcelain XY status collapsed to one code: "M", "A", "D", "R", "??", ...
     pub status: String,
     pub path: String,
+}
+
+/// What a publish commits, and what it leaves out because the site's tools
+/// wrote it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkingChanges {
+    pub changed: Vec<ChangedFile>,
+    pub left_out: Vec<LeftOut>,
 }
 
 /// `owner/name` parsed from a repository's GitHub remote.
@@ -47,6 +63,20 @@ pub struct BranchInfo {
 pub struct CheckoutOutcome {
     pub switched: bool,
     pub conflicts: Vec<String>,
+}
+
+/// What a pull says when there's nothing else to.
+pub const UPDATED: &str = "Updated from server.";
+
+/// The files in the folder at `path`, if there is one, relative to the
+/// repository.
+fn files_in_folder(workdir: &Path, path: &str) -> Vec<String> {
+    let folder = workdir.join(path);
+    if !folder.symlink_metadata().is_ok_and(|found| found.is_dir()) {
+        return Vec::new();
+    }
+    let files = crate::fs::everything_in(&folder.to_text()).into_iter();
+    files.map(|file| format!("{path}/{file}")).collect()
 }
 
 fn err_str(e: git2::Error) -> String {
@@ -159,6 +189,7 @@ impl Client {
     fn repo_status_options() -> StatusOptions {
         let mut opts = StatusOptions::new();
         opts.include_untracked(true)
+            .include_ignored(false)
             .recurse_untracked_dirs(true)
             // Mobile repositories can contain large vendored submodules and
             // media trees. Publishing only needs the changed paths; expensive
@@ -178,6 +209,11 @@ impl Client {
     }
 
     pub fn changed_files(&self) -> Result<Vec<ChangedFile>, String> {
+        Ok(self.working_changes()?.changed)
+    }
+
+    pub fn working_changes(&self) -> Result<WorkingChanges, String> {
+        let left_out = self.leave_out_generated()?;
         let statuses = self
             .repo
             .statuses(Some(&mut self.scoped_status_options()))
@@ -207,7 +243,19 @@ impl Client {
             };
             out.push(ChangedFile { status: code, path });
         }
-        Ok(out)
+        for module in self.staged_submodules()? {
+            let is_listed = out.iter().any(|file| file.path == module.path);
+            if Path::new(&module.path).starts_with(&self.scope) && !is_listed {
+                out.push(ChangedFile {
+                    status: module.status().to_string(),
+                    path: module.path,
+                });
+            }
+        }
+        Ok(WorkingChanges {
+            changed: out,
+            left_out,
+        })
     }
 
     /// The `owner/name` of the `origin` remote when it points at GitHub.
@@ -264,6 +312,14 @@ impl Client {
             }
         };
         if untracked {
+            // The list it's from may be older than a commit that has it.
+            let mut index = self.repo.index().map_err(err_str)?;
+            index.read(false).map_err(err_str)?;
+            if index.get_path(Path::new(path), 0).is_some() || self.head_contains(Path::new(path)) {
+                return Err(format!(
+                    "{path} isn't new any more. Look at it again first."
+                ));
+            }
             let absolute = self.workdir()?.join(path);
             return std::fs::remove_file(&absolute)
                 .map_err(|e| format!("Failed to delete {}: {e}", absolute.display()));
@@ -274,9 +330,21 @@ impl Client {
         if tree.get_path(Path::new(path)).is_err() {
             return Err(format!("{path} has no committed state to revert to"));
         }
+        // Only what's staged says so. The files in its folder stay.
+        let staged = self.staged_submodules()?;
+        if staged.iter().any(|module| module.path == path) {
+            return self.unstage(&tree, &[path.to_string()].into());
+        }
+        // That would delete it.
+        if let Some(other) = in_the_way(self.workdir()?, path) {
+            return Err(format!(
+                "There's something else called {other} now. Move or delete that first."
+            ));
+        }
         // Restores both index and working tree from HEAD (checkout HEAD -- path).
         let mut checkout = CheckoutBuilder::new();
-        checkout.force().path(path);
+        // A name such as `[slug].astro` isn't a pattern.
+        checkout.force().disable_pathspec_match(true).path(path);
         self.repo
             .checkout_tree(tree.as_object(), Some(&mut checkout))
             .map_err(err_str)
@@ -339,12 +407,114 @@ impl Client {
         Ok(behind > 0)
     }
 
+    /// Puts `tree`'s files in the working directory, unless that would
+    /// overwrite something git doesn't have: then nothing changes, and these
+    /// are the files in the way. Git itself overwrites ignored files, but they
+    /// may be the only copy.
+    fn check_out(&self, tree: &git2::Tree) -> Result<Vec<String>, String> {
+        let lost = self.lost_with_folders(tree)?;
+        if !lost.is_empty() {
+            return Ok(lost);
+        }
+        let attempt = |overwrite_ignored: bool| {
+            let mut in_the_way = Vec::new();
+            let mut checkout = CheckoutBuilder::new();
+            checkout.safe().overwrite_ignored(overwrite_ignored);
+            checkout.notify_on(git2::CheckoutNotificationType::CONFLICT);
+            checkout.notify(|_, path, _, _, _| {
+                in_the_way.extend(path.map(|path| path.to_text()));
+                true
+            });
+            let result = self
+                .repo
+                .checkout_tree(tree.as_object(), Some(&mut checkout));
+            drop(checkout);
+            match result {
+                Ok(()) => Ok(Vec::new()),
+                Err(error) if error.code() == git2::ErrorCode::Conflict => Ok(in_the_way),
+                Err(error) => Err(err_str(error)),
+            }
+        };
+        let mut in_the_way = attempt(false)?;
+        if in_the_way.is_empty() {
+            return Ok(in_the_way);
+        }
+        let workdir = self.workdir()?;
+        in_the_way.retain(|path| {
+            let same = || {
+                let incoming = tree.get_path(Path::new(path)).ok()?.id();
+                let here = git2::Oid::hash_file(git2::ObjectType::Blob, workdir.join(path)).ok()?;
+                Some(here == incoming)
+            };
+            !left_out::is_finder_state(path) && same() != Some(true)
+        });
+        match in_the_way.is_empty() {
+            true => attempt(true),
+            false => Ok(in_the_way),
+        }
+    }
+
+    /// The user's files that git would delete without a word when it puts
+    /// `tree` in place: those in a folder where that has a file, or in one that
+    /// was a file and is a folder in `tree` too.
+    fn lost_with_folders(&self, tree: &git2::Tree) -> Result<Vec<String>, String> {
+        let Some(head) = self
+            .repo
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_tree().ok())
+        else {
+            return Ok(Vec::new());
+        };
+        let workdir = self.workdir()?;
+        let is_file = |tree: &git2::Tree, path: &str| {
+            tree.get_path(Path::new(path)).is_ok() && !is_folder(tree, path)
+        };
+        let mut lost = Vec::new();
+        for path in self.differing(&head, tree)? {
+            let turns = is_file(tree, &path) || is_file(&head, &path) && is_folder(tree, &path);
+            if !turns || is_submodule(&head, &path) || is_submodule(tree, &path) {
+                continue;
+            }
+            let files = files_in_folder(workdir, &path).into_iter();
+            lost.extend(files.filter(|file| {
+                let incoming = tree.get_path(Path::new(file)).ok();
+                let same = incoming.is_some_and(|incoming| {
+                    let place = workdir.join(file);
+                    let here = git2::Oid::hash_file(git2::ObjectType::Blob, place);
+                    here.is_ok_and(|here| here == incoming.id())
+                });
+                head.get_path(Path::new(file)).is_err() && !same
+            }));
+        }
+        Ok(lost)
+    }
+
+    /// Ignored files in a folder that takes the place of a file that git has.
+    /// A stash puts the file back, without keeping them.
+    fn lost_in_stash(&self) -> Result<Vec<String>, String> {
+        let workdir = self.workdir()?;
+        let statuses = self
+            .repo
+            .statuses(Some(&mut self.scoped_status_options()))
+            .map_err(err_str)?;
+        let gone = statuses
+            .iter()
+            .filter(|entry| entry.status().is_wt_deleted());
+        let mut lost: Vec<_> = gone
+            .filter_map(|entry| Some(files_in_folder(workdir, entry.path().ok()?)))
+            .flatten()
+            .collect();
+        lost.retain(|path| self.repo.is_path_ignored(path).unwrap_or(false));
+        Ok(lost)
+    }
+
     /// One merge attempt of the already-fetched upstream into HEAD, server
     /// wins on content conflicts (`-X theirs`). The merge is computed
     /// in-memory first, so a failure — real conflicts libgit2 can't favor
-    /// away, or local edits the checkout would overwrite — leaves the
-    /// repository untouched (no MERGE_HEAD, no abort needed).
-    fn merge_upstream(&self) -> Result<(), String> {
+    /// away, or local files the checkout would overwrite, which it returns —
+    /// leaves the repository untouched (no MERGE_HEAD, no abort needed).
+    fn merge_upstream(&self) -> Result<Vec<String>, String> {
         let upstream = self.upstream()?;
         let upstream_oid = upstream
             .get()
@@ -356,18 +526,20 @@ impl Client {
             .map_err(err_str)?;
         let (analysis, _) = self.repo.merge_analysis(&[&annotated]).map_err(err_str)?;
         if analysis.is_up_to_date() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let upstream_commit = self.repo.find_commit(upstream_oid).map_err(err_str)?;
+        let staged = self.staged_submodules()?;
         let head = self.repo.head().map_err(err_str)?;
         let refname = head.name().map_err(err_str)?.to_string();
         if analysis.is_fast_forward() {
-            // Safe checkout: refuses (and changes nothing) when local edits
-            // overlap the incoming changes — the caller stashes and retries.
+            // When local edits overlap the incoming changes, the caller
+            // stashes and retries.
             let tree = upstream_commit.tree().map_err(err_str)?;
-            self.repo
-                .checkout_tree(tree.as_object(), Some(CheckoutBuilder::new().safe()))
-                .map_err(err_str)?;
+            let in_the_way = self.check_out(&tree)?;
+            if !in_the_way.is_empty() {
+                return Ok(in_the_way);
+            }
             self.repo
                 .find_reference(&refname)
                 .map_err(err_str)?
@@ -375,28 +547,19 @@ impl Client {
                 .map_err(err_str)?;
             let mut index = self.repo.index().map_err(err_str)?;
             index.read_tree(&tree).map_err(err_str)?;
+            restage(&mut index, &tree, &staged)?;
             index.write().map_err(err_str)?;
-            return Ok(());
+            return Ok(Vec::new());
         }
         let local_commit = head.peel_to_commit().map_err(err_str)?;
-        let mut merge_opts = MergeOptions::new();
-        merge_opts.file_favor(git2::FileFavor::Theirs);
-        let mut merged = self
-            .repo
-            .merge_commits(&local_commit, &upstream_commit, Some(&merge_opts))
-            .map_err(err_str)?;
-        if merged.has_conflicts() {
-            // -X theirs settles content conflicts; what remains (e.g.
-            // modify/delete) is a real failure, same as CLI merge.
-            return Err("The server's changes could not be merged automatically".to_string());
+        let tree = self.merged_tree(&local_commit, &upstream_commit)?;
+        let in_the_way = self.check_out(&tree)?;
+        if !in_the_way.is_empty() {
+            return Ok(in_the_way);
         }
-        let tree_oid = merged.write_tree_to(&self.repo).map_err(err_str)?;
-        let tree = self.repo.find_tree(tree_oid).map_err(err_str)?;
-        self.repo
-            .checkout_tree(tree.as_object(), Some(CheckoutBuilder::new().safe()))
-            .map_err(err_str)?;
         let mut index = self.repo.index().map_err(err_str)?;
         index.read_tree(&tree).map_err(err_str)?;
+        restage(&mut index, &tree, &staged)?;
         index.write().map_err(err_str)?;
         let sig = self.signature()?;
         let upstream_name = upstream
@@ -415,15 +578,92 @@ impl Client {
                 &[&local_commit, &upstream_commit],
             )
             .map_err(err_str)?;
-        Ok(())
+        Ok(Vec::new())
+    }
+
+    /// The files of two commits together, where the server's changes win.
+    fn merged_tree(
+        &self,
+        local: &git2::Commit,
+        upstream: &git2::Commit,
+    ) -> Result<git2::Tree<'_>, String> {
+        let mut options = MergeOptions::new();
+        options.file_favor(git2::FileFavor::Theirs);
+        let mut merged = self
+            .repo
+            .merge_commits(local, upstream, Some(&options))
+            .map_err(err_str)?;
+        if merged.has_conflicts() {
+            // -X theirs settles content conflicts; what remains (e.g.
+            // modify/delete) is a real failure, same as CLI merge.
+            return Err("The server's changes could not be merged automatically".to_string());
+        }
+        let tree = merged.write_tree_to(&self.repo).map_err(err_str)?;
+        self.repo.find_tree(tree).map_err(err_str)
+    }
+
+    /// The files a pull would leave on top of `head`, from what was fetched.
+    /// `None` when there's nothing to pull.
+    fn incoming_tree(&self, head: &git2::Commit) -> Result<Option<git2::Tree<'_>>, String> {
+        let upstream = self.upstream()?.get().peel_to_commit().map_err(err_str)?;
+        let base = self.repo.merge_base(head.id(), upstream.id()).ok();
+        if base == Some(upstream.id()) {
+            return Ok(None);
+        }
+        // A merge that fails has written nothing.
+        Ok(match base == Some(head.id()) {
+            true => Some(upstream.tree().map_err(err_str)?),
+            false => self.merged_tree(head, &upstream).ok(),
+        })
+    }
+
+    /// Why a pull stops for these files.
+    fn in_the_way_message(paths: &[String]) -> String {
+        const SHOWN: usize = 6;
+        let more = match paths.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let shown = paths[..paths.len().min(SHOWN)].join(", ");
+        format!(
+            "The update has files that are also here, where git doesn't keep them: {shown}{more}. \
+             Move or delete yours, then update again."
+        )
     }
 
     /// Pulls the upstream with "server wins" semantics; see the command doc.
     pub fn pull(&mut self) -> Result<String, String> {
-        let _lock = self.lock()?;
+        // Refused before anything is downloaded.
+        drop(self.lock()?);
         self.fetch()?;
+        self.pull_fetched()
+    }
+
+    /// The part of a pull that changes files, once the upstream was fetched.
+    pub fn pull_fetched(&mut self) -> Result<String, String> {
+        let _lock = self.lock()?;
+        let before = self.head_oid();
+        let message = self.update()?;
+        let outdated = before.map(|before| self.outdated_text(before));
+        // The update itself went well.
+        let outdated = outdated.and_then(Result::ok).unwrap_or_default();
+        Ok(format!("{message}{outdated}"))
+    }
+
+    fn update(&mut self) -> Result<String, String> {
+        self.leave_out_generated()?;
         let first = match self.merge_upstream() {
-            Ok(()) => return Ok("Updated from server.".to_string()),
+            Ok(in_the_way) if in_the_way.is_empty() => {
+                return Ok(UPDATED.to_string());
+            }
+            Ok(mut in_the_way) => {
+                // A stash wouldn't take these along.
+                in_the_way.retain(|path| self.repo.is_path_ignored(path).unwrap_or(false));
+                if !in_the_way.is_empty() {
+                    return Err(Self::in_the_way_message(&in_the_way));
+                }
+                "Unpublished changes are in the way of the update.".to_string()
+            }
             Err(e) => e,
         };
         if self.has_out_of_scope_changes()? {
@@ -437,74 +677,55 @@ impl Client {
             // histories, conflicts -X theirs can't settle, …).
             return Err(first);
         }
-        // Uncommitted local edits block the merge: stash them around it —
-        // reapplied afterwards, except where they collide with what the
-        // server changed (the merged version is kept there).
-        let sig = self.signature()?;
-        self.repo
-            .stash_save(&sig, "posto-fetch", Some(StashFlags::INCLUDE_UNTRACKED))
-            .map_err(err_str)?;
-        if let Err(e) = self.merge_upstream() {
-            // Put the stashed edits back; on failure the stash stays intact.
-            let mut opts = StashApplyOptions::new();
-            if self.repo.stash_apply(0, Some(&mut opts)).is_ok() {
-                let _ = self.repo.stash_drop(0);
-            }
-            return Err(e);
+        let lost = self.lost_in_stash()?;
+        if !lost.is_empty() {
+            return Err(Self::in_the_way_message(&lost));
         }
-        self.pop_stash_server_wins()?;
-        Ok("Updated from server.".to_string())
+        // Git can't stash a submodule that no commit has yet.
+        let mut added = self.staged_submodules()?;
+        added.retain(|module| module.status() == "A");
+        let mut index = self.repo.index().map_err(err_str)?;
+        for module in &added {
+            let path = Path::new(&module.path);
+            index.remove(path, 0).map_err(err_str)?;
+        }
+        index.write().map_err(err_str)?;
+        let updated = self.update_around_stash();
+        let head = self.repo.head().and_then(|head| head.peel_to_tree());
+        let mut index = self.repo.index().map_err(err_str)?;
+        restage(&mut index, &head.map_err(err_str)?, &added)?;
+        index.write().map_err(err_str)?;
+        updated
     }
 
-    /// `git stash pop`, where conflicts resolve to the merged (server)
-    /// version and the stash is dropped regardless — local edits that
-    /// collide with the server's changes are deliberately discarded.
-    fn pop_stash_server_wins(&mut self) -> Result<(), String> {
-        let mut opts = StashApplyOptions::new();
-        let mut checkout = CheckoutBuilder::new();
-        checkout.allow_conflicts(true);
-        opts.checkout_options(checkout);
-        let _ = self.repo.stash_apply(0, Some(&mut opts));
-        let mut conflicted: Vec<String> = Vec::new();
-        {
-            let index = self.repo.index().map_err(err_str)?;
-            let conflict_iter = index.conflicts();
-            if let Ok(conflicts) = conflict_iter {
-                for conflict in conflicts.filter_map(|c| c.ok()) {
-                    if let Some(entry) = conflict
-                        .our
-                        .as_ref()
-                        .or(conflict.their.as_ref())
-                        .or(conflict.ancestor.as_ref())
-                    {
-                        conflicted.push(String::from_utf8_lossy(&entry.path).to_string());
-                    }
-                }
-            }
+    /// Uncommitted local edits block a merge: stashes them around it, and
+    /// reapplies them afterwards. Where they collide with what the server
+    /// changed, the merged version stays and theirs goes beside it.
+    fn update_around_stash(&mut self) -> Result<String, String> {
+        let sig = self.signature()?;
+        let stash = self
+            .repo
+            .stash_save(&sig, STASH, Some(StashFlags::INCLUDE_UNTRACKED))
+            .map_err(err_str)?;
+        let merged = self.merge_upstream();
+        let failure = match merged {
+            Ok(in_the_way) if in_the_way.is_empty() => None,
+            Ok(in_the_way) => Some(Self::in_the_way_message(&in_the_way)),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failure {
+            // On failure they stay in the stash, for the next time the project
+            // is opened.
+            let _ = self.put_back(stash);
+            return Err(e);
         }
-        if !conflicted.is_empty() {
-            // Keep the merged version of each conflicted file (HEAD holds it
-            // — the merge commit already landed), then unstage everything.
-            let head_tree = self
-                .repo
-                .head()
-                .and_then(|h| h.peel_to_tree())
-                .map_err(err_str)?;
-            let mut checkout = CheckoutBuilder::new();
-            checkout.force();
-            for path in &conflicted {
-                checkout.path(path);
-            }
-            self.repo
-                .checkout_tree(head_tree.as_object(), Some(&mut checkout))
-                .map_err(err_str)?;
-            let head_obj = self.repo.revparse_single("HEAD").map_err(err_str)?;
-            self.repo
-                .reset(&head_obj, git2::ResetType::Mixed, None)
-                .map_err(err_str)?;
-        }
-        self.repo.stash_drop(0).map_err(err_str)?;
-        Ok(())
+        let kept = self.put_back(stash).map_err(|error| {
+            format!(
+                "The site was updated, but your unpublished changes couldn't be put back: {error}. \
+                 They're kept in git's stash. Reopen this project to try again."
+            )
+        })?;
+        Ok(format!("{UPDATED}{}", kept_text(&kept)))
     }
 
     /// Short name of the branch HEAD points at; `None` when detached or the
@@ -602,6 +823,7 @@ impl Client {
         force: bool,
     ) -> Result<CheckoutOutcome, String> {
         let _lock = self.lock()?;
+        self.leave_out_generated()?;
         let refname = format!("refs/heads/{name}");
         if create {
             let head = self
@@ -628,30 +850,24 @@ impl Client {
             local.set_upstream(Some(&remote_name)).map_err(err_str)?;
         }
         let target = self.repo.revparse_single(&refname).map_err(err_str)?;
-        let conflicts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let mut checkout = CheckoutBuilder::new();
         if force {
-            checkout.force();
+            self.repo
+                .checkout_tree(&target, Some(CheckoutBuilder::new().force()))
+                .map_err(err_str)?;
         } else {
-            let conflicts_cb = conflicts.clone();
-            checkout.safe();
-            checkout.notify_on(git2::CheckoutNotificationType::CONFLICT);
-            checkout.notify(move |_, path, _, _, _| {
-                if let Some(path) = path {
-                    conflicts_cb.borrow_mut().push(path.to_text());
-                }
-                true
-            });
-        }
-        match self.repo.checkout_tree(&target, Some(&mut checkout)) {
-            Ok(()) => {}
-            Err(e) if !force && e.code() == git2::ErrorCode::Conflict => {
+            let tree = target.peel_to_tree().map_err(err_str)?;
+            let mut staged = self.staged_submodules()?;
+            staged.retain(|module| module.is_outdated(&tree));
+            let conflicts = match staged.is_empty() {
+                true => self.check_out(&tree)?,
+                false => staged.into_iter().map(|module| module.path).collect(),
+            };
+            if !conflicts.is_empty() {
                 return Ok(CheckoutOutcome {
                     switched: false,
-                    conflicts: conflicts.borrow().clone(),
+                    conflicts,
                 });
             }
-            Err(e) => return Err(err_str(e)),
         }
         self.repo.set_head(&refname).map_err(err_str)?;
         Ok(CheckoutOutcome {
@@ -689,7 +905,48 @@ impl Client {
             "Another publish or sync is still running for this repository. Try again when it finishes."
                 .to_string()
         })?;
-        Ok(RepositoryLock { _file: file })
+        let lock = RepositoryLock { file };
+        if let Some(since) = lock.abandoned() {
+            self.remove_locks_from(since);
+        }
+        lock.mark();
+        Ok(lock)
+    }
+
+    /// Removes the lock files that git's own work left when Posto died during
+    /// it. Nothing could change the repository any more while they're there.
+    /// Only those from about then: another program may have made a later one.
+    fn remove_locks_from(&self, since: SystemTime) {
+        const LONGEST: Duration = Duration::from_secs(10 * 60);
+        fn find(folder: &Path, deep: bool, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if deep && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    find(&path, deep, found);
+                } else if path.extension().is_some_and(|kind| kind == "lock") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut locks = Vec::new();
+        find(self.repo.path(), false, &mut locks);
+        find(self.repo.commondir(), false, &mut locks);
+        for folder in ["refs", "logs"] {
+            find(&self.repo.commondir().join(folder), true, &mut locks);
+        }
+        for lock in locks {
+            let made = std::fs::metadata(&lock).and_then(|found| found.modified());
+            let is_from_then = |made: SystemTime| {
+                let after = made.duration_since(since);
+                after.map_or_else(
+                    |early| early.duration() < Duration::from_secs(2),
+                    |late| late < LONGEST,
+                )
+            };
+            if made.is_ok_and(is_from_then) {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
     }
 
     /// The canonical working directory of the repository.
@@ -779,6 +1036,8 @@ impl Client {
                 .and_then(|entry| self.repo.find_blob(entry.id()).ok());
             let status = match (committed, content) {
                 (None, None) => continue,
+                // It won't be committed.
+                (None, Some(_)) if self.repo.is_path_ignored(&path).unwrap_or(false) => continue,
                 (None, Some(_)) => current
                     .iter()
                     .find(|file| file.path == path)
@@ -793,10 +1052,12 @@ impl Client {
         Ok(files)
     }
 
-    /// The given files that git ignores. They never reach the published site,
-    /// so nothing in them can still need an image. Paths outside the
-    /// repository count as not ignored.
+    /// The given files that git ignores or a publish leaves out. They never
+    /// reach the published site, so nothing in them can still need an image.
+    /// Paths outside the repository count as not ignored.
     pub fn ignored_paths(&self, paths: Vec<String>) -> Result<Vec<String>, String> {
+        self.leave_out_generated()?;
+        let index = self.repo.index().map_err(err_str)?;
         let workdir = self
             .workdir()?
             .canonical()
@@ -806,11 +1067,10 @@ impl Client {
             .filter(|path| {
                 let path = Path::new(path);
                 let resolved = path.canonical().unwrap_or_else(|_| path.to_path_buf());
-                resolved
-                    .strip_prefix(&workdir)
-                    .ok()
-                    .and_then(|relative| self.repo.is_path_ignored(relative).ok())
-                    .unwrap_or(false)
+                resolved.strip_prefix(&workdir).is_ok_and(|relative| {
+                    index.get_path(relative, 0).is_none()
+                        && self.repo.is_path_ignored(relative).unwrap_or(false)
+                })
             })
             .collect())
     }
@@ -826,6 +1086,15 @@ impl Client {
     /// Stages the selected scope and commits it, leaving the push to the
     /// caller. The working tree is never touched.
     pub(crate) fn commit_scoped(&self, message: &str) -> Result<ScopedCommit, String> {
+        let changed = self.changed_files()?;
+        // Git would only record which version it is, and not from where.
+        if let Some(folder) = changed.iter().find_map(|file| file.path.strip_suffix('/')) {
+            return Err(format!(
+                "{folder} is a git repository of its own, so its files can't be published with \
+                 the site. Delete the hidden .git folder in it, or add it as a submodule, then \
+                 publish again."
+            ));
+        }
         let mut index = self.repo.index().map_err(err_str)?;
         // add_all picks up new/modified files, update_all staged deletions —
         // together they are `git add -A`.
@@ -834,11 +1103,19 @@ impl Client {
         } else {
             self.scope.to_text()
         };
+        // Staging a submodule records the version in its folder, which may be
+        // older than what's recorded, or none at all.
+        let submodules = submodules_in(&index);
+        let mut is_submodule = |path: &Path, _: &[u8]| {
+            let path = path.to_text();
+            i32::from(submodules.contains(path.trim_end_matches('/')))
+        };
+        let (scope, default) = ([scope.as_str()], IndexAddOption::DEFAULT);
         index
-            .add_all([scope.as_str()].iter(), IndexAddOption::DEFAULT, None)
+            .add_all(scope.iter(), default, Some(&mut is_submodule))
             .map_err(err_str)?;
         index
-            .update_all([scope.as_str()].iter(), None)
+            .update_all(scope.iter(), Some(&mut is_submodule))
             .map_err(err_str)?;
         index.write().map_err(err_str)?;
         let head_commit = self.repo.head().ok().and_then(|h| h.peel_to_commit().ok());
@@ -1073,7 +1350,31 @@ impl Client {
 
 /// Exclusive hold on a repository's publish lock; dropping it releases the lock.
 pub struct RepositoryLock {
-    _file: std::fs::File,
+    /// Has something in it while the lock is held.
+    file: std::fs::File,
+}
+
+impl RepositoryLock {
+    /// When the lock was last taken, if whoever had it died with it.
+    fn abandoned(&self) -> Option<SystemTime> {
+        let found = self.file.metadata().ok()?;
+        (found.len() > 0).then(|| found.modified().ok())?
+    }
+
+    fn mark(&self) {
+        use std::io::Write as _;
+        let _ = self.file.set_len(0);
+        let _ = (&self.file).write_all(b"held\n");
+    }
+}
+
+impl Drop for RepositoryLock {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
+        // Closing the file isn't enough while a process that was just started
+        // still has it too.
+        let _ = FileExt::unlock(&self.file);
+    }
 }
 
 /// Whether a commit reached origin, as far as the remote can be asked.
@@ -1174,7 +1475,7 @@ pub struct PreviewWrite {
     pub content: String,
 }
 
-/// Which of `paths` git ignores.
+/// Which of `paths` git ignores or a publish leaves out.
 pub fn ignored_paths(root: String, paths: Vec<String>) -> Result<Vec<String>, String> {
     Client::open(&root)?.ignored_paths(paths)
 }
@@ -1182,6 +1483,16 @@ pub fn ignored_paths(root: String, paths: Vec<String>) -> Result<Vec<String>, St
 /// Uncommitted changes in the work directory, as porcelain statuses.
 pub fn changed_files(root: String) -> Result<Vec<ChangedFile>, String> {
     Client::open(&root)?.changed_files()
+}
+
+/// Uncommitted changes in the work directory, and what's left out of them.
+pub fn working_changes(root: String) -> Result<WorkingChanges, String> {
+    Client::open(&root)?.working_changes()
+}
+
+/// Adds what a publish leaves out to the work directory's `.gitignore`.
+pub fn ignore_left_out(root: String) -> Result<(), String> {
+    Client::open(&root)?.ignore_left_out()
 }
 
 /// The GitHub `owner/name` of the repository containing `root`, or `None` when
@@ -1210,13 +1521,20 @@ pub fn fetch_upstream(root: String) -> Result<bool, String> {
 /// Merges the already-fetched upstream branch into the working tree. The
 /// server always wins: committed conflicts resolve in the server's favor, and
 /// when a merge is blocked by uncommitted local edits those are stashed
-/// around the merge — reapplied afterwards, except where they collide with
-/// what the server changed (the merged version is kept there).
+/// around the merge and reapplied afterwards. Where they collide with what the
+/// server changed, the user's version goes beside the merged one, and the
+/// message says so.
 ///
 /// Files under `root` change; the mobile wrappers report `fs-changed` for
 /// `root` afterwards.
 pub fn pull_upstream(root: String) -> Result<String, String> {
     Client::open(&root)?.pull()
+}
+
+/// [`pull_upstream`] once the upstream was fetched, for a caller that keeps
+/// files from being saved meanwhile and shouldn't do that for a download.
+pub fn pull_fetched(root: String) -> Result<String, String> {
+    Client::open(&root)?.pull_fetched()
 }
 
 /// Short name of the branch HEAD points at, or `None` when the directory

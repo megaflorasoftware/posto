@@ -2,15 +2,20 @@
 //! and a draft (filename and values) per image the user pages through
 //! (`hooks/useImageLibraryImport.ts`).
 
+use super::image_library_metadata::image_library_metadata_fields;
 use super::media_io::MediaIo;
+use crate::form::{named_error, Unsaved};
+use crate::form_model::field_at;
 use posto_backend::fs::{ImageLibraryImportPlan, ImageLibraryImportResult};
 use posto_backend::Backend;
-use posto_core::project::entry_ids::path_entry_id;
+use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::{
-    matches_image_library_path, plan_media_import, uses_image_details, uses_placeholder,
-    with_image_details, ImageDetails, MediaImportPlan, PlanMediaImportInput,
+    imported_metadata, matches_image_library_path, plan_media_import, uses_image_details,
+    uses_placeholder, with_image_details, ImageDetails, MediaImportPlan, PlanMediaImportInput,
 };
-use posto_core::{MediaLibrary, MetadataExtension};
+use posto_core::schema::validate::{field_label, validate_form};
+use posto_core::schema::values::new_object;
+use posto_core::{Field, MediaLibrary, MetadataExtension, PathSegment};
 use serde_json::{Map, Value};
 
 /// One image waiting to be imported.
@@ -49,13 +54,78 @@ pub fn default_metadata_extension(library: &MediaLibrary) -> Option<MetadataExte
     }
 }
 
+/// A draft for an image, with the values any new entry starts with.
 pub fn make_draft(source_image_path: &str, library: &MediaLibrary) -> ImageLibraryImportDraft {
+    let entry = Field {
+        fields: Some(image_library_metadata_fields(library)),
+        ..Field::default()
+    };
     ImageLibraryImportDraft {
         source_image_path: source_image_path.to_string(),
         filename: source_stem(source_image_path),
-        metadata: Map::new(),
+        metadata: new_object(&entry),
         metadata_extension: default_metadata_extension(library),
     }
+}
+
+/// What's wrong with a draft's values, each naming its field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DraftProblems {
+    /// The site's build would reject the entry until these are settled.
+    pub blocking: Vec<String>,
+    /// Values that can't be saved, which the entry does without.
+    pub left_out: Vec<String>,
+}
+
+/// `unsaved` is what the draft's form holds but `draft` doesn't have.
+pub fn draft_problems(
+    library: &MediaLibrary,
+    draft: &ImageLibraryImportDraft,
+    unsaved: &[Unsaved],
+) -> DraftProblems {
+    // Any name does, as the image field isn't the user's.
+    let metadata = imported_metadata(library, &draft.metadata, &draft.filename);
+    let errors = validate_form(&library.fields, &metadata);
+    let blocking = errors.iter().map(|(key, error)| {
+        // Better what's wrong with the value typed than that there is none.
+        if let Some(typed) = unsaved.iter().find(|typed| typed.key == key) {
+            return named_error(&typed.label, &typed.error);
+        }
+        let path: Vec<PathSegment> = key
+            .split('.')
+            .map(|part| match part.parse::<usize>() {
+                Ok(index) => index.into(),
+                Err(_) => part.into(),
+            })
+            .collect();
+        let field = field_at(&library.fields, &path);
+        named_error(field.map_or(key, field_label), error)
+    });
+    let left_out = unsaved
+        .iter()
+        .filter(|typed| errors.get(&typed.key).is_none())
+        .map(|typed| named_error(&typed.label, &typed.error));
+    DraftProblems {
+        blocking: blocking.collect(),
+        left_out: left_out.collect(),
+    }
+}
+
+/// Says each problem once, with the drafts that have it, by their names: those
+/// of many images are usually the same.
+pub fn shared_problems(problems: &[(&str, String)]) -> Vec<String> {
+    let mut shared: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (name, problem) in problems {
+        match shared.iter_mut().find(|(known, _)| known == problem) {
+            Some((_, names)) => names.push(name),
+            None => shared.push((problem, vec![name])),
+        }
+    }
+    let said = |(problem, names): (&str, Vec<&str>)| match names[..] {
+        [name] => format!("{name}: {problem}"),
+        _ => format!("{problem} ({} images)", names.len()),
+    };
+    shared.into_iter().map(said).collect()
 }
 
 /// Reads the image's details when the library's schema takes values from it.
@@ -88,6 +158,8 @@ pub fn details_for(
 pub struct ImageLibraryImport {
     pub root: String,
     pub library: MediaLibrary,
+    /// How the framework names the library's entries.
+    pub entry_ids: &'static dyn EntryIdSource,
     /// The folder inside the library every image goes to.
     pub folder: String,
     pub drafts: Vec<ImageLibraryImportDraft>,
@@ -103,6 +175,7 @@ impl ImageLibraryImport {
     pub fn new(
         root: &str,
         library: MediaLibrary,
+        entry_ids: &'static dyn EntryIdSource,
         initial_sources: &[String],
         initial_folder: Option<&str>,
     ) -> Self {
@@ -113,6 +186,7 @@ impl ImageLibraryImport {
                 .map(|path| make_draft(path, &library))
                 .collect(),
             library,
+            entry_ids,
             folder: initial_folder.unwrap_or_default().to_string(),
             index: 0,
             error: None,
@@ -190,7 +264,7 @@ impl ImageLibraryImport {
                 let extension = file.name.rsplit('.').next().unwrap_or("").to_lowercase();
                 (extensions.contains(&extension)
                     && matches_image_library_path(&self.library, relative))
-                .then(|| path_entry_id(relative, None))
+                .then(|| self.entry_ids.derive(&EntryFile::at(relative)))
             })
             .collect();
         // The form normally shows these values already; this covers an

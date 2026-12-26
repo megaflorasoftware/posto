@@ -2,28 +2,27 @@
 
 mod project_support;
 
-use posto_core::astro::collections::{
-    build_astro_config, parse_collection_schema, parse_loader_config,
-};
+use posto_core::media::paths::media_input_path;
 use posto_core::media::sources::{
     cdn_object_for_url, cdn_object_key, cdn_object_url, closest_size, derived_image_sizes,
-    media_source_annotation, parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
+    parse_cdn_sources, srcset_for, DerivedImageSize, ImageDimensions,
 };
-use posto_core::pagescms::config::media_input_path;
 use posto_core::posto::annotations::{field_default_annotation, FieldDefault, FieldDefaultSource};
 use posto_core::posto::config::{
-    merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig,
+    merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig, PostoFile,
 };
+use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, image_srcset,
     with_image_details, DetailUpdate, ImageDetails, ImageDimensionFields, ImageLibraryHealth,
     ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::project::schemas::json_schema::schema_fields;
 use posto_core::{
-    CdnSource, CollectionSchema, Field, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
-    PagesConfig,
+    CdnSource, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
+    SiteConfig,
 };
-use project_support::{field, strings};
+use project_support::{content_config, field, schemas, strings};
 use serde_json::{json, Map, Value};
 
 fn bunny() -> Value {
@@ -48,51 +47,6 @@ fn with(base: Value, change: Value) -> Value {
 
 fn sources(items: Value) -> Option<Vec<CdnSource>> {
     parse_cdn_sources(Some(&items))
-}
-
-#[test]
-fn media_source_annotation_reads_sources() {
-    for (expression, source) in [
-        (r#"image().describe("value=posto.media.cdn")"#, "cdn"),
-        (
-            "image().describe('value=posto.media.photo_cdn-2')",
-            "photo_cdn-2",
-        ),
-        (
-            "image().optional().describe(`Hero art value=posto.media.cdn`)",
-            "cdn",
-        ),
-        (
-            "z.optional(image().describe(\"value=posto.media.cdn\tfor heroes\"))",
-            "cdn",
-        ),
-        (
-            r#"image().describe("initial=schema.image.width value=posto.media.cdn")"#,
-            "cdn",
-        ),
-    ] {
-        assert_eq!(
-            media_source_annotation(expression).as_deref(),
-            Some(source),
-            "{expression}"
-        );
-    }
-}
-
-#[test]
-fn media_source_annotation_ignores_others() {
-    for expression in [
-        "image()",
-        r#"image().describe("Stored locally")"#,
-        r#"image().describe("xvalue=posto.media.cdn")"#,
-        r#"image().describe("value=posto.media.")"#,
-        r#"image().describe("value=posto.media.cdn.extra")"#,
-        r#"image().describe("initial=posto.media.cdn")"#,
-        r#"image().describe("posto:media=cdn")"#,
-        r#"/* .describe("value=posto.media") */ image()"#,
-    ] {
-        assert_eq!(media_source_annotation(expression), None, "{expression}");
-    }
 }
 
 #[test]
@@ -206,15 +160,16 @@ fn posto_index_parses_sources_alongside_existing_settings() {
 #[test]
 fn collection_order_updates_preserve_sources() {
     let source = json!({ "version": 0, "media": { "sources": [bunny()] } }).to_string();
-    let updated = update_posto_index_source(Some(&source), &strings(&["posts"]));
+    let updated =
+        update_posto_index_source(&PostoFile::index(Some(&source)), &strings(&["posts"])).unwrap();
     assert_eq!(
         parse_posto_index(&updated).media_sources.unwrap()[0].bucket,
         "my-site-media"
     );
 }
 
-fn bindings_config() -> PagesConfig {
-    let loaders = parse_loader_config(
+fn bindings_config() -> SiteConfig {
+    let astro = content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -235,28 +190,23 @@ const posts = defineCollection({
 });
 export const collections = { photos, local, posts };
 "#,
-    )
-    .loaders;
+    );
     build_astro_config(
-        &[
-            CollectionSchema {
-                name: "photos".into(),
-                fields: vec![field("src", "string"), field("alt", "string")],
-            },
-            CollectionSchema {
-                name: "local".into(),
-                fields: vec![field("src", "string")],
-            },
-            CollectionSchema {
-                name: "posts".into(),
-                fields: vec![Field {
+        &schemas([
+            (
+                "photos",
+                vec![field("src", "string"), field("alt", "string")],
+            ),
+            ("local", vec![field("src", "string")]),
+            (
+                "posts",
+                vec![Field {
                     fields: Some(vec![field("hero", "string")]),
                     ..field("meta", "object")
                 }],
-            },
-        ],
-        &loaders,
-        &[],
+            ),
+        ]),
+        &astro,
     )
 }
 
@@ -287,9 +237,8 @@ fn carries_the_source_onto_nested_image_fields() {
         .unwrap();
     let hero = &posts.fields[0].fields.as_ref().unwrap()[0];
     assert_eq!(hero.kind, "image");
-    let options = hero.options.as_ref().unwrap();
-    assert_eq!(options.get("mediaSource"), Some(&json!("cdn")));
-    assert_eq!(options.get("media"), None);
+    assert_eq!(hero.options.media_source.as_deref(), Some("cdn"));
+    assert_eq!(hero.options.media, None);
 }
 
 #[test]
@@ -416,10 +365,14 @@ fn rejects_foreign_or_unsafe_urls() {
     }
 }
 
-fn from(value: &str, locked: bool) -> Option<Map<String, Value>> {
-    json!({ "defaultFrom": { "field": ["asset", "src"], "value": value, "locked": locked } })
-        .as_object()
-        .cloned()
+fn from(value: &str, locked: bool) -> FieldOptions {
+    options(
+        json!({ "defaultFrom": { "field": ["asset", "src"], "value": value, "locked": locked } }),
+    )
+}
+
+fn options(value: Value) -> FieldOptions {
+    serde_json::from_value(value).unwrap()
 }
 
 fn dimensions(width: u32, height: u32) -> Option<ImageDimensions> {
@@ -587,8 +540,7 @@ fn source(field: &[&str], value: FieldDefault, locked: bool) -> FieldDefaultSour
 
 #[test]
 fn parses_the_annotations_from_generated_schemas() {
-    let fields = parse_collection_schema(
-        "photos",
+    let fields = schema_fields(
         &json!({
             "type": "object",
             "properties": {
@@ -597,11 +549,12 @@ fn parses_the_annotations_from_generated_schemas() {
             },
         })
         .to_string(),
+        false,
     )
     .unwrap();
     let sources: Vec<Value> = fields
         .iter()
-        .map(|field| field.options.as_ref().unwrap()["defaultFrom"].clone())
+        .map(|field| serde_json::to_value(&field.options.default_from).unwrap())
         .collect();
     assert_eq!(
         sources,
@@ -692,7 +645,7 @@ fn a_cdn_url_never_resolves_to_a_local_media_path() {
 
 #[test]
 fn configs_without_cdn_media_pass_through_unchanged() {
-    let config = PagesConfig::default();
+    let config = SiteConfig::default();
     assert_eq!(merge_posto_config(&config, None), config);
     assert_eq!(
         merge_posto_config(&config, Some(&PostoConfig::default())),
@@ -742,9 +695,7 @@ fn field_default_annotations() {
 
 #[test]
 fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
-    let fields = parse_collection_schema(
-        "photos",
-        &json!({
+    let fields = schema_fields(&json!({
             "type": "object",
             "properties": {
                 "taken_at": { "type": "string", "format": "date-time", "description": "initial=schema.image.capture-date" },
@@ -762,27 +713,28 @@ fn schema_fields_carry_the_annotation_including_nested_and_optional_ones() {
             "required": ["alt"],
         })
         .to_string(),
+        false,
     )
     .unwrap();
     let by_name = |name: &str| fields.iter().find(|field| field.name == name).unwrap();
     let expected = json!({ "field": ["image"], "value": "capture-date", "locked": false });
     let taken_at = by_name("taken_at");
     assert_eq!(taken_at.kind, "date");
-    assert_eq!(taken_at.options.as_ref().unwrap()["defaultFrom"], expected);
-    let shot = &by_name("meta").fields.as_ref().unwrap()[0];
-    assert_eq!(shot.options.as_ref().unwrap()["defaultFrom"], expected);
     assert_eq!(
-        by_name("alt")
-            .options
-            .as_ref()
-            .and_then(|options| options.get("defaultFrom")),
-        None
+        serde_json::to_value(&taken_at.options.default_from).unwrap(),
+        expected
     );
+    let shot = &by_name("meta").fields.as_ref().unwrap()[0];
+    assert_eq!(
+        serde_json::to_value(&shot.options.default_from).unwrap(),
+        expected
+    );
+    assert_eq!(by_name("alt").options.default_from, None);
 }
 
 #[test]
 fn only_annotations_naming_the_librarys_image_field_are_used() {
-    let loaders = parse_loader_config(
+    let astro = content_config(
         r#"
 const photos = defineCollection({
   loader: glob({ pattern: "**/*.yaml", base: "./src/data/photos" }),
@@ -790,10 +742,8 @@ const photos = defineCollection({
 });
 export const collections = { photos };
 "#,
-    )
-    .loaders;
-    let fields = parse_collection_schema(
-        "photos",
+    );
+    let fields = schema_fields(
         &json!({
             "type": "object",
             "properties": {
@@ -803,16 +753,10 @@ export const collections = { photos };
             },
         })
         .to_string(),
+        false,
     )
     .unwrap();
-    let config = build_astro_config(
-        &[CollectionSchema {
-            name: "photos".into(),
-            fields,
-        }],
-        &loaders,
-        &[],
-    );
+    let config = build_astro_config(&schemas([("photos", fields)]), &astro);
     let library = &config.media_libraries.as_ref().unwrap()[0];
     assert_eq!(
         image_dimension_fields(library),
@@ -988,9 +932,7 @@ fn picks_the_closest_size() {
 #[test]
 fn srcset_and_placeholder_fields_take_their_values_from_the_details() {
     let from = |value: &str| {
-        json!({ "defaultFrom": { "field": ["image"], "value": value, "locked": true } })
-            .as_object()
-            .cloned()
+        options(json!({ "defaultFrom": { "field": ["image"], "value": value, "locked": true } }))
     };
     let library = MediaLibrary {
         collection: "photos".into(),

@@ -1,15 +1,16 @@
-//! Compares the project, Astro and `.posto` ports with output recorded from
-//! the TypeScript by `scripts/golden/project.mjs`.
+//! Compares the `.posto` ports with output recorded from the TypeScript, which
+//! is gone, and a synthetic Astro site's config with the
+//! last one recorded here.
 
 mod project_support;
 
-use posto_core::pagescms::config::parse_pages_config;
 use posto_core::posto::config::{
     merge_posto_config, parse_posto_collection, parse_posto_index, update_posto_collection_source,
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
-    PostoConfig, PostoIndex,
+    PostoConfig, PostoFile, PostoIndex, POSTO_CONFIG_VERSION,
 };
-use posto_core::project::astro::load_astro_derived_config;
+use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
+use posto_core::project::content_source::ContentSource as _;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::{
     CollectionSort, DirFile, FieldTemplateSchema, MetadataExtension, PathKind, ProjectIo,
@@ -72,7 +73,9 @@ fn posto_config(io: &SiteIo) -> PostoConfig {
     let PostoIndex {
         collection_order,
         project,
+        dev_command: _,
         media_sources,
+        ..
     } = index.as_deref().map(parse_posto_index).unwrap_or_default();
     let mut config = PostoConfig {
         project,
@@ -129,47 +132,61 @@ fn assert_same(actual: Value, expected: Value, context: &str) {
                 .join("\n")
         };
         panic!(
-            "{context} differs near line {line}\n--- rust\n{}\n--- typescript\n{}",
+            "{context} differs near line {line}\n--- actual\n{}\n--- recorded\n{}",
             window(&actual_text),
             window(&expected_text)
         );
     }
 }
 
-fn site_matches(dir: PathBuf, recorded: &Value) {
-    let io = SiteIo { dir };
-    let derived = load_astro_derived_config("/site", &io).unwrap();
-    assert_same(
-        serde_json::to_value(&derived).unwrap(),
-        recorded["derived"].clone(),
-        "derived config",
-    );
-    let merged =
-        derived.map(|derived| merge_posto_config(&derived.config, Some(&posto_config(&io))));
-    assert_same(
-        serde_json::to_value(&merged).unwrap(),
-        recorded["merged"].clone(),
-        "merged config",
-    );
+fn site_io() -> SiteIo {
+    SiteIo {
+        dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/astro-site"),
+    }
+}
+
+/// The fixture site's config, before and after `.posto` settings. Run with
+/// `POSTO_RECORD=1` to accept a change, and read the diff.
+#[test]
+fn astro_site_matches_the_recorded_config() {
+    let io = site_io();
+    let mut derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
+    let mut merged = merge_posto_config(&derived.config, Some(&posto_config(&io)));
+    for config in [&mut derived.config, &mut merged] {
+        ASTRO_ADAPTER.settle("/site", config, &io);
+    }
+    let actual = json!({ "derived": derived, "merged": merged });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/astro-site.json");
+    if std::env::var_os("POSTO_RECORD").is_some() {
+        let text = serde_json::to_string_pretty(&actual).unwrap();
+        std::fs::write(&path, text + "\n").unwrap();
+    }
+    let recorded = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_same(actual, recorded, "site config");
+}
+
+#[test]
+fn site_settings_rewrites_match_typescript() {
+    let io = site_io();
+    let golden = golden();
+    let recorded = &golden["site"];
     let rewrites = recorded["rewrites"].as_array().unwrap();
     assert!(!rewrites.is_empty());
     for rewrite in rewrites {
         let name = rewrite["path"].as_str().unwrap();
+        let path = match name {
+            "index.json" => "/site/.posto/index.json".to_string(),
+            name => format!("/site/.posto/collections/{name}"),
+        };
+        let source = io.read_text_file_optional(&path).unwrap().unwrap();
         let output = if name == "index.json" {
-            let source = io
-                .read_text_file_optional("/site/.posto/index.json")
-                .unwrap()
-                .unwrap();
             let order = parse_posto_index(&source)
                 .collection_order
                 .unwrap_or_default();
-            update_posto_index_source(Some(&source), &order)
+            update_posto_index_source(&PostoFile::index(Some(&source)), &order)
         } else {
-            let source = io
-                .read_text_file_optional(&format!("/site/.posto/collections/{name}"))
-                .unwrap()
-                .unwrap();
             let settings = parse_posto_collection(&source).unwrap_or_default();
+            let file = PostoFile::collection("posts", Some(&source), None);
             match rewrite["field"].as_str() {
                 Some(field) => {
                     let fields = settings.fields.unwrap_or_default();
@@ -177,29 +194,22 @@ fn site_matches(dir: PathBuf, recorded: &Value) {
                         .iter()
                         .find(|(name, _)| name == field)
                         .and_then(|(_, schema)| schema.as_ref());
-                    update_posto_field_template_source(Some(&source), field, schema)
+                    update_posto_field_template_source(&file, &[field], schema)
                 }
-                None => update_posto_collection_source(Some(&source), &settings),
+                None => update_posto_collection_source(&file, &settings),
             }
         };
-        assert_eq!(output, rewrite["output"].as_str().unwrap(), "{rewrite}");
+        if !can_be_given_back(&source) {
+            assert!(output.is_err(), "{rewrite}");
+            continue;
+        }
+        let recorded = rewrite["output"].as_str().unwrap();
+        let expected = match name {
+            "index.json" => with_version(recorded),
+            _ => recorded.to_string(),
+        };
+        assert_eq!(output, Ok(expected), "{rewrite}");
     }
-}
-
-#[test]
-fn astro_site_matches_typescript() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/astro-site");
-    site_matches(dir, &golden()["site"]);
-}
-
-/// The local check against a real site; see `scripts/golden/project.mjs`.
-#[test]
-#[ignore = "needs POSTO_GOLDEN_SITE and POSTO_GOLDEN_SITE_OUT from the generator"]
-fn real_site_matches_typescript() {
-    let site = std::env::var("POSTO_GOLDEN_SITE").expect("POSTO_GOLDEN_SITE");
-    let out = std::env::var("POSTO_GOLDEN_SITE_OUT").expect("POSTO_GOLDEN_SITE_OUT");
-    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
-    site_matches(PathBuf::from(site), &recorded);
 }
 
 fn string(value: &Value) -> Option<String> {
@@ -226,7 +236,33 @@ fn settings(value: &Value) -> PostoCollectionSettings {
                 .map(|(name, schema)| (name.clone(), (!schema.is_null()).then(|| template(schema))))
                 .collect()
         }),
+        ..PostoCollectionSettings::default()
     }
+}
+
+/// The TypeScript kept a version of 0, which is 1 now, and gave it to new files.
+fn with_version(recorded: &str) -> String {
+    let written = recorded.replacen("\"version\": 0", "\"version\": 1", 1);
+    assert_ne!(written, recorded);
+    written
+}
+
+/// The TypeScript started afresh when it couldn't read a file, wrote over ones of
+/// a newer version, rounded long numbers and kept one of two equal keys.
+fn can_be_given_back(source: &str) -> bool {
+    let doc: Value = match source {
+        "" => return true,
+        r#"{"a":1,"a":2}"# => return false,
+        source if source.contains("12345678901234567890") => return false,
+        source => serde_json::from_str(source).unwrap_or_default(),
+    };
+    let known = match &doc["version"] {
+        Value::Null => true,
+        version => version
+            .as_f64()
+            .is_some_and(|version| version <= f64::from(POSTO_CONFIG_VERSION)),
+    };
+    doc.is_object() && known
 }
 
 #[test]
@@ -236,13 +272,17 @@ fn posto_writers_match_typescript_byte_for_byte() {
     assert!(cases.len() > 100);
     for case in cases {
         let source = case["source"].as_str();
+        let file = match case["writer"] == "index" {
+            true => PostoFile::index(source),
+            false => PostoFile::collection("posts", source, None),
+        };
         let output = match case["writer"].as_str().unwrap() {
-            "collection" => update_posto_collection_source(source, &settings(&case["settings"])),
+            "collection" => update_posto_collection_source(&file, &settings(&case["settings"])),
             "fieldTemplate" => {
                 let schema = (!case["schema"].is_null()).then(|| template(&case["schema"]));
                 update_posto_field_template_source(
-                    source,
-                    case["field"].as_str().unwrap(),
+                    &file,
+                    &[case["field"].as_str().unwrap()],
                     schema.as_ref(),
                 )
             }
@@ -253,11 +293,22 @@ fn posto_writers_match_typescript_byte_for_byte() {
                     .iter()
                     .filter_map(string)
                     .collect();
-                update_posto_index_source(source, &order)
+                update_posto_index_source(&file, &order)
             }
             writer => panic!("unknown writer {writer}"),
         };
-        assert_eq!(output, case["output"].as_str().unwrap(), "{case}");
+        // An order has no place in a list.
+        let list = source.is_some_and(|source| source.contains("\"collections\":["));
+        let whole = source.is_none_or(can_be_given_back) && !(list && case["writer"] == "index");
+        assert_eq!(output.is_ok(), whole, "{case}: {output:?}");
+        if whole {
+            let recorded = case["output"].as_str().unwrap();
+            let expected = match case["writer"] == "index" {
+                true => with_version(recorded),
+                false => recorded.to_string(),
+            };
+            assert_eq!(output, Ok(expected), "{case}");
+        }
     }
 }
 
@@ -279,7 +330,11 @@ fn index_json(index: PostoIndex) -> Value {
 }
 
 fn collection_json(settings: Option<PostoCollectionSettings>) -> Value {
-    let Some(settings) = settings else {
+    let only_newer = PostoCollectionSettings {
+        newer: true,
+        ..PostoCollectionSettings::default()
+    };
+    let Some(settings) = settings.filter(|settings| *settings != only_newer) else {
         return Value::Null;
     };
     let mut map = Map::new();
@@ -326,22 +381,6 @@ fn posto_readers_match_typescript() {
             case["collection"].clone(),
             source,
         );
-    }
-}
-
-#[test]
-fn pages_config_parses_match_typescript() {
-    for case in golden()["pages"].as_array().unwrap() {
-        let source = case["source"].as_str().unwrap();
-        let parsed = parse_pages_config(source);
-        match case.get("error").and_then(Value::as_str) {
-            Some(error) => assert_eq!(parsed.unwrap_err(), error, "{source}"),
-            None => assert_same(
-                serde_json::to_value(parsed.unwrap()).unwrap(),
-                case["config"].clone(),
-                source,
-            ),
-        }
     }
 }
 

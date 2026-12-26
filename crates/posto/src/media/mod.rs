@@ -17,8 +17,9 @@ pub use credential::{CredentialInput, CredentialSubmitted};
 pub use drag::MediaDrag;
 pub use grid::file_icon;
 pub use import::{import_chosen, import_dropped};
-pub use index::MediaIndex;
+pub use index::{EntryEvent, MediaIndex};
 pub use library_pane::{LibraryEvent, LibraryPane, Wanted};
+pub use manage::ask_to_leave;
 pub use pickers::{edit_image, pick_field_image, pick_media, MediaTarget};
 pub use sidebar::{MediaFile, MediaSidebar};
 
@@ -30,7 +31,10 @@ use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use posto_backend::paths::PathExt as _;
 use posto_backend::Backend;
-use posto_core::{FileGroup, PagesConfig};
+use posto_core::project::entry_ids::{EntryIdSource, PATH_ENTRY_IDS};
+use posto_core::{FileGroup, SiteConfig};
+use posto_engine::current_file::FileChanges;
+use posto_engine::media::image_library_references::MediaOutcome;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,8 +54,22 @@ impl MediaContext {
         self.site.read(cx).root()
     }
 
-    pub fn config(&self, cx: &App) -> Arc<PagesConfig> {
+    pub fn config(&self, cx: &App) -> Arc<SiteConfig> {
         self.site.read(cx).data.schemas.config.clone()
+    }
+
+    /// How a library's entries are named.
+    pub fn entry_ids(&self, library: &str, cx: &App) -> &'static dyn EntryIdSource {
+        let data = &self.site.read(cx).data;
+        data.project.library_ids(&data.schemas.config, library)
+    }
+
+    /// The same for a place that may be a library. A folder has no entries.
+    fn library_ids_of(&self, place: &browser::Place, cx: &App) -> &'static dyn EntryIdSource {
+        match place {
+            browser::Place::Library { library, .. } => self.entry_ids(&library.collection, cx),
+            browser::Place::Folder(_) => &PATH_ENTRY_IDS,
+        }
     }
 
     pub fn groups(&self, cx: &App) -> Arc<Vec<FileGroup>> {
@@ -67,23 +85,37 @@ impl MediaContext {
     /// Runs work that moves, renames or deletes media, which can rewrite the
     /// documents that mention it. Open edits are saved first so none are lost,
     /// and everything is read again after.
+    ///
+    /// The work says which files it moved or removed.
     pub fn change<T: Send + 'static>(
         &self,
-        work: impl FnOnce(Backend) -> T + Send + 'static,
+        work: impl FnOnce(Backend) -> (T, FileChanges) + Send + 'static,
         cx: &mut App,
     ) -> Task<Option<T>> {
         let index = self.index(cx);
-        index.update(cx, |index, cx| index.save_entries(cx));
+        index.update(cx, |index, cx| index.hold(cx));
         let work = self
             .session
-            .update(cx, |session, cx| session.change_files(cx, work));
+            .update(cx, |session, cx| session.move_files(cx, work));
         let context = self.clone();
         cx.spawn(async move |cx| {
             let result = work.await;
-            cx.update(|cx| context.refresh(cx));
+            cx.update(|cx| {
+                index.update(cx, |index, cx| index.release(cx));
+                context.refresh(cx)
+            });
             result
         })
     }
+}
+
+/// The result of moving media, with what moved.
+fn with_changes(
+    result: Result<MediaOutcome, String>,
+) -> (Result<MediaOutcome, String>, FileChanges) {
+    let changes = result.as_ref().map(MediaOutcome::changes);
+    let changes = changes.unwrap_or_default();
+    (result, changes)
 }
 
 /// Asks for files to bring into the site.

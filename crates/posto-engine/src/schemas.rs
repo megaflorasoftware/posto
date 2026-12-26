@@ -1,196 +1,141 @@
-//! The site's schemas: what `.pages.yml`, the framework's own collections and
-//! `.posto/` say together.
+//! The site's schemas: what the framework's own collections and `.posto/` say
+//! together.
 
-use posto_core::pagescms::config::parse_pages_config;
 use posto_core::posto::config::{
-    merge_posto_config, parse_posto_collection, parse_posto_index, PostoConfig,
-    POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH,
+    check_posto_names, load_posto_config, merge_posto_config, PostoConfig,
 };
-use posto_core::project::adapter::ProjectAdapter;
+use posto_core::posto::places::{check_described, check_routes, settle_places};
 use posto_core::project::detect::ProjectType;
-use posto_core::{MediaEntry, PagesConfig, ProjectIo};
-use std::collections::HashSet;
+use posto_core::project::layout::SiteLayout;
+use posto_core::project::routes::FileRoute;
+use posto_core::project::{Derived, Project};
+use posto_core::schema::matching::index_names;
+use posto_core::{Diagnostic, ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Schemas {
     root: String,
-    project: ProjectType,
-    pages: Option<PagesConfig>,
-    derived: Option<PagesConfig>,
+    sources: (ProjectType, Vec<&'static str>),
+    derived: Derived,
     posto: Option<PostoConfig>,
-    /// `.pages.yml` entries first, since they say more (labels, media, widget
-    /// types), then the framework's collections as a fallback.
-    pub config: Arc<PagesConfig>,
+    /// The sources' collections with `.posto/` merged on top.
+    pub config: Arc<SiteConfig>,
     /// What couldn't be read, for the notice above the editor.
     pub error: Option<String>,
 }
 
 impl Schemas {
     /// Reads every source. One that can't be read or parsed keeps its value
-    /// from `previous`, so a half-typed config doesn't empty the sidebar, but
-    /// only if that was the same site and project type.
+    /// from `previous`, so an unreadable file doesn't empty the sidebar, but only
+    /// if that was the same site with the same sources.
     pub fn load(
         root: &str,
-        adapter: &dyn ProjectAdapter,
+        project: &Project,
         io: &dyn ProjectIo,
         previous: Option<&Schemas>,
     ) -> Schemas {
+        let sources = (project.kind(), project.source_names().collect());
         let previous =
-            previous.filter(|schemas| schemas.root == root && schemas.project == adapter.kind());
+            previous.filter(|schemas| schemas.root == root && schemas.sources == sources);
         let mut errors = Vec::new();
-        let pages = load_pages_config(root, io).unwrap_or_else(|error| {
-            errors.push(error);
-            previous.and_then(|schemas| schemas.pages.clone())
-        });
-        let derived = load_derived_config(root, adapter, io).unwrap_or_else(|error| {
-            errors.push(error);
-            previous.and_then(|schemas| schemas.derived.clone())
-        });
+        let before = previous.map(|schemas| &schemas.derived);
+        let derived = project.derive(root, io, before, &mut errors);
         let posto = load_posto_config(root, io).unwrap_or_else(|error| {
             errors.push(error);
             previous.and_then(|schemas| schemas.posto.clone())
         });
-        let config = resolve_effective_config(
-            pages.as_ref(),
-            derived.as_ref(),
-            posto.as_ref(),
-            &adapter.default_media(),
-        );
+        let layout = project.layout(root, io);
+        let mut config = resolve_effective_config(&derived, posto.as_ref(), layout);
+        if let Some(posto) = &posto {
+            let derived = (derived.config.as_ref()).map_or(&[][..], |derived| &derived.content);
+            let found = settle_places(root, &mut config, derived, posto, io);
+            if !found.is_empty() {
+                config.diagnostics.get_or_insert_default().extend(found);
+            }
+        }
+        project.settle(root, &mut config, io);
+        if let Some(posto) = &posto {
+            let found = check_described(project, root, &config, posto, io);
+            if !found.is_empty() {
+                config.diagnostics.get_or_insert_default().extend(found);
+            }
+        }
+        config.layout.index_names = index_names(&config);
         Schemas {
             root: root.to_string(),
-            project: adapter.kind(),
+            sources,
             config: Arc::new(config),
-            pages,
             derived,
             posto,
             error: (!errors.is_empty()).then(|| errors.join(" ")),
         }
     }
 
-    /// Entries `.pages.yml` defines, which win over the framework's.
-    pub fn pages(&self) -> Option<&PagesConfig> {
-        self.pages.as_ref()
-    }
-
-    /// Whether the framework's schemas exist to fall back on.
-    pub fn has_derived(&self) -> bool {
-        self.derived.is_some()
-    }
-}
-
-fn load_pages_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PagesConfig>, String> {
-    io.read_text_file_optional(&format!("{root}/.pages.yml"))?
-        .map(|source| parse_pages_config(&source))
-        .transpose()
-}
-
-fn load_derived_config(
-    root: &str,
-    adapter: &dyn ProjectAdapter,
-    io: &dyn ProjectIo,
-) -> Result<Option<PagesConfig>, String> {
-    let Some(loaded) = adapter.load_derived_config(root, io)? else {
-        return Ok(None);
-    };
-    let mut config = loaded.config;
-    let mut seen = HashSet::new();
-    let diagnostics: Vec<_> = config
-        .diagnostics
-        .take()
-        .into_iter()
-        .flatten()
-        .chain(loaded.diagnostics)
-        .filter(|diagnostic| {
-            seen.insert((
-                diagnostic.feature.clone(),
-                diagnostic.collection.clone().unwrap_or_default(),
-                diagnostic.code.clone(),
-                diagnostic.message.clone(),
-            ))
-        })
-        .collect();
-    config.diagnostics = (!diagnostics.is_empty()).then_some(diagnostics);
-    Ok(Some(config))
-}
-
-/// Preferences in `.posto/`: `index.json` for the site and
-/// `collections/<name>.json` for each collection. Malformed files count as
-/// missing; unreadable ones are errors.
-fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfig>, String> {
-    let mut config = PostoConfig::default();
-    if let Some(source) = io.read_text_file_optional(&format!("{root}/{POSTO_INDEX_PATH}"))? {
-        let index = parse_posto_index(&source);
-        config.collection_order = index.collection_order;
-        config.media_sources = index.media_sources;
-    }
-    let directory = format!("{root}/{POSTO_COLLECTIONS_DIR}");
-    for file in io
-        .list_dir_files_optional(&directory, &["json"])?
-        .unwrap_or_default()
-    {
-        let Some(name) = file.name.strip_suffix(".json") else {
-            continue;
-        };
-        let Some(source) = io.read_text_file_optional(&file.path)? else {
-            continue;
-        };
-        if let Some(settings) = parse_posto_collection(&source) {
-            config.collections.insert(name.to_string(), settings);
+    /// Reads every source again. It's the same as before unless they say
+    /// something else, which a change to one entry rarely makes them do.
+    pub fn reload(
+        self: &Arc<Self>,
+        root: &str,
+        project: &Project,
+        io: &dyn ProjectIo,
+    ) -> Arc<Self> {
+        let next = Self::load(root, project, io, Some(self));
+        match next.config == self.config && next.error == self.error {
+            true => self.clone(),
+            false => Arc::new(next),
         }
     }
-    let empty = config.collection_order.is_none()
-        && config.media_sources.is_none()
-        && config.collections.is_empty();
-    Ok((!empty).then_some(config))
+
+    /// Mistakes in `.posto/` that only show in the pages that entries make.
+    pub fn check_routes(&self, routes: &[FileRoute]) -> Vec<Diagnostic> {
+        let posto = self.posto.as_ref();
+        posto.map_or_else(Vec::new, |posto| {
+            check_routes(&self.root, &self.config, posto, routes)
+        })
+    }
+
+    /// Whether the site's sources have schemas to fall back on.
+    pub fn has_derived(&self) -> bool {
+        self.derived.config.is_some()
+    }
 }
 
-pub fn resolve_effective_config(
-    pages: Option<&PagesConfig>,
-    derived: Option<&PagesConfig>,
+fn resolve_effective_config(
+    derived: &Derived,
     posto: Option<&PostoConfig>,
-    default_media: &[MediaEntry],
-) -> PagesConfig {
-    let derived_media = derived.map_or(&[][..], |config| &config.media);
-    let configured: &[MediaEntry] = match pages {
-        Some(config) if !config.media.is_empty() => &config.media,
-        _ if !derived_media.is_empty() => derived_media,
-        _ => default_media,
-    };
-    // Media stored relative to the document stays available beside whatever is
-    // configured, unless the configuration already covers it.
-    let candidates: Vec<&MediaEntry> = derived_media.iter().chain(default_media).collect();
-    let same = |a: &MediaEntry, b: &MediaEntry| a.name == b.name || a.input == b.input;
-    let relative = candidates
-        .iter()
-        .enumerate()
-        .filter(|(index, candidate)| {
-            candidate.relative == Some(true)
-                && !configured
-                    .iter()
-                    .any(|entry| entry.relative == Some(true) && same(entry, candidate))
-                && candidates.iter().position(|other| same(other, candidate)) == Some(*index)
-        })
-        .map(|(_, candidate)| *candidate);
-    let content = |config: Option<&PagesConfig>| {
-        config.map_or_else(Vec::new, |config| config.content.clone())
-    };
-    let config = PagesConfig {
-        media: relative.chain(configured).cloned().collect(),
-        content: [content(pages), content(derived)].concat(),
-        collection_schemas: derived.and_then(|config| config.collection_schemas.clone()),
-        media_libraries: derived.and_then(|config| config.media_libraries.clone()),
-        diagnostics: derived.and_then(|config| config.diagnostics.clone()),
-        cdn_sources: None,
-    };
-    merge_posto_config(&config, posto)
+    layout: SiteLayout,
+) -> SiteConfig {
+    let derived_config = derived.config.clone().unwrap_or_default();
+    let mut config = merge_posto_config(&derived_config, posto);
+    if config.media.is_empty() {
+        config.media = layout.media();
+    }
+    config.layout = layout;
+    if let Some(posto) = posto {
+        let mut found = posto.diagnostics.clone();
+        // While the sources' collections aren't all known, any name may be
+        // one of them.
+        let unread = config.diagnostics.iter().flatten();
+        let known = !unread
+            .map(|unread| &unread.code)
+            .any(|code| code == UNREAD_COLLECTIONS);
+        if known && derived.complete {
+            found.extend(check_posto_names(&config, posto));
+        }
+        if !found.is_empty() {
+            config.diagnostics.get_or_insert_default().extend(found);
+        }
+    }
+    config
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_core::project::registry::project_adapter;
-    use posto_core::{ContentEntry, Diagnostic, DirFile, PathKind};
+    use posto_core::posto::check::NEWER_VERSION;
+    use posto_core::project::Project;
+    use posto_core::{Collection, DirFile, MediaEntry, PathKind};
     use std::collections::BTreeMap;
 
     /// Files in memory. One whose content is `None` can't be read.
@@ -240,7 +185,7 @@ mod tests {
         previous: Option<&Schemas>,
     ) -> Schemas {
         let io = Files(files.iter().copied().collect());
-        Schemas::load(root, project_adapter(kind), &io, previous)
+        Schemas::load(root, &Project::from(kind), &io, previous)
     }
 
     fn names(schemas: &Schemas) -> Vec<&str> {
@@ -262,17 +207,10 @@ mod tests {
         }
     }
 
-    fn entry(name: &str, label: Option<&str>) -> ContentEntry {
-        ContentEntry {
-            name: name.to_string(),
-            label: label.map(str::to_string),
-            path: format!("src/content/{name}"),
-            ..ContentEntry::default()
-        }
-    }
-
-    const POSTS: &str =
-        "content:\n  - name: posts\n    path: posts\n    type: collection\n    fields: []\n";
+    const POSTS: (&str, Option<&str>) = (
+        "/site/.astro/collections/posts.schema.json",
+        Some(r#"{"type":"object","properties":{"title":{"type":"string"}}}"#),
+    );
 
     #[test]
     fn skips_malformed_preferences_and_keeps_valid_ones() {
@@ -290,6 +228,41 @@ mod tests {
         let posto = schemas.posto.expect("the valid file counts");
         assert_eq!(posto.collections.keys().collect::<Vec<_>>(), ["good"]);
         assert_eq!(schemas.error, None);
+        let notices: Vec<_> = schemas.config.diagnostics.iter().flatten().collect();
+        assert_eq!(notices.len(), 3);
+        assert!(notices[0]
+            .message
+            .contains("index.json: the file isn't valid JSON"));
+        assert!(notices[1]
+            .message
+            .contains("bad.json: the file isn't valid JSON"));
+        assert!(notices[2]
+            .message
+            .contains("good.json: the file has no effect"));
+    }
+
+    /// What a later Posto wrote still counts as far as this one reads it, and only
+    /// its version is reported, as the rest may be right there.
+    #[test]
+    fn newer_settings_are_read_and_said_to_be_newer() {
+        let posts =
+            r#"{"displayName":"Writing","path":"posts","lead":1,"fields":{"a":{"type":"emoji"}}}"#;
+        let index = r#"{"version":99,"collections":{"order":["posts","gone"]},"theme":{}}"#;
+        let own = r#"{"version":99,"path":"posts","displayName":"Writing","lead":1,"fields":{"a":{"label":"A"}}}"#;
+        for files in [
+            vec![
+                ("/site/.posto/index.json", Some(index)),
+                ("/site/.posto/collections/posts.json", Some(posts)),
+            ],
+            vec![("/site/.posto/collections/posts.json", Some(own))],
+        ] {
+            let schemas = load(&files, None);
+            assert_eq!(names(&schemas), ["posts"]);
+            assert_eq!(schemas.config.content[0].label.as_deref(), Some("Writing"));
+            let found: Vec<_> = schemas.config.diagnostics.iter().flatten().collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].code, NEWER_VERSION);
+        }
     }
 
     #[test]
@@ -307,8 +280,28 @@ mod tests {
     }
 
     #[test]
+    fn settings_wait_for_a_framework_that_has_not_said_its_collections() {
+        let settings = (
+            "/site/.posto/collections/posts.json",
+            Some(r#"{"displayName":"Writing"}"#),
+        );
+        let schemas = load_at("/site", ProjectType::Astro, &[settings], None);
+        assert_eq!(schemas.config.diagnostics, None);
+        let schemas = load_at("/site", ProjectType::Astro, &[settings, POSTS], None);
+        assert_eq!(schemas.config.content[0].label.as_deref(), Some("Writing"));
+    }
+
+    #[test]
+    fn media_folders_replace_the_conventional_one() {
+        let index = r#"{"media":{"folders":[{"name":"photos","input":"static/photos","output":"/photos"}]}}"#;
+        let schemas = load(&[("/site/.posto/index.json", Some(index))], None);
+        let photos = media("photos", "static/photos", "/photos", None);
+        assert_eq!(schemas.config.media, [photos]);
+    }
+
+    #[test]
     fn keeps_the_conventional_media_folder() {
-        let schemas = load(&[("/site/.pages.yml", Some("content: []\n"))], None);
+        let schemas = load(&[], None);
         assert_eq!(
             schemas.config.media,
             [media("default", "public", "/", None)]
@@ -316,110 +309,75 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_config_keeps_the_last_good_one_for_the_same_site_only() {
-        let good = load(&[("/site/.pages.yml", Some(POSTS))], None);
+    fn an_unreadable_schema_keeps_the_last_good_one_for_the_same_site_only() {
+        let good = load_at("/site", ProjectType::Astro, &[POSTS], None);
         assert_eq!(names(&good), ["posts"]);
 
-        for broken in [Some("content: ["), None] {
-            let schemas = load(&[("/site/.pages.yml", broken)], Some(&good));
-            assert_eq!(names(&schemas), ["posts"]);
-            assert!(schemas.error.is_some());
-        }
+        let broken = [(POSTS.0, None)];
+        let schemas = load_at("/site", ProjectType::Astro, &broken, Some(&good));
+        assert_eq!(names(&schemas), ["posts"]);
+        assert!(schemas.error.is_some());
 
         let other = load_at(
             "/other",
-            ProjectType::Generic,
-            &[("/other/.pages.yml", Some("content: ["))],
+            ProjectType::Astro,
+            &[("/other/.astro/collections/posts.schema.json", None)],
             Some(&good),
         );
         assert!(names(&other).is_empty());
         assert!(other.error.is_some());
 
-        let other = load_at(
-            "/site",
-            ProjectType::Hugo,
-            &[("/site/.pages.yml", None)],
-            Some(&good),
-        );
+        let other = load_at("/site", ProjectType::Generic, &broken, Some(&good));
         assert!(names(&other).is_empty());
     }
 
     #[test]
-    fn deleting_a_config_clears_it() {
-        let good = load(&[("/site/.pages.yml", Some(POSTS))], None);
-        let schemas = load(&[], Some(&good));
+    fn deleting_the_schemas_clears_them() {
+        let good = load_at("/site", ProjectType::Astro, &[POSTS], None);
+        let schemas = load_at("/site", ProjectType::Astro, &[], Some(&good));
         assert!(names(&schemas).is_empty());
         assert_eq!(schemas.error, None);
     }
 
     #[test]
-    fn pages_config_wins_and_derived_collections_follow() {
+    fn posto_settings_merge_onto_the_derived_collections() {
         let diagnostic = Diagnostic {
             feature: "derived-config".to_string(),
             collection: None,
             code: "fixture".to_string(),
             message: "Fixture diagnostic".to_string(),
         };
-        let pages = PagesConfig {
-            media: vec![media("pages", "static/uploads", "/uploads", None)],
-            content: vec![entry("posts", Some("Pages posts"))],
-            ..PagesConfig::default()
+        let entry = |name: &str| Collection {
+            name: name.to_string(),
+            ..Collection::default()
         };
-        let derived = PagesConfig {
+        let derived = SiteConfig {
             media: vec![media("framework", "public", "/", None)],
-            content: vec![
-                entry("posts", Some("Derived posts")),
-                entry("authors", None),
-            ],
+            content: vec![entry("posts"), entry("authors")],
             diagnostics: Some(vec![diagnostic]),
-            ..PagesConfig::default()
+            ..SiteConfig::default()
         };
         let posto = PostoConfig {
             collection_order: Some(vec!["authors".to_string(), "posts".to_string()]),
             ..PostoConfig::default()
         };
-        let default = [media("default", "public", "/", None)];
-        let config = resolve_effective_config(Some(&pages), Some(&derived), Some(&posto), &default);
-        assert_eq!(config.media, pages.media);
-        let order: Vec<_> = config
-            .content
-            .iter()
-            .map(|entry| (entry.label.as_deref(), entry.order))
-            .collect();
-        let expected = [
-            (Some("Pages posts"), Some(1.)),
-            (Some("Derived posts"), Some(1.)),
-            (None, Some(0.)),
-        ];
-        assert_eq!(order, expected);
+        let said = Derived {
+            config: Some(derived.clone()),
+            complete: true,
+            ..Derived::default()
+        };
+        let config = resolve_effective_config(&said, Some(&posto), SiteLayout::default());
+        assert_eq!(config.media, derived.media);
+        let order: Vec<_> = config.content.iter().map(|entry| entry.order).collect();
+        assert_eq!(order, [Some(1.), Some(0.)]);
         assert_eq!(config.diagnostics, derived.diagnostics);
 
-        let without_media = PagesConfig {
-            media: vec![],
-            ..pages.clone()
-        };
-        let config = resolve_effective_config(Some(&without_media), Some(&derived), None, &[]);
-        assert_eq!(config.media, derived.media);
-
-        let relative = media("src", "src", "src", Some(true));
-        let derived = PagesConfig {
-            media: vec![relative.clone()],
-            ..derived
-        };
-        let config = resolve_effective_config(
-            Some(&pages),
-            Some(&derived),
-            None,
-            std::slice::from_ref(&relative),
-        );
-        assert_eq!(config.media, [relative, pages.media[0].clone()]);
-
-        let config = resolve_effective_config(None, None, None, &default);
+        let config = resolve_effective_config(&Derived::default(), None, SiteLayout::default());
         assert_eq!(
             config,
-            PagesConfig {
-                media: default.to_vec(),
-                ..PagesConfig::default()
+            SiteConfig {
+                media: SiteLayout::default().media(),
+                ..SiteConfig::default()
             }
         );
     }

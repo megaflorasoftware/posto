@@ -1,31 +1,16 @@
 //! Data files (JSON, YAML, TOML) holding collection entries, ported from
 //! `packages/core/src/project/dataDocument.ts`.
 //!
-//! YAML edits go through the frontmatter helpers, so comments survive. JSON
-//! and TOML edits change plain values, as in the TypeScript; JSON is written
-//! like `JSON.stringify(value, null, 2)`, and TOML is merged back into the
-//! document as read so its comments survive too (see `toml.rs`).
+//! Edits go through the same documents as frontmatter, so comments, formatting
+//! and the digits of large numbers survive in everything that isn't edited.
 
-mod json;
-mod toml;
-
+use crate::document::EditableDoc;
+pub use crate::document::{DocumentFormat, SetOptions};
 use crate::js::scalar_string;
-use crate::pagescms::frontmatter::{
-    append_list_item, delete_value, get_value, move_list_item, remove_list_item, set_value,
-    SetOptions,
-};
-use crate::types::PathSegment;
-use crate::yaml::YamlDoc;
+use crate::types::{Collection, EntryType, PathSegment};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DataDocumentFormat {
-    Json,
-    Yaml,
-    Toml,
-}
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataEntryLocator {
@@ -36,24 +21,28 @@ pub struct DataEntryLocator {
 
 #[derive(Clone, Debug)]
 pub struct ParsedDataDocument {
-    pub format: DataDocumentFormat,
-    /// The plain value of a JSON or TOML document (edits change it). For
-    /// YAML it is the value as parsed; read the current one with
-    /// [`ParsedDataDocument::current_value`]. `None` when parsing failed.
-    pub value: Option<Value>,
-    pub yaml: Option<YamlDoc>,
+    pub doc: EditableDoc,
     pub error: Option<String>,
-    toml: Option<toml_edit::DocumentMut>,
+    /// The file's last line has no line break.
+    is_open: bool,
 }
 
 impl ParsedDataDocument {
-    /// The document's value as it stands (`yaml.toJS()` for YAML).
-    pub fn current_value(&self) -> Option<Value> {
-        match &self.yaml {
-            Some(doc) if doc.error().is_none() => Some(doc.to_value()),
-            Some(_) => None,
-            None => self.value.clone(),
+    pub(crate) fn of(doc: EditableDoc, is_open: bool) -> Self {
+        Self {
+            error: doc.error().map(str::to_string),
+            doc,
+            is_open,
         }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    /// The document's value as it stands; `None` when parsing failed.
+    pub fn current_value(&self) -> Option<Value> {
+        self.error.is_none().then(|| self.doc.to_value())
     }
 }
 
@@ -62,7 +51,7 @@ fn is_record(value: &Value) -> bool {
 }
 
 /// Entry id/slug, coerced from a primitive. Objects/arrays aren't valid ids.
-fn entry_id(item: &Map<String, Value>) -> Option<String> {
+pub(super) fn entry_id(item: &Map<String, Value>) -> Option<String> {
     let id = match item.get("id") {
         Some(Value::Null) | None => item.get("slug"),
         some => some,
@@ -75,46 +64,19 @@ fn entry_id(item: &Map<String, Value>) -> Option<String> {
     }
 }
 
-pub fn data_document_format(path: &str) -> Option<DataDocumentFormat> {
+pub fn data_document_format(path: &str) -> Option<DocumentFormat> {
     let ext = path.rsplit('.').next()?.to_lowercase();
     match ext.as_str() {
-        "json" => Some(DataDocumentFormat::Json),
-        "yaml" | "yml" => Some(DataDocumentFormat::Yaml),
-        "toml" => Some(DataDocumentFormat::Toml),
+        "json" => Some(DocumentFormat::Json),
+        "yaml" | "yml" => Some(DocumentFormat::Yaml),
+        "toml" => Some(DocumentFormat::Toml),
         _ => None,
     }
 }
 
-pub fn parse_data_document(source: &str, format: DataDocumentFormat) -> ParsedDataDocument {
-    let mut parsed = ParsedDataDocument {
-        format,
-        value: None,
-        yaml: None,
-        error: None,
-        toml: None,
-    };
-    match format {
-        DataDocumentFormat::Yaml => {
-            let doc = YamlDoc::parse(source);
-            parsed.error = doc.error().map(str::to_string);
-            if parsed.error.is_none() {
-                parsed.value = Some(doc.to_value());
-            }
-            parsed.yaml = Some(doc);
-        }
-        DataDocumentFormat::Json => match json::parse(source) {
-            Ok(value) => parsed.value = Some(value),
-            Err(error) => parsed.error = Some(error),
-        },
-        DataDocumentFormat::Toml => match toml::parse(source) {
-            Ok((doc, value)) => {
-                parsed.value = Some(value);
-                parsed.toml = Some(doc);
-            }
-            Err(error) => parsed.error = Some(error),
-        },
-    }
-    parsed
+pub fn parse_data_document(source: &str, format: DocumentFormat) -> ParsedDataDocument {
+    let is_open = !source.is_empty() && !source.ends_with('\n');
+    ParsedDataDocument::of(EditableDoc::parse(source, format), is_open)
 }
 
 /// Entry objects accepted by Astro's file loader: a root array with id/slug,
@@ -164,105 +126,90 @@ pub fn data_document_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocato
     }
 }
 
-fn plain_at(value: &Value, path: &[PathSegment]) -> Option<Value> {
-    let mut current = value;
-    for segment in path {
-        current = match (current, segment) {
-            (Value::Object(map), PathSegment::Key(key)) => map.get(key)?,
-            (Value::Array(items), PathSegment::Index(index)) => items.get(*index)?,
-            // `array["key"]` and `object[0]` are undefined for plain JSON.
-            (Value::Object(map), PathSegment::Index(index)) => map.get(&index.to_string())?,
-            _ => return None,
-        };
-    }
-    Some(current.clone())
+/// The list that has a document's entries: all of it, or the only list in a map
+/// without records of its own, as TOML can't have a list at the top.
+fn entry_list(root: &Value) -> Option<(Vec<PathSegment>, &Vec<Value>)> {
+    let map = match root {
+        Value::Array(items) => return Some((Vec::new(), items)),
+        root => root.as_object()?,
+    };
+    let mut lists = map.iter().filter(|(_, value)| value.is_array());
+    let (Some((key, Value::Array(items))), None) = (lists.next(), lists.next()) else {
+        return None;
+    };
+    let mut others = map.iter().filter(|(key, _)| *key != "$schema");
+    let has_records = others.any(|(_, value)| is_record(value));
+    (!has_records).then(|| (vec![key.as_str().into()], items))
 }
 
-fn value_at(parsed: &ParsedDataDocument, path: &[PathSegment]) -> Option<Value> {
-    match &parsed.yaml {
-        Some(doc) => get_value(doc, path),
-        None => plain_at(parsed.value.as_ref()?, path),
+/// Whether the entries of a document are records in a list that don't all have
+/// an ID of their own, so that only their place tells them apart. `None` for an
+/// empty list, which doesn't say.
+pub fn goes_by_place(parsed: &ParsedDataDocument) -> Option<bool> {
+    let root = parsed.current_value()?;
+    let Some((_, items)) = entry_list(&root) else {
+        return Some(false);
+    };
+    if items.is_empty() {
+        return None;
     }
+    let records = items.iter().filter(|item| is_record(item)).count();
+    let entries = data_document_entries(parsed);
+    let ids: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    Some(ids.len() < records)
+}
+
+/// Every record of a document's list, by its place counted from 1.
+pub(crate) fn positional_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocator> {
+    let root = parsed.current_value().unwrap_or_default();
+    let Some((list, items)) = entry_list(&root) else {
+        return Vec::new();
+    };
+    let records = items.iter().enumerate().filter(|(_, item)| is_record(item));
+    records
+        .map(|(index, _)| DataEntryLocator {
+            id: (index + 1).to_string(),
+            path: [&list[..], &[PathSegment::Index(index)]].concat(),
+        })
+        .collect()
+}
+
+pub fn is_positional(collection: &Collection) -> bool {
+    let data_file = collection.data_file.as_ref();
+    data_file.is_some_and(|file| file.positional == Some(true))
+}
+
+/// A collection's entries in its document, or all of the document when the
+/// collection is that one file, such as a site's settings.
+pub fn collection_entries(
+    collection: &Collection,
+    parsed: &ParsedDataDocument,
+) -> Vec<DataEntryLocator> {
+    if is_positional(collection) {
+        return positional_entries(parsed);
+    }
+    if collection.kind != EntryType::File {
+        return data_document_entries(parsed);
+    }
+    let name = collection.path.rsplit('/').next().unwrap_or_default();
+    let entry = DataEntryLocator {
+        id: name.to_string(),
+        path: Vec::new(),
+    };
+    let is_entry = parsed
+        .current_value()
+        .is_some_and(|value| is_record(&value));
+    is_entry.then_some(entry).into_iter().collect()
 }
 
 pub fn data_entry_values(
     parsed: &ParsedDataDocument,
     locator: &DataEntryLocator,
 ) -> Option<Map<String, Value>> {
-    match value_at(parsed, &locator.path)? {
+    match parsed.doc.get(&locator.path)? {
         Value::Object(map) => Some(map),
         _ => None,
     }
-}
-
-/// The container that holds `path`'s last step, without creating anything.
-fn parent_at<'v>(root: &'v mut Value, path: &[PathSegment]) -> Option<&'v mut Value> {
-    let (_, parents) = path.split_last()?;
-    let mut current = root;
-    for segment in parents {
-        current = child_mut(current, segment)?;
-    }
-    (current.is_object() || current.is_array()).then_some(current)
-}
-
-fn child_mut<'v>(value: &'v mut Value, segment: &PathSegment) -> Option<&'v mut Value> {
-    match (value, segment) {
-        (Value::Object(map), PathSegment::Key(key)) => map.get_mut(key),
-        (Value::Object(map), PathSegment::Index(index)) => map.get_mut(&index.to_string()),
-        (Value::Array(items), PathSegment::Index(index)) => items.get_mut(*index),
-        _ => None,
-    }
-}
-
-/// `ensureParent`: walks to `path`'s parent, replacing anything that isn't an
-/// object along the way with `[]` (before an index) or `{}`.
-fn ensure_parent<'v>(root: &'v mut Value, path: &[PathSegment]) -> Option<&'v mut Value> {
-    if path.is_empty() || !(root.is_object() || root.is_array()) {
-        return None;
-    }
-    let mut current = root;
-    for (index, segment) in path[..path.len() - 1].iter().enumerate() {
-        let next_is_index = matches!(path[index + 1], PathSegment::Index(_));
-        let fresh = || {
-            if next_is_index {
-                Value::Array(Vec::new())
-            } else {
-                Value::Object(Map::new())
-            }
-        };
-        let needs_fresh = match child_mut(current, segment) {
-            Some(child) => !(child.is_object() || child.is_array()),
-            None => true,
-        };
-        if needs_fresh {
-            assign(current, segment, fresh())?;
-        }
-        current = child_mut(current, segment)?;
-    }
-    Some(current)
-}
-
-/// `parent[key] = value`. An index past the end of an array leaves holes,
-/// which JSON writes as null.
-fn assign(parent: &mut Value, segment: &PathSegment, value: Value) -> Option<()> {
-    match (parent, segment) {
-        (Value::Object(map), PathSegment::Key(key)) => {
-            map.insert(key.clone(), value);
-        }
-        (Value::Object(map), PathSegment::Index(index)) => {
-            map.insert(index.to_string(), value);
-        }
-        (Value::Array(items), PathSegment::Index(index)) => {
-            if *index >= items.len() {
-                items.resize(*index + 1, Value::Null);
-            }
-            items[*index] = value;
-        }
-        // A named property on an array never reaches JSON.
-        (Value::Array(_), PathSegment::Key(_)) => return None,
-        _ => return None,
-    }
-    Some(())
 }
 
 pub fn set_data_value(
@@ -271,94 +218,19 @@ pub fn set_data_value(
     value: &Value,
     options: SetOptions,
 ) {
-    if let Some(doc) = &mut parsed.yaml {
-        set_value(doc, path, value, options);
-        return;
-    }
-    let Some(root) = parsed.value.as_mut() else {
-        return;
-    };
-    let Some(last) = path.last() else {
-        return;
-    };
-    if let Some(parent) = ensure_parent(root, path) {
-        assign(parent, last, crate::yaml::js_value(value));
-    }
+    parsed.doc.set(path, value, options);
 }
 
 pub fn delete_data_value(parsed: &mut ParsedDataDocument, path: &[PathSegment]) {
-    if let Some(doc) = &mut parsed.yaml {
-        delete_value(doc, path);
-        return;
-    }
-    let Some(root) = parsed.value.as_mut() else {
-        return;
-    };
-    let Some(parent) = parent_at(root, path) else {
-        return;
-    };
-    match (parent, path.last()) {
-        (Value::Object(map), Some(PathSegment::Key(key))) => {
-            map.shift_remove(key);
-        }
-        (Value::Object(map), Some(PathSegment::Index(index))) => {
-            map.shift_remove(&index.to_string());
-        }
-        // `delete array[i]` leaves a hole, which JSON writes as null.
-        (Value::Array(items), Some(PathSegment::Index(index))) => {
-            if let Some(item) = items.get_mut(*index) {
-                *item = Value::Null;
-            }
-        }
-        _ => {}
-    }
+    parsed.doc.delete(path);
 }
 
 pub fn append_data_list_item(parsed: &mut ParsedDataDocument, path: &[PathSegment], value: &Value) {
-    if let Some(doc) = &mut parsed.yaml {
-        append_list_item(doc, path, value);
-        return;
-    }
-    let pushed = parsed
-        .value
-        .as_mut()
-        .and_then(|root| value_mut(root, path))
-        .and_then(Value::as_array_mut)
-        .map(|items| items.push(crate::yaml::js_value(value)))
-        .is_some();
-    if !pushed {
-        set_data_value(
-            parsed,
-            path,
-            &Value::Array(vec![value.clone()]),
-            SetOptions::default(),
-        );
-    }
-}
-
-fn value_mut<'v>(root: &'v mut Value, path: &[PathSegment]) -> Option<&'v mut Value> {
-    let mut current = root;
-    for segment in path {
-        current = child_mut(current, segment)?;
-    }
-    Some(current)
+    parsed.doc.push(path, value);
 }
 
 pub fn remove_data_list_item(parsed: &mut ParsedDataDocument, path: &[PathSegment], index: usize) {
-    if let Some(doc) = &mut parsed.yaml {
-        remove_list_item(doc, path, index);
-        return;
-    }
-    if let Some(items) = parsed
-        .value
-        .as_mut()
-        .and_then(|root| value_mut(root, path))
-        .and_then(Value::as_array_mut)
-    {
-        if index < items.len() {
-            items.remove(index);
-        }
-    }
+    parsed.doc.remove_item(path, index);
 }
 
 pub fn move_data_list_item(
@@ -367,57 +239,33 @@ pub fn move_data_list_item(
     from: usize,
     to: usize,
 ) {
-    if let Some(doc) = &mut parsed.yaml {
-        move_list_item(doc, path, from, to);
-        return;
-    }
-    if let Some(items) = parsed
-        .value
-        .as_mut()
-        .and_then(|root| value_mut(root, path))
-        .and_then(Value::as_array_mut)
-    {
-        if from < items.len() && to < items.len() {
-            let item = items.remove(from);
-            items.insert(to, item);
-        }
-    }
+    parsed.doc.move_item(path, from, to);
 }
 
+/// The document's text, which ends as the file did: with a line break, or
+/// without.
 pub fn serialize_data_document(parsed: &ParsedDataDocument) -> String {
-    if let Some(doc) = &parsed.yaml {
-        return doc.to_yaml();
+    let mut text = match &parsed.doc {
+        EditableDoc::Yaml(doc) => doc.to_yaml(),
+        doc => doc.source().to_string(),
+    };
+    if !parsed.is_open {
+        return text;
     }
-    let value = parsed.value.clone().unwrap_or(Value::Null);
-    match (parsed.format, &parsed.toml) {
-        (DataDocumentFormat::Toml, Some(doc)) => toml::write(doc, &value),
-        _ => format!("{}\n", json::stringify(&value)),
+    let end = text.strip_suffix('\n');
+    let end = end.map(|text| text.strip_suffix('\r').unwrap_or(text));
+    if let Some(end) = end {
+        // It can be a part of the last value.
+        let same = EditableDoc::parse(end, parsed.doc.format());
+        if same.error() == parsed.doc.error() && same.to_value() == parsed.doc.to_value() {
+            text.truncate(end.len());
+        }
     }
+    text
 }
 
 pub fn remove_data_entry(parsed: &mut ParsedDataDocument, locator: &DataEntryLocator) {
-    let Some((last, parent_path)) = locator.path.split_last() else {
-        return;
-    };
-    if let Some(doc) = &mut parsed.yaml {
-        match last {
-            PathSegment::Index(index) => remove_list_item(doc, parent_path, *index),
-            PathSegment::Key(_) => delete_value(doc, &locator.path),
-        }
-        return;
-    }
-    let Some(root) = parsed.value.as_mut() else {
-        return;
-    };
-    match (parent_at(root, &locator.path), last) {
-        (Some(Value::Array(items)), PathSegment::Index(index)) if *index < items.len() => {
-            items.remove(*index);
-        }
-        (Some(Value::Object(map)), PathSegment::Key(key)) => {
-            map.shift_remove(key);
-        }
-        _ => {}
-    }
+    parsed.doc.delete(&locator.path);
 }
 
 /// `String(value.id ?? value.slug)`.
@@ -437,6 +285,20 @@ fn new_entry_id(value: &Map<String, Value>) -> String {
             .join(","),
         Some(scalar) => scalar_string(scalar),
     }
+}
+
+/// Adds an entry to a [positional](crate::types::DataFile::positional) list.
+pub fn append_positional_entry(
+    parsed: &mut ParsedDataDocument,
+    value: &Map<String, Value>,
+) -> Option<DataEntryLocator> {
+    let root = parsed.current_value()?;
+    let (list, items) = entry_list(&root)?;
+    append_data_list_item(parsed, &list, &Value::Object(value.clone()));
+    Some(DataEntryLocator {
+        id: (items.len() + 1).to_string(),
+        path: [&list[..], &[PathSegment::Index(items.len())]].concat(),
+    })
 }
 
 /// Adds an entry where the document keeps them and returns where it went.

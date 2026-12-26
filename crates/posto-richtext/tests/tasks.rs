@@ -3,14 +3,14 @@
 use posto_richtext::clipboard::{copy, paste, PasteInput};
 use posto_richtext::commands::{keymap::handle_key, run, Command};
 use posto_richtext::document::LoadedBody;
-use posto_richtext::markdown::{serialize, MarkdownOptions};
+use posto_richtext::markdown::{serialize, BodySyntax};
 use posto_richtext::model::check;
 use posto_richtext::state::{EditorConfig, EditorState, Selection};
 
 /// Presses `key` where `|` is in `markdown`, and returns what that saves.
 #[track_caller]
 fn press(key: &str, markdown: &str) -> String {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = &BodySyntax::MARKDOWN;
     let doc = LoadedBody::load(markdown, options).doc;
     let mut caret = None;
     doc.nodes_between(0, doc.content_size(), |node, position, _, _| {
@@ -56,7 +56,7 @@ fn tasks_survive_nesting() {
 
 #[test]
 fn leaving_a_nested_task_adds_one_to_the_list_around_it() {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = &BodySyntax::MARKDOWN;
     let doc = LoadedBody::load("- [x] a\n  - [ ] b", options).doc;
     // At the end of "b", then out of the item Enter made.
     let state = EditorState::with_selection(
@@ -73,7 +73,7 @@ fn leaving_a_nested_task_adds_one_to_the_list_around_it() {
 
 #[test]
 fn tasks_survive_the_clipboard_and_changing_lists() {
-    let options = MarkdownOptions::MARKDOWN;
+    let options = &BodySyntax::MARKDOWN;
     let markdown = "- [x] a\n- [ ] b";
     let doc = LoadedBody::load(markdown, options).doc;
     let end = doc.content_size();

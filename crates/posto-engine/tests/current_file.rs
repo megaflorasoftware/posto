@@ -2,11 +2,12 @@
 //! interleavings, and a randomized run against an in-memory disk.
 
 use posto_backend::save::merge;
-use posto_core::{DataEntryRef, DataFormat, FileEntry};
+use posto_core::FileEntry;
 use posto_engine::current_file::{
     CloseOutcome, CurrentFile, FileEvent, RequestId, SaveState, Step, StepKind, StepOutput,
     StepResult,
 };
+use posto_engine::file_groups::data_group;
 use std::collections::BTreeMap;
 
 /// Files in memory, with every step the machine ran.
@@ -37,6 +38,7 @@ impl Disk {
                 path,
                 content,
                 base,
+                ..
             } => {
                 match (self.files.get(path), base) {
                     (None, _) => self.resurrections.push(path.clone()),
@@ -171,7 +173,8 @@ fn queues_a_rename_behind_an_in_flight_save() {
         StepKind::Write {
             path: "/site/old.md".into(),
             content: "changed".into(),
-            base: Some("disk:old".into())
+            base: Some("disk:old".into()),
+            entry: None,
         }
     );
 
@@ -206,7 +209,8 @@ fn flushes_pending_edits_to_the_old_file_before_opening_another() {
             StepKind::Write {
                 path: "/site/old.md".into(),
                 content: "changed".into(),
-                base: Some("disk:old".into())
+                base: Some("disk:old".into()),
+                entry: None,
             },
             StepKind::Read {
                 path: "/site/next.md".into()
@@ -224,7 +228,7 @@ fn an_immediate_flush_writes_the_latest_edit() {
     open(&mut file, &mut disk, "/site/post.md");
 
     file.on_edit("first".into());
-    file.on_form_edit("latest form edit".into(), true);
+    file.on_edit("latest form edit".into());
     let flush = file.flush_pending_save();
     let events = settle(&mut file, &mut disk);
 
@@ -234,23 +238,6 @@ fn an_immediate_flush_writes_the_latest_edit() {
     );
     assert!(events.contains(&FileEvent::Flushed { request: flush }));
     assert_eq!(file.save_state(), SaveState::Saved);
-}
-
-#[test]
-fn an_invalid_form_edit_updates_the_content_without_saving() {
-    let mut disk = site();
-    let mut file = CurrentFile::new();
-    open(&mut file, &mut disk, "/site/post.md");
-
-    let token = file.on_edit("valid".into());
-    assert!(file.on_form_edit("invalid draft".into(), false).is_none());
-    file.autosave_elapsed(token);
-    file.flush_pending_save();
-    settle(&mut file, &mut disk);
-
-    assert_eq!(file.content(), "invalid draft");
-    assert_eq!(file.save_state(), SaveState::Invalid);
-    assert!(disk.writes().is_empty());
 }
 
 #[test]
@@ -295,15 +282,18 @@ fn reloading_does_not_clobber_a_pending_edit() {
 }
 
 #[test]
-fn reloading_does_not_clobber_an_invalid_draft_or_a_failed_save() {
+fn reloading_does_not_clobber_a_failed_save() {
     let mut disk = site();
     let mut file = CurrentFile::new();
     open(&mut file, &mut disk, "/site/post.md");
-    file.on_form_edit("invalid draft".into(), false);
+    let token = file.on_edit("unsaved".into());
+    file.autosave_elapsed(token);
+    let write = hold(&mut file);
+    file.finish(write.id, Err("disk full".into()));
     disk.files.insert("/site/post.md".into(), "pulled".into());
     file.reload_from_disk();
     settle(&mut file, &mut disk);
-    assert_eq!(file.content(), "invalid draft");
+    assert_eq!(file.content(), "unsaved");
 }
 
 #[test]
@@ -405,21 +395,6 @@ fn closing_after_save_writes_pending_edits_before_closing() {
     assert_eq!(close_outcome(&events, close), Some(CloseOutcome::Closed));
     assert_eq!(disk.writes(), [("/site/post.md".into(), "changed".into())]);
     assert_eq!(file.file_path(), None);
-}
-
-#[test]
-fn closing_keeps_a_file_open_when_its_edits_could_not_be_saved() {
-    let mut disk = site();
-    let mut file = CurrentFile::new();
-    open(&mut file, &mut disk, "/site/post.md");
-    file.on_form_edit("invalid draft".into(), false);
-
-    let close = file.close_file_after_save();
-    let events = settle(&mut file, &mut disk);
-
-    assert_eq!(close_outcome(&events, close), Some(CloseOutcome::Unsaved));
-    assert_eq!(file.file_path(), Some("/site/post.md"));
-    assert_eq!(file.content(), "invalid draft");
 }
 
 #[test]
@@ -596,39 +571,38 @@ fn a_failed_open_keeps_the_previous_file() {
     assert!(!file.is_opening());
 }
 
-fn data_entry(id: &str, index: usize) -> FileEntry {
-    FileEntry {
-        name: id.into(),
-        path: "/site/data/authors.json".into(),
-        key: Some(format!("/site/data/authors.json#authors:{index}")),
-        data_entry: Some(DataEntryRef {
-            collection: "authors".into(),
-            id: id.into(),
-            path: vec![index.into()],
-            format: DataFormat::Json,
-        }),
-        ..FileEntry::default()
-    }
+const AUTHORS: &str = r#"[{"id": "ada"}, {"id": "bob"}]"#;
+
+fn data_entry(content: &str, id: &str) -> FileEntry {
+    let collection = serde_json::from_value(serde_json::json!({
+        "name": "authors", "type": "collection", "path": "data",
+        "dataFile": {"format": "json", "path": "data/authors.json"}, "fields": []
+    }))
+    .expect("collection");
+    let group = data_group("/site", &collection, content).expect("group");
+    let mut files = group.files.into_iter();
+    files.find(|file| file.name == id).expect("an entry")
 }
 
 #[test]
 fn switching_between_entries_of_one_document_saves_without_rereading() {
-    let mut disk = Disk::with(&[("/site/data/authors.json", "[]")]);
+    let mut disk = Disk::with(&[("/site/data/authors.json", AUTHORS)]);
     let mut file = CurrentFile::new();
-    file.open_file(data_entry("ada", 0));
+    file.open_file(data_entry(AUTHORS, "ada"));
     settle(&mut file, &mut disk);
-    file.on_edit("[1]".into());
+    let edited = AUTHORS.replace("\"ada\"", "\"ada\", \"n\": 1");
+    file.on_edit(edited.clone());
 
-    file.open_file(data_entry("bob", 1));
+    file.open_file(data_entry(AUTHORS, "bob"));
     let events = settle(&mut file, &mut disk);
 
     assert_eq!(disk.count(|kind| matches!(kind, StepKind::Read { .. })), 1);
-    assert_eq!(disk.files["/site/data/authors.json"], "[1]");
+    assert_eq!(disk.files["/site/data/authors.json"], edited);
     assert_eq!(
         file.data_entry().map(|entry| entry.id.as_str()),
         Some("bob")
     );
-    assert!(matches!(&events[..], [.., FileEvent::Opened { content, .. }] if content == "[1]"));
+    assert!(matches!(&events[..], [.., FileEvent::Opened { content, .. }] if *content == edited));
 }
 
 #[test]
@@ -677,21 +651,20 @@ fn a_failed_delete_saves_the_edit_it_dropped() {
 
 #[test]
 fn deleting_another_entry_of_the_open_document_reloads_it() {
-    let mut disk = Disk::with(&[("/site/data/authors.json", "[ada, bob]")]);
+    let mut disk = Disk::with(&[("/site/data/authors.json", AUTHORS)]);
     let mut file = CurrentFile::new();
-    file.open_file(data_entry("bob", 1));
+    file.open_file(data_entry(AUTHORS, "bob"));
     settle(&mut file, &mut disk);
-    file.delete_file(data_entry("ada", 0));
+    assert_eq!(file.active_key(), Some("/site/data/authors.json#authors:1"));
+    file.delete_file(data_entry(AUTHORS, "ada"));
     let delete = hold(&mut file);
+    let left = r#"[{"id": "bob"}]"#;
     disk.files
-        .insert("/site/data/authors.json".into(), "[bob]".into());
+        .insert("/site/data/authors.json".into(), left.into());
     file.finish(delete.id, Ok(StepOutput::Done));
     settle(&mut file, &mut disk);
-    assert_eq!(file.content(), "[bob]");
-    assert_eq!(
-        file.data_entry().map(|entry| entry.id.as_str()),
-        Some("bob")
-    );
+    assert_eq!(file.content(), left);
+    assert_eq!(file.active_key(), Some("/site/data/authors.json#authors:0"));
 }
 
 #[test]
@@ -922,12 +895,7 @@ impl Lcg {
 }
 
 /// Checks events from the randomized run as they come.
-fn track(
-    events: &[FileEvent],
-    disk: &Disk,
-    last_edit: &mut BTreeMap<char, (String, bool)>,
-    seed: u64,
-) {
+fn track(events: &[FileEvent], disk: &Disk, last_edit: &mut BTreeMap<char, String>, seed: u64) {
     for event in events {
         match event {
             FileEvent::Saved { path, content } => {
@@ -941,16 +909,14 @@ fn track(
                 }
             }
             FileEvent::Opened { content, .. } => {
-                // Reopening reads every valid edit back. An invalid draft is
-                // dropped when its file is switched away from, as in the
-                // TypeScript.
+                // Reopening reads every edit back.
                 let Some(identity) = content.chars().next() else {
                     continue;
                 };
-                if let Some((last, true)) = last_edit.get(&identity) {
+                if let Some(last) = last_edit.get(&identity) {
                     assert_eq!(last, content, "seed {seed}: reopened {identity}");
                 }
-                last_edit.insert(identity, (content.clone(), true));
+                last_edit.insert(identity, content.clone());
             }
             _ => {}
         }
@@ -960,7 +926,7 @@ fn track(
 /// Random edits, timers, opens, renames, reloads, closes and step results.
 /// Every file's content starts with its identity; whatever happens, a write
 /// must go to the file it was typed into, never recreate a moved file, and
-/// the last valid edit to each file must end up on disk.
+/// the last edit to each file must end up on disk.
 #[test]
 fn random_interleavings_never_lose_or_misdirect_typing() {
     for seed in 0..500 {
@@ -969,8 +935,8 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
         let mut file = CurrentFile::new();
         let mut tokens = Vec::new();
         let mut held: Option<Step> = None;
-        // Per identity: the last edit, and whether it was valid.
-        let mut last_edit: BTreeMap<char, (String, bool)> = BTreeMap::new();
+        // The last edit, per identity.
+        let mut last_edit: BTreeMap<char, String> = BTreeMap::new();
         let mut counter = 0;
         let mut renames = 0;
 
@@ -985,11 +951,8 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
                     if let Some(identity) = open {
                         counter += 1;
                         let content = format!("{identity}:{counter}");
-                        let valid = rng.next(5) != 0;
-                        if let Some(token) = file.on_form_edit(content.clone(), valid) {
-                            tokens.push(token);
-                        }
-                        last_edit.insert(identity, (content, valid));
+                        tokens.push(file.on_edit(content.clone()));
+                        last_edit.insert(identity, content);
                     }
                 }
                 2 => {
@@ -1054,25 +1017,13 @@ fn random_interleavings_never_lose_or_misdirect_typing() {
             disk.resurrections
         );
         assert_eq!(disk.files.len(), 3, "seed {seed}: no files appeared");
-        for (identity, (content, valid)) in &last_edit {
+        for (identity, content) in &last_edit {
             let on_disk = disk
                 .files
                 .values()
                 .find(|text| text.starts_with(*identity))
                 .expect("every file still exists");
-            let open_identity = file
-                .content()
-                .chars()
-                .next()
-                .filter(|_| file.file_path().is_some());
-            if *valid {
-                assert_eq!(
-                    on_disk, content,
-                    "seed {seed}: last valid edit to {identity}"
-                );
-            } else if open_identity == Some(*identity) {
-                assert_eq!(file.content(), content, "seed {seed}: invalid draft kept");
-            }
+            assert_eq!(on_disk, content, "seed {seed}: last edit to {identity}");
         }
     }
 }

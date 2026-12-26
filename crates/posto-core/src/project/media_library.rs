@@ -3,10 +3,10 @@
 
 use crate::jsext::{js_key_order, js_trim, parse_json, stringify_pretty};
 use crate::media::sources::{is_remote_media_url, ImageDimensions};
-use crate::pagescms::validate::validate_form;
 use crate::posto::annotations::{fields_with_default, image_fields, AnnotatedField, FieldDefault};
 use crate::project::entry_ids::path_entry_id;
-use crate::types::{Field, MediaLibrary, MetadataExtension};
+use crate::schema::validate::validate_form;
+use crate::types::{Field, MediaLibrary, MetadataExtension, ProjectIo};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -140,7 +140,7 @@ fn is_absolute(path: &str) -> bool {
 }
 
 fn normalize(path: &str) -> String {
-    crate::pagescms::config::normalize_path(path)
+    crate::media::paths::normalize_path(path)
 }
 
 fn join(parts: &[&str]) -> String {
@@ -156,7 +156,7 @@ fn join(parts: &[&str]) -> String {
 }
 
 fn dirname(path: &str) -> String {
-    crate::pagescms::config::path_dirname(path)
+    crate::media::paths::path_dirname(path)
 }
 
 fn basename(path: &str) -> String {
@@ -327,6 +327,47 @@ pub fn parse_image_library_metadata(
         Value::Object(metadata) => Some(metadata),
         _ => None,
     }
+}
+
+/// How many entries say enough about all of them.
+const ENTRIES_TO_ASK: usize = 24;
+
+/// Whether most data files in `folder` have no image of their own: one beside
+/// them by the same name, or one that was published to a CDN. Without any
+/// files, there's nothing that says so.
+pub fn has_images_elsewhere(
+    folder: &str,
+    image_field: &[String],
+    is_entry: impl Fn(&str) -> bool,
+    io: &dyn ProjectIo,
+) -> bool {
+    let listed = io.list_dir_files_optional(folder, &["yml", "yaml", "json"]);
+    let listed = listed.ok().flatten().unwrap_or_default().into_iter();
+    let paths = listed.map(|file| file.path).filter(|path| {
+        let inside = path.strip_prefix(folder);
+        inside.is_some_and(|inside| is_entry(inside.trim_start_matches('/')))
+    });
+    let paths: Vec<String> = paths.collect();
+    let step = paths.len().div_ceil(ENTRIES_TO_ASK).max(1);
+    let (mut entries, mut own) = (0, 0);
+    for path in paths.iter().step_by(step) {
+        let source = io.read_text_file_optional(path).ok().flatten();
+        let read = source.zip(metadata_format(path));
+        let Some(entry) =
+            read.and_then(|(source, format)| parse_image_library_metadata(&source, format))
+        else {
+            continue;
+        };
+        entries += 1;
+        let image = value_at(&entry, image_field).and_then(Value::as_str);
+        own += usize::from(image.is_some_and(|image| is_own_image(path, js_trim(image))));
+    }
+    own * 2 < entries
+}
+
+fn is_own_image(entry: &str, image: &str) -> bool {
+    let stem = |path: &str| path.rsplit_once('.').map(|(stem, _)| stem.to_string());
+    is_remote_media_url(image) || stem(&join(&[&dirname(entry), image])) == stem(&normalize(entry))
 }
 
 /// `JSON.stringify(metadata, null, 2)` or `YAML.stringify(metadata, { lineWidth: 0 })`.
@@ -641,20 +682,20 @@ pub fn with_image_details(
     next
 }
 
-fn defaults(fields: &[Field], supplied: &Map<String, Value>) -> Map<String, Value> {
-    let mut result = supplied.clone();
+/// `supplied` with the defaults of the keys it doesn't have. `None` is an
+/// object that isn't there, which only a default of its own creates.
+fn defaults(fields: &[Field], supplied: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut result = supplied.cloned().unwrap_or_default();
     for field in fields {
         if !result.contains_key(&field.name) {
             if let Some(default) = &field.default {
                 result.insert(field.name.clone(), default.clone());
+            } else if field.options.empty_as_null == Some(true) && supplied.is_some() {
+                result.insert(field.name.clone(), Value::Null);
             }
         }
         if field.kind == "object" {
-            let empty = Map::new();
-            let child = result
-                .get(&field.name)
-                .and_then(Value::as_object)
-                .unwrap_or(&empty);
+            let child = result.get(&field.name).and_then(Value::as_object);
             let with_defaults = defaults(field.fields.as_deref().unwrap_or_default(), child);
             if !with_defaults.is_empty() {
                 result.insert(field.name.clone(), Value::Object(with_defaults));
@@ -674,6 +715,18 @@ fn normalized_filename(requested: &str) -> Option<String> {
     let safe = UNSAFE.replace_all(&spaced, "-");
     let name = DASHES.replace_all(&safe, "-").into_owned();
     (!name.is_empty() && name != "." && name != ".." && !name.starts_with('.')).then_some(name)
+}
+
+/// What the entry of an image imported as `filename` says.
+pub fn imported_metadata(
+    library: &MediaLibrary,
+    supplied: &Map<String, Value>,
+    filename: &str,
+) -> Map<String, Value> {
+    let mut metadata = defaults(&library.fields, Some(supplied));
+    let image = Value::String(format!("./{filename}"));
+    set_at(&mut metadata, &library.image_field_path, image);
+    metadata
 }
 
 /// Produces a deterministic, validated import plan without touching disk.
@@ -777,15 +830,8 @@ pub fn plan_media_import(input: &PlanMediaImportInput) -> Result<MediaImportPlan
             format!("Astro entry ID already exists: {entry_id}"),
         ));
     }
-    let mut metadata = defaults(
-        &library.fields,
-        input.metadata.as_ref().unwrap_or(&Map::new()),
-    );
-    set_at(
-        &mut metadata,
-        &library.image_field_path,
-        Value::String(format!("./{filename}")),
-    );
+    let supplied = input.metadata.clone().unwrap_or_default();
+    let metadata = imported_metadata(library, &supplied, &filename);
     for (path, message) in validate_form(&library.fields, &metadata) {
         issues.push(MediaPlanIssue {
             code: Validation,

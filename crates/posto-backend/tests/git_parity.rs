@@ -8,123 +8,11 @@
 // real credential store, so they don't run there.
 #![cfg(not(feature = "mobile"))]
 
+mod git_common;
+
+use git_common::*;
 use posto_backend::git::Client;
-use std::path::{Path, PathBuf};
-
-struct Fixture {
-    #[allow(dead_code)]
-    dir: tempfile::TempDir,
-    /// The user's clone (what posto operates on).
-    local: PathBuf,
-    /// A second clone standing in for "someone else" / the server side.
-    other: PathBuf,
-    origin: PathBuf,
-}
-
-fn init_user(repo: &git2::Repository, name: &str) {
-    let mut config = repo.config().unwrap();
-    config.set_str("user.name", name).unwrap();
-    config
-        .set_str("user.email", &format!("{name}@example.com"))
-        .unwrap();
-}
-
-fn commit_all(repo_path: &Path, message: &str) {
-    let repo = git2::Repository::open(repo_path).unwrap();
-    let mut index = repo.index().unwrap();
-    index
-        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
-        .unwrap();
-    index.update_all(["*"].iter(), None).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let sig = repo.signature().unwrap();
-    let parents: Vec<git2::Commit> = repo
-        .head()
-        .ok()
-        .and_then(|h| h.peel_to_commit().ok())
-        .into_iter()
-        .collect();
-    let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
-    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)
-        .unwrap();
-}
-
-fn push(repo_path: &Path) {
-    let repo = git2::Repository::open(repo_path).unwrap();
-    let mut remote = repo.find_remote("origin").unwrap();
-    remote
-        .push(&["refs/heads/main:refs/heads/main"], None)
-        .unwrap();
-    // Keep the remote-tracking ref current, as a fetch would.
-    repo.reference(
-        "refs/remotes/origin/main",
-        repo.head().unwrap().target().unwrap(),
-        true,
-        "test push",
-    )
-    .unwrap();
-}
-
-fn write(root: &Path, rel: &str, content: &str) {
-    let path = root.join(rel);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, content).unwrap();
-}
-
-fn read(root: &Path, rel: &str) -> String {
-    std::fs::read_to_string(root.join(rel)).unwrap()
-}
-
-fn clone(origin: &Path, dest: &Path, user: &str) -> git2::Repository {
-    let repo = git2::build::RepoBuilder::new()
-        .clone(origin.to_str().unwrap(), dest)
-        .unwrap();
-    init_user(&repo, user);
-    repo
-}
-
-/// Bare origin holding one initial commit, plus two clones of it.
-fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let origin = dir.path().join("origin.git");
-    let mut init_opts = git2::RepositoryInitOptions::new();
-    init_opts.bare(true).initial_head("main");
-    git2::Repository::init_opts(&origin, &init_opts).unwrap();
-
-    // Seed the origin through a scratch clone so both real clones start with
-    // history and an upstream.
-    let seed = dir.path().join("seed");
-    let mut seed_opts = git2::RepositoryInitOptions::new();
-    seed_opts.initial_head("main");
-    let seed_repo = git2::Repository::init_opts(&seed, &seed_opts).unwrap();
-    init_user(&seed_repo, "seed");
-    seed_repo
-        .remote("origin", origin.to_str().unwrap())
-        .unwrap();
-    write(&seed, "index.md", "# home\n");
-    write(&seed, "posts/first.md", "first\n");
-    commit_all(&seed, "initial");
-    push(&seed);
-
-    let local = dir.path().join("local");
-    let other = dir.path().join("other");
-    clone(&origin, &local, "local");
-    clone(&origin, &other, "other");
-    Fixture {
-        dir,
-        local,
-        other,
-        origin,
-    }
-}
-
-/// Publishes a change from the "other" clone, so `local` is behind.
-fn server_change(f: &Fixture, rel: &str, content: &str, message: &str) {
-    write(&f.other, rel, content);
-    commit_all(&f.other, message);
-    push(&f.other);
-}
+use std::path::Path;
 
 #[test]
 fn behind_detection_and_pull() {
@@ -179,21 +67,68 @@ fn dirty_tree_pull_keeps_non_conflicting_local_edits() {
 }
 
 #[test]
-fn conflicting_uncommitted_edits_lose_to_server() {
+fn conflicting_uncommitted_edits_go_beside_the_servers() {
     let f = fixture();
     // Local uncommitted edit and server commit touch the same file.
     write(&f.local, "posts/first.md", "local draft\n");
     server_change(&f, "posts/first.md", "server version\n", "server edit");
 
     let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
-    assert_eq!(client.pull().unwrap(), "Updated from server.");
     assert_eq!(
-        read(&f.local, "posts/first.md"),
-        "server version\n",
-        "server wins"
+        client.pull().unwrap(),
+        "Updated from server. posts/first.md changed there too, so your version is now \
+         posts/first (yours).md."
     );
+    assert_eq!(read(&f.local, "posts/first.md"), "server version\n");
+    assert_eq!(read(&f.local, "posts/first (yours).md"), "local draft\n");
     let repo = git2::Repository::open(&f.local).unwrap();
     assert_eq!(stash_count(repo), 0, "stash dropped, not left behind");
+}
+
+#[test]
+fn an_edited_file_that_the_server_deleted_stays() {
+    let f = fixture();
+    write(&f.local, "posts/first.md", "local draft\n");
+    std::fs::remove_file(f.other.join("posts/first.md")).unwrap();
+    commit_all(&f.other, "delete");
+    push(&f.other);
+
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    let message = client.pull().unwrap();
+    assert!(message.contains("still here"), "{message}");
+    assert_eq!(read(&f.local, "posts/first.md"), "local draft\n");
+    let new = ("??".to_string(), "posts/first.md".to_string());
+    assert_eq!(status_pairs(&client), [new]);
+}
+
+#[test]
+fn every_version_that_loses_to_the_server_is_kept() {
+    let f = fixture();
+    write(&f.local, "posts/first.md", "local draft\n");
+    write(&f.local, "posts/first (yours).md", "from the last time\n");
+    write(&f.local, "notes", "local notes\n");
+    write(&f.local, "same.md", "same\n");
+    write(&f.other, "posts/first.md", "server version\n");
+    write(&f.other, "notes", "server notes\n");
+    server_change(&f, "same.md", "same\n", "server edit");
+
+    let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
+    let message = client.pull().unwrap();
+    assert!(
+        message.ends_with("Your versions are: notes (yours), posts/first (yours 2).md."),
+        "{message}"
+    );
+    for (path, content) in [
+        ("posts/first.md", "server version\n"),
+        ("posts/first (yours 2).md", "local draft\n"),
+        ("posts/first (yours).md", "from the last time\n"),
+        ("notes", "server notes\n"),
+        ("notes (yours)", "local notes\n"),
+        ("same.md", "same\n"),
+    ] {
+        assert_eq!(read(&f.local, path), content, "{path}");
+    }
+    assert!(!f.local.join("same (yours).md").exists());
 }
 
 #[test]
@@ -225,21 +160,20 @@ fn untracked_files_survive_the_stash_round_trip() {
     server_change(&f, "index.md", "# home, server\n", "server edit");
 
     let mut client = Client::open(f.local.to_str().unwrap()).unwrap();
-    assert_eq!(client.pull().unwrap(), "Updated from server.");
-    assert_eq!(
-        read(&f.local, "index.md"),
-        "# home, server\n",
-        "server wins the conflict"
-    );
+    let message = client.pull().unwrap();
+    assert!(message.contains("index (yours).md"), "{message}");
+    assert_eq!(read(&f.local, "index.md"), "# home, server\n");
+    assert_eq!(read(&f.local, "index (yours).md"), "# home, local draft\n");
     assert_eq!(
         read(&f.local, "posts/draft.md"),
         "untracked draft\n",
         "untracked file survives"
     );
-    let changed = client.changed_files().unwrap();
-    assert_eq!(changed.len(), 1);
-    assert_eq!(changed[0].path, "posts/draft.md");
-    assert_eq!(changed[0].status, "??");
+    let new = |path: &str| ("??".to_string(), path.to_string());
+    assert_eq!(
+        status_pairs(&client),
+        [new("index (yours).md"), new("posts/draft.md")]
+    );
 }
 
 #[test]
@@ -285,35 +219,6 @@ fn publish_commits_and_pushes() {
         client.publish("again").unwrap(),
         "Nothing to publish — no local changes."
     );
-}
-
-fn head_oid(repo_path: &Path) -> git2::Oid {
-    git2::Repository::open(repo_path)
-        .unwrap()
-        .head()
-        .unwrap()
-        .target()
-        .unwrap()
-}
-
-fn origin_main(f: &Fixture) -> git2::Oid {
-    git2::Repository::open(&f.origin)
-        .unwrap()
-        .find_reference("refs/heads/main")
-        .unwrap()
-        .target()
-        .unwrap()
-}
-
-fn status_pairs(client: &Client) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = client
-        .changed_files()
-        .unwrap()
-        .into_iter()
-        .map(|file| (file.status, file.path))
-        .collect();
-    pairs.sort();
-    pairs
 }
 
 #[test]
@@ -628,16 +533,6 @@ fn changed_files_reports_porcelain_codes() {
             ("??", "posts/new.md"),
         ]
     );
-}
-
-fn stash_count(mut repo: git2::Repository) -> usize {
-    let mut count = 0;
-    repo.stash_foreach(|_, _, _| {
-        count += 1;
-        true
-    })
-    .unwrap();
-    count
 }
 
 #[test]

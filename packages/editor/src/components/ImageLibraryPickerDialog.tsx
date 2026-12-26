@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Alert, Button } from "@mantine/core";
 import type { ImageLibraryAsset } from "@posto/core/project/mediaLibrary";
-import type { MediaLibrary } from "@posto/core/pagescms/config";
+import type { MediaLibrary } from "@posto/core/site/config";
 import { openPath } from "@posto/ipc";
 import { Dialog } from "./Dialog";
 import { ImageLibraryBrowser } from "./ImageLibraryBrowser";

@@ -34,8 +34,8 @@ registerHooks({
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const require = createRequire(join(root, "packages/core/package.json"));
 const YAML = require("yaml");
-const fm = await import(join(root, "packages/core/src/pagescms/frontmatter.ts"));
-const scalars = await import(join(root, "packages/core/src/pagescms/frontmatterScalars.ts"));
+const fm = await import(join(root, "packages/core/src/site/frontmatter.ts"));
+const scalars = await import(join(root, "packages/core/src/site/frontmatterScalars.ts"));
 const data = await import(join(root, "packages/core/src/project/dataDocument.ts"));
 const { edits } = await import(join(root, "scripts/golden/yaml-cases.mjs"));
 
@@ -333,8 +333,7 @@ const dataCases = [
   { format: "toml", source: '[one]\ntitle = "One"\n\n[two]\ntitle = "Two"\n' },
   {
     format: "toml",
-    source:
-      '# people\n[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n',
+    source: '[[authors]]\nid = "one"\ntitle = "One"\n\n[[authors]]\nid = "two"\ntitle = "Two"\n',
   },
   { format: "json", source: "{broken" },
   { format: "yaml", source: "a: [\n" },

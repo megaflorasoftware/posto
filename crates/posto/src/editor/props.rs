@@ -6,9 +6,10 @@ use crate::site::SiteSession;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, *};
-use posto_core::mdx::{parse_props, scan_jsx_block, JsxBlock, MdxProp};
+use posto_core::mdx::{JsxBlock, MdxProp};
 use posto_core::project::adapter::ComponentFields;
-use posto_core::{ContentEntry, Field};
+use posto_core::shortcodes::{component_params, ComponentTag, TagForm};
+use posto_core::{Collection, Field};
 use posto_engine::component_props::{
     children_source, edited_props, inline_source, prop_rows, prop_values, slot_texts, PropRow,
 };
@@ -20,7 +21,7 @@ use serde_json::{Map, Value};
 pub struct DocumentContext {
     pub site: Entity<SiteSession>,
     pub path: String,
-    pub entry: Option<ContentEntry>,
+    pub entry: Option<Collection>,
     /// The frontmatter, which media folders can be named after.
     pub frontmatter: Map<String, Value>,
 }
@@ -32,6 +33,8 @@ pub enum PropsEvent {
 }
 
 pub struct PropsForm {
+    /// How the component they're for is written.
+    tag: TagForm,
     props: Vec<MdxProp>,
     rows: Vec<PropRow>,
     /// What the form showed before its next edit.
@@ -42,7 +45,12 @@ pub struct PropsForm {
 impl EventEmitter<PropsEvent> for PropsForm {}
 
 impl PropsForm {
-    pub fn new(document: &DocumentContext, layout: FormLayout, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: &DocumentContext,
+        tag: TagForm,
+        layout: FormLayout,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let form = Form::props(&document.path, Vec::new(), Map::new());
         let form =
             cx.new(|cx| FieldForm::new(document.site.clone(), form, layout, cx).opens_media());
@@ -54,6 +62,7 @@ impl PropsForm {
         })
         .detach();
         Self {
+            tag,
             props: Vec::new(),
             rows: Vec::new(),
             values: Map::new(),
@@ -69,11 +78,13 @@ impl PropsForm {
         props: &[MdxProp],
         cx: &mut Context<Self>,
     ) {
-        let rows = prop_rows(schema, props);
-        let values = prop_values(&rows, props);
+        let rows = prop_rows(schema, props, self.tag);
+        let values = prop_values(&rows, props, self.tag);
+        // An expression that isn't complete yet is in the form alone.
+        let same_props = self.props == props;
         self.props = props.to_vec();
         let same_fields = self.rows == rows;
-        if same_fields && self.values == values {
+        if same_fields && (self.values == values || same_props) {
             return;
         }
         let fields: Vec<Field> = rows.iter().map(|row| row.field.clone()).collect();
@@ -106,8 +117,11 @@ impl PropsForm {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         let values = self.form.read(cx).form().values().clone();
-        let props = edited_props(&self.rows, &self.props, &self.values, &values);
+        let props = edited_props(&self.rows, &self.props, &self.values, &values, self.tag);
         self.values = values;
+        if self.props == props {
+            return;
+        }
         self.props = props.clone();
         cx.emit(PropsEvent::Changed(props));
     }
@@ -142,9 +156,11 @@ pub struct ChipForm {
 }
 
 enum ChipContent {
-    Html(Entity<TextareaState>),
+    /// HTML, or a template tag.
+    Source(Entity<TextareaState>),
     Component {
         block: JsxBlock,
+        tag: TagForm,
         /// `None` when the tag's props can't be parsed.
         props: Option<Vec<MdxProp>>,
         form: Entity<PropsForm>,
@@ -155,7 +171,7 @@ enum ChipContent {
 impl EventEmitter<ChipEvent> for ChipForm {}
 
 impl ChipForm {
-    pub fn html(source: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn source(source: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let area = text_area(source, 4, window, cx);
         cx.subscribe(&area, |this, area, event, cx| {
             if let InputEvent::Change = event {
@@ -166,22 +182,23 @@ impl ChipForm {
         .detach();
         Self {
             source: source.to_string(),
-            content: ChipContent::Html(area),
+            content: ChipContent::Source(area),
         }
     }
 
-    /// `None` when the source isn't one component.
     pub fn component(
         document: &DocumentContext,
         schema: Option<&ComponentFields>,
-        source: &str,
+        component: ComponentTag,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Entity<Self>> {
-        let block = scan_jsx_block(source)?;
-        Some(cx.new(|cx| {
-            let props = parse_props(&block.props_source);
-            let form = cx.new(|cx| PropsForm::new(document, FormLayout::Page, cx));
+    ) -> Entity<Self> {
+        let ComponentTag {
+            block, form: tag, ..
+        } = component;
+        cx.new(|cx| {
+            let props = component_params(&block.props_source, tag);
+            let form = cx.new(|cx| PropsForm::new(document, tag, FormLayout::Page, cx));
             form.update(cx, |form, cx| {
                 form.show(document, schema, props.as_deref().unwrap_or_default(), cx)
             });
@@ -196,7 +213,12 @@ impl ChipForm {
                 PropsEvent::OpenMedia(image) => cx.emit(ChipEvent::OpenMedia(image.clone())),
             })
             .detach();
-            let slots = slot_texts(schema, block.children.as_deref())
+            // What a shortcode is around is in the text itself.
+            let slots = match tag {
+                TagForm::Jsx => slot_texts(schema, block.children.as_deref()),
+                _ => Vec::new(),
+            };
+            let slots = slots
                 .into_iter()
                 .map(|(name, text)| {
                     let area = text_area(&text, 1, window, cx);
@@ -209,17 +231,16 @@ impl ChipForm {
                     (name, area)
                 })
                 .collect();
+            let source = block.raw.clone();
             let content = ChipContent::Component {
                 block,
+                tag,
                 props,
                 form,
                 slots,
             };
-            Self {
-                source: source.to_string(),
-                content,
-            }
-        }))
+            Self { source, content }
+        })
     }
 
     /// Whether this form is for the source as it is now, rather than as it
@@ -240,10 +261,18 @@ impl ChipForm {
     }
 
     fn write(&mut self, cx: &mut Context<Self>) {
-        if let ChipContent::Component { block, props, .. } = &self.content {
+        if let ChipContent::Component {
+            block, tag, props, ..
+        } = &self.content
+        {
             let children = block.children.as_deref();
-            self.source =
-                inline_source(&block.name, props.as_deref(), &block.props_source, children);
+            self.source = inline_source(
+                &block.name,
+                *tag,
+                props.as_deref(),
+                &block.props_source,
+                children,
+            );
             cx.emit(ChipEvent::Changed(self.source.clone()));
         }
     }
@@ -273,12 +302,13 @@ impl Render for ChipForm {
         };
         let form = v_flex().w_full().gap_2();
         match &self.content {
-            ChipContent::Html(source) => form.child(area(source, "HTML source".into())),
+            ChipContent::Source(source) => form.child(area(source, "Source".into())),
             ChipContent::Component {
                 block,
                 props,
                 form: fields,
                 slots,
+                ..
             } => form
                 .map(|form| match props {
                     Some(_) if fields.read(cx).is_empty() => form,

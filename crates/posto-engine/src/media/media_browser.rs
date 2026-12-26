@@ -4,52 +4,53 @@
 //! `ImageLibraryPickerDialog`, `RichTextImagePickerDialog` and
 //! `MediaDragDrop`, without their markup).
 
+use super::files::page_media;
 use super::image_library_items::{folder_items_in, image_library_items_in, FolderItem};
 use super::media_io::{MediaCredential, MediaIo, MediaListing};
 use super::paths::normalize_directory;
+use super::public_media_files::MediaFolder;
 use posto_core::js::locale_compare;
+use posto_core::media::paths::media_output_path;
 use posto_core::media::sources::{cdn_object_url, is_remote_media_url};
-use posto_core::pagescms::config::{expand_media_entry, media_output_path};
+use posto_core::project::layout::SiteLayout;
 use posto_core::project::media_library::{
-    image_library_contains_asset, resolve_image_library_location, ImageLibraryAsset,
-    ImageLibraryHealth,
+    image_library_contains_asset, ImageLibraryAsset, ImageLibraryHealth,
 };
-use posto_core::{CdnProvider, CdnSource, FileEntry, MediaEntry, MediaLibrary, PagesConfig};
-use posto_richtext::markdown::media::{media_kind, public_media_output_path, MediaKind, MediaPick};
+use posto_core::{CdnProvider, CdnSource, FileEntry, MediaEntry, MediaLibrary, SiteConfig};
+use posto_richtext::markdown::media::{media_kind, MediaKind, MediaPick};
 use serde_json::{Map, Value};
 
-/// The tab value of `public`, which no collection can be named.
-pub const PUBLIC_MEDIA_TAB: &str = "__posto_public__";
-/// The tab value of `src`.
-pub const SOURCE_MEDIA_TAB: &str = "__posto_src__";
-
-/// A media library tab: its value and label.
+/// A media library or folder to choose between: its value and label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaTab {
     pub value: String,
     pub label: String,
+    /// The folder, unless it's a library.
+    pub folder: Option<MediaFolder>,
 }
 
-/// Libraries first, then `src` when shown, and `public` last.
-pub fn media_library_tabs(libraries: &[MediaLibrary], show_source: bool) -> Vec<MediaTab> {
-    let mut tabs: Vec<MediaTab> = libraries
-        .iter()
-        .map(|library| MediaTab {
-            value: library.collection.clone(),
-            label: library.collection.clone(),
-        })
-        .collect();
-    if show_source {
-        tabs.push(MediaTab {
-            value: SOURCE_MEDIA_TAB.to_string(),
-            label: "src".to_string(),
-        });
+impl From<MediaFolder> for MediaTab {
+    fn from(folder: MediaFolder) -> Self {
+        Self {
+            // No collection can be named this.
+            value: format!("__posto_folder__:{}:{}", folder.label(), folder.path()),
+            label: folder.label().to_string(),
+            folder: Some(folder),
+        }
     }
-    tabs.push(MediaTab {
-        value: PUBLIC_MEDIA_TAB.to_string(),
-        label: "public".to_string(),
+}
+
+/// Libraries first, then the page's own images, the folders that the site is
+/// built from, and static files last.
+pub fn media_tabs(config: &SiteConfig, page: Option<MediaFolder>) -> Vec<MediaTab> {
+    let libraries = config.media_libraries.iter().flatten();
+    let libraries = libraries.map(|library| MediaTab {
+        value: library.collection.clone(),
+        label: library.collection.clone(),
+        folder: None,
     });
-    tabs
+    let folders = page.into_iter().chain(MediaFolder::of_site(config));
+    libraries.chain(folders.map(MediaTab::from)).collect()
 }
 
 fn parent(path: &str) -> &str {
@@ -609,6 +610,47 @@ pub fn image_picker_output(
     media_output_path(root, media, file_path, document_path)
 }
 
+/// An image a field can have, and what it stores for it. `None` disables the
+/// card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageChoice {
+    pub file: FileEntry,
+    pub output: Option<String>,
+}
+
+/// What an image field of a document can choose from: the page's own images,
+/// and those of the field's media folder. Blocks.
+pub fn image_choices(
+    root: &str,
+    config: &SiteConfig,
+    media: &MediaEntry,
+    document_path: Option<&str>,
+) -> Result<Vec<ImageChoice>, String> {
+    let page = document_path.and_then(|document| {
+        let folder = MediaFolder::of_page(root, config, document)?;
+        Some((folder, page_media(root, config, document)?))
+    });
+    let choice = |media: &MediaEntry, file: FileEntry| ImageChoice {
+        output: image_picker_output(root, media, &file.path, document_path),
+        file,
+    };
+    let mut choices = Vec::new();
+    if let Some((folder, media)) = page {
+        let listed = folder.list(root)?.files.into_iter();
+        let images = listed.filter(|file| media_kind(&file.path) == MediaKind::Image);
+        choices.extend(images.map(|file| choice(&media, file)));
+    }
+    for file in image_picker_files(root, media)? {
+        if !choices
+            .iter()
+            .any(|known: &ImageChoice| known.file.path == file.path)
+        {
+            choices.push(choice(media, file));
+        }
+    }
+    Ok(choices)
+}
+
 /// The image picker's title, and what it says without images.
 pub fn image_picker_title(media: &MediaEntry) -> String {
     media
@@ -671,19 +713,14 @@ pub fn default_library_media(library: &MediaLibrary) -> MediaEntry {
 /// What the rich text picker shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RichTextPickerGrid {
-    /// A library, limited to `subset` when the field's media folder is
-    /// inside it, inserting paths as `media` writes them.
+    /// A library, inserting paths as `media` writes them.
     Library {
         library: Box<MediaLibrary>,
-        subset: String,
         media: MediaEntry,
         /// Where the picker and Open Media Library point.
         directory: String,
     },
-    Source {
-        media: MediaEntry,
-    },
-    Public,
+    Folder(MediaFolder),
 }
 
 /// The rich text picker's choices for one document.
@@ -692,117 +729,72 @@ pub struct RichTextImagePicker {
     pub root: String,
     pub document_path: String,
     pub libraries: Vec<MediaLibrary>,
-    /// The relative `src` media entry, when the site has one.
-    pub source_media: Option<MediaEntry>,
-    /// The field's media folder with its `{field}` templates filled.
-    expanded_media: Option<MediaEntry>,
+    pub layout: SiteLayout,
+    tabs: Vec<MediaTab>,
     /// The tab chosen.
     pub selected: String,
 }
 
 impl RichTextImagePicker {
-    pub fn new(
-        root: &str,
-        document_path: &str,
-        config: &PagesConfig,
-        configured_media: Option<&MediaEntry>,
-        template_values: &Map<String, Value>,
-        importing: bool,
-    ) -> Self {
-        let libraries = config.media_libraries.clone().unwrap_or_default();
-        let source_media = config
-            .media
-            .iter()
-            .find(|media| media.relative == Some(true) && media.input == "src")
-            .cloned();
-        let expanded_media =
-            configured_media.and_then(|media| expand_media_entry(media, template_values));
-        let configured = expanded_media
-            .as_ref()
-            .and_then(|media| resolve_image_library_location(&libraries, &media.input))
-            .map(|location| location.library.collection.clone());
-        let first = libraries.first().map(|library| library.collection.clone());
-        let selected = configured.unwrap_or_else(|| {
-            if importing {
-                first.unwrap_or_else(|| PUBLIC_MEDIA_TAB.to_string())
-            } else if configured_media.is_some() {
-                PUBLIC_MEDIA_TAB.to_string()
-            } else {
-                first.unwrap_or_else(|| {
-                    if source_media.is_some() {
-                        SOURCE_MEDIA_TAB.to_string()
-                    } else {
-                        PUBLIC_MEDIA_TAB.to_string()
-                    }
-                })
-            }
+    pub fn new(root: &str, document_path: &str, config: &SiteConfig) -> Self {
+        let page = MediaFolder::of_page(root, config, document_path);
+        let beside = page.as_ref().is_some_and(|page| page.has_media(root));
+        let tabs = media_tabs(config, page);
+        // A page's own images come first once it has any.
+        let first = tabs.iter().find(|tab| match tab.folder {
+            Some(MediaFolder::Page(_)) => beside,
+            _ => true,
         });
         Self {
             root: root.to_string(),
             document_path: document_path.to_string(),
-            libraries,
-            source_media,
-            expanded_media,
-            selected,
+            libraries: config.media_libraries.clone().unwrap_or_default(),
+            layout: config.layout.clone(),
+            selected: first.map(|tab| tab.value.clone()).unwrap_or_default(),
+            tabs,
         }
     }
 
     pub fn tabs(&self) -> Vec<MediaTab> {
-        media_library_tabs(&self.libraries, self.source_media.is_some())
+        self.tabs.clone()
     }
 
     pub fn select(&mut self, tab: &str) {
         self.selected = tab.to_string();
     }
 
-    /// The tab shown as selected, which falls back to `public`.
+    /// The tab shown as selected, which falls back to the static files.
     pub fn effective_selection(&self) -> String {
-        if self
-            .libraries
-            .iter()
-            .any(|library| library.collection == self.selected)
-        {
-            self.selected.clone()
-        } else if self.selected == SOURCE_MEDIA_TAB && self.source_media.is_some() {
-            SOURCE_MEDIA_TAB.to_string()
-        } else {
-            PUBLIC_MEDIA_TAB.to_string()
-        }
+        let mut known = self.tabs.iter();
+        let tab = known.find(|tab| tab.value == self.selected);
+        let tab = tab.or(self.tabs.last());
+        tab.map(|tab| tab.value.clone()).unwrap_or_default()
     }
 
     pub fn grid(&self) -> RichTextPickerGrid {
+        let selected = self.effective_selection();
         if let Some(library) = self
             .libraries
             .iter()
-            .find(|library| library.collection == self.selected)
+            .find(|library| library.collection == selected)
         {
-            let configured = self.expanded_media.as_ref().and_then(|media| {
-                let location = resolve_image_library_location(&self.libraries, &media.input)?;
-                (location.library.collection == library.collection)
-                    .then(|| (location.subset, media.clone()))
-            });
-            let (subset, media) =
-                configured.unwrap_or_else(|| (String::new(), default_library_media(library)));
-            let directory = if subset.is_empty() {
-                format!("{}/{}", self.root, library.base)
-            } else {
-                format!("{}/{}/{subset}", self.root, library.base)
-            };
             return RichTextPickerGrid::Library {
                 library: Box::new(library.clone()),
-                subset,
-                media,
-                directory,
+                media: default_library_media(library),
+                directory: format!("{}/{}", self.root, library.base),
             };
         }
-        match &self.source_media {
-            Some(media) if self.effective_selection() == SOURCE_MEDIA_TAB => {
-                RichTextPickerGrid::Source {
-                    media: media.clone(),
-                }
-            }
-            _ => RichTextPickerGrid::Public,
-        }
+        let tab = self.tabs.iter().find(|tab| tab.value == selected);
+        let folder = tab.and_then(|tab| tab.folder.clone());
+        RichTextPickerGrid::Folder(
+            folder.unwrap_or(MediaFolder::Static(
+                self.layout
+                    .static_folders
+                    .first()
+                    .cloned()
+                    .unwrap_or_default(),
+            )),
+        )
     }
 
     /// The entries a library grid offers: those inside its subset.
@@ -875,31 +867,15 @@ impl RichTextImagePicker {
         })
     }
 
-    /// Picking a file of `public`, linked from the site root.
-    pub fn pick_public(&self, path: &str, name: &str) -> Option<MarkdownMediaPick> {
-        Some(MarkdownMediaPick {
-            output_path: public_media_output_path(&self.root, path)?,
+    /// Picking a file that isn't in a library.
+    pub fn pick_file(&self, path: &str) -> MarkdownMediaPick {
+        MarkdownMediaPick {
+            output_path: self.layout.reference(&self.root, &self.document_path, path),
             source_path: Some(path.to_string()),
-            label: name.to_string(),
+            label: last_segment(path),
             kind: media_kind(path),
             alt: None,
-        })
-    }
-
-    /// Picking an image of `src`, relative to the document.
-    pub fn pick_source(
-        &self,
-        media: &MediaEntry,
-        path: &str,
-        name: &str,
-    ) -> Option<MarkdownMediaPick> {
-        Some(MarkdownMediaPick {
-            output_path: media_output_path(&self.root, media, path, Some(&self.document_path))?,
-            source_path: Some(path.to_string()),
-            label: name.to_string(),
-            kind: MediaKind::Image,
-            alt: None,
-        })
+        }
     }
 }
 

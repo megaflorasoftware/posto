@@ -5,6 +5,8 @@
 //! capture groups, with byte offsets in place of UTF-16 ones.
 
 use super::rule::RuleMatch;
+use crate::markdown::templates::find_templates;
+use posto_core::TemplateSyntax;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -218,6 +220,15 @@ pub fn html(text: &str, block: bool, mdx: bool) -> Option<RuleMatch> {
         index = text[at + 1..].find('<').map(|next| at + 1 + next);
     }
     None
+}
+
+/// A template tag that the text ends with.
+pub fn template(text: &str, syntax: TemplateSyntax) -> Option<RuleMatch> {
+    let last = find_templates(text, syntax).pop()?;
+    let found = &text[last.clone()];
+    // Other nodes are only a placeholder here.
+    let whole = last.end == text.len() && !found.contains("%leaf%");
+    whole.then(|| RuleMatch::groups(found, Vec::new()))
 }
 
 /// `/^<[A-Za-z_:][A-Za-z0-9_.:-]*(?=[\s/>])/`.

@@ -5,7 +5,7 @@ import {
   planMediaImport,
   resolveImageLibraryLocation,
 } from "../src/project/mediaLibrary";
-import type { MediaLibrary } from "../src/pagescms/config";
+import type { MediaLibrary } from "../src/site/config";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

@@ -5,50 +5,69 @@
  * `view()` and sends edits; every edit runs through the shared form model.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { dataDocumentFormat } from "@posto/core/project/dataDocument";
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl, type CdnSource } from "@posto/core/media/sources";
 import {
-  collectionExtension,
-  expandMediaEntry,
-  matchEntry,
   mediaInputPath,
   mediaOutputPath,
-  renamedFilename,
   resolveMedia,
   resolveMediaForValue,
   relativeMediaPath,
   resolveRelativeMediaPath,
-  type ContentEntry,
+  type Collection,
   type Field,
-  type FieldTemplateSchema,
   type MediaEntry,
   type MediaLibrary,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
-import { parseFile, type ValuePath } from "@posto/core/pagescms/frontmatter";
-import { importInfo, resolveImportPath, splitLeadingImports } from "@posto/core/mdx/mdx";
-import type { ProjectAdapter } from "@posto/core/project/adapter";
+  type SiteConfig,
+} from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
+import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
+import type {
+  DataEntryRef,
+  FormFields,
+  ImportedComponent,
+  RenamedEntry,
+} from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../../../../packages/editor/src/autosave";
-import { applyCollectionPrefs } from "../../../../packages/editor/src/collectionPrefs";
 import {
   markdownMediaHtml,
   markdownMediaKind,
   markdownMediaOutputPath,
+  staticOutputPath,
   type MarkdownMediaKind,
 } from "../../../../packages/editor/src/markdownMedia";
 import {
+  defaultEditorTabForFile,
   editorTabsForFile,
   resolveEditorTab,
   type EditorTab,
 } from "../../../../packages/editor/src/editorTabs";
+import { entryFilename, filenameRules } from "../../../../packages/editor/src/entryNames";
+import { fieldFor, type SelectValue } from "../../../../packages/editor/src/formModel";
 import {
-  fieldAt,
-  referenceOptions,
-  type SelectValue,
-} from "../../../../packages/editor/src/formModel";
-import { DataEntryForm, FrontmatterForm, type FormEmit, type FormStore } from "./forms";
+  DataEntryForm,
+  FrontmatterForm,
+  type FormEmit,
+} from "../../../../packages/editor/src/forms";
+import {
+  collectionNamed,
+  formFields,
+  importedComponents,
+  placeOf,
+  referenceChoices,
+  saveFile,
+  type LoadedProject,
+} from "../../../../packages/editor/src/project";
+import {
+  isRemoved,
+  pathAfter,
+  type FileChanges,
+} from "../../../../packages/editor/src/fileChanges";
+import { OpenEntry } from "../../../../packages/editor/src/openEntry";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
-import { fieldViews, type FieldView } from "./fieldViews";
+import { fieldViews, inheritedNotes, shownValues, type FieldView } from "./fieldViews";
 import { errorMessage, invoke } from "./host";
 
 export type SaveState = "saved" | "saving" | "error" | "invalid";
@@ -59,7 +78,7 @@ export type SaveState = "saved" | "saving" | "error" | "invalid";
  * from. The open document is one; a referenced entry being created is
  * another (its collection, at a provisional path). */
 export interface FieldScope {
-  readonly entry: ContentEntry | null;
+  readonly entry: Collection | null;
   readonly documentPath: string | undefined;
   templateValues(): Record<string, unknown>;
 }
@@ -67,10 +86,7 @@ export interface FieldScope {
 /** What the document needs from the repository it belongs to. */
 export interface DocumentHost {
   readonly root: string;
-  config(): PagesConfig;
-  configError(): string | null;
-  hasDerivedFallback(): boolean;
-  adapter(): ProjectAdapter;
+  project(): LoadedProject;
   groups(): FileGroup[];
   developerMode(): boolean;
   /** Runs after every successful write (sidebar titles, invalidations,
@@ -119,11 +135,15 @@ export interface DocumentView {
   configError: string | null;
   form: {
     parseError: string | null;
+    /** Why the fields can be seen but not edited. */
+    readOnly: string | null;
     missing: boolean;
     fields: FieldView[];
-    values: Record<string, unknown>;
+    values: unknown;
     errors: Record<string, string>;
     dates: Record<string, DateControl>;
+    /** What the file inherits for its fields, by path. */
+    inherited: Record<string, string>;
   } | null;
   body: { kind: "markdown" | "mdx" | "plain"; text: string; componentBlocks: boolean } | null;
   /** The whole file, only while the raw tab is showing. */
@@ -138,48 +158,91 @@ export class DocumentSession {
   readonly session = nextSession++;
   path: string;
   key: string;
-  readonly dataEntry: FileEntry["dataEntry"];
+  /** The entry of a data file that this is. */
+  private openEntry: OpenEntry | null = null;
   content: string;
-  saveState: SaveState = "saved";
+  /** The text of the file that `content` was made from. */
+  private saved: string;
+  /** The collection it belongs to, by name. */
+  collection: string | null;
+  /** The folder that is all of the entry. */
+  folder: string | null;
+  /** The schema that the form's fields are from. */
+  private schema = "";
+  private state: SaveState = "saved";
+  /** The form shows values that aren't in `content`. */
+  private incomplete = false;
   tab: EditorTab;
-  private form: FormStore | null = null;
+  private form: FrontmatterForm | DataEntryForm | null = null;
   private imports: ManagedImport[] = [];
   private revision = 0;
   private bodyText = "";
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private activeSave: Promise<void> | null = null;
   closed = false;
+  /** Its file was deleted, which a save would bring back. */
+  removed = false;
 
-  constructor(
+  private constructor(
     private readonly host: DocumentHost,
     file: FileEntry,
     content: string,
   ) {
     this.path = file.path;
     this.key = file.key ?? file.path;
-    this.dataEntry = file.dataEntry;
-    this.content = content;
-    this.tab = this.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
-    this.rebuild();
+    this.collection = file.dataEntry?.collection ?? file.collection ?? null;
+    this.folder = file.folder ?? null;
+    this.content = this.saved = content;
+    this.tab = defaultEditorTabForFile(this.path, file.dataEntry);
   }
 
   static async open(host: DocumentHost, file: FileEntry): Promise<DocumentSession> {
-    const content = await invoke<string>("read_text_file", { path: file.path });
-    return new DocumentSession(host, file, content);
+    const [content, place] = await Promise.all([
+      invoke<string>("read_text_file", { path: file.path }),
+      file.collection !== undefined ? {} : placeOf(host.root, host.project().config, file.path),
+    ]);
+    const document = new DocumentSession(host, { ...file, ...place }, content);
+    if (file.dataEntry) {
+      document.openEntry = await OpenEntry.open(file.path, file.dataEntry, content);
+      document.followEntry();
+    }
+    await document.rebuild();
+    return document;
   }
 
-  get entry(): ContentEntry | null {
-    const config = this.host.config();
-    if (this.dataEntry) {
-      return (
-        config.content.find((candidate) => candidate.name === this.dataEntry?.collection) ?? null
-      );
-    }
-    return matchEntry(config, this.host.root, this.path);
+  /** "invalid" while the form shows a value the file can't have. Everything
+   * else is saved all the same. */
+  get saveState(): SaveState {
+    return this.incomplete ? "invalid" : this.state;
+  }
+
+  get dataEntry(): FileEntry["dataEntry"] {
+    return this.openEntry?.ref;
+  }
+
+  /** Whether a listed file is this one, or for a data file this entry of it. */
+  isOf(file: FileEntry): boolean {
+    if (!this.openEntry) return this.key === (file.key ?? file.path);
+    return this.path === file.path && this.openEntry.is(file);
+  }
+
+  /** The key says where the entry is in its file. One that's gone has none that
+   * a listed file could have. */
+  private followEntry(): void {
+    const { openEntry, path } = this;
+    if (openEntry) this.key = openEntry.missing === null ? openEntry.key(path) : `${path}#`;
+  }
+
+  private get config(): SiteConfig {
+    return this.host.project().config;
+  }
+
+  get entry(): Collection | null {
+    return collectionNamed(this.config, this.collection);
   }
 
   get name(): string {
-    return this.dataEntry?.id ?? this.path.slice(this.path.lastIndexOf("/") + 1);
+    return entryFilename(this);
   }
 
   private get isMdx(): boolean {
@@ -193,15 +256,76 @@ export class DocumentSession {
       entry: this.entry,
       dataEntry: this.dataEntry,
       developerMode: this.host.developerMode(),
+      // Or there would be no way back from it.
+      needsRaw: this.tab === "raw" || this.form?.needsRaw,
     });
   }
 
-  /** Rebuilds the form from `content`, as FormEditor does for external changes. */
-  rebuild(): void {
+  /** What the fields of the form come from, apart from the file. */
+  private currentSchema(): string {
+    const entry = this.entry as (Collection & { inherited?: unknown }) | null;
+    return JSON.stringify([entry?.fields, entry?.inherited]);
+  }
+
+  /** The form for `content`, from Rust. `found` is where the entry of a data file
+   * is in it, if that's known. */
+  private fieldsFor(content: string, found?: DataEntryRef | null): Promise<FormFields> {
+    const { entry: collection, path } = this;
+    const dataEntry = found
+      ? { entry: found, text: content, edited: false }
+      : this.openEntry?.in(content);
+    return formFields({ root: this.host.root, collection, path, content, dataEntry });
+  }
+
+  /** Builds the form for `content` as it is once Rust has answered. */
+  private async rebuild(): Promise<void> {
+    for (;;) {
+      const { content } = this;
+      const missing = this.openEntry?.missing;
+      if (missing) return this.lose(missing);
+      const schema = this.currentSchema();
+      const fields = await this.fieldsFor(content);
+      if (content !== this.content || schema !== this.currentSchema()) continue;
+      this.build(fields);
+      return;
+    }
+  }
+
+  /** The entry can't be found any more. Its form stays, to be read. */
+  private lose(message: string): void {
     this.revision += 1;
+    if (this.form instanceof DataEntryForm) this.form.lose(message, this.content);
+  }
+
+  /** Has the form follow the schema, with all that the user has put in it.
+   * Resolves true when it changed. */
+  async followSchema(): Promise<boolean> {
+    const { form } = this;
+    const schema = this.currentSchema();
+    if (schema === this.schema || this.openEntry?.missing) return false;
+    const { fields } = await this.fieldsFor(this.content);
+    if (form !== this.form || schema !== this.currentSchema()) return false;
+    // A file that had no form can have one now.
+    if (!form) await this.rebuild();
+    form?.setFields(fields);
+    this.schema = schema;
+    return true;
+  }
+
+  private build(fields: FormFields): void {
+    this.revision += 1;
+    this.incomplete = false;
+    this.schema = this.currentSchema();
     const entry = this.entry;
     if (this.dataEntry && entry) {
-      this.form = new DataEntryForm(this.content, entry, this.dataEntry, () => this.entry);
+      const { format } = this.dataEntry;
+      this.form = new DataEntryForm(this.content, fields, format, () => this.entry);
+      this.bodyText = "";
+      return;
+    }
+    const format = entry && dataDocumentFormat(this.path);
+    if (format) {
+      this.form = new DataEntryForm(this.content, fields, format, () => this.entry);
       this.bodyText = "";
       return;
     }
@@ -209,7 +333,7 @@ export class DocumentSession {
       this.form = null;
       return;
     }
-    const form = new FrontmatterForm(this.content, entry, () => this.entry);
+    const form = new FrontmatterForm(this.content, fields, () => this.entry);
     this.form = form;
     const body = form.body();
     if (this.isMdx) {
@@ -254,25 +378,22 @@ export class DocumentSession {
     return this.imports.some((imp) => imp.names.includes(name));
   }
 
-  /** The file a component in the body is imported from, when resolvable. */
-  importPathFor(name: string): string | null {
-    for (const imp of this.imports) {
-      if (!imp.names.includes(name)) continue;
-      const { spec } = importInfo(imp.statement);
-      return spec ? resolveImportPath(this.path, spec) : null;
-    }
-    return null;
+  /** The component a name in the body stands for, when its import says. */
+  async importedComponent(name: string): Promise<ImportedComponent | null> {
+    const statement = this.imports.find((imp) => imp.names.includes(name))?.statement;
+    if (statement === undefined) return null;
+    const imported = await importedComponents(this.host.root, this.host.project(), this.path, [
+      statement,
+    ]);
+    return imported[name] ?? null;
   }
 
   view(): DocumentView {
     const entry = this.entry;
     const tabs = this.tabs();
     const tab = resolveEditorTab(tabs, this.tab);
-    const schema: FieldTemplateSchema | undefined =
-      entry?.fieldSchemas?.filename ??
-      (entry?.filename ? { template: entry.filename, editBehavior: "controlled" } : undefined);
-    const readOnly = Boolean(this.dataEntry) || schema?.editBehavior === "controlled";
-    const configError = this.host.configError();
+    const { schema, readOnly, regenerate } = filenameRules(entry, this.dataEntry, this.name);
+    const project = this.host.project();
     const form = this.form;
     const markdown = MARKDOWN.test(this.path);
     return {
@@ -289,30 +410,24 @@ export class DocumentSession {
       filename: {
         value: this.name,
         readOnly,
-        refreshTemplate:
-          !readOnly && schema?.template && schema.editBehavior === "manual"
-            ? schema.template
-            : null,
+        refreshTemplate: regenerate,
         template: schema?.template ?? null,
         controlled: schema?.editBehavior === "controlled",
       },
-      configError: configError
-        ? `Schema configuration issue${this.host.hasDerivedFallback() ? " (using the last available schemas)" : ""} — ${configError}`
+      configError: project.error
+        ? `Schema configuration issue${project.hasDerived ? " (using the last available schemas)" : ""} — ${project.error}`
         : null,
       form:
         form && tab === "content"
           ? {
               parseError: form.parseError,
-              missing: form instanceof DataEntryForm && form.missing,
-              fields: fieldViews(
-                form.fields,
-                entry,
-                this.host.config(),
-                this.host.adapter().capabilities.entryIds !== null,
-              ),
-              values: form.values(),
+              readOnly: form.readOnly,
+              missing: false,
+              fields: fieldViews(form.fields, entry, project.config, project.capabilities.entryIds),
+              values: shownValues(form.fields, form.values()),
               errors: Object.fromEntries(form.errors()),
-              dates: dateControls(form.fields, form.values()),
+              dates: dateControls(form.fields, shownValues(form.fields, form.values())),
+              inherited: inheritedNotes(form.fields, form.values()),
             }
           : null,
       body:
@@ -320,25 +435,24 @@ export class DocumentSession {
           ? {
               kind: markdown ? (this.isMdx ? "mdx" : "markdown") : "plain",
               text: this.bodyText,
-              componentBlocks:
-                this.isMdx && this.host.adapter().capabilities.componentBlocks !== null,
+              componentBlocks: this.isMdx && project.capabilities.componentBlocks,
             }
           : null,
       raw: tab === "raw" ? this.content : null,
     };
   }
 
-  setTab(tab: EditorTab): void {
+  async setTab(tab: EditorTab): Promise<void> {
     if (tab === this.tab) return;
+    if (tab === "content") await this.rebuild();
     this.tab = tab;
-    if (tab === "content") this.rebuild();
   }
 
   // --- Edits -------------------------------------------------------------
 
   private onEdit(content: string) {
     this.content = content;
-    this.saveState = "saving";
+    this.state = "saving";
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined;
@@ -346,18 +460,14 @@ export class DocumentSession {
     }, AUTOSAVE_DELAY_MS);
   }
 
-  /** Form edits only reach disk while the form validates; invalid states
-   * keep the in-memory content (so Raw shows it) but never save. */
+  /** What a form emits can always be saved. A value it can't have stays in the
+   * form, with its error. */
   private onFormEdit({ content, valid }: FormEmit) {
-    if (valid) this.onEdit(content);
-    else {
-      this.content = content;
-      this.clearPendingSave();
-      this.saveState = "invalid";
-    }
+    this.incomplete = !valid;
+    if (content !== this.content) this.onEdit(content);
   }
 
-  private requireForm(): FormStore {
+  private requireForm(): FrontmatterForm | DataEntryForm {
     if (!this.form) throw new Error("This file has no form");
     return this.form;
   }
@@ -392,7 +502,7 @@ export class DocumentSession {
   // --- Saving ------------------------------------------------------------
 
   private saveNow(path: string, content: string): Promise<void> {
-    this.saveState = "saving";
+    this.state = "saving";
     this.host.changed();
     const previous = this.activeSave ?? Promise.resolve();
     // The target resolves when the write runs: a rename queued ahead of it
@@ -400,16 +510,20 @@ export class DocumentSession {
     let target = path;
     const task = previous
       .then(() => {
+        if (this.removed) throw new Error("The file was deleted.");
         if (!this.closed) target = this.path;
-        return invoke("write_text_file", { path: target, content });
+        const { openEntry } = this;
+        return openEntry
+          ? this.saveEntry(openEntry, target, content).then(() => content)
+          : this.saveText(target, content);
       })
-      .then(() => {
-        if (this.saveTimer === undefined && this.saveState !== "invalid") this.saveState = "saved";
-        this.host.afterSave(target, content);
+      .then((saved) => {
+        if (this.saveTimer === undefined) this.state = "saved";
+        this.host.afterSave(target, saved);
       })
       .catch((error) => {
         console.error("Save failed", errorMessage(error));
-        this.saveState = "error";
+        this.state = "error";
       })
       .finally(() => {
         if (this.activeSave === task) this.activeSave = null;
@@ -419,26 +533,86 @@ export class DocumentSession {
     return task;
   }
 
-  /** Moves the open file on disk, queued behind any in-flight save. Resolves
-   * false when the rename failed; the file then keeps its name. */
-  renameOpenFile(from: string, to: string): Promise<boolean> {
-    const previous = this.activeSave ?? Promise.resolve();
-    let renamed = false;
-    const task = previous
-      .then(() => invoke("rename_file", { from, to }))
-      .then(() => {
-        renamed = true;
-        if (this.path === from) {
-          this.path = to;
-          this.key = to;
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (this.activeSave === task) this.activeSave = null;
-      });
+  /** The file can have more than the edit afterwards, such as links that
+   * followed a rename. */
+  private async saveText(path: string, content: string): Promise<string> {
+    const saved = await saveFile(path, this.saved, content);
+    // Later edits don't have the rest yet, so their save adds it again.
+    this.saved = content;
+    if (saved !== content && this.content === content && !this.incomplete && !this.closed) {
+      this.content = this.saved = saved;
+      await this.rebuild();
+    }
+    return saved;
+  }
+
+  /** The file can have more than the edit afterwards. */
+  private async saveEntry(entry: OpenEntry, path: string, content: string): Promise<void> {
+    const saved = await entry.save(path, content);
+    if (saved.content !== content && this.content === content) {
+      entry.accept(saved);
+      this.content = saved.content;
+      if (!this.closed) await this.rebuild();
+    } else if (entry.missing) this.lose(entry.missing);
+    this.followEntry();
+  }
+
+  /** Edits that a failed delete left in the form are saved after all. */
+  keepEdits(): void {
+    if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
+  }
+
+  /** Runs work after the saves that are waiting, and before later ones. */
+  private inSaveQueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = (this.activeSave ?? Promise.resolve()).then(work);
+    const settled = () => {
+      if (this.activeSave === task) this.activeSave = null;
+    };
+    const task = result.then(settled, settled);
     this.activeSave = task;
-    return task.then(() => renamed);
+    return result;
+  }
+
+  /** The file is at `path` now, and can have other text: links to itself, or
+   * addresses of media. Values that can't be saved stay in the form, whose next
+   * save adds that text. */
+  private async followFile(path: string): Promise<void> {
+    if (path !== this.path) this.path = this.key = path;
+    this.followEntry();
+    if (!this.incomplete) await this.reloadFromDisk();
+  }
+
+  /** Renames the open file. */
+  renameOpenFile(rename: (path: string) => Promise<RenamedEntry>): Promise<RenamedEntry> {
+    return this.inSaveQueue(async () => {
+      const { path: from, collection, folder } = this;
+      try {
+        const renamed = await rename(from);
+        if (renamed.path !== from) {
+          this.collection = renamed.collection;
+          this.folder = renamed.folder;
+          await this.followFile(renamed.path);
+        }
+        return renamed;
+      } catch (error) {
+        return { path: this.path, collection, folder, problem: errorMessage(error) };
+      }
+    });
+  }
+
+  /** Runs work that can move, rewrite or delete files, between saves: edits are
+   * saved before it, and later ones wait. The document follows its file, and has
+   * what that was left with. */
+  changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    void this.flushPendingSave();
+    return this.inSaveQueue(async () => {
+      const changes = await work();
+      if (isRemoved(this.path, changes)) {
+        this.clearPendingSave();
+        this.closed = this.removed = true;
+      } else await this.followFile(pathAfter(this.path, changes));
+      return changes;
+    });
   }
 
   async flushPendingSave(): Promise<void> {
@@ -460,9 +634,12 @@ export class DocumentSession {
     return this.saveTimer !== undefined;
   }
 
-  /** Re-reads the file after an external change, unless an edit is pending. */
-  async reloadFromDisk(): Promise<boolean> {
+  /** Re-reads the file after an external change, unless an edit is pending or
+   * couldn't be saved. */
+  async reloadFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
+    const isUnsaved = !this.openEntry && this.content !== this.saved;
+    if (isUnsaved && !discardUnsaved) return false;
     const path = this.path;
     let content: string;
     try {
@@ -470,11 +647,21 @@ export class DocumentSession {
     } catch {
       return false;
     }
-    if (this.path !== path || this.saveTimer !== undefined || content === this.content)
-      return false;
-    this.content = content;
-    this.saveState = "saved";
-    this.rebuild();
+    const before = this.content;
+    if (content === before) return false;
+    const { openEntry } = this;
+    const found = await openEntry?.found(path, content);
+    const isSame = () =>
+      this.path === path && this.saveTimer === undefined && this.content === before;
+    // The form and what it's for change at once, so no edit is of the old text.
+    const fields = found?.missing ? null : await this.fieldsFor(content, found?.dataEntry);
+    if (!isSame()) return false;
+    if (found) openEntry?.reloaded(content, found);
+    this.followEntry();
+    this.content = this.saved = content;
+    this.state = "saved";
+    if (fields && !openEntry?.missing) this.build(fields);
+    else this.lose(openEntry?.missing ?? "");
     return true;
   }
 
@@ -486,10 +673,10 @@ export class DocumentSession {
   }
 
   private fieldAtPath(path: ValuePath): Field | null {
-    return this.form ? fieldAt(this.form.fields, path) : null;
+    return this.form ? fieldFor(this.form.fields, this.form.values(), path) : null;
   }
 
-  private templateValues(): Record<string, unknown> {
+  get formValues(): Record<string, unknown> {
     return this.form?.values() ?? {};
   }
 
@@ -503,7 +690,7 @@ export class DocumentSession {
     return {
       entry: this.entry,
       documentPath: this.documentPath(),
-      templateValues: () => this.templateValues(),
+      templateValues: () => this.formValues,
     };
   }
 
@@ -521,7 +708,7 @@ export class DocumentSession {
 
   /** Where a body image can be previewed, resolved as the desktop body
    * editor does: document-relative paths, then the entry's media folder and
-   * the image libraries, then `public/` for other site paths. */
+   * the image libraries, then the site's static files. */
   bodyImagePreview(src: string): { path: string | null; url: string | null } {
     if (!src) return { path: null, url: null };
     if (isRemoteMediaUrl(src)) return { path: null, url: src };
@@ -544,32 +731,50 @@ export class DocumentSession {
     } catch {
       // Keep malformed escapes resolvable as their literal filename.
     }
-    const configured = this.bodyConfiguredMedia();
-    const libraryMedia = (this.host.config().mediaLibraries ?? []).map(defaultLibraryMedia);
-    const resolved = [configured, ...libraryMedia]
-      .filter((candidate): candidate is MediaEntry => candidate !== null)
+    const libraryMedia = (this.config.mediaLibraries ?? []).map(defaultLibraryMedia);
+    const resolved = libraryMedia
       .map((candidate) => mediaInputPath(this.host.root, candidate, decoded))
       .find((candidate): candidate is string => candidate !== null);
-    return { path: inside(resolved ?? `${this.host.root}/public${decoded}`), url: null };
+    return { path: inside(resolved ?? this.servedFile(decoded)), url: null };
+  }
+
+  /** The static file at an address of the site. */
+  private servedFile(address: string): string | null {
+    const file = fileAtAddress(layoutOf(this.host.project().config), address);
+    return file && `${this.host.root}/${file}`;
+  }
+
+  /** The first of these files inside the site that's there, else where the
+   * first would be. */
+  private async firstExisting(candidates: string[]): Promise<string | null> {
+    const inside = candidates.flatMap((path) => {
+      const normal = normalizeAbsolute(path);
+      return normal !== null && normal.startsWith(`${this.host.root}/`) ? [normal] : [];
+    });
+    if (inside.length < 2) return inside[0] ?? null;
+    const there = await Promise.all(
+      inside.map((path) =>
+        invoke<boolean>("path_exists", { path, kind: "file" }).catch(() => false),
+      ),
+    );
+    return inside[Math.max(there.indexOf(true), 0)];
   }
 
   /** Where an image value can be previewed: a local absolute path or URL.
    * `field` is the field at `path` in another form (a component's props),
    * resolved against this document's entry as on desktop. */
-  imagePreview(
+  async imagePreview(
     path: ValuePath,
     value: string,
     field: Field | null = this.fieldAtPath(path),
     scope: FieldScope = this.ownScope(),
-  ): { path: string | null; url: string | null } {
+  ): Promise<{ path: string | null; url: string | null }> {
     if (!value) return { path: null, url: null };
     if (isRemoteMediaUrl(value)) return { path: null, url: value };
-    const config = this.host.config();
+    const config = this.config;
     const values = scope.templateValues();
-    const media = field ? resolveMedia(config, field, scope.entry, values) : null;
-    const valueMedia = field
-      ? resolveMediaForValue(config, field, value, scope.entry, values)
-      : null;
+    const media = field ? resolveMedia(config, field, values) : null;
+    const valueMedia = field ? resolveMediaForValue(config, field, value, values) : null;
     const libraryMedia: MediaEntry[] = (config.mediaLibraries ?? []).map((library) => {
       const input = library.base.replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
       return { name: `library:${library.collection}`, input, output: `/${input}` };
@@ -580,13 +785,18 @@ export class DocumentSession {
     } catch {
       // Keep malformed escapes resolvable as their literal filename.
     }
-    const resolved =
-      [valueMedia, media, ...config.media, ...libraryMedia]
-        .filter((candidate): candidate is MediaEntry => candidate !== null)
-        .map((candidate) => mediaInputPath(this.host.root, candidate, value, scope.documentPath))
-        .find((candidate): candidate is string => candidate !== null) ??
-      (value.startsWith("/") ? `${this.host.root}/public${decoded}` : null);
-    return { path: resolved, url: null };
+    const { documentPath } = scope;
+    const beside = documentPath ? resolveRelativeMediaPath(documentPath, value) : null;
+    const isOfPage = value.startsWith(".") || layoutOf(this.host.project().config).pageFiles;
+    const candidates = [
+      isOfPage ? beside : null,
+      ...[valueMedia, media, ...config.media, ...libraryMedia].map((candidate) =>
+        candidate ? mediaInputPath(this.host.root, candidate, value, documentPath) : null,
+      ),
+      this.servedFile(`/${decoded.replace(/^\/+/, "")}`),
+      beside,
+    ].filter((candidate): candidate is string => candidate !== null);
+    return { path: await this.firstExisting(candidates), url: null };
   }
 
   /** The images an image field can pick from its media folder (`field`
@@ -602,10 +812,8 @@ export class DocumentSession {
     /** Set when picked images belong on a CDN, which can be browsed too. */
     cdnSource: CdnSource | null;
   }> {
-    const config = this.host.config();
-    const media = field
-      ? this.imageFieldMedia(field, current, scope)
-      : (scope.entry?.media ?? config.media[0] ?? null);
+    const config = this.config;
+    const media = field ? this.imageFieldMedia(field, current, scope) : (config.media[0] ?? null);
     if (!media) return { media: null, files: [], cdnSource: null };
     const sourceName =
       typeof field?.options?.mediaSource === "string" ? field.options.mediaSource : media.name;
@@ -634,18 +842,18 @@ export class DocumentSession {
     scope: FieldScope,
   ): MediaEntry | null {
     if (!field) return null;
-    const config = this.host.config();
+    const config = this.config;
     const values = scope.templateValues();
     return (
-      (current ? resolveMediaForValue(config, field, current, scope.entry, values) : null) ??
-      resolveMedia(config, field, scope.entry, values)
+      (current ? resolveMediaForValue(config, field, current, values) : null) ??
+      resolveMedia(config, field, values)
     );
   }
 
   /** The value an image field stores for a file picked in the media
    * picker, or null when the field can't reference it:
    * - inside the field's media folder: as the desktop field picker writes it;
-   * - in `public/`: its site path, which the site serves;
+   * - among the static files: the address the site serves it at;
    * - elsewhere, for a field storing document-relative paths (Astro
    *   `image()`): relative to the document, as Astro imports it. */
   imageFieldValue(
@@ -661,19 +869,24 @@ export class DocumentSession {
       const value = mediaOutputPath(root, media, absolutePath, scope.documentPath);
       if (value) return value;
     }
-    const publicRoot = `${root}/public/`;
-    if (absolutePath.startsWith(publicRoot)) return `/${absolutePath.slice(publicRoot.length)}`;
+    const address = staticOutputPath(root, absolutePath, layoutOf(this.host.project().config));
+    if (address) return decodeURIComponent(address);
     const documentPath = scope.documentPath;
     if (media?.relative && documentPath) return relativeMediaPath(documentPath, absolutePath);
     return null;
   }
 
   /** The stored value for a file picked into the body, as the desktop body
-   * editor writes it (markdownMediaOutputPath): a site path inside
-   * `public/`, relative to the document anywhere else (an image library,
+   * editor writes it (markdownMediaOutputPath): the address of a
+   * static file, relative to the document anywhere else (an image library,
    * `src/`, a media folder). */
   bodyMediaValue(absolutePath: string): string {
-    return markdownMediaOutputPath(this.host.root, this.path, absolutePath);
+    return markdownMediaOutputPath(
+      this.host.root,
+      this.path,
+      absolutePath,
+      layoutOf(this.host.project().config),
+    );
   }
 
   /** The markdown the desktop body editor inserts for picked media
@@ -713,13 +926,6 @@ export class DocumentSession {
     return { snippet: `[${markdownLabel(label)}](${markdownDestination(outputPath)})`, kind };
   }
 
-  /** The configured media folder of the document's entry, with its
-   * per-entry template filled in (BodyEditor's `configuredMedia`). */
-  bodyConfiguredMedia(): MediaEntry | null {
-    const media = this.entry?.media;
-    return media ? expandMediaEntry(media, this.templateValues()) : null;
-  }
-
   async referenceOptions(
     path: ValuePath,
     field: Field | null = this.fieldAtPath(path),
@@ -727,60 +933,22 @@ export class DocumentSession {
     options: SelectValue[];
     collection: { name: string; label: string } | null;
   }> {
-    const config = this.host.config();
+    const config = this.config;
     const collection =
       config.content.find(
         (entry) => entry.type === "collection" && entry.name === field?.options?.collection,
       ) ?? null;
     if (!field || !collection) return { options: [], collection: null };
-    let listed: FileEntry[] = [];
-    if (collection.dataFile) {
-      listed =
-        this.host.groups().find((group) => group.dataCollection === collection.name)?.files ?? [];
-    } else {
-      const extension = collectionExtension(collection);
-      try {
-        listed = await invoke<FileEntry[]>("list_dir_files", {
-          dir: `${this.host.root}/${collection.path}`,
-          extensions: extension ? [extension] : [],
-        });
-      } catch {
-        listed = [];
-      }
-    }
-    const known = new Map<string, FileEntry>();
-    for (const group of this.host.groups()) {
-      for (const file of group.files) known.set(file.path, file);
-    }
-    const enriched = listed.map((file) => {
-      if (file.dataEntry) return file;
-      const match = known.get(file.path);
-      return match
-        ? { ...file, title: file.title ?? match.title, frontmatter: match.frontmatter }
-        : file;
-    });
     return {
-      options: referenceOptions({
-        files: applyCollectionPrefs(enriched, collection),
-        field,
-        collection,
+      options: await referenceChoices({
         root: this.host.root,
-        entryIds: this.host.adapter().capabilities.entryIds,
+        project: this.host.project(),
+        groups: this.host.groups(),
+        collection,
+        field,
       }),
       collection: { name: collection.name, label: collection.label ?? collection.name },
     };
-  }
-
-  /** The filename a manual template would produce now, or null. */
-  templatedFilename(template: string): string | null {
-    const entry = this.entry;
-    if (!entry) return null;
-    const parsed = parseFile(this.content);
-    const raw = parsed.doc.toJSON() as unknown;
-    if (parsed.error || !raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error("Fix the file's frontmatter before refreshing its filename.");
-    }
-    return renamedFilename(template, entry, raw as Record<string, unknown>, this.name);
   }
 
   close(): Promise<void> {

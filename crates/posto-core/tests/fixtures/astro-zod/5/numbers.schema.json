@@ -1,0 +1,83 @@
+{
+  "$ref": "#/definitions/numbers",
+  "definitions": {
+    "numbers": {
+      "type": "object",
+      "properties": {
+        "plain": {
+          "type": "number"
+        },
+        "range": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "whole": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "above": {
+          "type": "number",
+          "exclusiveMinimum": 1,
+          "exclusiveMaximum": 10
+        },
+        "positive": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "negative": {
+          "type": "number",
+          "exclusiveMaximum": 0
+        },
+        "nonnegative": {
+          "type": "number",
+          "minimum": 0
+        },
+        "nonpositive": {
+          "type": "number",
+          "maximum": 0
+        },
+        "both": {
+          "type": "number",
+          "minimum": 1,
+          "exclusiveMinimum": 0
+        },
+        "steps": {
+          "type": "number",
+          "multipleOf": 5
+        },
+        "finite": {
+          "type": "number"
+        },
+        "coerced": {
+          "type": "integer"
+        },
+        "halves": {
+          "type": "number",
+          "minimum": -0.5,
+          "maximum": 1.5,
+          "default": 0.25
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plain",
+        "range",
+        "whole",
+        "above",
+        "positive",
+        "negative",
+        "nonnegative",
+        "nonpositive",
+        "both",
+        "steps",
+        "finite",
+        "coerced"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

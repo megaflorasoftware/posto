@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ActionIcon, Alert, Button } from "@mantine/core";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Dialog } from "./Dialog";
 
-import { invoke } from "@posto/ipc";
-import type { ContentEntry } from "@posto/core/pagescms/config";
-import { POSTO_INDEX_PATH, updatePostoIndexSource } from "@posto/core/posto/config";
+import type { SidebarCollection } from "@posto/ipc";
+import { saveCollectionOrder } from "../project";
 
 /**
  * Workspace collection settings: the sidebar order of collections, saved to
@@ -15,36 +14,15 @@ import { POSTO_INDEX_PATH, updatePostoIndexSource } from "@posto/core/posto/conf
 export function CollectionOrderDialog(props: {
   root: string;
   /** Collections in current display order (unique by name). */
-  collections: ContentEntry[];
+  collections: SidebarCollection[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [order, setOrder] = useState(() => props.collections.map((entry) => entry.name));
-  // Current file text, for the round-trip: keys this dialog doesn't own
-  // (per-collection settings blocks, hand-added keys) must survive.
-  const [source, setSource] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const path = `${props.root}/${POSTO_INDEX_PATH}`;
-  const labels = new Map(props.collections.map((entry) => [entry.name, entry.label ?? entry.name]));
-
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      let raw: string | null = null;
-      try {
-        raw = await invoke<string>("read_text_file", { path });
-      } catch {
-        // No index file yet.
-      }
-      if (active) setSource(raw);
-    })();
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  const labels = new Map(props.collections.map((entry) => [entry.name, entry.label]));
 
   function move(index: number, delta: number) {
     setOrder((current) => {
@@ -60,10 +38,7 @@ export function CollectionOrderDialog(props: {
     setSaving(true);
     setError(null);
     try {
-      await invoke("write_text_file", {
-        path,
-        content: updatePostoIndexSource(source ?? null, order),
-      });
+      await saveCollectionOrder(props.root, order);
       props.onSaved();
       props.onClose();
     } catch (e) {
@@ -106,12 +81,7 @@ export function CollectionOrderDialog(props: {
           </div>
         ))}
       </div>
-      <Button
-        fullWidth
-        mt="md"
-        disabled={saving || source === undefined}
-        onClick={() => void save()}
-      >
+      <Button fullWidth mt="md" disabled={saving} onClick={() => void save()}>
         Save
       </Button>
     </Dialog>

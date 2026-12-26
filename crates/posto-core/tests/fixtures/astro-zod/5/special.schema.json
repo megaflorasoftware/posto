@@ -1,0 +1,181 @@
+{
+  "$ref": "#/definitions/special",
+  "definitions": {
+    "special": {
+      "type": "object",
+      "properties": {
+        "caught": {
+          "type": "string"
+        },
+        "caughtOptional": {
+          "type": "number"
+        },
+        "piped": {
+          "allOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "minLength": 2
+            }
+          ]
+        },
+        "pipedDate": {
+          "allOf": [
+            {
+              "type": "string"
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "integer",
+                  "format": "unix-time"
+                }
+              ]
+            }
+          ]
+        },
+        "pipedNumber": {
+          "allOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "record": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "cuid": {
+          "type": "string",
+          "pattern": "^[cC][^\\s-]{8,}$"
+        },
+        "ip": {
+          "type": "string",
+          "anyOf": [
+            {
+              "format": "ipv4"
+            },
+            {
+              "format": "ipv6"
+            }
+          ]
+        },
+        "base64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "safe": {
+          "type": "number",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "big": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "map": {
+          "type": "array",
+          "maxItems": 125,
+          "items": {
+            "type": "array",
+            "items": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "deep": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": true
+        },
+        "augmented": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ],
+          "additionalProperties": false
+        },
+        "unwrapped": {
+          "type": "string"
+        },
+        "element": {
+          "type": "string"
+        },
+        "requiredDefault": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "default": "x"
+            },
+            "b": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "b"
+          ],
+          "additionalProperties": false
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "piped",
+        "pipedDate",
+        "pipedNumber",
+        "record",
+        "cuid",
+        "ip",
+        "base64",
+        "safe",
+        "deep",
+        "augmented",
+        "unwrapped",
+        "element",
+        "requiredDefault"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -11,7 +11,7 @@ export default defineConfig({
         Sidebar: "./src/components/Sidebar.astro",
       },
       logo: {
-        src: "../desktop/public/icon.png",
+        src: "../../src-tauri/icons/icon.png",
         alt: "Posto app logo",
       },
       social: [
@@ -96,22 +96,28 @@ export default defineConfig({
                 },
               ],
             },
+            { label: "Eleventy sites", slug: "frameworks/eleventy" },
+            { label: "Hugo sites", slug: "frameworks/hugo" },
+            { label: "Jekyll sites", slug: "frameworks/jekyll" },
+            { label: "Zola sites", slug: "frameworks/zola" },
+            { label: "Next.js, Nuxt, and other apps", slug: "frameworks/app-frameworks" },
             {
-              label: "Pages CMS sites",
+              label: "Content libraries",
               items: [
+                { label: "Nuxt Content", slug: "frameworks/nuxt-content" },
                 {
-                  label: "Getting started",
-                  slug: "frameworks/pages-cms/getting-started",
-                },
-                {
-                  label: "Typed collections",
-                  slug: "frameworks/pages-cms/typed-collections",
-                },
-                {
-                  label: "Media libraries",
-                  slug: "frameworks/pages-cms/media-libraries",
+                  label: "Content Collections, Velite, and Fumadocs",
+                  slug: "frameworks/content-libraries",
                 },
               ],
+            },
+            {
+              label: "Describing collections",
+              slug: "frameworks/describing-collections",
+            },
+            {
+              label: "Describing a whole site",
+              slug: "frameworks/describing-a-site",
             },
             { label: "CDN media", slug: "frameworks/cdn-media" },
             {

@@ -286,29 +286,78 @@ fn list_files_groups_a_markdown_tree() {
 }
 
 #[test]
-fn scan_projects_finds_markers() {
+fn projects_load_with_their_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("apps/site/.posto")).unwrap();
-    std::fs::write(root.join("pnpm-workspace.yaml"), "packages: [apps/*]").unwrap();
-    std::fs::write(root.join("apps/site/astro.config.mjs"), "").unwrap();
-    std::fs::write(root.join("apps/site/.posto/index.json"), r#"{"version":1}"#).unwrap();
+    std::fs::create_dir_all(root.join(".posto/collections")).unwrap();
+    std::fs::write(root.join("hugo.toml"), "").unwrap();
+    let posts = r#"{"path":"content/posts","fields":{"title":{"type":"string"}}}"#;
+    std::fs::write(root.join(".posto/collections/posts.json"), posts).unwrap();
 
+    let found = ok("repository_projects", json!({ "root": root }));
+    assert_eq!(found["projects"][0]["type"], "hugo");
+    assert_eq!(found["decision"]["kind"], "open");
+
+    let loaded = ok("load_project", json!({ "root": root }));
+    assert_eq!(loaded["project"]["type"], "hugo");
+    // What `.posto/` describes, beside the pages every Hugo site can have.
+    let content = loaded["config"]["content"].as_array().unwrap();
+    assert!(content.iter().any(|entry| entry["name"] == "posts"));
+
+    // The config goes back as it came, with a missing argument named.
+    let file = root.join("content/posts/a.md");
+    let args = json!({ "root": root, "config": loaded["config"], "paths": [file] });
     assert_eq!(
-        ok("scan_projects", json!({ "root": root })),
-        json!([
-            {
-                "dir": root,
-                "markers": ["pnpm-workspace.yaml"],
-                "postoIndex": null,
-            },
-            {
-                "dir": root.join("apps/site"),
-                "markers": [".posto", ".posto/index.json", "astro.config.mjs"],
-                "postoIndex": r#"{"version":1}"#,
-            },
-        ])
+        ok("match_files", args),
+        json!([{ "collection": "posts", "folder": null }])
     );
+    let mut args =
+        json!({ "root": root, "project": loaded["project"], "config": loaded["config"] });
+    assert!(error("affected_by", args.clone()).contains("missing required key paths"));
+    // So does the project.
+    args["paths"] = json!([root.join("content/posts/a.md")]);
+    assert_eq!(ok("affected_by", args), json!(["derivedConfig"]));
+}
+
+#[test]
+fn media_is_renamed_with_what_mentions_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("static")).unwrap();
+    std::fs::create_dir_all(root.join("content")).unwrap();
+    std::fs::write(root.join("hugo.toml"), "").unwrap();
+    std::fs::write(root.join("static/a.png"), "image").unwrap();
+    let post = root.join("content/post.md");
+    std::fs::write(&post, "---\ncover: /a.png\n---\n![](a.png)\n").unwrap();
+    let config = ok("load_project", json!({ "root": root }))["config"].clone();
+    let rename = |from: &str, to: &str, agreed: Value| {
+        let args = json!({
+            "root": root,
+            "config": config,
+            "folder": "static",
+            "path": root.join("static").join(from),
+            "filename": to,
+            "agreed": agreed,
+        });
+        ok("rename_media", args)
+    };
+    let renamed = rename("a.png", "b.png", json!([]));
+    let paths = json!([[root.join("static/a.png"), root.join("static/b.png")]]);
+    assert_eq!(renamed["moved"], paths);
+    assert!(std::fs::read_to_string(&post).unwrap().contains("/b.png"));
+
+    // Something that can't be updated is asked about before anything changes.
+    std::fs::write(root.join("content/bare.md"), "+++\ncover = /b.png\n+++\n").unwrap();
+    let question = rename("b.png", "c.png", json!([]))["question"].clone();
+    assert_eq!(question["files"], json!(["content/bare.md"]));
+    assert!(root.join("static/b.png").exists());
+    let renamed = rename("b.png", "c.png", question["files"].clone());
+    assert_eq!(renamed["question"], Value::Null);
+    assert!(root.join("static/c.png").exists());
+
+    let args = json!({ "root": root, "config": config });
+    assert_eq!(ok("count_pending_media", args.clone()), json!(0));
+    assert_eq!(ok("plan_media_publish", args)["uploads"], json!([]));
 }
 
 fn init_repo(root: &Path) -> git2::Repository {

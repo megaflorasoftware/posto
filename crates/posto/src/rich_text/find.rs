@@ -60,10 +60,10 @@ impl Find {
 mod tests {
     use super::Find;
     use posto_richtext::document::LoadedBody;
-    use posto_richtext::markdown::MarkdownOptions;
+    use posto_richtext::markdown::BodySyntax;
 
     fn load(body: &str) -> LoadedBody {
-        LoadedBody::load(body, MarkdownOptions::for_path("a.md"))
+        LoadedBody::load(body, &BodySyntax::for_path("a.md"))
     }
 
     #[test]
