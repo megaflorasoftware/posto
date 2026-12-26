@@ -4,6 +4,7 @@
 
 use crate::schemas::Schemas;
 use posto_core::project::detect::ProjectInfo;
+use posto_core::project::routes::FileRoute;
 use posto_core::Diagnostic;
 use serde::{Deserialize, Serialize};
 
@@ -32,8 +33,9 @@ impl Notice {
     }
 }
 
-/// All there is to tell about a site.
-pub fn site_notices(project: &ProjectInfo, schemas: &Schemas) -> Vec<Notice> {
+/// All there is to tell about a site. `routes` are its pages, by the
+/// framework's conventions and `.posto/`.
+pub fn site_notices(project: &ProjectInfo, schemas: &Schemas, routes: &[FileRoute]) -> Vec<Notice> {
     let about_site = |feature: &str, code: &str, message: &String| Diagnostic {
         feature: feature.into(),
         collection: None,
@@ -48,6 +50,7 @@ pub fn site_notices(project: &ProjectInfo, schemas: &Schemas) -> Vec<Notice> {
     unread
         .chain(project)
         .chain(found)
+        .chain(schemas.check_routes(routes))
         .map(Notice::new)
         .collect()
 }

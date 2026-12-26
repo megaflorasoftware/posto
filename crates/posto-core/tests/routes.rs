@@ -993,6 +993,7 @@ fn page(file: &str, route: &str, certain: bool) -> FileRoute {
         file: file.into(),
         route: route.into(),
         certain,
+        shared: false,
     }
 }
 

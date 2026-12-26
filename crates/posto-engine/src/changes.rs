@@ -52,6 +52,13 @@ fn changes_a_place(config: &SiteConfig, root: &str, path: &str) -> bool {
     else {
         return false;
     };
+    // The folders that `.posto/` says the site itself has.
+    let folders = config.layout.static_folders.iter().map(|known| &known.path);
+    let languages = config.languages.iter();
+    let mut folders = folders.chain(languages.filter_map(|language| language.folder.as_ref()));
+    if !exists && folders.any(|folder| !folder.is_empty() && is_within(folder, path)) {
+        return true;
+    }
     config.content.iter().any(|collection| {
         let in_document = collection.data_file.is_some() && collection.path == path;
         in_document || (!exists && is_within(&collection.path, path))

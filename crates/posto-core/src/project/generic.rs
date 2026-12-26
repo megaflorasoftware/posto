@@ -68,6 +68,10 @@ impl ProjectAdapter for GenericAdapter {
         generic_layout(root, io)
     }
 
+    fn guesses_layout(&self) -> bool {
+        true
+    }
+
     /// Only the folders that any tool may build into, which are left out as it is.
     fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
         Vec::new()

@@ -61,6 +61,11 @@ fn eleventy_copy(
     Some(Copied::Folder(StaticFolder::at(&folder, url)))
 }
 
+/// Whether a plugin adds the base path to addresses in pages.
+pub(crate) fn adds_base(root: &str, io: &dyn ProjectIo) -> bool {
+    eleventy_config(root, io).has_plugin("HtmlBasePlugin")
+}
+
 pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String]) -> SiteLayout {
     let config = eleventy_config(root, io);
     let input = eleventy_input(root, io);
@@ -98,8 +103,7 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
     folders.sort_by_key(rank);
     let copies_none = folders.is_empty();
     let mut layout = SiteLayout {
-        base: match config.has_plugin("HtmlBasePlugin") {
-            // It adds the base path to addresses in pages.
+        base: match adds_base(root, io) {
             true => String::new(),
             false => eleventy_server(root, io).base_path,
         },

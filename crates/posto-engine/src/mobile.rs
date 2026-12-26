@@ -37,7 +37,7 @@ use posto_core::project::adapter::{
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
-use posto_core::project::routes::{RouteIndex, SiteFiles};
+use posto_core::project::routes::{FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_projects, ProjectCandidate,
     WorkspaceDecision,
@@ -178,7 +178,11 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
         (own != templates).then(|| (entry.name.clone(), own))
     });
     Ok(LoadedProject {
-        notices: site_notices(&info, &schemas),
+        notices: site_notices(
+            &info,
+            &schemas,
+            &described_pages(root, &project, &schemas.config),
+        ),
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
             derives_collections: project.derives_collections(),
@@ -350,15 +354,31 @@ pub struct Page {
 /// Which page each file makes, by the framework's conventions: a phone can't
 /// ask the framework itself.
 fn route_index(root: &str, project: &Project, config: &SiteConfig) -> Result<RouteIndex, String> {
+    Ok(RouteIndex::new(pages_of_site(root, project, config)?, &[]))
+}
+
+fn pages_of_site(
+    root: &str,
+    project: &Project,
+    config: &SiteConfig,
+) -> Result<Vec<FileRoute>, String> {
     let mut groups = load_physical_groups(root)?;
     groups.extend(load_data_groups(root, Some(config)));
-    let routes = project.file_routes(&SiteFiles {
+    Ok(project.file_routes(&SiteFiles {
         root,
         config,
         groups: &groups,
         io: &NativeIo,
-    });
-    Ok(RouteIndex::new(routes, &[]))
+    }))
+}
+
+/// The site's pages, if `.posto/` has a route that can be wrong about them.
+fn described_pages(root: &str, project: &Project, config: &SiteConfig) -> Vec<FileRoute> {
+    let mut content = config.content.iter();
+    match content.any(|collection| collection.route.is_some()) {
+        true => pages_of_site(root, project, config).unwrap_or_default(),
+        false => Vec::new(),
+    }
 }
 
 /// The likeliest page of the file with this key, if it makes one.

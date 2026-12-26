@@ -8,7 +8,8 @@ use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
-use posto_core::project::adapter::InvalidationScope;
+use posto_core::project::adapter::{IgnoreRule, InvalidationScope};
+use posto_core::project::described::without_described;
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
 use posto_core::project::routes::{pages_may_change, FileRoute, RouteIndex, SiteFiles};
@@ -91,6 +92,8 @@ pub struct SiteData {
     pub info: ProjectInfo,
     pub project: Project,
     pub schemas: Arc<Schemas>,
+    /// What the site's tools write, which isn't watched.
+    ignores: Arc<Vec<IgnoreRule>>,
     pub groups: Arc<Vec<FileGroup>>,
     /// Those that documents don't import.
     pub components: Arc<ProjectComponents>,
@@ -120,6 +123,7 @@ impl SiteData {
         let project = Project::from(&info);
         let schemas = Schemas::load(&root, &project, &NativeIo, None);
         let mut data = Self {
+            ignores: Arc::new(watch_ignores(&project, &root, &NativeIo)),
             info,
             project,
             schemas: Arc::new(schemas),
@@ -187,13 +191,14 @@ impl SiteData {
             groups: &self.groups,
             io: &NativeIo,
         });
-        self.routes = Arc::new(RouteIndex::new(pages.clone(), &self.listed_pages));
+        let listed = without_described(&self.schemas.config, root, self.listed_pages.to_vec());
+        self.routes = Arc::new(RouteIndex::new(pages.clone(), &listed));
         self.conventional_pages = Arc::new(pages);
     }
 
     /// What to tell the user about the project and its schemas.
     pub fn notices(&self) -> Vec<Notice> {
-        site_notices(&self.info, &self.schemas)
+        site_notices(&self.info, &self.schemas, &self.conventional_pages)
     }
 
     /// Rereads what `changed` affects; the file list always. Blocks.
@@ -214,6 +219,11 @@ impl SiteData {
         }
         if scopes.contains(&InvalidationScope::DerivedConfig) {
             next.schemas = self.schemas.reload(&root, &self.project, &NativeIo);
+            // The same files say these.
+            let ignores = watch_ignores(&self.project, &root, &NativeIo);
+            if ignores != *self.ignores {
+                next.ignores = Arc::new(ignores);
+            }
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
             next.components_revision += 1;
@@ -275,6 +285,8 @@ pub struct SiteSession {
     /// The file open in this window.
     pub session: Entity<FileSession>,
     watch: WatchSession,
+    /// Where the watcher tells what changed.
+    changes: async_channel::Sender<Vec<String>>,
     /// Changed paths the running refresh doesn't cover.
     pending: Option<BTreeSet<String>>,
     refreshing: Option<Task<()>>,
@@ -304,7 +316,7 @@ impl SiteSession {
     ) -> Self {
         let (changes, incoming) = async_channel::unbounded();
         let watch = WatchSession::new();
-        if let Err(error) = start_watching(&watch, &site, &data.project, changes) {
+        if let Err(error) = start_watching(&watch, &site, &data, changes.clone()) {
             log::error!("could not watch the site: {error}");
         }
         let watching = cx.spawn(async move |this, cx| {
@@ -322,6 +334,7 @@ impl SiteSession {
             data,
             session,
             watch,
+            changes,
             pending: None,
             refreshing: None,
             listing: None,
@@ -421,9 +434,11 @@ impl SiteSession {
                 }
                 this.listed_revision = Some(revision);
                 let (root, conventional) = (this.root(), this.data.conventional_pages.clone());
+                let config = this.data.schemas.config.clone();
                 Some(run(cx, move |backend| {
                     let pages = list_pages(&backend, &root)?;
-                    let routes = RouteIndex::new(conventional.to_vec(), &pages);
+                    let listed = without_described(&config, &root, pages.clone());
+                    let routes = RouteIndex::new(conventional.to_vec(), &listed);
                     Some((revision, pages, routes))
                 }))
             });
@@ -468,7 +483,15 @@ impl SiteSession {
                 if !Arc::ptr_eq(&data.listed_pages, &self.data.listed_pages) {
                     self.listed_revision = None;
                 }
+                let rewatch = !Arc::ptr_eq(&data.ignores, &self.data.ignores);
                 self.data = *data;
+                if rewatch {
+                    let changes = self.changes.clone();
+                    let started = start_watching(&self.watch, &self.site, &self.data, changes);
+                    if let Err(error) = started {
+                        log::error!("could not watch the site: {error}");
+                    }
+                }
                 self.list_changed_pages(cx);
                 SiteEvent::Refreshed
             }
@@ -490,10 +513,9 @@ impl SiteSession {
 fn start_watching(
     watch: &WatchSession,
     site: &Site,
-    project: &Project,
+    data: &SiteData,
     changes: async_channel::Sender<Vec<String>>,
 ) -> Result<(), String> {
-    let ignores = watch_ignores(project, &site.root_str(), &NativeIo);
     let extra_paths = (site.repo_root != site.root).then(|| {
         workspace_files()
             .iter()
@@ -502,7 +524,7 @@ fn start_watching(
     });
     watch.watch_root(
         site.root_str(),
-        ignores,
+        data.ignores.to_vec(),
         extra_paths,
         Some(site.repo_root_str()),
         move |changed| {
@@ -566,5 +588,32 @@ mod tests {
             panic!("not refreshed");
         };
         assert_eq!(known(&data, &edited), [true, true]);
+    }
+
+    /// A folder that's output from now on isn't watched, and one that no longer
+    /// is has to be.
+    #[test]
+    fn what_is_watched_follows_the_settings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join(".posto")).expect("folder");
+        let index = dir.path().join(".posto/index.json");
+        std::fs::write(&index, "{}").expect("file");
+        let root = dir.path().to_path_buf();
+        let site = Site {
+            repo_root: root.clone(),
+            root,
+        };
+        let is_ignored = |data: &SiteData| data.ignores.iter().any(|rule| rule.path == "www");
+        let mut data = SiteData::load(&site).expect("loaded");
+        assert!(!is_ignored(&data));
+        for (text, ignored) in [(r#"{"site":{"output":["www"]}}"#, true), ("{}", false)] {
+            std::fs::write(&index, text).expect("file");
+            let changed = BTreeSet::from([index.to_string_lossy().into_owned()]);
+            let Ok(Refreshed::Data(next)) = data.refresh(&site, &changed) else {
+                panic!("not refreshed");
+            };
+            data = *next;
+            assert_eq!(is_ignored(&data), ignored, "{text}");
+        }
     }
 }
