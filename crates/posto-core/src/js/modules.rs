@@ -256,6 +256,38 @@ impl<'a> Modules<'a> {
         self.export_at(path, export, 0)
     }
 
+    /// The package that an export comes from, and its name there, when it's
+    /// passed on from one: `export { z } from 'zod'`.
+    pub fn external_export(&self, path: &str, export: &ExportName) -> Option<(String, ExportName)> {
+        self.external_at(path, export, 0)
+    }
+
+    fn external_at(
+        &self,
+        path: &str,
+        export: &ExportName,
+        depth: usize,
+    ) -> Option<(String, ExportName)> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let module = self.module(path)?;
+        let found = module.exports().into_iter().find(|e| e.name == *export)?;
+        let (spec, name) = match found.source {
+            ExportSource::From { spec, export } => (spec, export),
+            ExportSource::Expression => return None,
+            ExportSource::Local(local) => {
+                let mut imports = module.imports().into_iter();
+                let import = imports.find(|import| import.local == local)?;
+                (import.spec, import.export)
+            }
+        };
+        match self.resolve(path, &spec) {
+            Some(path) => self.external_at(&path, &name, depth + 1),
+            None => Some((spec, name)),
+        }
+    }
+
     fn export_at(&self, path: &str, export: &ExportName, depth: usize) -> Option<Located> {
         if depth > MAX_DEPTH || *export == ExportName::Namespace {
             return None;
