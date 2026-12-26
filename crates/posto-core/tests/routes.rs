@@ -522,6 +522,14 @@ fn hugo_makes_pages_of_files_without_front_matter() {
             "content/trip/index.md -> /trip/?",
         ]
     );
+    // To Hugo, all of this is one page.
+    let home: Files = &[
+        ("hugo.toml", ""),
+        ("content/index.md", ""),
+        ("content/a.md", ""),
+        ("content/posts/b.md", ""),
+    ];
+    assert_eq!(routes(home), ["content/index.md -> /?"]);
 }
 
 #[test]
