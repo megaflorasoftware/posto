@@ -2,6 +2,7 @@
 //! union, and a block of a kind that isn't listed is kept as it is.
 
 use posto_core::posto::config::{merge_posto_config, parse_posto_collection, PostoConfig};
+use posto_core::project::detect::ProjectType;
 use posto_core::{Collection, PathSegment, SiteConfig};
 use posto_engine::file_groups::data_group;
 use posto_engine::form::{Control, FieldAction, FieldRow, Form, FormContext, ListControl};
@@ -57,7 +58,7 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         config: &config,
         root: "/site",
         groups: &[],
-        entry_ids: None,
+        project: &ProjectType::Generic.into(),
         developer_mode: true,
         choices: None,
     })

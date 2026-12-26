@@ -98,7 +98,7 @@ export function saveLibraryImage(
   },
 ): Promise<MediaChanged> {
   const { project, config } = loaded;
-  return invoke("save_library_image", { root, project: project.type, config, ...change });
+  return invoke("save_library_image", { root, project, config, ...change });
 }
 
 /** Entries of a library, by the paths of their metadata, and folders in it. */
@@ -114,7 +114,7 @@ export function moveLibraryImages(
   change: ChosenImages & { destination: string; agreed: string[] },
 ): Promise<MediaChanged> {
   const { project, config } = loaded;
-  return invoke("move_library_images", { root, project: project.type, config, ...change });
+  return invoke("move_library_images", { root, project, config, ...change });
 }
 
 /** Publish deletes those that are on a CDN from there. */

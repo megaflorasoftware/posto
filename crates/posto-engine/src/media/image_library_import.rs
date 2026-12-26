@@ -8,7 +8,7 @@ use crate::form::{named_error, Unsaved};
 use crate::form_model::field_at;
 use posto_backend::fs::{ImageLibraryImportPlan, ImageLibraryImportResult};
 use posto_backend::Backend;
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::{
     imported_metadata, matches_image_library_path, plan_media_import, uses_image_details,
     uses_placeholder, with_image_details, ImageDetails, MediaImportPlan, PlanMediaImportInput,
@@ -264,7 +264,7 @@ impl ImageLibraryImport {
                 let extension = file.name.rsplit('.').next().unwrap_or("").to_lowercase();
                 (extensions.contains(&extension)
                     && matches_image_library_path(&self.library, relative))
-                .then(|| self.entry_ids.derive(relative, None))
+                .then(|| self.entry_ids.derive(&EntryFile::at(relative)))
             })
             .collect();
         // The form normally shows these values already; this covers an

@@ -1,8 +1,9 @@
 //! Folders that hold no source, whatever the framework. What one framework's
 //! build writes, which may be another's source (`public/`), comes from
-//! [`ProjectAdapter::output_paths`].
+//! [`Project::output_paths`].
 
-use crate::project::adapter::{IgnoreRule, ProjectAdapter};
+use crate::project::adapter::IgnoreRule;
+use crate::project::Project;
 use crate::types::ProjectIo;
 
 /// Installed packages. Left out at any depth when listing files, watching, and
@@ -28,9 +29,9 @@ pub fn is_build_folder(name: &str) -> bool {
 
 /// Whether a folder at the top of the site at `root` has pages, although it's
 /// called what tools call their output. The site's own output has none.
-pub fn has_pages(adapter: &dyn ProjectAdapter, root: &str, name: &str, io: &dyn ProjectIo) -> bool {
-    adapter.has_pages_in(root, name, io)
-        && !adapter
+pub fn has_pages(project: &Project, root: &str, name: &str, io: &dyn ProjectIo) -> bool {
+    project.has_pages_in(root, name, io)
+        && !project
             .output_paths(root, io)
             .iter()
             .any(|path| path == name)
@@ -48,17 +49,13 @@ pub fn is_within(path: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// What not to watch in the site at `root`: the adapter's own rules, and
+/// What not to watch in the site at `root`: the framework's own rules, and
 /// what the site's tools build.
-pub fn watch_ignores(
-    adapter: &dyn ProjectAdapter,
-    root: &str,
-    io: &dyn ProjectIo,
-) -> Vec<IgnoreRule> {
-    let output = adapter.output_paths(root, io).into_iter();
-    let mut rules = adapter.watch_ignores();
+pub fn watch_ignores(project: &Project, root: &str, io: &dyn ProjectIo) -> Vec<IgnoreRule> {
+    let output = project.output_paths(root, io).into_iter();
+    let mut rules = project.watch_ignores();
     let built = BUILT.into_iter().chain(["cache"]);
-    let built = built.filter(|name| !has_pages(adapter, root, name, io));
+    let built = built.filter(|name| !has_pages(project, root, name, io));
     for path in output.chain(built.map(str::to_string)) {
         if !rules.iter().any(|rule| rule.path == path) {
             rules.push(IgnoreRule {
@@ -75,12 +72,8 @@ const DEPLOYED: [&str; 2] = [".vercel", ".netlify"];
 
 /// What the tools of the site at `root` write into it, which isn't published
 /// unless the site commits it.
-pub fn unpublished(
-    adapter: &dyn ProjectAdapter,
-    root: &str,
-    io: &dyn ProjectIo,
-) -> Vec<IgnoreRule> {
-    let mut rules = watch_ignores(adapter, root, io);
+pub fn unpublished(project: &Project, root: &str, io: &dyn ProjectIo) -> Vec<IgnoreRule> {
+    let mut rules = watch_ignores(project, root, io);
     for folder in [PACKAGES].into_iter().chain(DEPLOYED) {
         if !rules.iter().any(|rule| rule.path == folder) {
             rules.push(IgnoreRule {

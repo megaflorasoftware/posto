@@ -40,6 +40,45 @@ function scanTag(source: string, tags: TemplateTags): Tag | null {
   return null;
 }
 
+function matchAny(patterns: string[] | undefined, source: string): RegExpExecArray | null {
+  for (const pattern of patterns ?? []) {
+    const match = new RegExp(`^(?:${pattern})`).exec(source);
+    if (match?.[0]) return match;
+  }
+  return null;
+}
+
+/** The block of unknown syntax that `source` starts with: up to the line that
+ * ends it, or all that's left. */
+export function scanUnknownBlock(source: string, tags: TemplateTags): string | null {
+  const lines = source.split("\n");
+  const match = matchAny(tags.unknown?.blocks, lines[0]);
+  if (!match) return null;
+  if (match[1] === undefined) return lines[0];
+  let isCode = false;
+  for (let at = 1; at < lines.length; at += 1) {
+    if (/^\s*(```|~~~)/.test(lines[at])) isCode = !isCode;
+    if (!isCode && lines[at].trimEnd() === match[1]) return lines.slice(0, at + 1).join("\n");
+  }
+  return source;
+}
+
+function scanUnknown(source: string, tags: TemplateTags): string | null {
+  return matchAny(tags.unknown?.inline, source)?.[0] ?? null;
+}
+
+/** Where the next template or unknown syntax among text can start. */
+export function nextInline(source: string, tags: TemplateTags): number {
+  const starts = (tags.unknown?.inline ?? []).map((pattern) => source.search(new RegExp(pattern)));
+  const found = [source.search(/\{[{%#]/), ...starts].filter((at) => at !== -1);
+  return found.length > 0 ? Math.min(...found) : -1;
+}
+
+/** The template or unknown syntax among text that `source` starts with. */
+export function scanInline(source: string, tags: TemplateTags): string | null {
+  return scanTemplate(source, tags) ?? scanUnknown(source, tags);
+}
+
 /** The template tag that `source` starts with. What's between two tags is part
  * of it when it isn't Markdown. */
 export function scanTemplate(source: string, tags: TemplateTags): string | null {

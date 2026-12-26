@@ -80,7 +80,7 @@ impl BodyEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let (site, path) = (document.site.clone(), document.path.clone());
-        let syntax = site.read(cx).data.body_syntax(&path);
+        let syntax = site.read(cx).body_syntax(&path);
         let loaded = LoadedBody::load(body, &syntax);
         let loss = loaded.loss();
         let config = EditorConfig {
@@ -145,7 +145,7 @@ impl BodyEditor {
     /// Reads the body again if other syntax counts in it now: the file was
     /// renamed to MDX or from it, or the site has other shortcodes.
     fn read_syntax(&mut self, cx: &mut Context<Self>) {
-        let syntax = self.site.read(cx).data.body_syntax(&self.path);
+        let syntax = self.site.read(cx).body_syntax(&self.path);
         if syntax == self.syntax {
             return;
         }
@@ -164,8 +164,10 @@ impl BodyEditor {
 
     /// Where the project keeps components, when this document can use them.
     pub(super) fn component_source(&self, cx: &App) -> Option<&'static dyn ComponentSchemaSource> {
-        let adapter = self.site.read(cx).data.adapter();
-        let source = adapter.capabilities().component_blocks?;
+        let site = self.site.read(cx);
+        let root = site.root();
+        let view = site.data.view(&root);
+        let source = site.data.project.component_source(&view, &self.path)?;
         let imported = source.form() == TagForm::Jsx;
         (self.syntax.has_components() && imported == self.syntax.is_mdx()).then_some(source)
     }
@@ -188,7 +190,13 @@ impl BodyEditor {
         }
         if source.form() != TagForm::Jsx {
             self.components_read = Some(wanted);
-            self.show_components(data.components.fields.clone(), cx);
+            let root = self.site.read(cx).root();
+            let view = data.view(&root);
+            let own = data
+                .project
+                .components_at(&view, &self.path, &data.components);
+            let fields = own.map(|own| own.fields.clone()).unwrap_or_default();
+            self.show_components(fields, cx);
             return;
         }
         let (path, imports) = (self.path.clone(), wanted.0.clone());

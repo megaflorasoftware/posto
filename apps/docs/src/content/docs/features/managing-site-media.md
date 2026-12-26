@@ -18,14 +18,15 @@ See [Media libraries](/frameworks/astro/media-libraries/) for setting one up.
 
 Posto reads the folder from your framework's settings:
 
-| Framework | Folders                                                               |
-| --------- | --------------------------------------------------------------------- |
-| Astro     | `publicDir` (`public/`), and the images in `srcDir` (`src/`)          |
-| Hugo      | `staticDir` or module mounts (`static/`), and the images in `assets/` |
-| Zola      | `static/`                                                             |
-| Eleventy  | What `addPassthroughCopy` copies, at the address it's copied to       |
-| Jekyll    | The site's own folder, except for what Jekyll leaves out              |
-| Others    | `static/` or `public/`, or the site's own folder for plain HTML       |
+| Framework | Folders                                                                |
+| --------- | ---------------------------------------------------------------------- |
+| Astro     | `publicDir` (`public/`), and the images in `srcDir` (`src/`)           |
+| Hugo      | `staticDir` or module mounts (`static/`), and the images in `assets/`  |
+| Zola      | `static/`                                                              |
+| Eleventy  | What `addPassthroughCopy` copies, at the address it's copied to        |
+| Jekyll    | The site's own folder, except for what Jekyll leaves out               |
+| Apps      | `public/`, or `static/` for SvelteKit, unless the config names another |
+| Others    | `static/` or `public/`, or the site's own folder for plain HTML        |
 
 If the site has a base path, such as `/docs`, Posto includes it in the addresses it writes in Markdown. With Eleventy's `HtmlBasePlugin` it doesn't, because the plugin adds it. Posto never imports into a folder that your framework's build writes, such as Hugo's `public/`.
 

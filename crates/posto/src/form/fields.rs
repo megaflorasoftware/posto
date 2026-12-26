@@ -255,7 +255,7 @@ impl FieldForm {
             config: &data.schemas.config,
             root: &root,
             groups: &data.groups,
-            entry_ids: data.adapter().capabilities().entry_ids,
+            project: &data.project,
             developer_mode: crate::preferences::developer_mode(cx),
             choices: Some(&data.choices),
         };

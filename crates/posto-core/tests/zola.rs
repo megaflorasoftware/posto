@@ -4,7 +4,8 @@ mod project_support;
 
 use chrono::DateTime;
 use posto_core::frontmatter::FrontmatterFormat;
-use posto_core::project::adapter::{NewEntry, ProjectAdapter as _};
+use posto_core::project::adapter::ProjectAdapter as _;
+use posto_core::project::content_source::{ContentSource as _, NewEntry};
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::routes::SiteFiles;
 use posto_core::project::zola::ZOLA_ADAPTER;

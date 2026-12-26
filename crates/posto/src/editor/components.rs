@@ -160,7 +160,7 @@ impl BodyEditor {
             description: "Custom HTML element".to_string(),
             target: None,
         };
-        let framework = self.site.read(cx).data.project.kind.framework();
+        let framework = self.site.read(cx).data.info.kind.framework();
         let this = cx.weak_entity();
         // It opens at once, with a spinner until the components are listed.
         let palette = Palette::build("Search components…", nothing.to_string(), vec![html()], {

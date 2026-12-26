@@ -240,12 +240,12 @@ commands! {
     sync project::match_files(root, config, paths);
     sync project::page_of_file(root, project, config, file);
     sync project::file_of_page(root, project, config, route);
-    sync project::reference_options(root, project, collection, field, files);
+    sync project::reference_options(root, project, config, collection, field, files);
     sync project::create_referenced_entry(root, project, config, collection, field, values);
     sync project::site_url(root, project);
     sync project::favicon(backend, root);
-    sync project::list_components(root, project, document_path);
-    sync project::imported_components(project, config, document_path, statements);
+    sync project::list_components(root, project, config, document_path);
+    sync project::imported_components(root, project, config, document_path, statements);
     sync project::component_fields(project, config, components);
     sync project::form_fields(root, collection, path, content, data_entry);
     sync project::save_file(path, base, content);

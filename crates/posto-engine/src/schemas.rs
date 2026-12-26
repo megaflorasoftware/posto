@@ -7,21 +7,20 @@ use posto_core::posto::config::{
     POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH,
 };
 use posto_core::posto::places::settle_places;
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
+use posto_core::project::{Derived, Project};
 use posto_core::schema::matching::index_names;
 use posto_core::{ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Schemas {
     root: String,
-    project: ProjectType,
-    derived: Option<SiteConfig>,
+    sources: (ProjectType, Vec<&'static str>),
+    derived: Derived,
     posto: Option<PostoConfig>,
-    /// The framework's collections with `.posto/` merged on top.
+    /// The sources' collections with `.posto/` merged on top.
     pub config: Arc<SiteConfig>,
     /// What couldn't be read, for the notice above the editor.
     pub error: Option<String>,
@@ -30,39 +29,37 @@ pub struct Schemas {
 impl Schemas {
     /// Reads every source. One that can't be read or parsed keeps its value
     /// from `previous`, so an unreadable file doesn't empty the sidebar, but only
-    /// if that was the same site and project type.
+    /// if that was the same site with the same sources.
     pub fn load(
         root: &str,
-        adapter: &dyn ProjectAdapter,
+        project: &Project,
         io: &dyn ProjectIo,
         previous: Option<&Schemas>,
     ) -> Schemas {
+        let sources = (project.kind(), project.source_names().collect());
         let previous =
-            previous.filter(|schemas| schemas.root == root && schemas.project == adapter.kind());
+            previous.filter(|schemas| schemas.root == root && schemas.sources == sources);
         let mut errors = Vec::new();
-        let derived = load_derived_config(root, adapter, io).unwrap_or_else(|error| {
-            errors.push(error);
-            previous.and_then(|schemas| schemas.derived.clone())
-        });
+        let before = previous.map(|schemas| &schemas.derived);
+        let derived = project.derive(root, io, before, &mut errors);
         let posto = load_posto_config(root, io).unwrap_or_else(|error| {
             errors.push(error);
             previous.and_then(|schemas| schemas.posto.clone())
         });
-        let layout = adapter.layout(root, io);
-        let mut config =
-            resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        let layout = project.layout(root, io);
+        let mut config = resolve_effective_config(&derived, posto.as_ref(), layout);
         if let Some(posto) = &posto {
-            let derived = derived.as_ref().map_or(&[][..], |derived| &derived.content);
+            let derived = (derived.config.as_ref()).map_or(&[][..], |derived| &derived.content);
             let found = settle_places(root, &mut config, derived, posto, io);
             if !found.is_empty() {
                 config.diagnostics.get_or_insert_default().extend(found);
             }
         }
-        adapter.settle(root, &mut config, io);
+        project.settle(root, &mut config, io);
         config.layout.index_names = index_names(&config);
         Schemas {
             root: root.to_string(),
-            project: adapter.kind(),
+            sources,
             config: Arc::new(config),
             derived,
             posto,
@@ -75,49 +72,20 @@ impl Schemas {
     pub fn reload(
         self: &Arc<Self>,
         root: &str,
-        adapter: &dyn ProjectAdapter,
+        project: &Project,
         io: &dyn ProjectIo,
     ) -> Arc<Self> {
-        let next = Self::load(root, adapter, io, Some(self));
+        let next = Self::load(root, project, io, Some(self));
         match next.config == self.config && next.error == self.error {
             true => self.clone(),
             false => Arc::new(next),
         }
     }
 
-    /// Whether the framework's schemas exist to fall back on.
+    /// Whether the site's sources have schemas to fall back on.
     pub fn has_derived(&self) -> bool {
-        self.derived.is_some()
+        self.derived.config.is_some()
     }
-}
-
-fn load_derived_config(
-    root: &str,
-    adapter: &dyn ProjectAdapter,
-    io: &dyn ProjectIo,
-) -> Result<Option<SiteConfig>, String> {
-    let Some(loaded) = adapter.load_derived_config(root, io)? else {
-        return Ok(None);
-    };
-    let mut config = loaded.config;
-    let mut seen = HashSet::new();
-    let diagnostics: Vec<_> = config
-        .diagnostics
-        .take()
-        .into_iter()
-        .flatten()
-        .chain(loaded.diagnostics)
-        .filter(|diagnostic| {
-            seen.insert((
-                diagnostic.feature.clone(),
-                diagnostic.collection.clone().unwrap_or_default(),
-                diagnostic.code.clone(),
-                diagnostic.message.clone(),
-            ))
-        })
-        .collect();
-    config.diagnostics = (!diagnostics.is_empty()).then_some(diagnostics);
-    Ok(Some(config))
 }
 
 /// Preferences in `.posto/`: `index.json` for the site and
@@ -158,12 +126,11 @@ fn load_posto_config(root: &str, io: &dyn ProjectIo) -> Result<Option<PostoConfi
 }
 
 fn resolve_effective_config(
-    derived: Option<&SiteConfig>,
+    derived: &Derived,
     posto: Option<&PostoConfig>,
-    adapter: &dyn ProjectAdapter,
     layout: SiteLayout,
 ) -> SiteConfig {
-    let derived_config = derived.cloned().unwrap_or_default();
+    let derived_config = derived.config.clone().unwrap_or_default();
     let mut config = merge_posto_config(&derived_config, posto);
     if config.media.is_empty() {
         config.media = layout.media();
@@ -171,13 +138,13 @@ fn resolve_effective_config(
     config.layout = layout;
     if let Some(posto) = posto {
         let mut found = posto.diagnostics.clone();
-        // While the framework's collections aren't all known, any name may be
+        // While the sources' collections aren't all known, any name may be
         // one of them.
         let unread = config.diagnostics.iter().flatten();
         let known = !unread
             .map(|unread| &unread.code)
             .any(|code| code == UNREAD_COLLECTIONS);
-        if known && (derived.is_some() || !adapter.capabilities().derives_collections) {
+        if known && derived.complete {
             found.extend(check_posto_names(&config, posto));
         }
         if !found.is_empty() {
@@ -191,7 +158,7 @@ fn resolve_effective_config(
 mod tests {
     use super::*;
     use posto_core::posto::check::NEWER_VERSION;
-    use posto_core::project::registry::project_adapter;
+    use posto_core::project::Project;
     use posto_core::{Collection, Diagnostic, DirFile, MediaEntry, PathKind};
     use std::collections::BTreeMap;
 
@@ -242,7 +209,7 @@ mod tests {
         previous: Option<&Schemas>,
     ) -> Schemas {
         let io = Files(files.iter().copied().collect());
-        Schemas::load(root, project_adapter(kind), &io, previous)
+        Schemas::load(root, &Project::from(kind), &io, previous)
     }
 
     fn names(schemas: &Schemas) -> Vec<&str> {
@@ -418,15 +385,18 @@ mod tests {
             collection_order: Some(vec!["authors".to_string(), "posts".to_string()]),
             ..PostoConfig::default()
         };
-        let adapter = project_adapter(ProjectType::Generic);
-        let config =
-            resolve_effective_config(Some(&derived), Some(&posto), adapter, SiteLayout::default());
+        let said = Derived {
+            config: Some(derived.clone()),
+            complete: true,
+            ..Derived::default()
+        };
+        let config = resolve_effective_config(&said, Some(&posto), SiteLayout::default());
         assert_eq!(config.media, derived.media);
         let order: Vec<_> = config.content.iter().map(|entry| entry.order).collect();
         assert_eq!(order, [Some(1.), Some(0.)]);
         assert_eq!(config.diagnostics, derived.diagnostics);
 
-        let config = resolve_effective_config(None, None, adapter, SiteLayout::default());
+        let config = resolve_effective_config(&Derived::default(), None, SiteLayout::default());
         assert_eq!(
             config,
             SiteConfig {

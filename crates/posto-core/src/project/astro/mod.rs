@@ -17,15 +17,14 @@ mod source_schema;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
-    Capabilities, DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, ProjectAdapter,
-    SchemaSources,
+    DerivedConfig, IgnoreRule, InvalidationRule, InvalidationScope, ProjectAdapter,
 };
+use crate::project::content_source::{BodyFile, Capabilities, ContentSource, SchemaSources};
 use crate::project::detect::{Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, SiteFiles};
-use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use collections::{build_astro_config, report_unread, settle_references};
 pub use components::ASTRO_COMPONENT_BLOCKS;
@@ -34,7 +33,6 @@ use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_C
 use json_schema::schema_fields;
 use routes::astro_routes;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// Reads the content config, and what Astro generated from it in
 /// `.astro/collections/*.schema.json`, if it has run. `None` when the site has
@@ -102,6 +100,10 @@ impl ProjectAdapter for AstroAdapter {
         ProjectType::Astro
     }
 
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        Some(&ASTRO_ADAPTER)
+    }
+
     fn markers(&self) -> Vec<Marker> {
         let configs = ASTRO_CONFIGS.into_iter().map(Marker::Config);
         configs
@@ -111,34 +113,6 @@ impl ProjectAdapter for AstroAdapter {
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
         astro_layout(root, io, &self.output_paths(root, io))
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        load_astro_derived_config(root, io)
-    }
-
-    fn body_syntax(&self, path: &str, _: &Arc<Shortcodes>) -> BodySyntax {
-        // Braces are only text in its Markdown.
-        BodySyntax::for_markdown(path, TemplateSyntax::NONE, None)
-    }
-
-    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources> {
-        let folder = source_folder(root, io).unwrap_or_else(|| "src".into());
-        let definitions = CONTENT_CONFIGS.iter();
-        Some(SchemaSources {
-            definitions: definitions
-                .map(|name| {
-                    format!("{folder}/{name}")
-                        .trim_start_matches('/')
-                        .to_string()
-                })
-                .collect(),
-            generated: GENERATED_SCHEMAS,
-        })
     }
 
     fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -195,6 +169,40 @@ impl ProjectAdapter for AstroAdapter {
             path: ".astro".into(),
             except: vec![GENERATED_SCHEMAS.into()],
         }]
+    }
+}
+
+impl ContentSource for AstroAdapter {
+    fn name(&self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        load_astro_derived_config(root, io)
+    }
+
+    fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
+        // Braces are only text in its Markdown.
+        BodySyntax::for_markdown(file.path, TemplateSyntax::NONE, None)
+    }
+
+    fn schema_sources(&self, root: &str, io: &dyn ProjectIo) -> Option<SchemaSources> {
+        let folder = source_folder(root, io).unwrap_or_else(|| "src".into());
+        let definitions = CONTENT_CONFIGS.iter();
+        Some(SchemaSources {
+            definitions: definitions
+                .map(|name| {
+                    format!("{folder}/{name}")
+                        .trim_start_matches('/')
+                        .to_string()
+                })
+                .collect(),
+            generated: Some(GENERATED_SCHEMAS),
+        })
     }
 
     fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {

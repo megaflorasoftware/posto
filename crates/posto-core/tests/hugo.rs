@@ -3,7 +3,8 @@
 mod project_support;
 
 use posto_core::frontmatter::FrontmatterFormat;
-use posto_core::project::adapter::{NewEntry, ProjectAdapter, StartingContent};
+use posto_core::project::content_source::{ContentSource as _, NewEntry, StartingContent};
+use posto_core::project::entry_ids::EntryFile;
 use posto_core::project::hugo::HUGO_ADAPTER;
 use posto_core::schema::filename::entry_filename_pattern;
 use posto_core::schema::matching::{belongs, bundle_folder, match_entry, new_entry_folder};
@@ -453,6 +454,11 @@ fn a_cascade_stays_in_its_language() {
 #[test]
 fn a_dot_in_a_name_is_not_a_language() {
     let ids = HUGO_ADAPTER.capabilities().entry_ids.unwrap();
+    let config = SiteConfig {
+        name_languages: ["en", "fr", "pt-br"].map(String::from).to_vec(),
+        ..SiteConfig::default()
+    };
+    let collection = Collection::default();
     for (path, id, unique) in [
         ("a/first.md", "a/first", "a/first."),
         ("a/first.fr.md", "a/first", "a/first.fr"),
@@ -460,12 +466,24 @@ fn a_dot_in_a_name_is_not_a_language() {
         ("a/index.fr.md", "a", "a.fr"),
         ("news-3.6.md", "news-3.6", "news-3.6."),
         ("news-3.6.fr.md", "news-3.6", "news-3.6.fr"),
+        // No language of the site's.
+        ("a/node.js.md", "a/node.js", "a/node.js."),
+        ("a/node.js.fr.md", "a/node.js", "a/node.js.fr"),
+        ("a/first.de.md", "a/first.de", "a/first.de."),
     ] {
-        assert_eq!(ids.derive(path, None), id);
-        assert_eq!(ids.unique(path, None), unique);
+        let entry = EntryFile {
+            site: Some((&config, &collection)),
+            ..EntryFile::at(path)
+        };
+        assert_eq!(ids.derive(&entry), id);
+        assert_eq!(ids.unique(&entry), unique);
     }
-    let io = MemoryIo::new([("/site/hugo.toml", "")]);
+    let io = MemoryIo::new([("/site/hugo.toml", "[languages.en]\n[languages.fr]\n")]);
     let names = HUGO_ADAPTER.page_names("/site", &io).unwrap();
+    assert_eq!((names.of)("a/node.js.md")[0], "/a/node.js");
+    assert_eq!((names.of)("a/node.js.fr.md")[0], "/a/node.js");
+    let derived = HUGO_ADAPTER.load_derived_config("/site", &io).unwrap();
+    assert_eq!(derived.unwrap().config.name_languages, ["en", "fr"]);
     assert_eq!(
         (names.of)("a/news-3.6.md"),
         [

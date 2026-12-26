@@ -14,8 +14,8 @@ use crate::NativeIo;
 use posto_core::project::adapter::IgnoreRule;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::folders::{is_within, unpublished};
-use posto_core::project::registry::project_adapter;
 use posto_core::project::workspace::{scan_workspace, workspace_projects};
+use posto_core::project::Project;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -80,15 +80,15 @@ fn join(folder: &str, path: &str) -> String {
 fn written_by_tools(workdir: &Path, scope: &Path) -> BTreeMap<String, Vec<IgnoreRule>> {
     let root = workdir.to_text();
     let inventory = scan_projects(root.clone()).unwrap_or_default();
-    let mut projects: Vec<(String, ProjectType)> =
+    let mut projects: Vec<(String, Project)> =
         workspace_projects(&root, &scan_workspace(&root, &inventory))
             .into_iter()
-            .map(|project| (project.dir, project.info.kind))
+            .map(|project| (project.dir, project.info.into()))
             .collect();
     let selected = workdir.join(scope).to_text();
     if !projects.iter().any(|(dir, _)| *dir == selected) {
-        let kind = detect_project(&selected, &NativeIo).map(|project| project.kind);
-        projects.push((selected, kind.unwrap_or(ProjectType::Generic)));
+        let project = detect_project(&selected, &NativeIo).map(Project::from);
+        projects.push((selected, project.unwrap_or(ProjectType::Generic.into())));
     }
     let relative = |dir: &str| {
         let inside = dir.strip_prefix(&root).unwrap_or_default();
@@ -96,8 +96,8 @@ fn written_by_tools(workdir: &Path, scope: &Path) -> BTreeMap<String, Vec<Ignore
     };
     let mut written: BTreeMap<String, Vec<IgnoreRule>> = projects
         .into_iter()
-        .map(|(dir, kind)| {
-            let rules = unpublished(project_adapter(kind), &dir, &NativeIo);
+        .map(|(dir, project)| {
+            let rules = unpublished(&project, &dir, &NativeIo);
             (relative(&dir), rules)
         })
         .collect();

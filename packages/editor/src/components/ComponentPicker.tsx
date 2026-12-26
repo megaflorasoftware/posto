@@ -3,7 +3,7 @@ import { Loader } from "@mantine/core";
 import { Spotlight, spotlight } from "@mantine/spotlight";
 import { Blocks, CodeXml } from "lucide-react";
 
-import type { InsertableComponent, ProjectType } from "@posto/core/project/project";
+import type { InsertableComponent, LoadedProject } from "@posto/core/project/project";
 import { listComponents } from "../project";
 
 /**
@@ -13,7 +13,7 @@ import { listComponents } from "../project";
  */
 export function ComponentPicker(props: {
   root: string;
-  project: ProjectType;
+  project: LoadedProject;
   documentPath: string;
   onClose: () => void;
   onPick: (file: InsertableComponent) => void;

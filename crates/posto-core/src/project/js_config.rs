@@ -206,12 +206,17 @@ pub(crate) fn config_options<'a>(
     })
 }
 
+/// Whether a function of this name gives back the config that it's given.
+fn gives_back(name: Option<&String>) -> bool {
+    name.is_some_and(|name| ["defineConfig", "defineNuxtConfig"].contains(&name.as_str()))
+}
+
 /// The object that a config is, that `defineConfig` is given, or that a
 /// function returns.
 fn options_of<'a>(evaluator: &Evaluator<'_, 'a>, value: Value<'a>) -> Option<Properties<'a>> {
     match value {
         Value::Node(node) => evaluator.object(&node),
-        Value::Call(callee, args) if callee.path.last()? == "defineConfig" => {
+        Value::Call(callee, args) if gives_back(callee.path.last()) => {
             let options = evaluator.value(args.first()?);
             evaluator.step(None, || options_of(evaluator, options))
         }
@@ -227,10 +232,7 @@ fn options_of<'a>(evaluator: &Evaluator<'_, 'a>, value: Value<'a>) -> Option<Pro
 fn is_plain(exported: &Value) -> bool {
     match exported {
         Value::Function(_) | Value::Undefined => true,
-        Value::Call(callee, _) => callee
-            .path
-            .last()
-            .is_some_and(|name| name == "defineConfig"),
+        Value::Call(callee, _) => gives_back(callee.path.last()),
         Value::Node(node) => matches!(node.expression, Expression::ObjectExpression(_)),
         _ => false,
     }

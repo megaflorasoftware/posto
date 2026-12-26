@@ -11,7 +11,7 @@
 
 use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{FileEntry, SiteConfig};
 use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
 use posto_engine::media::media_manage::rename_file_media_item;
@@ -23,7 +23,7 @@ use std::path::Path;
 
 fn config(root: &str) -> SiteConfig {
     let project = detect_project(root, &NativeIo).unwrap();
-    let schemas = Schemas::load(root, project_adapter(project.kind), &NativeIo, None);
+    let schemas = Schemas::load(root, &Project::from(project.kind), &NativeIo, None);
     (*schemas.config).clone()
 }
 
@@ -81,7 +81,7 @@ fn build(root: &str, output: &Path, base: &str) -> (Vec<String>, usize) {
 fn try_site(root: &str) {
     let site = config(root);
     let project = detect_project(root, &NativeIo).unwrap();
-    let adapter = project_adapter(project.kind);
+    let adapter = &Project::from(project.kind);
     let output = adapter.output_paths(root, &NativeIo);
     let output = Path::new(root).join(output.first().map_or("", |path| path));
     let base = adapter.dev_server(root, &NativeIo).unwrap().base_path;

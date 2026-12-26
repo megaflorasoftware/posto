@@ -2,6 +2,7 @@
 //! that can't be saved.
 
 use posto_core::frontmatter::{parse_file, serialize_file, FrontmatterFormat, ParsedFile};
+use posto_core::project::detect::ProjectType;
 use posto_core::schema::filename::generate_filename;
 use posto_core::{Collection, Field, FileEntry, FileGroup, PathSegment, SiteConfig};
 use posto_engine::form::{Control, FieldRow, Form, FormContext};
@@ -93,7 +94,7 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         config: &SiteConfig::default(),
         root: "/site",
         groups: &[],
-        entry_ids: None,
+        project: &ProjectType::Generic.into(),
         developer_mode: false,
         choices: None,
     })
@@ -459,7 +460,7 @@ fn new_files_start_with_values_of_the_right_kind() {
         let site = posto_engine::new_file::NewFileSite {
             root: "/site",
             config: &config,
-            adapter: &posto_core::project::astro::ASTRO_ADAPTER,
+            project: &ProjectType::Astro.into(),
             io: &posto_backend::NativeIo,
         };
         let file = build_new_file(site, &group, format).expect("built");

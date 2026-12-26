@@ -3,8 +3,9 @@
 
 mod project_support;
 
-use posto_core::project::adapter::{ComponentFields, ComponentRef, ProjectAdapter};
+use posto_core::project::adapter::{ComponentFields, ComponentRef};
 use posto_core::project::astro::ASTRO_ADAPTER;
+use posto_core::project::content_source::ContentSource as _;
 use posto_core::Field;
 use project_support::MemoryIo;
 use serde_json::Value;

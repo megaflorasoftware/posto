@@ -13,8 +13,8 @@ use crate::reference_entry::{reference_value, value_of_file};
 use posto_core::mdx::{
     import_bindings, parse_props, prop_js_value, scan_any_element, JsValue, MdxProp, PropValue,
 };
-use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::adapter::ComponentFields;
+use posto_core::project::{Project, SiteView};
 use posto_core::schema::matching::belongs;
 use posto_core::shortcodes::TagForm;
 use posto_core::{
@@ -53,8 +53,7 @@ pub(crate) struct References<'a> {
     config: &'a SiteConfig,
     io: &'a dyn ProjectIo,
     groups: &'a [FileGroup],
-    entry_ids: Option<&'static dyn EntryIdSource>,
-    components: Option<&'static dyn ComponentSchemaSource>,
+    project: &'a Project,
     moved: Vec<MovedEntry>,
     deleted: Option<DataEntry>,
     /// The entries go, so that a reference to one matters even if it has an ID
@@ -102,15 +101,12 @@ impl<'a> References<'a> {
         deleted: Option<DataEntry>,
         gone: bool,
     ) -> Self {
-        let capabilities = site.adapter.capabilities();
-        let components = capabilities.component_blocks;
         let mut references = Self {
             root: site.root,
             config: site.config,
             io: site.io,
             groups: site.groups,
-            entry_ids: capabilities.entry_ids,
-            components: components.filter(|source| source.form() == TagForm::Jsx),
+            project: site.project,
             moved,
             deleted,
             gone,
@@ -177,7 +173,7 @@ impl<'a> References<'a> {
             config: self.config,
             root: self.root,
             groups: &[],
-            entry_ids: self.entry_ids.map(|ids| ids as &dyn EntryIdSource),
+            project: self.project,
             developer_mode: false,
             choices: None,
         }
@@ -265,17 +261,10 @@ impl<'a> References<'a> {
             return;
         }
         let is_example = |at: usize| examples.iter().any(|range| range.contains(&at));
-        for calls in self.entry_ids.map_or(&[][..], |ids| ids.calls()) {
-            for call in calls.captures_iter(text) {
-                let (Some(collection), Some(id)) = (call.name("collection"), call.name("id"))
-                else {
-                    continue;
-                };
-                let field = Self::by_id(collection.as_str());
-                let next = self.renamed(&field, id.as_str());
-                if let Some(next) = next.filter(|_| !is_example(id.start())) {
-                    found.push((id.range(), next.known()));
-                }
+        for (collection, id) in self.project.entry_calls(self.config, text) {
+            let next = self.renamed(&Self::by_id(&collection), &text[id.clone()]);
+            if let Some(next) = next.filter(|_| !is_example(id.start)) {
+                found.push((id, next.known()));
             }
         }
         if !matches!(extension, "astro" | "mdx") {
@@ -310,7 +299,13 @@ impl<'a> References<'a> {
         static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"(?m)^[ \t]*import\s[^;'"]*?from\s*["'][^"'\n]+["']"#).expect("imports")
         });
-        let Some(source) = self.components else {
+        let site = SiteView {
+            root: self.root,
+            config: self.config,
+            io: self.io,
+        };
+        let source = self.project.component_source(&site, path);
+        let Some(source) = source.filter(|source| source.form() == TagForm::Jsx) else {
             return Vec::new();
         };
         let statements = IMPORT.find_iter(text);

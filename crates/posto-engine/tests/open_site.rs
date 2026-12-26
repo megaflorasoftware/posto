@@ -7,8 +7,8 @@
 
 use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::SiteFiles;
+use posto_core::project::Project;
 use posto_core::SiteConfig;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::schemas::Schemas;
@@ -66,7 +66,7 @@ fn reads_real_sites() {
             };
             let started = Instant::now();
             let project = detect_project(root, &NativeIo).unwrap();
-            let adapter = project_adapter(project.kind);
+            let adapter = &Project::from(project.kind);
             let schemas = Schemas::load(root, adapter, &NativeIo, previous.as_ref());
             step("schemas");
             let mut groups = load_physical_groups(root).unwrap();

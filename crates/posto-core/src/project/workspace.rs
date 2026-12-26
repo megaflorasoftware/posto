@@ -17,6 +17,9 @@ pub struct ProjectInventory {
     pub dir: String,
     /// What says that a framework's site is here, the strongest first.
     pub signals: Vec<(ProjectType, String)>,
+    /// The content libraries that are here, by name.
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub has_package: bool,
     /// It says that the repository has several packages.
     pub has_workspaces: bool,
@@ -43,7 +46,11 @@ pub struct WorkspaceScan {
 
 impl ProjectInventory {
     pub fn is_empty(&self) -> bool {
-        self.signals.is_empty() && !self.has_package && !self.has_workspaces && !self.has_posto
+        self.signals.is_empty()
+            && self.sources.is_empty()
+            && !self.has_package
+            && !self.has_workspaces
+            && !self.has_posto
     }
 }
 
@@ -104,6 +111,16 @@ pub fn workspace_layout_changed<S: AsRef<str>>(
         })
 }
 
+/// Whether a folder in a repository is worth offering as a site. Many packages
+/// that aren't one are built with Vite, so that alone doesn't say it.
+fn is_site(info: &ProjectInfo) -> bool {
+    match info.kind {
+        ProjectType::Generic => !info.sources.is_empty(),
+        ProjectType::Vite => !info.sources.is_empty() || info.has_posto_dir,
+        _ => true,
+    }
+}
+
 /// Classifies a bounded backend marker inventory using the canonical detector.
 pub fn scan_workspace(root: &str, inventory: &[ProjectInventory]) -> WorkspaceScan {
     let root_info = classify(
@@ -126,7 +143,7 @@ pub fn scan_workspace(root: &str, inventory: &[ProjectInventory]) -> WorkspaceSc
             dir: item.dir.clone(),
             info: classify(item),
         })
-        .filter(|candidate| candidate.info.kind != ProjectType::Generic)
+        .filter(|candidate| is_site(&candidate.info))
         .collect();
     candidates.sort_by(|a, b| crate::js::locale_compare(&a.dir, &b.dir));
     WorkspaceScan {

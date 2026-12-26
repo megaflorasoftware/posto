@@ -22,7 +22,7 @@ use posto_core::project::data_document::{
     collection_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, DocumentFormat,
 };
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::layout::encode_path;
 use posto_core::schema::matching::match_entry;
 use posto_core::schema::{field_applies, is_unlisted_block};
@@ -633,7 +633,7 @@ impl Planner<'_> {
         let Some(entry) = path.strip_prefix(&folder) else {
             return false;
         };
-        let id = change.entry_ids.derive(entry, None);
+        let id = change.entry_ids.derive(&EntryFile::at(entry));
         change
             .relocations
             .iter()

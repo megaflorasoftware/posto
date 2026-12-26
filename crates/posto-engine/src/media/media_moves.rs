@@ -13,7 +13,7 @@ use super::ordered_map::OrderedMap;
 use super::paths::{
     file_path_basename, file_path_dirname, normalize_directory, normalize_file_path,
 };
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{FileEntry, FileGroup, MediaLibrary, SiteConfig};
 use serde_json::{Map, Value};
@@ -415,7 +415,7 @@ impl ImageLibraryMove {
         let relative = new_metadata_path.get(library_root_length..).unwrap_or("");
         Some(ImageLibraryRelocation {
             old_entry_id: asset.entry_id.clone(),
-            new_entry_id: self.input.entry_ids.derive(relative, None),
+            new_entry_id: self.input.entry_ids.derive(&EntryFile::at(relative)),
             old_image_path: image_path.clone(),
             new_image_path,
             new_alt: metadata_alt(&asset.metadata),

@@ -132,6 +132,10 @@ export interface SiteConfig {
   diagnostics?: Diagnostic[];
   /** The frontmatter format of new files, when the site is set to one. */
   frontmatter?: string;
+  /** The codes of languages that a file's name can end in. */
+  nameLanguages?: string[];
+  /** The content library that a collection is from, by the collection's name. */
+  sources?: Record<string, { source: string; name?: string }>;
 }
 
 /** Stringifies a scalar field value. Objects/arrays have no filename-safe

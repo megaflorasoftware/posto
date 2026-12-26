@@ -5,8 +5,8 @@ mod project_support;
 
 use posto_core::frontmatter::scalar_frontmatter;
 use posto_core::project::detect::{detect_project, ProjectType};
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{routes_equal, FileRoute, RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::{
     Collection, DataEntryRef, DataFile, DataFormat, Field, FileEntry, FileGroup, SiteConfig,
 };
@@ -18,8 +18,10 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 fn routes_of_config(files: Files) -> Vec<FileRoute> {
     routes_in(files, |io| {
         let kind = detect_project("/site", io).unwrap().kind;
-        let derived = project_adapter(kind).load_derived_config("/site", io);
-        derived.unwrap().unwrap().config
+        let mut errors = Vec::new();
+        let derived = Project::from(kind).derive("/site", io, None, &mut errors);
+        assert_eq!(errors, [""; 0]);
+        derived.config.unwrap()
     })
 }
 
@@ -61,7 +63,7 @@ fn routes_in(files: Files, config: impl FnOnce(&MemoryIo) -> SiteConfig) -> Vec<
         ..FileGroup::default()
     }];
     let config = config(&io);
-    project_adapter(kind).file_routes(&SiteFiles {
+    Project::from(kind).file_routes(&SiteFiles {
         root: "/site",
         config: &config,
         groups: &groups,
@@ -374,7 +376,7 @@ fn astro_entries_in_a_data_file_have_pages_of_their_own() {
         }],
         ..SiteConfig::default()
     };
-    let routes = project_adapter(ProjectType::Astro).file_routes(&SiteFiles {
+    let routes = Project::from(ProjectType::Astro).file_routes(&SiteFiles {
         root: "/site",
         config: &config,
         groups: &groups,
@@ -871,7 +873,7 @@ fn eleventy_lists_its_pages_without_those_in_javascript() {
             .map(|(path, text)| (format!("/site/{path}"), *text))
             .collect();
         let io = MemoryIo::new(files.iter().map(|(path, text)| (path.as_str(), *text)));
-        let list = project_adapter(ProjectType::Eleventy).page_list("/site", &io);
+        let list = Project::from(ProjectType::Eleventy).page_list("/site", &io);
         let command = list.expect("a list").command;
         let formats = command.split_once(" --formats=");
         formats.map(|(_, formats)| formats.to_string())
@@ -1060,7 +1062,7 @@ fn routes_have_several_spellings() {
 
 #[test]
 fn listed_addresses_become_routes() {
-    let hugo = project_adapter(ProjectType::Hugo);
+    let hugo = &Project::from(ProjectType::Hugo);
     let list = |package: &str| {
         let io = MemoryIo::new([("/site/package.json", package)]);
         hugo.page_list("/site", &io).unwrap()
@@ -1091,7 +1093,7 @@ fn listed_addresses_become_routes() {
         "/site/package.json",
         r#"{"scripts":{"start":"npx @11ty/eleventy --serve --config=dev.js"}}"#,
     )]);
-    let list = project_adapter(ProjectType::Eleventy).page_list("/site", &io);
+    let list = Project::from(ProjectType::Eleventy).page_list("/site", &io);
     let list = list.unwrap();
     assert_eq!(
         list.command,

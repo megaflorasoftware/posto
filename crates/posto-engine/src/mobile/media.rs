@@ -23,11 +23,9 @@ use crate::media::public_media_files::{import_media_files, MediaDirectoryFiles, 
 use crate::publish::cdn_plan::{count_pending_cdn_media, plan_cdn_publish, CdnPublishPlan};
 use crate::publish::publish_notes::{delete_note, kept_copy_notes, upload_notes};
 use posto_backend::Backend;
-use posto_core::project::detect::ProjectType;
-use posto_core::project::entry_ids::{EntryIdSource, PATH_ENTRY_IDS};
 use posto_core::project::layout::SourceFolder;
 use posto_core::project::media_library::{ImageLibraryAsset, ImageLibraryHealth};
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{CdnSource, FileGroup, MediaLibrary, SiteConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -167,11 +165,6 @@ fn library_named<'a>(config: &'a SiteConfig, name: &str) -> Result<&'a MediaLibr
     found.ok_or_else(|| format!("Unknown media library {name}"))
 }
 
-fn entry_ids(project: ProjectType) -> &'static dyn EntryIdSource {
-    let ids = project_adapter(project).capabilities().entry_ids;
-    ids.unwrap_or(&PATH_ENTRY_IDS)
-}
-
 /// Nothing is moved without the rest.
 fn all_there(found: usize, wanted: &[String]) -> Result<(), String> {
     match found == wanted.len() {
@@ -254,7 +247,7 @@ pub fn delete_media(
 #[allow(clippy::too_many_arguments)]
 pub fn save_library_image(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     library: String,
     asset: ImageLibraryAsset,
@@ -267,7 +260,7 @@ pub fn save_library_image(
         config: &config,
         groups: &content(&root, &config)?,
         library: library_named(&config, &library)?,
-        entry_ids: entry_ids(project),
+        entry_ids: project.library_ids(&config, &library),
         asset: &asset,
         metadata: &metadata,
         filename: &filename.unwrap_or_else(|| original_library_filename(&asset)),
@@ -281,7 +274,7 @@ pub fn save_library_image(
 #[allow(clippy::too_many_arguments)]
 pub fn move_library_images(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     library: String,
     entries: Vec<String>,
@@ -297,12 +290,13 @@ pub fn move_library_images(
         .cloned()
         .collect();
     all_there(moving_assets.len(), &entries)?;
+    let entry_ids = project.library_ids(&config, &library.collection);
     prepare_image_library_move(ImageLibraryMoveInput {
         groups: content(&root, &config)?,
         library_root: format!("{root}/{}", library.base),
         root,
         library,
-        entry_ids: entry_ids(project),
+        entry_ids,
         config,
         directories,
         assets,

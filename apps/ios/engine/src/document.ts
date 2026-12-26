@@ -372,7 +372,9 @@ export class DocumentSession {
   async importedComponent(name: string): Promise<ImportedComponent | null> {
     const statement = this.imports.find((imp) => imp.names.includes(name))?.statement;
     if (statement === undefined) return null;
-    const imported = await importedComponents(this.host.project(), this.path, [statement]);
+    const imported = await importedComponents(this.host.root, this.host.project(), this.path, [
+      statement,
+    ]);
     return imported[name] ?? null;
   }
 

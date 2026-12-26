@@ -5,7 +5,7 @@
 //! ```ignore
 //! let draft = Form::reference_draft(collection.clone(), root);
 //! // ...the user fills it in through draft.rows() and its setters...
-//! let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context, adapter)?;
+//! let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)?;
 //! // Refresh the sidebar, then store the value in the form being edited:
 //! let change = if field.is_list() { form.list_append_value(&path, value.into()) }
 //!              else { form.edit(&path, Some(value.into())) };
@@ -18,9 +18,8 @@ use crate::form::FormContext;
 use crate::form_model::{can_name_positional, reference_template, root_relative};
 use crate::new_file::{build_filled_file, collection_format, NewFileSite};
 use posto_backend::NativeIo;
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::data_document::is_positional;
-use posto_core::schema::matching::{new_entry_folder, path_in_collection};
+use posto_core::schema::matching::new_entry_folder;
 use posto_core::{Collection, Field, FileEntry, IdScheme};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -50,7 +49,6 @@ pub fn create_reference_entry(
     field: &Field,
     values: &Map<String, Value>,
     context: &FormContext,
-    adapter: &dyn ProjectAdapter,
 ) -> Result<CreatedReference, String> {
     if let Some(data_file) = &collection.data_file {
         let template = field.options.value.as_ref();
@@ -80,7 +78,7 @@ pub fn create_reference_entry(
     let site = NewFileSite {
         root: context.root,
         config: context.config,
-        adapter,
+        project: context.project,
         io: &NativeIo,
     };
     let created = build_filled_file(site, collection, &group, values, format)?;
@@ -120,16 +118,12 @@ pub(crate) fn value_of_file(
     file: &FileEntry,
     context: &FormContext,
 ) -> String {
-    match (field.options.id_scheme, context.entry_ids) {
-        (Some(IdScheme::Framework), Some(ids)) => {
-            let relative = path_in_collection(collection, context.root, &file.path);
-            let slug = file
-                .frontmatter
-                .as_ref()
-                .and_then(|frontmatter| frontmatter.get("slug"))
-                .map(String::as_str);
-            ids.derive(relative.unwrap_or(&file.path), slug)
-        }
+    let ids = || {
+        let FormContext { root, config, .. } = *context;
+        context.project.entry_ids(root, config, collection)
+    };
+    match (field.options.id_scheme, ids()) {
+        (Some(IdScheme::Framework), Some(ids)) => ids.of(&file.path, file.frontmatter.as_ref()),
         _ => match &field.options.value {
             Some(template) => reference_template(template, context.root, file),
             None => root_relative(context.root, &file.path),
@@ -142,7 +136,7 @@ mod tests {
     use super::*;
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
-    use posto_core::project::generic::GENERIC_ADAPTER;
+    use posto_core::project::detect::ProjectType;
     use posto_core::{PathSegment, SiteConfig};
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
@@ -175,30 +169,18 @@ mod tests {
             config: &config,
             root: &root,
             groups: &[],
-            entry_ids: None,
+            project: &ProjectType::Generic.into(),
             developer_mode: false,
             choices: None,
         };
-        let value = create_reference_entry(
-            &collection,
-            &field,
-            &draft.draft_values(),
-            &context,
-            &GENERIC_ADAPTER,
-        )
-        .expect("created");
+        let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
+            .expect("created");
         assert_eq!(value.value, "src/content/authors/ada-lovelace.md");
         let written = std::fs::read_to_string(dir.path().join(&value.value)).expect("new entry");
         assert!(written.contains("title: \"Ada Lovelace\""), "{written}");
         // A second entry with the same name doesn't overwrite the first.
-        let again = create_reference_entry(
-            &collection,
-            &field,
-            &draft.draft_values(),
-            &context,
-            &GENERIC_ADAPTER,
-        )
-        .expect("created");
+        let again = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
+            .expect("created");
         assert_eq!(again.value, "src/content/authors/ada-lovelace-2.md");
     }
 
@@ -230,19 +212,18 @@ mod tests {
             config: &config,
             root: &root,
             groups: &groups,
-            entry_ids: None,
+            project: &ProjectType::Generic.into(),
             developer_mode: false,
             choices: None,
         };
-        let create =
-            |field| create_reference_entry(collection, field, values, &context, &GENERIC_ADAPTER);
+        let create = |field| create_reference_entry(collection, field, values, &context);
         assert!(create(&by_place).is_err());
         assert_eq!(create(&by_name), Ok("About".to_string().into()));
         let read = std::fs::read_to_string(dir.path().join("nav.yml")).expect("data");
         assert_eq!(read, "- name: Home\n- name: \"About\"\n");
         let options = |field| {
             let files = &groups[0].files;
-            crate::form_model::reference_options(files, field, Some(collection), &root, None)
+            crate::form_model::reference_options(files, field, &root, None)
         };
         assert_eq!(options(&by_place), []);
         assert_eq!(options(&by_name)[0].value, "Home");

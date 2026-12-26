@@ -366,7 +366,8 @@ fn mistakes_name_the_file_and_the_key() {
         ),
         (
             json!({ "project": "gatsby" }),
-            "project must be one of astro, eleventy, hugo, jekyll, zola, generic",
+            "project must be one of astro, eleventy, hugo, jekyll, zola, next, nuxt, \
+             sveltekit, tanstack-start, react-router, solid-start, vite, generic",
         ),
         (
             json!({ "frontmatter": "ini" }),

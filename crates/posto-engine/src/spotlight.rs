@@ -7,7 +7,7 @@ use crate::sidebar_tree::sidebar_display_groups;
 use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
 use posto_core::project::layout::SiteLayout;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use regex::RegexBuilder;
 use std::ops::Range;
@@ -113,7 +113,7 @@ fn favicon_paths(work_dir: &str, layout: &SiteLayout) -> Vec<String> {
 /// The favicon of the site at `work_dir`, if it has one. Blocks.
 pub fn find_favicon(work_dir: &str) -> Option<String> {
     let project = detect_project(work_dir, &NativeIo).ok()?;
-    let layout = project_adapter(project.kind).layout(work_dir, &NativeIo);
+    let layout = Project::from(project).layout(work_dir, &NativeIo);
     let mut paths = favicon_paths(work_dir, &layout).into_iter();
     paths.find(|path| Path::new(path).is_file())
 }

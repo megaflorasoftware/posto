@@ -8,36 +8,6 @@ when all of them have.
 Its principles stand. Two matter most here: Posto never runs a site's code to
 learn its schema, and what it can't tell, it says.
 
-## 1. Sites are a framework and content sources
-
-Now a site has one `ProjectType`, whose adapter says both what the content is
-and how the site is built. A Next.js site with Fumadocs is neither.
-
-- **Framework** (`ProjectAdapter`): how the site is built and served. Static
-  folders, routes, dev server, build output, public address, packages.
-- **Content source** (`ContentSource`): what the entries are. Derived
-  collections and `settle`, schema files, entry IDs, new entries' content and
-  names, page names in links, body syntax, components.
-
-Astro, Hugo, Eleventy, Jekyll and Zola are both, and stay one folder each. A
-content library, such as Nuxt Content or Fumadocs, is only the second.
-
-`Project` joins one framework and any number of sources, and is what the rest of
-the code gets instead of `&dyn ProjectAdapter`. Questions about a file go to the
-source that has its collection, and questions about the site to the framework. When
-two sources have a collection of the same name, the second gets the source's
-name in front. Invalidation, ignored paths and build output are added up.
-
-Detection finds the framework as it does now, then every source whose markers
-are there. `project` in `.posto/index.json` names the framework, as now. What
-sources a site has isn't a setting until detection turns out to need one.
-
-**App frameworks** differ in little that Posto cares about: markers, static
-folder, build output, dev command. They are rows of one table
-(`project::app_frameworks`), not adapters of their own: Next.js, Nuxt,
-SvelteKit, TanStack Start, React Router, SolidStart and plain Vite. They have no
-routes for content, because the site's code decides those. See `route` below.
-
 ## 2. An entry can be a data file
 
 `authors/jane.yml` is an entry just as `authors/jane.md` is, whose fields are
@@ -100,14 +70,14 @@ today still means the same later. Versions, dots in keys, `indexName` and
 In this order, each read from its config without running it, with the reader for
 Zod schemas that Astro's fallback uses:
 
-1. **Nuxt Content 3** (`content.config.ts`): the first test of the split. It has
-   conventions for routes, so it answers for those of its collections.
+1. **Nuxt Content 3** (`content.config.ts`). It has conventions for routes, so
+   it answers for those of its collections (`ContentSource::entry_routes`).
 2. **Content Collections** and **Velite**: Zod-like schemas, used with Next.js,
    SvelteKit and others.
 3. **Fumadocs** (`source.config.ts`).
 
 Component syntax that Posto doesn't know, such as Vue components in Markdown, is
-kept as it is and shown as such.
+kept as it is and shown as such (`UnknownSyntax`).
 
 ## Not planned
 

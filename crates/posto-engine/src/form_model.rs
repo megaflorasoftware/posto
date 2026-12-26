@@ -4,10 +4,9 @@
 use crate::form::require_value;
 use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::entry_ids::EntryIds;
 use posto_core::schema::field_applies;
 use posto_core::schema::filename::expand_field_template;
-use posto_core::schema::matching::path_in_collection;
 use posto_core::schema::names::names_in_key;
 use posto_core::schema::values::{empty_value, new_object};
 use posto_core::yaml::js_value;
@@ -309,16 +308,13 @@ pub(crate) fn can_name_positional(template: Option<&String>) -> bool {
 pub fn reference_options(
     files: &[FileEntry],
     field: &Field,
-    collection: Option<&Collection>,
     root: &str,
-    entry_ids: Option<&dyn EntryIdSource>,
+    entry_ids: Option<EntryIds>,
 ) -> Vec<SelectValue> {
     // Astro `reference()` frontmatter holds the entry id, not a path; ids
     // follow Astro's default `generateId` rules.
-    let framework = match (field.options.id_scheme, entry_ids, collection) {
-        (Some(IdScheme::Framework), Some(ids), Some(collection)) => Some((ids, collection)),
-        _ => None,
-    };
+    let by_id = field.options.id_scheme == Some(IdScheme::Framework);
+    let framework = entry_ids.filter(|_| by_id);
     let mut seen = HashSet::new();
     let mut options = Vec::new();
     let names_positional = can_name_positional(field.options.value.as_ref());
@@ -331,15 +327,7 @@ pub fn reference_options(
             (None, Some(template), _) => reference_template(template, root, file),
             // Its path is the whole document's.
             (_, _, Some(entry)) => entry.id.clone(),
-            (Some((ids, collection)), _, None) => {
-                let slug = file
-                    .frontmatter
-                    .as_ref()
-                    .and_then(|frontmatter| frontmatter.get("slug"))
-                    .map(String::as_str);
-                let path = path_in_collection(collection, root, &file.path);
-                ids.derive(path.unwrap_or(&file.path), slug)
-            }
+            (Some(ids), _, None) => ids.of(&file.path, file.frontmatter.as_ref()),
             (None, None, None) => root_relative(root, &file.path),
         };
         let label = match &field.options.label {
@@ -362,8 +350,10 @@ pub fn reference_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_core::project::entry_ids::PATH_ENTRY_IDS;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::Project;
     use posto_core::FieldTemplateSchema;
+    use posto_core::SiteConfig;
     use serde_json::json;
 
     fn field(value: Value) -> Field {
@@ -481,7 +471,7 @@ mod tests {
             file("ada.md", None),
             file("bob.md", Some("")),
         ];
-        let options = reference_options(&files, &reference, None, "/site", None);
+        let options = reference_options(&files, &reference, "/site", None);
         assert_eq!(
             options,
             [
@@ -508,15 +498,15 @@ mod tests {
             path: "src/content/authors".into(),
             ..Collection::default()
         };
+        let (config, project) = (SiteConfig::default(), Project::from(ProjectType::Astro));
         let mut slugged = file("Grace Hopper.md", None);
         slugged.frontmatter = Some([("slug".to_string(), "grace".to_string())].into());
         let files = [file("Ada Lovelace.md", None), slugged];
         let options = reference_options(
             &files,
             &reference,
-            Some(&collection),
             "/site",
-            Some(&PATH_ENTRY_IDS),
+            project.entry_ids("/site", &config, &collection),
         );
         let values: Vec<_> = options.iter().map(|option| option.value.as_str()).collect();
         assert_eq!(values, ["ada-lovelace", "grace"]);

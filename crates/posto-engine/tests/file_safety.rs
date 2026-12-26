@@ -4,7 +4,7 @@
 mod media_common;
 
 use media_common::Site;
-use posto_core::project::generic::GENERIC_ADAPTER;
+use posto_core::project::detect::ProjectType;
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use posto_engine::current_file::{CurrentFile, FileChanges, FileEvent, StepOutput};
 use posto_engine::entry_files::{deletion, rename_entries, translation_renames};
@@ -79,7 +79,7 @@ fn a_page_in_a_folder_that_is_renamed_goes_with_it() {
         content,
         &mixed(),
         &groups(&site),
-        &GENERIC_ADAPTER,
+        &ProjectType::Generic.into(),
     );
     let TemplateRename::Rename { from, to } = rename else {
         panic!("{rename:?}");
@@ -405,7 +405,7 @@ fn an_open_translation_follows_its_entry() {
     renames.extend(translation_renames(
         &site.root,
         &config,
-        &GENERIC_ADAPTER,
+        &ProjectType::Generic.into(),
         &from,
         &to,
         &groups(&site),

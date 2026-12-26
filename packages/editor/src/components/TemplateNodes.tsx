@@ -2,7 +2,13 @@ import { Node, nodeInputRule, nodePasteRule } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 
 import type { TemplateTags } from "@posto/core/project/project";
-import { findTemplates, scanTemplate, scanTemplateBlock } from "../templateTags";
+import {
+  findTemplates,
+  nextInline,
+  scanInline,
+  scanTemplateBlock,
+  scanUnknownBlock,
+} from "../templateTags";
 import { createSourceChipView } from "./HtmlNodes";
 
 /*
@@ -90,15 +96,15 @@ const TemplateBlock = Node.create<{ tags: TemplateTags }>({
 
 /** The nodes for the template tags a site has. */
 export function templateNodes(tags: TemplateTags) {
-  if (tags.openings.length === 0) return [];
+  if (tags.openings.length === 0 && !tags.unknown) return [];
   // The tokenizers of an extension can't read its options.
   const inline = TemplateInline.configure({ tags }).extend({
     markdownTokenizer: {
       name: "templateInline",
       level: "inline",
-      start: (src: string) => src.search(/\{[{%#]/),
+      start: (src: string) => nextInline(src, tags),
       tokenize: (src: string) => {
-        const raw = scanTemplate(src, tags);
+        const raw = scanInline(src, tags);
         return raw ? { type: "templateInline", raw } : undefined;
       },
     },
@@ -110,7 +116,7 @@ export function templateNodes(tags: TemplateTags) {
       // One in the middle of a paragraph doesn't end it.
       start: () => -1,
       tokenize: (src: string) => {
-        const raw = scanTemplateBlock(src, tags);
+        const raw = scanUnknownBlock(src, tags) ?? scanTemplateBlock(src, tags);
         return raw ? { type: "templateBlock", raw } : undefined;
       },
     },

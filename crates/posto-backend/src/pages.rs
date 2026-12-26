@@ -10,8 +10,8 @@ use crate::env::setup_path;
 use crate::proxy::lock;
 use crate::{Backend, NativeIo};
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{FileRoute, PageList};
+use posto_core::project::Project;
 
 /// Eleventy renders every page to list them.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -30,12 +30,11 @@ pub(crate) fn kill_listings() {
 /// can't, or fails to: its tools can be missing, and a site can have errors.
 /// Blocks.
 pub fn list_pages(backend: &Backend, root: &str) -> Option<Vec<FileRoute>> {
-    let kind = detect_project(root, &NativeIo).ok()?.kind;
-    let adapter = project_adapter(kind);
-    let list = adapter.page_list(root, &NativeIo)?;
+    let project = Project::from(detect_project(root, &NativeIo).ok()?);
+    let list = project.page_list(root, &NativeIo)?;
     let printed = run(&list, Path::new(root), &setup_path(backend))?;
-    let base_path = adapter.dev_server(root, &NativeIo).ok()?.base_path;
-    let output = adapter.output_paths(root, &NativeIo);
+    let base_path = project.dev_server(root, &NativeIo).ok()?.base_path;
+    let output = project.output_paths(root, &NativeIo);
     list.routes(root, &base_path, &output, &printed)
 }
 

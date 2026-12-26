@@ -311,8 +311,12 @@ fn projects_load_with_their_schemas() {
         ok("match_files", args),
         json!([{ "collection": "posts", "folder": null }])
     );
-    let args = json!({ "root": root, "project": "hugo", "config": loaded["config"] });
-    assert!(error("affected_by", args).contains("missing required key paths"));
+    let mut args =
+        json!({ "root": root, "project": loaded["project"], "config": loaded["config"] });
+    assert!(error("affected_by", args.clone()).contains("missing required key paths"));
+    // So does the project.
+    args["paths"] = json!([root.join("content/posts/a.md")]);
+    assert_eq!(ok("affected_by", args), json!(["derivedConfig"]));
 }
 
 #[test]

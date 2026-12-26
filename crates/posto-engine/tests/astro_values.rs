@@ -5,6 +5,7 @@
 use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::astro::config_source::load_content_config;
 use posto_core::project::astro::json_schema::schema_fields;
+use posto_core::project::detect::ProjectType;
 use posto_core::{
     Collection, DataFile, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
 };
@@ -69,7 +70,7 @@ fn rows(form: &Form) -> Vec<FieldRow> {
         config: &SiteConfig::default(),
         root: "/site",
         groups: &[],
-        entry_ids: None,
+        project: &ProjectType::Generic.into(),
         developer_mode: false,
         choices: None,
     })
@@ -313,7 +314,7 @@ fn entries_are_created_only_where_the_collection_takes_them() {
         config: &config,
         root: "/site",
         groups: &[],
-        entry_ids: None,
+        project: &ProjectType::Generic.into(),
         developer_mode: false,
         choices: None,
     });

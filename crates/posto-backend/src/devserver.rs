@@ -22,7 +22,6 @@ use posto_core::project::detect::detect_project;
 use posto_core::project::dev_server::{
     dev_server, DevServer as Serving, ServerFailure, SingleServer, Tool,
 };
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::without_base;
 
 /// The single pid file the previous app wrote, one server at a time.
@@ -97,7 +96,7 @@ pub struct Page {
 /// How to serve the site at `root`. Blocks.
 pub(crate) fn serving(root: &str) -> Result<Serving, String> {
     let project = detect_project(root, &NativeIo)?;
-    dev_server(root, project_adapter(project.kind), &NativeIo)
+    dev_server(root, &project.into(), &NativeIo)
 }
 
 impl DevServerSession {

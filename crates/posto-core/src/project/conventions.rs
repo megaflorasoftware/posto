@@ -3,7 +3,8 @@
 
 use crate::frontmatter::{serialize_file, ParsedFile, SetOptions};
 use crate::paths::name_of;
-use crate::project::adapter::{DerivedConfig, NewEntry, StartingContent};
+use crate::project::adapter::DerivedConfig;
+use crate::project::content_source::{NewEntry, StartingContent};
 use crate::project::data_document::{
     collection_entries, data_document_format, is_positional, parse_data_document,
 };

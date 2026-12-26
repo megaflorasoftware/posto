@@ -383,7 +383,7 @@ impl Workspace {
         let open = self.session.read(cx).file().file_path();
         let (root, data) = (site.root(), &site.data);
         let (config, groups) = (&data.schemas.config, &data.groups);
-        match rename_for_template(&root, open, path, content, config, groups, data.adapter()) {
+        match rename_for_template(&root, open, path, content, config, groups, &data.project) {
             TemplateRename::None => {}
             TemplateRename::Conflict(message) => notify_error(message, window, cx),
             // Typing a title renames its page again and again, so it isn't the
@@ -398,7 +398,7 @@ impl Workspace {
         let site = site.read(cx);
         let (root, data) = (site.root(), &site.data);
         let config = &data.schemas.config;
-        match rename_open_filename(&root, open, name, config, &data.groups, data.adapter()) {
+        match rename_open_filename(&root, open, name, config, &data.groups, &data.project) {
             FilenameRename::Rename { from, to } => return self.rename(from, to, true, window, cx),
             FilenameRename::Conflict(message) => notify_error(message, window, cx),
             FilenameRename::Unchanged | FilenameRename::Rejected => {}
@@ -426,7 +426,7 @@ impl Workspace {
         renames.extend(translation_renames(
             &root,
             &config,
-            data.adapter(),
+            &data.project,
             &from,
             &to,
             &data.groups,
@@ -437,7 +437,7 @@ impl Workspace {
                     &LinkedSite {
                         root: &root,
                         config: &config,
-                        adapter: data.adapter(),
+                        project: &data.project,
                         groups: &data.groups,
                         routes: &data.routes,
                         io: &NativeIo,
@@ -501,15 +501,15 @@ impl Workspace {
         let Some(site) = self.site.clone() else {
             return;
         };
-        let (root, config, adapter) = {
+        let (root, config, project) = {
             let site = site.read(cx);
             let config = site.data.schemas.config.clone();
-            (site.root(), config, site.data.adapter())
+            (site.root(), config, site.data.project.clone())
         };
         // A new entry can go into the document that's open.
         let created = self.session.update(cx, |session, cx| {
             session.change_files(cx, move |_| {
-                create_new_file(&root, &group, &config, adapter)
+                create_new_file(&root, &group, &config, &project)
             })
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -571,8 +571,7 @@ impl Workspace {
             let site = site.read(cx);
             let (root, data) = (site.root(), &site.data);
             let config = &data.schemas.config;
-            let renames =
-                translation_renames(&root, config, data.adapter(), from, to, &data.groups);
+            let renames = translation_renames(&root, config, &data.project, from, to, &data.groups);
             (root, renames)
         };
         let links = self.links.take_if(|(renamed, ..)| renamed == from);
@@ -632,7 +631,7 @@ impl Workspace {
             let site = LinkedSite {
                 root: &root,
                 config,
-                adapter: data.adapter(),
+                project: &data.project,
                 groups: &data.groups,
                 routes: &data.routes,
                 io: &NativeIo,

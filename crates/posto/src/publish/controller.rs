@@ -313,13 +313,13 @@ impl SiteGit {
             return;
         }
         self.site_url_revision = Some(revision);
-        let (root, adapter) = (site.root(), site.data.adapter());
+        let (root, project) = (site.root(), site.data.project.clone());
         let read = run(cx, {
             let root = root.clone();
             move |_| {
                 let io = &posto_backend::NativeIo;
-                let configured = configured_site_url(&root, adapter, io);
-                let url = resolve_site_url(&root, adapter, io).ok().flatten();
+                let configured = configured_site_url(&root, &project, io);
+                let url = resolve_site_url(&root, &project, io).ok().flatten();
                 (url, configured.as_deref().and_then(site_host))
             }
         });

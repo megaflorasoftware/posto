@@ -20,13 +20,12 @@ use crate::new_file::{
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
 use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
 use posto_backend::{fs, NativeIo};
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::entry_identity::{find_entry, follow_edit, follow_entry};
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, Field, FileEntry, FileGroup, SiteConfig};
@@ -222,7 +221,7 @@ pub(super) fn collection_named<'a>(
 /// a data file.
 pub fn create_file(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     group: FileGroup,
 ) -> Result<CreatedEntry, String> {
@@ -234,7 +233,7 @@ pub fn create_file(
     let site = NewFileSite {
         root: &root,
         config: &config,
-        adapter: project_adapter(project),
+        project: &project,
         io: &NativeIo,
     };
     create(build_new_file(site, &group, format)?)
@@ -256,7 +255,7 @@ pub struct RenamedEntry {
 fn rename(
     root: &str,
     config: &SiteConfig,
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     from: String,
     to: Result<Option<String>, String>,
     groups: &[FileGroup],
@@ -271,7 +270,7 @@ fn rename(
         Ok(None) => return at(from, None),
         Err(problem) => return at(from, Some(problem)),
     };
-    let translations = translation_renames(root, config, adapter, &from, &to, groups);
+    let translations = translation_renames(root, config, project, &from, &to, groups);
     let renames = [&[(from.clone(), to.clone())], &translations[..]].concat();
     let links = plan_links(root, config, groups, &renames);
     if entry_files::rename_entry(&from, &to).is_err() {
@@ -303,9 +302,8 @@ fn with_links<T>(
     groups: &[FileGroup],
     look: impl Fn(&LinkedSite) -> T,
 ) -> Option<T> {
-    let project = detect_project(root, &NativeIo).ok()?;
-    let adapter = project_adapter(project.kind);
-    let routes = adapter.file_routes(&SiteFiles {
+    let project = &Project::from(detect_project(root, &NativeIo).ok()?);
+    let routes = project.file_routes(&SiteFiles {
         root,
         config,
         groups,
@@ -314,7 +312,7 @@ fn with_links<T>(
     Some(look(&LinkedSite {
         root,
         config,
-        adapter,
+        project,
         groups,
         routes: &RouteIndex::new(routes, &[]),
         io: &NativeIo,
@@ -329,44 +327,44 @@ pub fn follow_filename_template(
     content: String,
 ) -> Result<RenamedEntry, String> {
     if rename_target_for_content(&root, &path, &content, &config).is_none() {
-        let adapter = project_adapter(ProjectType::Generic);
-        return Ok(rename(&root, &config, adapter, path, Ok(None), &[]));
+        let project = &Project::from(ProjectType::Generic);
+        return Ok(rename(&root, &config, project, path, Ok(None), &[]));
     }
-    let adapter = project_adapter(detect_project(&root, &NativeIo)?.kind);
+    let project = &Project::from(detect_project(&root, &NativeIo)?);
     let groups = load_physical_groups(&root)?;
     let open = Some(path.as_str());
-    let to = match rename_for_template(&root, open, &path, &content, &config, &groups, adapter) {
+    let to = match rename_for_template(&root, open, &path, &content, &config, &groups, project) {
         TemplateRename::None => Ok(None),
         TemplateRename::Conflict(problem) => Err(problem),
         TemplateRename::Rename { to, .. } => Ok(Some(to)),
     };
-    Ok(rename(&root, &config, adapter, path, to, &groups))
+    Ok(rename(&root, &config, project, path, to, &groups))
 }
 
 /// Gives an entry the name the user typed.
 pub fn rename_entry(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     path: String,
     filename: String,
 ) -> Result<RenamedEntry, String> {
     let groups = load_physical_groups(&root)?;
-    let adapter = project_adapter(project);
-    let to = match rename_open_filename(&root, Some(&path), &filename, &config, &groups, adapter) {
+    let project = &project;
+    let to = match rename_open_filename(&root, Some(&path), &filename, &config, &groups, project) {
         FilenameRename::Unchanged => Ok(None),
         FilenameRename::Rejected => Err("A filename can't contain “/”.".to_string()),
         FilenameRename::Conflict(problem) => Err(problem),
         FilenameRename::Rename { to, .. } => Ok(Some(to)),
     };
-    Ok(rename(&root, &config, adapter, path, to, &groups))
+    Ok(rename(&root, &config, project, path, to, &groups))
 }
 
 /// "Regenerate Filename": gives an entry the name that `template` makes of its
 /// fields.
 pub fn regenerate_filename(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     path: String,
     content: String,
@@ -378,10 +376,7 @@ pub fn regenerate_filename(
     };
     match name {
         Ok(Some(name)) => rename_entry(root, project, config, path, name),
-        other => {
-            let adapter = project_adapter(project);
-            Ok(rename(&root, &config, adapter, path, other, &[]))
-        }
+        other => Ok(rename(&root, &config, &project, path, other, &[])),
     }
 }
 

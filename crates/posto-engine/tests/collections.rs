@@ -4,8 +4,7 @@
 use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::detect::ProjectType;
-use posto_core::project::entry_ids::PATH_ENTRY_IDS;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::schema::matching::match_entry;
 use posto_core::{FileGroup, SiteConfig};
 use posto_engine::file_actions::{
@@ -19,6 +18,7 @@ use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::{sidebar_display_tree, visible_rows, OpenFolders};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 struct Site {
     dir: tempfile::TempDir,
@@ -90,11 +90,12 @@ impl Site {
 }
 
 fn context<'a>(site: &'a Site, groups: &'a [FileGroup]) -> FormContext<'a> {
+    static ASTRO: LazyLock<Project> = LazyLock::new(|| ProjectType::Astro.into());
     FormContext {
         config: &site.config,
         root: &site.root,
         groups,
-        entry_ids: Some(&PATH_ENTRY_IDS),
+        project: &ASTRO,
         developer_mode: false,
         choices: None,
     }
@@ -147,7 +148,7 @@ fn collections_with_one_base_keep_their_own_files() {
 #[test]
 fn a_new_file_joins_the_collection_of_its_folder() {
     let site = shared_base();
-    let adapter = project_adapter(ProjectType::Astro);
+    let adapter = &Project::from(ProjectType::Astro);
     let new_file = |dir: &str| {
         let group = FileGroup {
             path: format!("{}/{dir}", site.root),
@@ -205,15 +206,9 @@ fn references_offer_the_id_and_title_an_entry_gives_itself() {
     let authors = &site.config.content[0];
     let field = &site.config.content[1].fields[0];
     let draft = Form::reference_draft(authors.clone(), &site.root);
-    let value = create_reference_entry(
-        authors,
-        field,
-        &draft.draft_values(),
-        &context,
-        project_adapter(ProjectType::Astro),
-    )
-    .expect("created")
-    .value;
+    let value = create_reference_entry(authors, field, &draft.draft_values(), &context)
+        .expect("created")
+        .value;
     assert!(value.starts_with("authors/"), "{value}");
     assert!(site
         .read(&format!("src/content/{value}.md"))
@@ -320,7 +315,7 @@ fn posto_describes_a_site_of_any_framework() {
                 ("data/authors.yaml", "- id: ada\n  name: Ada\n- id: bob\n"),
             ],
         );
-        let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
+        let schemas = Schemas::load(&site.root, &Project::from(kind), &NativeIo, None);
         assert_eq!(schemas.config.diagnostics, None);
         site.config = (*schemas.config).clone();
         // Hugo has a collection for the pages of sections, and one for pages in
@@ -344,7 +339,8 @@ fn posto_describes_a_site_of_any_framework() {
         // An entry of a document goes by its ID; the path is the document's.
         let groups = site.groups();
         let mut context = context(&site, &groups);
-        context.entry_ids = project_adapter(kind).capabilities().entry_ids;
+        let project = Project::from(kind);
+        context.project = &project;
         let form = site.form("content/posts/trip/index.md");
         let Control::Reference { options, .. } = &form.rows(&context)[1].control else {
             panic!("a reference")
@@ -392,7 +388,7 @@ fn data_and_config_files_open_where_posto_names_them() {
             json!({}),
             &[(path, before), (".posto/collections/site.json", &settings)],
         );
-        let adapter = project_adapter(ProjectType::Generic);
+        let adapter = &Project::from(ProjectType::Generic);
         let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
         assert_eq!(schemas.config.diagnostics, None);
         site.config = (*schemas.config).clone();
@@ -415,7 +411,7 @@ fn new_files_have_the_frontmatter_the_site_is_set_to() {
             ("content/a.md", "---\ntitle: A\n---\n"),
         ],
     );
-    let adapter = project_adapter(ProjectType::Hugo);
+    let adapter = &Project::from(ProjectType::Hugo);
     let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
     site.config = (*schemas.config).clone();
     let group = FileGroup {
@@ -435,7 +431,7 @@ fn new_files_have_the_frontmatter_the_site_is_set_to() {
 /// A Hugo site without any `.posto/`.
 fn hugo_site(files: &[(&str, &str)]) -> (Site, Arc<Schemas>) {
     let mut site = Site::new(json!({}), files);
-    let adapter = project_adapter(ProjectType::Hugo);
+    let adapter = &Project::from(ProjectType::Hugo);
     let schemas = Arc::new(Schemas::load(&site.root, adapter, &NativeIo, None));
     assert_eq!(schemas.error, None);
     site.config = (*schemas.config).clone();
@@ -514,7 +510,7 @@ fn a_first_page_can_be_made_in_an_empty_site() {
     assert_eq!(site.sidebar(), ["Pages"]);
     let groups = site.groups();
     let tree = sidebar_display_tree(&groups, Some(&site.config), &site.root);
-    let adapter = project_adapter(ProjectType::Hugo);
+    let adapter = &Project::from(ProjectType::Hugo);
     let made = create_new_file(&site.root, &tree[0].display.group, &site.config, adapter);
     let Ok(Some(CreatedFile::File { path, .. })) = made else {
         panic!("{made:?}");
@@ -587,9 +583,9 @@ fn a_reference_in_a_hugo_site_is_an_entrys_name() {
         ),
     ]);
     let groups = site.groups();
-    let adapter = project_adapter(ProjectType::Hugo);
+    let adapter = &Project::from(ProjectType::Hugo);
     let rows = site.form("content/posts/a.md").rows(&FormContext {
-        entry_ids: adapter.capabilities().entry_ids,
+        project: adapter,
         ..context(&site, &groups)
     });
     let lead = rows.iter().find(|row| row.key == "lead").expect("lead");
@@ -606,7 +602,7 @@ fn a_reference_in_a_hugo_site_is_an_entrys_name() {
 /// A site with `.posto/` files, as it's opened.
 fn described(kind: ProjectType, files: &[(&str, &str)]) -> Site {
     let mut site = Site::new(json!({}), files);
-    let schemas = Schemas::load(&site.root, project_adapter(kind), &NativeIo, None);
+    let schemas = Schemas::load(&site.root, &Project::from(kind), &NativeIo, None);
     assert_eq!(schemas.config.diagnostics, None);
     site.config = (*schemas.config).clone();
     site
@@ -636,7 +632,7 @@ fn jekyll_posts_have_a_date_whatever_their_collection_is_called() {
             Some("{year}-{month}-{day}-{primary}.md")
         );
         let path = format!("{}/{place}/2024-01-05-one.md", site.root);
-        let adapter = project_adapter(ProjectType::Jekyll);
+        let adapter = &Project::from(ProjectType::Jekyll);
         let renamed = rename_open_filename(
             &site.root,
             Some(&path),
@@ -677,7 +673,7 @@ fn settling_where_a_collection_is_settles_references_to_it() {
     ];
     let author = |files: &[(&str, &str)]| {
         let site = Site::new(json!({}), files);
-        let adapter = project_adapter(ProjectType::Astro);
+        let adapter = &Project::from(ProjectType::Astro);
         let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
         let mut content = schemas.config.content.iter();
         let posts = content.find(|entry| entry.name == "posts").expect("posts");

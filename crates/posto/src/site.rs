@@ -8,15 +8,15 @@ use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
 use posto_backend::NativeIo;
-use posto_core::project::adapter::{InvalidationScope, ProjectAdapter, SiteComponents};
+use posto_core::project::adapter::InvalidationScope;
 use posto_core::project::detect::{detect_project, ProjectInfo};
 use posto_core::project::folders::watch_ignores;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{pages_may_change, FileRoute, RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
 };
+use posto_core::project::{Project, ProjectComponents, SiteView};
 use posto_core::{BodySyntax, FileGroup, ProjectIo as _};
 use posto_engine::changes::affected_by;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
@@ -87,11 +87,13 @@ pub fn resolve_repository(
 /// Everything read from disk when a site opens or changes.
 #[derive(Clone)]
 pub struct SiteData {
-    pub project: ProjectInfo,
+    /// What was detected, and what that makes it.
+    pub info: ProjectInfo,
+    pub project: Project,
     pub schemas: Arc<Schemas>,
     pub groups: Arc<Vec<FileGroup>>,
     /// Those that documents don't import.
-    pub components: Arc<SiteComponents>,
+    pub components: Arc<ProjectComponents>,
     /// The same as the sidebar has them.
     pub tree: Arc<Vec<DisplayGroupNode>>,
     /// What reference fields offer of them.
@@ -114,9 +116,11 @@ impl SiteData {
     /// Blocks.
     pub fn load(site: &Site) -> Result<Self, String> {
         let root = site.root_str();
-        let project = detect_project(&root, &NativeIo)?;
-        let schemas = Schemas::load(&root, project_adapter(project.kind), &NativeIo, None);
+        let info = detect_project(&root, &NativeIo)?;
+        let project = Project::from(&info);
+        let schemas = Schemas::load(&root, &project, &NativeIo, None);
         let mut data = Self {
+            info,
             project,
             schemas: Arc::new(schemas),
             groups: Arc::default(),
@@ -138,15 +142,22 @@ impl SiteData {
     }
 
     fn read_components(&mut self, root: &str) {
-        let source = self.adapter().capabilities().component_blocks;
-        let components = SiteComponents::load(source, root, &self.schemas.config, &NativeIo);
+        let components = self.project.components(&self.view(root));
         self.components = Arc::new(components);
     }
 
-    /// What in the body of the file at `path` isn't Markdown.
-    pub fn body_syntax(&self, path: &str) -> BodySyntax {
-        self.adapter()
-            .body_syntax(path, &self.components.shortcodes)
+    /// What the project is asked about.
+    pub fn view<'a>(&'a self, root: &'a str) -> SiteView<'a> {
+        SiteView {
+            root,
+            config: &self.schemas.config,
+            io: &NativeIo,
+        }
+    }
+
+    fn body_syntax(&self, root: &str, path: &str) -> BodySyntax {
+        self.project
+            .body_syntax(&self.view(root), path, &self.components)
     }
 
     /// Gets the files ready to be shown, which takes a while for thousands.
@@ -154,10 +165,9 @@ impl SiteData {
     fn present_files(&mut self, root: &str) {
         let config = &self.schemas.config;
         self.tree = Arc::new(sidebar_display_tree(&self.groups, Some(config), root));
-        let entry_ids = self.adapter().capabilities().entry_ids;
         let choices = self
             .choices
-            .refreshed(config, root, &self.groups, entry_ids);
+            .refreshed(config, root, &self.groups, &self.project);
         self.choices = Arc::new(choices);
     }
 
@@ -171,7 +181,7 @@ impl SiteData {
 
     /// Works out where the files' pages are. Blocks.
     fn index_routes(&mut self, root: &str) {
-        let pages = self.adapter().file_routes(&SiteFiles {
+        let pages = self.project.file_routes(&SiteFiles {
             root,
             config: &self.schemas.config,
             groups: &self.groups,
@@ -183,11 +193,7 @@ impl SiteData {
 
     /// What to tell the user about the project and its schemas.
     pub fn notices(&self) -> Vec<Notice> {
-        site_notices(&self.project, &self.schemas)
-    }
-
-    pub fn adapter(&self) -> &'static dyn ProjectAdapter {
-        project_adapter(self.project.kind)
+        site_notices(&self.info, &self.schemas)
     }
 
     /// Rereads what `changed` affects; the file list always. Blocks.
@@ -197,17 +203,17 @@ impl SiteData {
             return Ok(Refreshed::Missing);
         }
         let changed: Vec<_> = changed.iter().collect();
-        let scopes = affected_by(&root, self.adapter(), &self.schemas.config, &changed);
+        let scopes = affected_by(&root, &self.project, &self.schemas.config, &changed);
         let mut next = self.clone();
         if scopes.contains(&InvalidationScope::ProjectType) {
-            let project = detect_project(&root, &NativeIo)?;
-            if project.kind != self.project.kind {
+            let info = detect_project(&root, &NativeIo)?;
+            if (info.kind, &info.sources) != (self.info.kind, &self.info.sources) {
                 return Ok(Refreshed::OtherProjectType);
             }
-            next.project = project;
+            next.info = info;
         }
         if scopes.contains(&InvalidationScope::DerivedConfig) {
-            next.schemas = self.schemas.reload(&root, self.adapter(), &NativeIo);
+            next.schemas = self.schemas.reload(&root, &self.project, &NativeIo);
         }
         if scopes.contains(&InvalidationScope::ComponentSchemas) {
             next.components_revision += 1;
@@ -235,12 +241,12 @@ impl SiteData {
                 next.pages_revision += 1;
             }
         }
-        Ok(Refreshed::Data(next))
+        Ok(Refreshed::Data(Box::new(next)))
     }
 }
 
 enum Refreshed {
-    Data(SiteData),
+    Data(Box<SiteData>),
     /// The folder was moved or deleted.
     Missing,
     OtherProjectType,
@@ -298,7 +304,7 @@ impl SiteSession {
     ) -> Self {
         let (changes, incoming) = async_channel::unbounded();
         let watch = WatchSession::new();
-        if let Err(error) = start_watching(&watch, &site, data.adapter(), changes) {
+        if let Err(error) = start_watching(&watch, &site, &data.project, changes) {
             log::error!("could not watch the site: {error}");
         }
         let watching = cx.spawn(async move |this, cx| {
@@ -330,6 +336,11 @@ impl SiteSession {
 
     pub fn root(&self) -> String {
         self.site.root_str()
+    }
+
+    /// What in the body of the file at `path` isn't Markdown.
+    pub fn body_syntax(&self, path: &str) -> BodySyntax {
+        self.data.body_syntax(&self.root(), path)
     }
 
     fn files_changed(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
@@ -457,7 +468,7 @@ impl SiteSession {
                 if !Arc::ptr_eq(&data.listed_pages, &self.data.listed_pages) {
                     self.listed_revision = None;
                 }
-                self.data = data;
+                self.data = *data;
                 self.list_changed_pages(cx);
                 SiteEvent::Refreshed
             }
@@ -479,10 +490,10 @@ impl SiteSession {
 fn start_watching(
     watch: &WatchSession,
     site: &Site,
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     changes: async_channel::Sender<Vec<String>>,
 ) -> Result<(), String> {
-    let ignores = watch_ignores(adapter, &site.root_str(), &NativeIo);
+    let ignores = watch_ignores(project, &site.root_str(), &NativeIo);
     let extra_paths = (site.repo_root != site.root).then(|| {
         workspace_files()
             .iter()

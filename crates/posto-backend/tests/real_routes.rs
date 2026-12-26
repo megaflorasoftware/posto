@@ -21,8 +21,8 @@ use posto_core::project::data_document::{
     data_document_entries, data_document_format, parse_data_document,
 };
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{routes_equal, FileRoute, RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::{DataEntryRef, FileEntry, FileGroup, SiteConfig};
 
 /// The entries of the site's data files, as the app lists them.
@@ -58,12 +58,12 @@ fn data_groups(root: &str, config: &SiteConfig) -> Vec<FileGroup> {
 }
 
 fn conventional(root: &str) -> Vec<FileRoute> {
-    let adapter = project_adapter(detect_project(root, &NativeIo).unwrap().kind);
-    let derived = adapter.load_derived_config(root, &NativeIo).unwrap();
-    let config = derived.map(|derived| derived.config).unwrap_or_default();
+    let project = &Project::from(detect_project(root, &NativeIo).unwrap().kind);
+    let derived = project.derive(root, &NativeIo, None, &mut Vec::new());
+    let config = derived.config.unwrap_or_default();
     let mut groups = list_files(root.to_string()).unwrap();
     groups.extend(data_groups(root, &config));
-    adapter.file_routes(&SiteFiles {
+    project.file_routes(&SiteFiles {
         root,
         config: &config,
         groups: &groups,

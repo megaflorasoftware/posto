@@ -9,7 +9,7 @@
 //!
 //! ```ignore
 //! // After FileEvent::Saved { path, content }:
-//! match rename_for_template(root, file.file_path(), &path, &content, &config, &groups, adapter) {
+//! match rename_for_template(root, file.file_path(), &path, &content, &config, &groups, project) {
 //!     TemplateRename::Rename { from, to } => { file.rename_open_file(&from, &to); }
 //!     TemplateRename::Conflict(message) => notify_error(message),
 //!     TemplateRename::None => {}
@@ -19,17 +19,19 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
+use crate::file_groups::named_scalars;
 use crate::new_file::{
-    build_new_file, new_file_folder, new_file_format, own_slug, rename_target_for_content,
-    same_entry, template_name, EntryName, NewFileSite,
+    build_new_file, new_file_folder, new_file_format, rename_target_for_content, same_entry,
+    template_name, EntryName, NewFileSite,
 };
 use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::layout::SiteLayout;
+use posto_core::project::Project;
 use posto_core::schema::matching::{match_entry, path_in_collection};
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// What "New file" made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +60,7 @@ pub fn create_new_file(
     root: &str,
     group: &FileGroup,
     config: &SiteConfig,
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
 ) -> Result<Option<CreatedFile>, String> {
     if let Some(name) = &group.data_collection {
         let Some(collection) = config.content.iter().find(|entry| entry.name == *name) else {
@@ -73,7 +75,7 @@ pub fn create_new_file(
     let site = NewFileSite {
         root,
         config,
-        adapter,
+        project,
         io: &NativeIo,
     };
     let created = build_new_file(site, &folder, format)?;
@@ -165,9 +167,9 @@ fn conflict(
     root: &str,
     config: &SiteConfig,
     groups: &[FileGroup],
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     (from, to): (&str, &str),
-    slug: Option<&str>,
+    fields: Option<&BTreeMap<String, String>>,
 ) -> Option<String> {
     let entry = match_entry(config, root, to);
     let name = EntryName::of(root, to, entry);
@@ -177,7 +179,7 @@ fn conflict(
     let others = groups.iter().filter(|group| group.kind.is_none());
     let others = others.flat_map(|group| &group.files);
     let site = (root, config);
-    let other = same_entry(site, adapter, Some(from), to, slug, others)?;
+    let other = same_entry(site, project, Some(from), to, fields, others)?;
     let path = entry.and_then(|entry| path_in_collection(entry, root, &other.path));
     Some(format!(
         "{} already goes by the name {}.",
@@ -195,7 +197,7 @@ pub fn rename_for_template(
     content: &str,
     config: &SiteConfig,
     groups: &[FileGroup],
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
 ) -> TemplateRename {
     if open_path != Some(saved_path) {
         return TemplateRename::None;
@@ -204,9 +206,9 @@ pub fn rename_for_template(
         return TemplateRename::None;
     };
     let values = parse_file(content).doc.plain_values();
-    let slug = own_slug(&values);
+    let fields = named_scalars(&values);
     let paths = (saved_path, target.as_str());
-    if let Some(message) = conflict(root, config, groups, adapter, paths, slug.as_deref()) {
+    if let Some(message) = conflict(root, config, groups, project, paths, Some(&fields)) {
         return TemplateRename::Conflict(message);
     }
     TemplateRename::Rename {
@@ -237,15 +239,14 @@ pub fn rename_open_filename(
     filename: &str,
     config: &SiteConfig,
     groups: &[FileGroup],
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
 ) -> FilenameRename {
     let Some(from) = open_path else {
         return FilenameRename::Rejected;
     };
     let entry = match_entry(config, root, from);
     let current = EntryName::of(root, from, entry);
-    let path = from.strip_prefix(root).unwrap_or(from);
-    let filename = &adapter.entry_name(path.trim_start_matches('/'), filename);
+    let filename = &project.entry_name((root, config), from, filename);
     if filename.contains('/') {
         return FilenameRename::Rejected;
     }
@@ -255,9 +256,8 @@ pub fn rename_open_filename(
     }
     let mut files = groups.iter().flat_map(|group| &group.files);
     let own = files.find(|file| file.path == from);
-    let own = own.and_then(|file| file.frontmatter.as_ref()?.get("slug"));
-    let slug = own.map(String::as_str);
-    if let Some(message) = conflict(root, config, groups, adapter, (from, &target), slug) {
+    let fields = own.and_then(|file| file.frontmatter.as_ref());
+    if let Some(message) = conflict(root, config, groups, project, (from, &target), fields) {
         return FilenameRename::Conflict(message);
     }
     FilenameRename::Rename {
@@ -293,7 +293,7 @@ pub fn refresh_filename_template(
 mod tests {
     use super::*;
     use posto_backend::paths::PathExt as _;
-    use posto_core::project::generic::GENERIC_ADAPTER;
+    use posto_core::project::detect::ProjectType;
     use serde_json::json;
 
     fn file_name(path: &str) -> &str {
@@ -301,7 +301,14 @@ mod tests {
     }
 
     fn rename(open: Option<&str>, name: &str, groups: &[FileGroup]) -> FilenameRename {
-        rename_open_filename("/site", open, name, &config(), groups, &GENERIC_ADAPTER)
+        rename_open_filename(
+            "/site",
+            open,
+            name,
+            &config(),
+            groups,
+            &ProjectType::Generic.into(),
+        )
     }
 
     fn groups(paths: &[&str]) -> Vec<FileGroup> {
@@ -339,7 +346,7 @@ mod tests {
                 content,
                 &config(),
                 &groups(&[]),
-                &GENERIC_ADAPTER
+                &ProjectType::Generic.into()
             ),
             TemplateRename::Rename {
                 from: "/site/posts/untitled.md".into(),
@@ -354,7 +361,7 @@ mod tests {
                 content,
                 &config(),
                 &groups(&["/site/posts/taken.md"]),
-                &GENERIC_ADAPTER
+                &ProjectType::Generic.into()
             ),
             TemplateRename::Conflict("A file named taken.md already exists.".into())
         );
@@ -366,7 +373,7 @@ mod tests {
                 content,
                 &config(),
                 &[],
-                &GENERIC_ADAPTER
+                &ProjectType::Generic.into()
             ),
             TemplateRename::None
         );
@@ -394,9 +401,9 @@ mod tests {
     /// Jekyll leaves out a post without a date in its name.
     #[test]
     fn a_jekyll_post_keeps_its_date_when_renamed() {
-        let adapter = &posto_core::project::jekyll::JEKYLL_ADAPTER;
+        let project = &Project::from(ProjectType::Jekyll);
         let from = "/site/_posts/2024-01-05-a.md";
-        let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], adapter);
+        let renamed = rename_open_filename("/site", Some(from), "b.md", &config(), &[], project);
         let expected = FilenameRename::Rename {
             from: from.into(),
             to: "/site/_posts/2024-01-05-b.md".into(),
@@ -487,7 +494,8 @@ mod tests {
             path: format!("{root}/posts"),
             ..FileGroup::default()
         };
-        let created = create_new_file(&root, &posts, &config, &GENERIC_ADAPTER).expect("created");
+        let created =
+            create_new_file(&root, &posts, &config, &ProjectType::Generic.into()).expect("created");
         assert_eq!(
             created,
             Some(CreatedFile::File {
@@ -510,7 +518,8 @@ mod tests {
             }],
             ..FileGroup::default()
         };
-        let created = create_new_file(&root, &authors, &config, &GENERIC_ADAPTER).expect("created");
+        let created = create_new_file(&root, &authors, &config, &ProjectType::Generic.into())
+            .expect("created");
         let Some(CreatedFile::DataEntry(entry)) = created else {
             panic!("not an entry: {created:?}");
         };

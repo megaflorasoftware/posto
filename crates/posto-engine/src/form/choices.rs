@@ -5,7 +5,7 @@
 use super::{reference_collection, FormContext};
 use crate::collection_prefs::apply_collection_prefs;
 use crate::form_model::{reference_options, SelectValue};
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::Project;
 use posto_core::schema::matching::collection_files;
 use posto_core::{Field, FileEntry, FileGroup, SiteConfig};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -50,13 +50,13 @@ impl ReferenceChoices {
         config: &SiteConfig,
         root: &str,
         groups: &[FileGroup],
-        entry_ids: Option<&dyn EntryIdSource>,
+        project: &Project,
     ) -> Self {
         let context = FormContext {
             config,
             root,
             groups,
-            entry_ids,
+            project,
             developer_mode: false,
             choices: None,
         };
@@ -92,15 +92,15 @@ fn work_out(field: &Field, context: &FormContext) -> Vec<SelectValue> {
     reference_options(
         &apply_collection_prefs(&files, collection),
         field,
-        Some(collection),
         context.root,
-        context.entry_ids,
+        (context.project).entry_ids(context.root, context.config, collection),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::project::detect::ProjectType;
     use serde_json::json;
 
     fn groups(title: &str) -> Vec<FileGroup> {
@@ -136,7 +136,7 @@ mod tests {
             config: &config,
             root: "/site",
             groups: &groups_before,
-            entry_ids: None,
+            project: &ProjectType::Generic.into(),
             developer_mode: false,
             choices: Some(&choices),
         };
@@ -146,9 +146,9 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
 
         let of = |choices: &ReferenceChoices| choices.known()[0].1.clone();
-        let same = choices.refreshed(&config, "/site", &groups("Ada"), None);
+        let same = choices.refreshed(&config, "/site", &groups("Ada"), context.project);
         assert!(Arc::ptr_eq(&first, &of(&same)));
-        let renamed = choices.refreshed(&config, "/site", &groups("Ada L."), None);
+        let renamed = choices.refreshed(&config, "/site", &groups("Ada L."), context.project);
         assert_eq!(of(&renamed)[0].label, "Ada L.");
     }
 }

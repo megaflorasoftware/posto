@@ -5,7 +5,8 @@ mod project_support;
 
 use chrono::DateTime;
 use posto_core::frontmatter::FrontmatterFormat;
-use posto_core::project::adapter::{DerivedConfig, NewEntry, ProjectAdapter};
+use posto_core::project::adapter::DerivedConfig;
+use posto_core::project::content_source::{ContentSource, NewEntry};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::registry::project_adapter;
 use posto_core::schema::inherited::for_file;
@@ -20,7 +21,7 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 
 struct Site {
     io: MemoryIo,
-    adapter: &'static dyn ProjectAdapter,
+    source: &'static dyn ContentSource,
     derived: DerivedConfig,
 }
 
@@ -31,11 +32,11 @@ impl Site {
             .map(|(path, text)| (format!("/site/{path}"), *text))
             .collect();
         let io = MemoryIo::new(paths.iter().map(|(path, text)| (path.as_str(), *text)));
-        let adapter = project_adapter(kind);
-        let derived = adapter.load_derived_config("/site", &io).unwrap();
+        let source = project_adapter(kind).content().expect("a source");
+        let derived = source.load_derived_config("/site", &io).unwrap();
         Self {
             io,
-            adapter,
+            source,
             derived: derived.expect("collections"),
         }
     }
@@ -93,7 +94,7 @@ impl Site {
             format: FrontmatterFormat::Yaml,
             now: DateTime::parse_from_rfc3339("2026-03-04T05:06:07+00:00").unwrap(),
         };
-        let started = self.adapter.starting_content(&entry, &self.io).unwrap();
+        let started = self.source.starting_content(&entry, &self.io).unwrap();
         started.expect("content").content
     }
 }
@@ -292,7 +293,7 @@ fn new_jekyll_posts_are_named_by_date() {
     assert_eq!(name("drafts"), "{primary}.md");
     assert_eq!(name("recipes"), "{primary}.md");
     let renamed = |collection: &str, from: &str, to: &str| {
-        site.adapter.entry_name(&format!("{collection}/{from}"), to)
+        site.source.entry_name(&format!("{collection}/{from}"), to)
     };
     assert_eq!(
         renamed("travel/_posts", "2024-01-05-one.md", "new.md"),

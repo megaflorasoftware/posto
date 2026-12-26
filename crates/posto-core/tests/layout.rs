@@ -6,7 +6,7 @@ mod project_support;
 
 use posto_core::project::detect::ProjectType::{self, *};
 use posto_core::project::layout::SiteLayout;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use project_support::MemoryIo;
 
 fn layout(kind: ProjectType, files: &[(&str, &str)]) -> SiteLayout {
@@ -15,7 +15,7 @@ fn layout(kind: ProjectType, files: &[(&str, &str)]) -> SiteLayout {
         .map(|(path, text)| (format!("/site/{path}"), *text))
         .collect();
     let io = MemoryIo::new(files.iter().map(|(path, text)| (path.as_str(), *text)));
-    project_adapter(kind).layout("/site", &io)
+    Project::from(kind).layout("/site", &io)
 }
 
 /// Each static folder and what its addresses start with.

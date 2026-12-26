@@ -1,21 +1,19 @@
-//! What each framework adapter provides: derived config, invalidation rules,
-//! preview routes, site URLs and optional capabilities. Adapters are
-//! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
+//! What each framework provides: layout, routes, dev server, build output and
+//! what a change affects. Adapters are stateless. The rest of the code asks a
+//! [`Project`](crate::project::Project), which has a framework and its content
+//! sources.
 
-use crate::body_syntax::BodySyntax;
-use crate::frontmatter::FrontmatterFormat;
 use crate::js::ast::Import;
+use crate::project::content_source::ContentSource;
 use crate::project::detect::{project_markers, Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
-use crate::project::entry_ids::EntryIdSource;
 use crate::project::layout::SiteLayout;
-use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::Project;
 use crate::shortcodes::{Content, Shortcodes, TagForm};
-use crate::types::{Collection, Diagnostic, Field, ProjectIo, SiteConfig};
+use crate::types::{Diagnostic, Field, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -185,64 +183,20 @@ pub trait ComponentSchemaSource: Send + Sync {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct Capabilities {
-    /// Whether the framework's own collections become the site's schemas, once
-    /// it has generated or declared them.
-    pub derives_collections: bool,
-    pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
-    pub entry_ids: Option<&'static dyn EntryIdSource>,
-}
-
-impl std::fmt::Debug for Capabilities {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Capabilities")
-            .field("derives_collections", &self.derives_collections)
-            .field("component_blocks", &self.component_blocks.is_some())
-            .field("entry_ids", &self.entry_ids.is_some())
-            .finish()
-    }
-}
-
-/// Where a framework keeps a site's collection schemas, relative to the site.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SchemaSources {
-    /// The files that can define them.
-    pub definitions: Vec<String>,
-    /// The folder it generates them in, for a device that can't run it.
-    pub generated: &'static str,
-}
-
-/// An entry about to be made. Its name and place are settled, by the
-/// collection's filename template.
-pub struct NewEntry<'a> {
-    pub root: &'a str,
-    pub config: &'a SiteConfig,
-    pub collection: Option<&'a Collection>,
-    /// The entry's file, relative to the site.
-    pub path: &'a str,
-    /// What it's to say: at least a title, or all that the user filled in.
-    pub values: &'a Map<String, Value>,
-    /// The format for its frontmatter, unless a template of the site's has
-    /// another.
-    pub format: FrontmatterFormat,
-    pub now: DateTime<FixedOffset>,
-}
-
-/// What a new entry's file starts with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StartingContent {
-    /// The whole file. Values the user gave are written over its own.
-    pub content: String,
-    /// Files to put beside it: from where, and to where, relative to the site.
-    pub files: Vec<(String, String)>,
-    /// What to tell the user, such as what couldn't be filled in.
-    pub notices: Vec<String>,
-}
-
+/// How a site is built and served. What its entries are is up to its
+/// [`ContentSource`]s, of which a framework can be one itself.
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
+    /// The source for the framework's own content, if it has a notion of that.
+    /// It's in every site of the framework.
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        None
+    }
+    /// Which of two frameworks a site with markers of both has: the one with
+    /// more. Those that others are built on have less.
+    fn precedence(&self) -> u8 {
+        2
+    }
     /// The time by the site's own clock, for new entries.
     fn now(&self, _root: &str, _io: &dyn ProjectIo) -> DateTime<FixedOffset> {
         chrono::Local::now().fixed_offset()
@@ -257,28 +211,9 @@ pub trait ProjectAdapter: Send + Sync {
     /// Where the site keeps its static files and images. It has nothing in it
     /// that the framework's builds write.
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
-    /// `None` when the framework doesn't say, or hasn't yet, which collections
-    /// there are.
-    fn load_derived_config(
-        &self,
-        _root: &str,
-        _io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        Ok(None)
-    }
-    /// Settles what depends on where the site's collections are, once `.posto/`
-    /// has had its say about that: how new entries are named, and what fields
-    /// can refer to.
-    fn settle(&self, _root: &str, _config: &mut SiteConfig, _io: &dyn ProjectIo) {}
-    /// What in a file's body isn't Markdown. `shortcodes` are the site's, from
-    /// [`ComponentSchemaSource`].
-    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax;
-    /// `None` when the framework has no schemas.
-    fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
-        None
-    }
     /// What a change to the site's files affects, besides what kind of project
-    /// it is.
+    /// it is. For a framework that is a source too, this has the rules for its
+    /// content as well.
     fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
     /// The pages that the site's files make, as far as the framework's
     /// conventions and the site's settings tell. For a file with several, the
@@ -307,33 +242,10 @@ pub trait ProjectAdapter: Send + Sync {
     fn watch_ignores(&self) -> Vec<IgnoreRule> {
         Vec::new()
     }
-    /// What the framework, or the site for it, starts new entries with. `None`
-    /// leaves it to the defaults of the collection's fields.
-    fn starting_content(
-        &self,
-        _entry: &NewEntry,
-        _io: &dyn ProjectIo,
-    ) -> Result<Option<StartingContent>, String> {
-        Ok(None)
-    }
-    /// The name the entry at `path`, relative to the site, gets when the user
-    /// asks for `wanted`, where part of it means something, such as the date of
-    /// a Jekyll post.
-    fn entry_name(&self, _path: &str, wanted: &str) -> String {
-        wanted.to_string()
-    }
-    /// How links in the site's documents name its pages, if the framework has
-    /// a way of its own.
-    fn page_names(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageNames> {
-        None
-    }
     /// Folders that hold packages, such as themes: a folder each, relative to
     /// the site. One that's fetched rather than part of the site isn't listed.
     fn package_folders(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
         Vec::new()
-    }
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
     }
 }
 
@@ -373,7 +285,7 @@ pub fn invalidation_scopes_for_rules<S: AsRef<str>>(
 /// The scopes to read again in the site at `root` after a change to these
 /// absolute paths.
 pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     root: &str,
     paths: &[S],
     config: Option<&SiteConfig>,
@@ -390,6 +302,6 @@ pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
         InvalidationScope::ProjectType,
         markers,
     )];
-    rules.extend(adapter.invalidations(config));
+    rules.extend(project.invalidations(config));
     invalidation_scopes_for_rules(&rules, &inside)
 }

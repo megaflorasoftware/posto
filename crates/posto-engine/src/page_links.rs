@@ -16,9 +16,9 @@ use crate::media::image_library_references::{
 };
 use crate::redirects::{purpose, Follow, HostFile, Purpose};
 use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontMatter};
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::page_names::PageNames;
 use posto_core::project::routes::{readable_route, routes_equal, FileRoute, RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use serde_json::Map;
 use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ use std::sync::Arc;
 pub struct LinkedSite<'a> {
     pub root: &'a str,
     pub config: &'a SiteConfig,
-    pub adapter: &'a dyn ProjectAdapter,
+    pub project: &'a Project,
     /// The site's files, from before any change.
     pub groups: &'a [FileGroup],
     pub routes: &'a RouteIndex,
@@ -175,7 +175,9 @@ fn plan(
         root: site.root,
         base: &site.config.layout.base,
         routes: site.routes,
-        named: named_pages(site, &files),
+        named: (site.project.page_names(site.root, site.io).into_iter())
+            .map(|names| named_pages(site, &files, names))
+            .collect(),
         moved: moved_pages(site, &files, gone),
         references: References::new(site, entries.collect(), deleted, gone),
     };
@@ -218,8 +220,7 @@ struct NamedPages {
     others: Vec<Vec<String>>,
 }
 
-fn named_pages(rename: &LinkedSite, files: &[MediaRelocation]) -> Option<NamedPages> {
-    let names = rename.adapter.page_names(rename.root, rename.io)?;
+fn named_pages(rename: &LinkedSite, files: &[MediaRelocation], names: PageNames) -> NamedPages {
     let inside = |path: &str| {
         let path = path.strip_prefix(rename.root)?.trim_start_matches('/');
         let mut folders = names.folders.iter();
@@ -227,7 +228,7 @@ fn named_pages(rename: &LinkedSite, files: &[MediaRelocation]) -> Option<NamedPa
             "" => Some(path),
             folder => path.strip_prefix(folder)?.strip_prefix('/'),
         });
-        inner.map(names.of)
+        inner.map(|path| (names.of)(path))
     };
     let is_page = |path: &str| can_have_frontmatter(path);
     let pages = files.iter().filter(|file| is_page(&file.from));
@@ -237,11 +238,11 @@ fn named_pages(rename: &LinkedSite, files: &[MediaRelocation]) -> Option<NamedPa
     let others = rename.groups.iter().filter(|group| group.kind.is_none());
     let others = others.flat_map(|group| &group.files).filter(stays);
     let others = others.filter_map(|file| inside(&file.path)).collect();
-    Some(NamedPages {
+    NamedPages {
         pages,
         others,
         names,
-    })
+    }
 }
 
 /// What a link's name is about.
@@ -373,7 +374,7 @@ fn moved_pages(rename: &LinkedSite, files: &[MediaRelocation], gone: bool) -> Ve
             files,
             ..FileGroup::default()
         }];
-        rename.adapter.file_routes(&SiteFiles {
+        rename.project.file_routes(&SiteFiles {
             root: rename.root,
             config: rename.config,
             groups: &groups,
@@ -421,7 +422,8 @@ struct Links<'a> {
     root: &'a str,
     base: &'a str,
     routes: &'a RouteIndex,
-    named: Option<NamedPages>,
+    /// For each way that the site's sources name pages.
+    named: Vec<NamedPages>,
     moved: Vec<MovedPage>,
     references: References<'a>,
 }
@@ -489,8 +491,11 @@ impl Links<'_> {
     }
 
     fn find_names(&self, text: &str, found: &mut Vec<(Range<usize>, Option<String>)>) {
-        let Some(named) = &self.named else { return };
-        for link in named.names.links.captures_iter(text) {
+        let links = self.named.iter().flat_map(|named| {
+            let links = named.names.links.captures_iter(text);
+            links.map(move |link| (named, link))
+        });
+        for (named, link) in links {
             let Some(page) = link.name("page") else {
                 continue;
             };

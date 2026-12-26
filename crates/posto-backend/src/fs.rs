@@ -7,7 +7,7 @@ use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
 use posto_core::project::detect::detect_project;
 use posto_core::project::detect::project_files;
 use posto_core::project::folders::{has_pages, is_build_folder, is_package_folder};
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::schema::matching::CONTENT_EXTENSIONS;
 pub use posto_core::{FileEntry, FileGroup};
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ fn is_skipped(dir: &Path, name: &str, top: bool) -> bool {
     }
     let root = dir.to_text();
     let project = detect_project(&root, &NativeIo);
-    !project.is_ok_and(|project| has_pages(project_adapter(project.kind), &root, name, &NativeIo))
+    !project.is_ok_and(|project| has_pages(&project.into(), &root, name, &NativeIo))
 }
 
 /// What the site's framework writes when it builds, as full paths.
@@ -93,7 +93,7 @@ fn output_paths(root: &str) -> Vec<PathBuf> {
     let Ok(project) = detect_project(root, &NativeIo) else {
         return Vec::new();
     };
-    project_adapter(project.kind)
+    Project::from(project)
         .output_paths(root, &NativeIo)
         .iter()
         .map(|path| Path::new(root).join(path))
@@ -107,8 +107,7 @@ fn foreign_paths(root: &str) -> Vec<PathBuf> {
     let Ok(project) = detect_project(root, &NativeIo) else {
         return paths;
     };
-    let adapter = project_adapter(project.kind);
-    for folder in adapter.package_folders(root, &NativeIo) {
+    for folder in Project::from(project).package_folders(root, &NativeIo) {
         paths.extend(fetched_packages(root, &Path::new(root).join(folder)));
     }
     paths

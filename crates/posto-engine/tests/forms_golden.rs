@@ -141,7 +141,7 @@ fn new_files_match_the_typescript() {
         let site = NewFileSite {
             root: "/site",
             config: &config,
-            adapter: &posto_core::project::astro::ASTRO_ADAPTER,
+            project: &posto_core::project::detect::ProjectType::Astro.into(),
             io: &posto_backend::NativeIo,
         };
         let built = match match_collection_for_dir(&config, "/site", dir) {

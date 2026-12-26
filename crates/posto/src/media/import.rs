@@ -249,7 +249,7 @@ impl ImportDialog {
         let import = ImageLibraryImport::new(
             &root,
             request.library.clone(),
-            context.entry_ids(cx),
+            context.entry_ids(&request.library.collection, cx),
             &[],
             folder,
         );
@@ -488,6 +488,7 @@ impl ImportDialog {
             .find(|library| library.collection == tab);
         let place = match library {
             Some(library) => {
+                self.import.entry_ids = self.context.entry_ids(&library.collection, cx);
                 let paths = self.import.retarget(library.clone());
                 self.forget_forms();
                 self.prefill(paths, cx);
