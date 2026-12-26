@@ -7,6 +7,7 @@ use crate::form_model::writable;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
+use posto_core::js::scalar_string;
 use posto_core::project::adapter::{NewEntry, ProjectAdapter};
 use posto_core::schema::filename::{
     bundle_pattern, collection_extension, entry_filename_pattern, generate_filename,
@@ -58,6 +59,12 @@ pub struct NewFileSite<'a> {
     pub config: &'a SiteConfig,
     pub adapter: &'a dyn ProjectAdapter,
     pub io: &'a dyn ProjectIo,
+}
+
+/// The ID that an entry's values give it. Astro makes text of a number.
+pub(crate) fn own_slug(values: &Map<String, Value>) -> Option<String> {
+    let slug = values.get("slug").map(scalar_string);
+    slug.filter(|slug| !slug.is_empty())
 }
 
 /// The entry that a file at `to` would share its ID with, among `others`: to
@@ -344,7 +351,8 @@ pub fn new_entry_file(
         Some((_, file)) => format!("{name}/{file}"),
         None => name.to_string(),
     };
-    let slug = values.get("slug").and_then(Value::as_str);
+    let slug = own_slug(values);
+    let slug = slug.as_deref();
     let others = LazyCell::new(|| with_slugs(site, entry, group));
     let name = dedupe_filename(&name, |name| {
         let to = format!("{}/{}", group.path, in_bundle(name));

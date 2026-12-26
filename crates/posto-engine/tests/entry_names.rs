@@ -207,3 +207,19 @@ fn a_new_file_does_not_take_the_id_of_another() {
         "src/people/untitled-2.md"
     );
 }
+
+/// Astro makes text of `slug: 2024`, so the file's name isn't the entry's ID.
+#[test]
+fn a_slug_can_be_a_number() {
+    let files = [
+        ("src/people/ada.mdx", PAGE),
+        ("src/people/bob.md", "---\nname: Bob\nslug: 2024\n---\n"),
+    ];
+    let site = Site::new(ASTRO, &files);
+    let (root, config) = (site.root.clone(), site.config.clone());
+    let content = "---\nname: Ada\nslug: 2024\n---\n".to_string();
+    let bob = site.at("src/people/bob.md");
+    let kept = mobile::follow_filename_template(root, config, bob, content).expect("answer");
+    assert_eq!(kept.problem, None);
+    assert_eq!(site.short(&kept.path), "src/people/ada.md");
+}

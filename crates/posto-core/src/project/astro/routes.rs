@@ -5,8 +5,8 @@ use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, External, Function, Node, Properties, Value};
 use crate::js::modules::Modules;
 use crate::js::JsValue;
-use crate::project::astro::config::astro_config;
-use crate::project::astro::config_source::source_folder;
+use crate::project::astro::config::{astro_config, old_ids, OldIds};
+use crate::project::astro::config_source::{has_no_loader, source_folder};
 use crate::project::entry_ids::path_entry_id;
 use crate::project::js_config::{text, JsConfig};
 use crate::project::routes::{split_path, FileRoute, SiteFiles};
@@ -30,6 +30,8 @@ struct Entry<'a> {
     file: &'a FileEntry,
     collection: &'a str,
     id: String,
+    /// Its `id`, where that's its file and `slug` is the ID.
+    file_id: Option<String>,
 }
 
 struct DynamicPage {
@@ -104,23 +106,26 @@ pub(crate) fn astro_routes(site: &SiteFiles) -> Vec<FileRoute> {
 fn collection_entries<'a>(site: &SiteFiles<'a>, source: &str) -> Vec<Entry<'a>> {
     let id = |file: &FileEntry, path: &str| match &file.data_entry {
         Some(entry) => entry.id.clone(),
-        None => {
-            let fields = file.frontmatter.as_ref();
-            let slug = fields.and_then(|fields| fields.get("slug"));
-            path_entry_id(path, slug.map(String::as_str))
-        }
+        None => path_entry_id(path, own_slug(file)),
     };
+    let old_ids = old_ids(site.root, site.io);
     let collections = site.config.content.iter();
     let mut entries: Vec<_> = collections
         .flat_map(|collection| {
+            let old_ids = old_ids.filter(|_| has_no_loader(collection, source));
             let files = collection_files(collection, site.root, site.groups);
-            files.map(move |file| Entry {
-                file,
-                collection: &collection.name,
-                id: id(
+            files.map(move |file| {
+                let path = path_in_collection(collection, site.root, &file.path);
+                let path = path.unwrap_or(&file.name);
+                Entry {
                     file,
-                    path_in_collection(collection, site.root, &file.path).unwrap_or(&file.name),
-                ),
+                    collection: &collection.name,
+                    id: match old_ids {
+                        Some(OldIds::Instead) if own_slug(file).is_none() => path.to_string(),
+                        _ => id(file, path),
+                    },
+                    file_id: (old_ids == Some(OldIds::Beside)).then(|| path.to_string()),
+                }
             })
         })
         .collect();
@@ -134,10 +139,17 @@ fn collection_entries<'a>(site: &SiteFiles<'a>, source: &str) -> Vec<Entry<'a>> 
                 file,
                 collection,
                 id: id(file, path),
+                file_id: None,
             })
         }));
     }
     entries
+}
+
+/// The `slug` in an entry's frontmatter, which Astro takes as it is.
+fn own_slug(file: &FileEntry) -> Option<&str> {
+    let slug = file.frontmatter.as_ref()?.get("slug")?.as_str();
+    Some(slug).filter(|slug| !slug.is_empty())
 }
 
 /// The files in the pages folder, with the path each is served at.
@@ -251,7 +263,7 @@ fn dynamic_page(modules: &Modules, file: &str, pattern: String) -> Option<Dynami
 /// Whether these name one entry. One entry has only one ID, so two of them are
 /// those of several.
 fn of_one_entry(parts: &[Part]) -> bool {
-    let ids = parts.iter().filter(|part| matches!(part, Part::Id(_)));
+    let ids = parts.iter().filter(|part| part.is_id());
     ids.count() < 2 && parts.iter().any(Part::names_entry)
 }
 
@@ -267,6 +279,8 @@ fn may_be_of_one_entry(parts: &[Part]) -> bool {
 enum Part {
     /// The entry's ID, or `slug` as it used to be called.
     Id(Option<String>),
+    /// What's written as its `id`, which used to be its file.
+    FileId(Option<String>),
     /// Its ID a folder at a time, over several parameters.
     IdFolders(Option<String>),
     Field(Option<String>, String),
@@ -275,9 +289,15 @@ enum Part {
 }
 
 impl Part {
+    fn is_id(&self) -> bool {
+        matches!(self, Self::Id(_) | Self::FileId(_))
+    }
+
     fn collection(&self) -> Option<String> {
         match self {
-            Self::Id(name) | Self::IdFolders(name) | Self::Field(name, _) => name.clone(),
+            Self::Id(name) | Self::FileId(name) | Self::IdFolders(name) | Self::Field(name, _) => {
+                name.clone()
+            }
             Self::Joined(parts) => parts.iter().find_map(Self::collection),
             Self::Text(_) => None,
         }
@@ -287,7 +307,7 @@ impl Part {
     /// author isn't an entry's.
     fn names_entry(&self) -> bool {
         match self {
-            Self::Id(_) | Self::IdFolders(_) => true,
+            Self::Id(_) | Self::FileId(_) | Self::IdFolders(_) => true,
             Self::Field(_, name) => {
                 let name = name.to_lowercase();
                 let addresses = ["slug", "path", "link", "url"];
@@ -409,7 +429,10 @@ impl<'a> Page<'_, 'a> {
                     ["data", field] | ["data", field, "id" | "slug"] => {
                         Some(Part::Field(self.collection_of(list), field.to_string()))
                     }
-                    [.., "id" | "slug"] if !path.contains(&"data") => {
+                    [.., "id"] if !path.contains(&"data") => {
+                        Some(Part::FileId(self.collection_of(list)))
+                    }
+                    [.., "slug"] if !path.contains(&"data") => {
                         Some(Part::Id(self.collection_of(list)))
                     }
                     _ => None,
@@ -435,7 +458,7 @@ impl<'a> Page<'_, 'a> {
         }
         if let Some((receiver, method, args)) = self.0.method(node) {
             return match self.part(&self.0.value(&receiver)) {
-                Some(Part::Id(collection)) if method == "split" => {
+                Some(Part::Id(collection) | Part::FileId(collection)) if method == "split" => {
                     Some(Part::IdFolders(collection))
                 }
                 // Joined again, or tidied up.
@@ -450,7 +473,7 @@ impl<'a> Page<'_, 'a> {
     /// `getPath(post.id)`.
     fn id_given(&self, args: &[Node<'a>]) -> Option<Part> {
         let mut parts = args.iter().filter_map(|arg| self.part(&self.0.value(arg)));
-        parts.find(|part| matches!(part, Part::Id(_)))
+        parts.find(Part::is_id)
     }
 }
 
@@ -520,6 +543,7 @@ impl Entry<'_> {
     fn text_of(&self, part: &Part) -> Option<String> {
         match part {
             Part::Id(_) => Some(self.id.clone()),
+            Part::FileId(_) => Some(self.file_id.as_ref().unwrap_or(&self.id).clone()),
             Part::Field(_, name) => self.file.frontmatter.as_ref()?.get(name).cloned(),
             Part::Text(text) => Some(text.clone()),
             Part::Joined(parts) => parts.iter().map(|part| self.text_of(part)).collect(),

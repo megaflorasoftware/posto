@@ -6,12 +6,12 @@ use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, Properties, Value};
 use crate::js::modules::Modules;
 use crate::posto::annotations::media_source_from_description;
+use crate::project::astro::config::{major_version, old_ids, OldIds};
 use crate::project::astro::content_config::{
     site_path, CollectionSource, ContentConfig, ImageField, Location, ReferenceField,
 };
 use crate::project::js_config::config_options;
-use crate::project::package_json::PackageJson;
-use crate::types::ProjectIo;
+use crate::types::{Collection, ProjectIo};
 use crate::zod::{self, Framework, Schema, Version, ZodReader};
 use serde_json::{json, Value as Json};
 use std::cell::RefCell;
@@ -73,6 +73,7 @@ pub fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConf
                 src_dir: &src_dir,
                 modules: &modules,
                 zod: AstroZod::of(root, io),
+                old_ids: old_ids(root, io),
                 regex_flags: RefCell::default(),
             };
             return Ok(reader.config(&path));
@@ -125,11 +126,28 @@ fn site_folder<'a>(
     Some(inside.and_then(site_path).ok_or(()))
 }
 
+/// What Astro leaves out of a collection without a loader.
+const UNDERSCORED: [&str; 2] = ["**/_*", "**/_*/**"];
+
+fn content_folder(src_dir: &str, name: &str) -> String {
+    match src_dir {
+        "" => format!("content/{name}"),
+        src_dir => format!("{src_dir}/content/{name}"),
+    }
+}
+
+/// Whether a collection is one without a loader.
+pub(crate) fn has_no_loader(collection: &Collection, src_dir: &str) -> bool {
+    let exclude = collection.exclude.iter().flatten().map(String::as_str);
+    collection.path == content_folder(src_dir, &collection.name) && exclude.eq(UNDERSCORED)
+}
+
 struct Reader<'m, 'a> {
     root: &'m str,
     src_dir: &'m str,
     modules: &'m Modules<'a>,
     zod: AstroZod,
+    old_ids: Option<OldIds>,
     regex_flags: RefCell<BTreeMap<String, String>>,
 }
 
@@ -187,16 +205,7 @@ impl AstroZod {
     /// Astro 6 was the first with zod 4. A version that isn't known counts as
     /// new, as most sites that Posto opens first are.
     fn of(root: &str, io: &dyn ProjectIo) -> Self {
-        let major = |package: &str| {
-            let read = |path: String| {
-                let source = io.read_text_file_optional(&path).ok().flatten()?;
-                PackageJson::parse(&source).ok()
-            };
-            // What's installed, or else what may be.
-            read(format!("{root}/node_modules/{package}/package.json"))
-                .and_then(|installed| installed.major())
-                .or_else(|| read(format!("{root}/package.json"))?.major_of(package))
-        };
+        let major = |package: &str| major_version(root, io, package);
         let astro = match major("astro") {
             Some(..6) => Version::V3,
             _ => Version::V4,
@@ -315,20 +324,17 @@ impl<'a> CollectionReader<'_, '_, 'a> {
             Vec::new()
         };
         CollectionSource {
-            custom_ids: data,
+            custom_ids: data || self.config.old_ids == Some(OldIds::Instead),
             ..CollectionSource::new(Location::Folder {
                 base: self.content_folder(name),
                 include,
-                exclude: vec!["**/_*".into(), "**/_*/**".into()],
+                exclude: UNDERSCORED.map(String::from).to_vec(),
             })
         }
     }
 
     fn content_folder(&self, name: &str) -> String {
-        match self.config.src_dir {
-            "" => format!("content/{name}"),
-            src_dir => format!("{src_dir}/content/{name}"),
-        }
+        content_folder(self.config.src_dir, name)
     }
 
     fn loader(&self, loader: &Value<'a>) -> CollectionSource {
