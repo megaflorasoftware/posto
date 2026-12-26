@@ -298,6 +298,7 @@ fn hugo() -> BodySyntax {
     BodySyntax {
         templates: TemplateSyntax::HUGO,
         components: ComponentSyntax::Shortcodes(Arc::new(site.into_iter().collect())),
+        unknown: None,
     }
 }
 

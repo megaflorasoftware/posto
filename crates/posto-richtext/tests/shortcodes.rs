@@ -17,6 +17,7 @@ fn syntax(templates: TemplateSyntax, shortcodes: &[(&str, Content)]) -> BodySynt
     BodySyntax {
         templates,
         components: ComponentSyntax::Shortcodes(Arc::new(shortcodes)),
+        unknown: None,
     }
 }
 

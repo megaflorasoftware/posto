@@ -5,6 +5,7 @@ use posto_backend::fs::{FileEntry, FileGroup};
 use posto_backend::Backend;
 use posto_core::project::adapter::{ComponentFields, ComponentRef, InvalidationScope};
 use posto_core::project::detect::ProjectType;
+use posto_core::project::Project;
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{Collection, DataEntryRef, Field, FieldTemplateSchema, SiteConfig};
 use posto_engine::form_model::SelectValue;
@@ -37,7 +38,7 @@ pub async fn load_project(root: String) -> Result<LoadedProject, String> {
 #[tauri::command]
 pub async fn affected_by(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     paths: Vec<String>,
 ) -> Result<Vec<InvalidationScope>, String> {
@@ -61,7 +62,7 @@ pub async fn match_files(
 #[tauri::command]
 pub async fn page_of_file(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     file: String,
 ) -> Result<Option<Page>, String> {
@@ -71,7 +72,7 @@ pub async fn page_of_file(
 #[tauri::command]
 pub async fn file_of_page(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     route: String,
 ) -> Result<Option<String>, String> {
@@ -81,14 +82,15 @@ pub async fn file_of_page(
 #[tauri::command]
 pub async fn reference_options(
     root: String,
-    project: ProjectType,
+    project: Project,
+    config: SiteConfig,
     collection: Collection,
     field: Field,
     files: Vec<FileEntry>,
 ) -> Result<Vec<SelectValue>, String> {
     blocking(move || {
         Ok(mobile::reference_options(
-            root, project, collection, field, files,
+            root, project, config, collection, field, files,
         ))
     })
     .await
@@ -97,7 +99,7 @@ pub async fn reference_options(
 #[tauri::command]
 pub async fn create_referenced_entry(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     collection: String,
     field: Field,
@@ -123,21 +125,24 @@ pub async fn favicon(backend: State<'_, Backend>, root: String) -> Result<Option
 #[tauri::command]
 pub async fn list_components(
     root: String,
-    project: ProjectType,
+    project: Project,
+    config: SiteConfig,
     document_path: String,
 ) -> Result<Vec<InsertableComponent>, String> {
-    blocking(move || mobile::list_components(root, project, document_path)).await
+    blocking(move || mobile::list_components(root, project, config, document_path)).await
 }
 
 #[tauri::command]
 pub async fn imported_components(
-    project: ProjectType,
+    root: String,
+    project: Project,
     config: SiteConfig,
     document_path: String,
     statements: Vec<String>,
 ) -> Result<BTreeMap<String, ImportedComponent>, String> {
     blocking(move || {
         Ok(mobile::imported_components(
+            root,
             project,
             config,
             document_path,
@@ -149,7 +154,7 @@ pub async fn imported_components(
 
 #[tauri::command]
 pub async fn component_fields(
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     components: Vec<ComponentRef>,
 ) -> Result<Vec<Option<ComponentFields>>, String> {
@@ -190,7 +195,7 @@ pub async fn save_data_entry(
 #[tauri::command]
 pub async fn create_file(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     group: FileGroup,
 ) -> Result<CreatedEntry, String> {
@@ -210,7 +215,7 @@ pub async fn follow_filename_template(
 #[tauri::command]
 pub async fn rename_entry(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     path: String,
     filename: String,
@@ -221,7 +226,7 @@ pub async fn rename_entry(
 #[tauri::command]
 pub async fn regenerate_filename(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     path: String,
     content: String,
@@ -342,7 +347,7 @@ pub async fn delete_media(
 #[allow(clippy::too_many_arguments)]
 pub async fn save_library_image(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     library: String,
     asset: ImageLibraryAsset,
@@ -362,7 +367,7 @@ pub async fn save_library_image(
 #[allow(clippy::too_many_arguments)]
 pub async fn move_library_images(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     library: String,
     entries: Vec<String>,

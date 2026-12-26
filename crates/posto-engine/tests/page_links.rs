@@ -4,8 +4,8 @@
 use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::FileEntry;
 use posto_engine::entry_files::rename_entries;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
@@ -26,10 +26,10 @@ fn written(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
 /// Renames an entry of a site. The files whose links it changed, and those with
 /// links that stayed.
 fn rename_in(root: &str, from: &str, to: &str) -> (Vec<String>, Vec<String>) {
-    let adapter = project_adapter(detect_project(root, &NativeIo).expect("project").kind);
-    let config = Schemas::load(root, adapter, &NativeIo, None).config;
+    let project = &Project::from(detect_project(root, &NativeIo).expect("project").kind);
+    let config = Schemas::load(root, project, &NativeIo, None).config;
     let groups = load_physical_groups(root).expect("listed");
-    let routes = adapter.file_routes(&SiteFiles {
+    let routes = project.file_routes(&SiteFiles {
         root,
         config: &config,
         groups: &groups,
@@ -40,7 +40,7 @@ fn rename_in(root: &str, from: &str, to: &str) -> (Vec<String>, Vec<String>) {
         &LinkedSite {
             root,
             config: &config,
-            adapter,
+            project,
             groups: &groups,
             routes: &RouteIndex::new(routes, &[]),
             io: &NativeIo,
@@ -428,8 +428,8 @@ fn references_from_posto_follow_and_guesses_do_not() {
 /// deleted.
 fn linked(files: &[(&str, &str)], path: &str, folder: Option<&str>, id: Option<&str>) -> String {
     let (_dir, root) = written(files);
-    let adapter = project_adapter(detect_project(&root, &NativeIo).expect("project").kind);
-    let config = Schemas::load(&root, adapter, &NativeIo, None).config;
+    let project = &Project::from(detect_project(&root, &NativeIo).expect("project").kind);
+    let config = Schemas::load(&root, project, &NativeIo, None).config;
     let mut groups = load_physical_groups(&root).expect("listed");
     groups.extend(load_data_groups(&root, Some(&config)));
     let mut all = groups.iter().flat_map(|group| &group.files);
@@ -441,7 +441,7 @@ fn linked(files: &[(&str, &str)], path: &str, folder: Option<&str>, id: Option<&
         folder: folder.map(|folder| format!("{root}/{folder}")),
         ..file.expect(path).clone()
     };
-    let routes = adapter.file_routes(&SiteFiles {
+    let routes = project.file_routes(&SiteFiles {
         root: &root,
         config: &config,
         groups: &groups,
@@ -450,7 +450,7 @@ fn linked(files: &[(&str, &str)], path: &str, folder: Option<&str>, id: Option<&
     let site = LinkedSite {
         root: &root,
         config: &config,
-        adapter,
+        project,
         groups: &groups,
         routes: &RouteIndex::new(routes, &[]),
         io: &NativeIo,

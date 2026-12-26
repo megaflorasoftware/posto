@@ -8,16 +8,15 @@ mod shortcodes;
 mod site;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
-    StartingContent,
+use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::content_source::{
+    BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
 use crate::project::conventions::{like_siblings, starting_with};
 use crate::project::detect::{Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
-use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use config::{eleventy_output, eleventy_server, CONFIGS, TYPESCRIPT_CONFIGS};
 use content::load_eleventy_config;
@@ -25,7 +24,6 @@ use layout::eleventy_layout;
 use routes::{eleventy_page_list, eleventy_routes};
 use shortcodes::ELEVENTY_SHORTCODES;
 use site::EleventySite;
-use std::sync::Arc;
 
 pub struct EleventyAdapter;
 
@@ -36,6 +34,10 @@ impl ProjectAdapter for EleventyAdapter {
         ProjectType::Eleventy
     }
 
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        Some(&ELEVENTY_ADAPTER)
+    }
+
     fn markers(&self) -> Vec<Marker> {
         let configs = CONFIGS.into_iter().chain(TYPESCRIPT_CONFIGS);
         let configs = configs.map(Marker::Config);
@@ -44,18 +46,6 @@ impl ProjectAdapter for EleventyAdapter {
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
         eleventy_layout(root, io, &eleventy_output(root, io))
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        load_eleventy_config(root, io)
-    }
-
-    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
-        BodySyntax::for_markdown(path, TemplateSyntax::ELEVENTY, Some(shortcodes))
     }
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -103,6 +93,24 @@ impl ProjectAdapter for EleventyAdapter {
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         eleventy_output(root, io)
+    }
+}
+
+impl ContentSource for EleventyAdapter {
+    fn name(&self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        load_eleventy_config(root, io)
+    }
+
+    fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
+        BodySyntax::for_markdown(file.path, TemplateSyntax::ELEVENTY, Some(file.shortcodes))
     }
 
     /// The layout and tags that the others have themselves. Without its tag, a

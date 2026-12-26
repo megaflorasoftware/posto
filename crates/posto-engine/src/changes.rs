@@ -3,10 +3,9 @@
 use posto_backend::fs::names_in;
 use posto_core::posto::config::POSTO_DIR;
 use posto_core::posto::places::MISSING_PLACE;
-use posto_core::project::adapter::{
-    invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter,
-};
+use posto_core::project::adapter::{invalidation_scopes_for_paths, InvalidationScope};
 use posto_core::project::folders::is_within;
+use posto_core::project::Project;
 use posto_core::schema::matching::is_content_file;
 use posto_core::SiteConfig;
 use std::path::Path;
@@ -15,11 +14,11 @@ use std::path::Path;
 /// Posto's own. Blocks.
 pub fn affected_by<S: AsRef<str>>(
     root: &str,
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     config: &SiteConfig,
     paths: &[S],
 ) -> Vec<InvalidationScope> {
-    let mut scopes = invalidation_scopes_for_paths(adapter, root, paths, Some(config));
+    let mut scopes = invalidation_scopes_for_paths(project, root, paths, Some(config));
     let preferences = format!("{root}/{POSTO_DIR}/");
     let mut paths = paths.iter().map(AsRef::as_ref);
     let derives = |path: &str| {

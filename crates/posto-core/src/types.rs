@@ -647,6 +647,15 @@ pub struct Language {
     pub folder: Option<String>,
 }
 
+/// The content library that a collection is from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub source: String,
+    /// What the library calls it, where that's something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SiteConfig {
@@ -670,12 +679,27 @@ pub struct SiteConfig {
     /// Empty for a site in one language, or whose framework has no way to say.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<Language>,
+    /// The codes that a file's name can end in, as `first.fr.md` does, in lower
+    /// case and also for a language that's off. Any other dot is the name's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub name_languages: Vec<String>,
+    /// Where collections are from, by name. Those that aren't in it are the
+    /// framework's own, or defined by `.posto/`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, Origin>,
     /// Where the site keeps its static files and images.
     #[serde(skip_serializing_if = "is_default")]
     pub layout: SiteLayout,
 }
 
 impl SiteConfig {
+    /// What a collection's own source calls it. That's in the site's code.
+    pub fn own_name<'a>(&'a self, collection: &'a str) -> &'a str {
+        let origin = self.sources.get(collection);
+        let own = origin.and_then(|origin| origin.name.as_deref());
+        own.unwrap_or(collection)
+    }
+
     /// Every field of the site's collections and libraries, with those in
     /// others.
     pub(crate) fn for_each_field(&mut self, change: &mut dyn FnMut(&mut Field)) {

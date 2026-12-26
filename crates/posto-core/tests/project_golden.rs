@@ -9,8 +9,8 @@ use posto_core::posto::config::{
     update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
     PostoConfig, PostoFile, PostoIndex,
 };
-use posto_core::project::adapter::ProjectAdapter as _;
 use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
+use posto_core::project::content_source::ContentSource as _;
 use posto_core::project::media_library::serialize_image_library_metadata;
 use posto_core::{
     CollectionSort, DirFile, FieldTemplateSchema, MetadataExtension, PathKind, ProjectIo,

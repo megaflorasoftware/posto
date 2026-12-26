@@ -604,7 +604,12 @@ export function BodyEditor(props: {
       // <kbd> round-trip as chips instead of being stripped.
       ...htmlNodes,
       ...(mdx ? mdxNodes : []),
-      ...(mdx ? [] : templateNodes(props.project.templates)),
+      ...(mdx
+        ? []
+        : templateNodes(
+            (props.entry && props.project.collectionTemplates?.[props.entry.name]) ??
+              props.project.templates,
+          )),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -888,9 +893,12 @@ export function BodyEditor(props: {
       const loaded: Record<string, ComponentBlockSchema> = {};
       if (componentBlocksEnabled) {
         const statements = importsKey === "" ? [] : importsKey.split("\u0000");
-        const imported = await importedComponents(props.project, props.path, statements).catch(
-          () => ({}),
-        );
+        const imported = await importedComponents(
+          props.root,
+          props.project,
+          props.path,
+          statements,
+        ).catch(() => ({}));
         for (const [name, { schema }] of Object.entries(imported)) {
           if (!schema) continue;
           loaded[name] = {
@@ -1169,7 +1177,7 @@ export function BodyEditor(props: {
             {componentPickerOpen && componentBlocksEnabled && (
               <ComponentPicker
                 root={props.root}
-                project={props.project.project.type}
+                project={props.project}
                 documentPath={props.path}
                 onClose={() => setComponentPickerOpen(false)}
                 onPick={(file) => {

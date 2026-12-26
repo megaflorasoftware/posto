@@ -8,9 +8,9 @@
 //! ```
 
 use posto_backend::NativeIo;
-use posto_core::project::adapter::ProjectAdapter;
-use posto_core::project::hugo::HUGO_ADAPTER;
+use posto_core::project::detect::ProjectType;
 use posto_core::project::routes::SiteFiles;
+use posto_core::project::Project;
 use posto_core::schema::matching::{match_entry, new_entry_folder, takes_entries};
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use posto_engine::entry_files::{deletion, rename_entry, translation_renames};
@@ -31,7 +31,7 @@ struct Site {
 
 impl Site {
     fn config(&self) -> SiteConfig {
-        let schemas = Schemas::load(&self.root, &HUGO_ADAPTER, &NativeIo, None);
+        let schemas = Schemas::load(&self.root, &ProjectType::Hugo.into(), &NativeIo, None);
         assert_eq!(schemas.error, None);
         (*schemas.config).clone()
     }
@@ -55,12 +55,12 @@ impl Site {
 
     /// Each page's file with its title and draft state.
     fn pages(&self) -> BTreeMap<String, String> {
-        let list = HUGO_ADAPTER
+        let list = Project::from(ProjectType::Hugo)
             .page_list(&self.root, &NativeIo)
             .expect("a list");
         let arguments: Vec<_> = list.command.split_whitespace().skip(1).collect();
         let printed = self.hugo(&arguments);
-        let server = HUGO_ADAPTER.dev_server(&self.root, &NativeIo);
+        let server = Project::from(ProjectType::Hugo).dev_server(&self.root, &NativeIo);
         let base = server.expect("a server").base_path;
         let routes = list
             .routes(&self.root, &base, &[], &printed)
@@ -130,7 +130,7 @@ fn check(site: &Site) {
     assert_eq!(missing, Vec::<&String>::new(), "pages in no collection");
 
     // Where the rules say a page is, Hugo has it.
-    let routes = HUGO_ADAPTER.file_routes(&SiteFiles {
+    let routes = Project::from(ProjectType::Hugo).file_routes(&SiteFiles {
         root: &site.root,
         config: &config,
         groups: &groups,
@@ -186,7 +186,8 @@ fn check(site: &Site) {
             path: format!("{}/{folder}", site.root),
             ..FileGroup::default()
         };
-        let made = create_new_file(&site.root, &group, &config, &HUGO_ADAPTER).expect("created");
+        let made = create_new_file(&site.root, &group, &config, &ProjectType::Hugo.into())
+            .expect("created");
         let Some(CreatedFile::File { path, notices, .. }) = made else {
             panic!("no file for {}", entry.name);
         };
@@ -253,12 +254,19 @@ fn check(site: &Site) {
             &wanted,
             &config,
             &groups,
-            &HUGO_ADAPTER,
+            &ProjectType::Hugo.into(),
         );
         let FilenameRename::Rename { from, to } = rename else {
             panic!("{open}: {rename:?}");
         };
-        let more = translation_renames(&site.root, &config, &HUGO_ADAPTER, &from, &to, &groups);
+        let more = translation_renames(
+            &site.root,
+            &config,
+            &ProjectType::Hugo.into(),
+            &from,
+            &to,
+            &groups,
+        );
         rename_entry(&from, &to).expect("renamed");
         for (from, to) in &more {
             if Path::new(from).exists() {

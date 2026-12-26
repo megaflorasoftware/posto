@@ -4,7 +4,7 @@ mod media_common;
 
 use media_common::Site;
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{FileEntry, FileGroup, SiteConfig};
 use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
 use posto_engine::media::media_manage::rename_file_media_item;
@@ -15,7 +15,7 @@ use posto_engine::schemas::Schemas;
 fn config(site: &Site) -> SiteConfig {
     let io = posto_backend::NativeIo;
     let project = detect_project(&site.root, &io).expect("project");
-    let schemas = Schemas::load(&site.root, project_adapter(project.kind), &io, None);
+    let schemas = Schemas::load(&site.root, &Project::from(project.kind), &io, None);
     (*schemas.config).clone()
 }
 

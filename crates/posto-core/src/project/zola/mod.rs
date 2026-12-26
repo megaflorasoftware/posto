@@ -7,9 +7,9 @@ mod routes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::paths::folder_of;
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
-    StartingContent,
+use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::content_source::{
+    BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
 use crate::project::conventions::{keeping_date, like_siblings, starting_with};
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
@@ -18,7 +18,6 @@ use crate::project::layout::{SiteLayout, StaticFolder};
 use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::project::settings::{base_path, folder_or, toml_settings};
-use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use config::{ZolaConfig, CONFIG, OLD_CONFIG};
 use regex::Regex;
@@ -41,6 +40,10 @@ pub static ZOLA_ADAPTER: ZolaAdapter = ZolaAdapter;
 impl ProjectAdapter for ZolaAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Zola
+    }
+
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        Some(&ZOLA_ADAPTER)
     }
 
     fn markers(&self) -> Vec<Marker> {
@@ -70,19 +73,6 @@ impl ProjectAdapter for ZolaAdapter {
             ..SiteLayout::of(vec![StaticFolder::at_top("static")])
         }
         .outside(&self.output_paths(root, io))
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        content::derived_config(root, io)
-    }
-
-    /// Every page is a template of its own.
-    fn body_syntax(&self, path: &str, _: &Arc<Shortcodes>) -> BodySyntax {
-        BodySyntax::for_markdown(path, TemplateSyntax::TERA, None)
     }
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -118,6 +108,25 @@ impl ProjectAdapter for ZolaAdapter {
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         let output = ZolaConfig::read(root, io).text("output_dir");
         vec![folder_or(output, "public")]
+    }
+}
+
+impl ContentSource for ZolaAdapter {
+    fn name(&self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        content::derived_config(root, io)
+    }
+
+    /// Every page is a template of its own.
+    fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
+        BodySyntax::for_markdown(file.path, TemplateSyntax::TERA, None)
     }
 
     /// Zola passes over a page without what its section sorts by.
@@ -157,7 +166,7 @@ impl ProjectAdapter for ZolaAdapter {
         Some(PageNames {
             folders: vec!["content".into()],
             links: &LINKS,
-            of: |path| vec![format!("@/{path}")],
+            of: Arc::new(|path| vec![format!("@/{path}")]),
         })
     }
 

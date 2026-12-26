@@ -2,6 +2,7 @@
   "project": {
     "project": {
       "type": "astro",
+      "sources": ["astro"],
       "signals": ["astro.config.mjs", ".astro directory"],
       "hasPostoDir": true
     },

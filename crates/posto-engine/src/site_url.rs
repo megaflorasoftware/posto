@@ -1,7 +1,7 @@
 //! The open site's public URL, for links to the live page. Ported from
 //! `useSiteUrl.ts`.
 
-use posto_core::project::adapter::ProjectAdapter;
+use posto_core::project::Project;
 use posto_core::ProjectIo;
 use serde_json::Value;
 
@@ -78,18 +78,14 @@ fn site_address(address: &str, base_path: &str) -> Option<String> {
     Some(url.into())
 }
 
-fn base_path(root: &str, adapter: &dyn ProjectAdapter, io: &dyn ProjectIo) -> String {
-    let server = adapter.dev_server(root, io);
+fn base_path(root: &str, project: &Project, io: &dyn ProjectIo) -> String {
+    let server = project.dev_server(root, io);
     server.map(|server| server.base_path).unwrap_or_default()
 }
 
 /// The URL in the framework's config, such as Astro's `site`. Blocks.
-pub fn configured_site_url(
-    root: &str,
-    adapter: &dyn ProjectAdapter,
-    io: &dyn ProjectIo,
-) -> Option<String> {
-    let address = adapter.site_address(root, io)?;
+pub fn configured_site_url(root: &str, project: &Project, io: &dyn ProjectIo) -> Option<String> {
+    let address = project.site_address(root, io)?;
     // Hugo's can do without a scheme, or be no more than a path.
     let address = match address.strip_prefix("//") {
         Some(rest) => format!("https://{rest}"),
@@ -98,7 +94,7 @@ pub fn configured_site_url(
     let (scheme, _) = address.split_once("://")?;
     ["http", "https"]
         .contains(&scheme.to_ascii_lowercase().as_str())
-        .then(|| site_address(&address, &base_path(root, adapter, io)))?
+        .then(|| site_address(&address, &base_path(root, project, io)))?
 }
 
 /// The site's URL from, in order of confidence: the framework config (see
@@ -108,15 +104,15 @@ pub fn configured_site_url(
 /// a missing file.
 pub fn resolve_site_url(
     root: &str,
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     io: &dyn ProjectIo,
 ) -> Result<Option<String>, String> {
-    if let Some(url) = configured_site_url(root, adapter, io) {
+    if let Some(url) = configured_site_url(root, project, io) {
         return Ok(Some(url));
     }
 
-    let base_path = base_path(root, adapter, io);
-    let layout = adapter.layout(root, io);
+    let base_path = base_path(root, project, io);
+    let layout = project.layout(root, io);
     let served = layout.files_at(root, "/CNAME");
     for path in served.into_iter().chain([format!("{root}/CNAME")]) {
         let Some(cname) = io.read_text_file_optional(&path)? else {
@@ -149,7 +145,7 @@ pub fn resolve_site_url(
 mod tests {
     use super::*;
     use posto_core::project::detect::ProjectType;
-    use posto_core::project::registry::project_adapter;
+    use posto_core::project::Project;
     use posto_core::{DirFile, PathKind};
     use std::collections::BTreeMap;
 
@@ -173,7 +169,7 @@ mod tests {
 
     fn resolve(files: &[(&'static str, &'static str)]) -> Option<String> {
         let io = Files(files.iter().copied().collect());
-        resolve_site_url("/site", project_adapter(ProjectType::Generic), &io).expect("readable")
+        resolve_site_url("/site", &Project::from(ProjectType::Generic), &io).expect("readable")
     }
 
     #[test]
@@ -193,7 +189,7 @@ mod tests {
     fn configured(kind: ProjectType, path: &'static str, source: &'static str) -> Option<String> {
         let package = ("/site/package.json", r#"{"homepage":"https://x.dev"}"#);
         let io = Files([(path, source), package].into_iter().collect());
-        configured_site_url("/site", project_adapter(kind), &io)
+        configured_site_url("/site", &Project::from(kind), &io)
     }
 
     #[test]
@@ -238,7 +234,7 @@ mod tests {
     fn a_cname_is_where_the_framework_serves_it_from() {
         let find = |kind, files: &[(&'static str, &'static str)]| {
             let io = Files(files.iter().copied().collect());
-            resolve_site_url("/site", project_adapter(kind), &io).expect("readable")
+            resolve_site_url("/site", &Project::from(kind), &io).expect("readable")
         };
         let hugo = [
             ("/site/static/CNAME", "me.dev\n"),

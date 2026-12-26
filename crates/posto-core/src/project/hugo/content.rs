@@ -537,6 +537,7 @@ pub(crate) fn derived_config(
         config: SiteConfig {
             content: collections,
             languages: config.languages(),
+            name_languages: config.name_languages(),
             ..SiteConfig::default()
         },
         diagnostics: Vec::new(),

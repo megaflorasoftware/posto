@@ -2,8 +2,9 @@
 //! insertion (ported from `packages/editor/test/markdownMedia*.test.ts`) and
 //! the round-trip loss report.
 
-use posto_core::project::adapter::{ComponentRef, ProjectAdapter};
+use posto_core::project::adapter::ComponentRef;
 use posto_core::project::astro::ASTRO_ADAPTER;
+use posto_core::project::content_source::ContentSource as _;
 use posto_core::{DirFile, PathKind, ProjectIo};
 use posto_richtext::document::{used_names, LoadedBody, ManagedImports};
 use posto_richtext::markdown::media::{media_html, media_kind, media_node, MediaKind, MediaPick};

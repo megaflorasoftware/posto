@@ -4,7 +4,7 @@
 use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::detect::{detect_project, ProjectType};
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{Field, SiteConfig};
 use posto_engine::file_groups::load_physical_groups;
 use posto_engine::mobile;
@@ -57,7 +57,7 @@ impl Site {
         }
         let root = dir.path().canonicalize().expect("root").to_text();
         let kind = detect_project(&root, &NativeIo).expect("project").kind;
-        let config = Schemas::load(&root, project_adapter(kind), &NativeIo, None).config;
+        let config = Schemas::load(&root, &Project::from(kind), &NativeIo, None).config;
         Self {
             _dir: dir,
             root,
@@ -78,7 +78,8 @@ impl Site {
     /// told.
     fn rename(&self, path: &str, name: &str) -> (String, Option<String>) {
         let (root, config) = (self.root.clone(), self.config.clone());
-        let renamed = mobile::rename_entry(root, self.kind, config, self.at(path), name.into());
+        let renamed =
+            mobile::rename_entry(root, self.kind.into(), config, self.at(path), name.into());
         let renamed = renamed.expect("an answer");
         assert!(std::path::Path::new(&renamed.path).exists());
         (self.short(&renamed.path), renamed.problem)
@@ -93,7 +94,8 @@ impl Site {
             ..Field::default()
         };
         let (kind, collection) = (self.kind, collection.into());
-        let made = mobile::create_referenced_entry(root, kind, config, collection, field, values);
+        let made =
+            mobile::create_referenced_entry(root, kind.into(), config, collection, field, values);
         made.expect("made").value
     }
 }
@@ -201,7 +203,7 @@ fn a_new_file_does_not_take_the_id_of_another() {
         .into_iter();
     let group = groups.find(|group| group.path == site.at("src/people"));
     let (root, config) = (site.root.clone(), site.config.clone());
-    let made = mobile::create_file(root, site.kind, config, group.expect("a group"));
+    let made = mobile::create_file(root, site.kind.into(), config, group.expect("a group"));
     assert_eq!(
         site.short(&made.expect("made").path),
         "src/people/untitled-2.md"

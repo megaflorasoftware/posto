@@ -1,8 +1,8 @@
 //! How a site is served for its preview.
 
 use crate::posto::config::{parse_posto_index, POSTO_INDEX_PATH};
-use crate::project::adapter::ProjectAdapter;
 use crate::project::package_json::PackageJson;
+use crate::project::Project;
 use crate::types::ProjectIo;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -305,15 +305,11 @@ fn configured_command(root: &str, io: &dyn ProjectIo) -> Result<Option<String>, 
 
 /// The command from `.posto/index.json`, else the site's `dev` or `start`
 /// script, else the framework's own.
-pub fn dev_server(
-    root: &str,
-    adapter: &dyn ProjectAdapter,
-    io: &dyn ProjectIo,
-) -> Result<DevServer, String> {
+pub fn dev_server(root: &str, project: &Project, io: &dyn ProjectIo) -> Result<DevServer, String> {
     let package = package_json(root, io)?;
     let configured = configured_command(root, io)?;
     let script = package.as_ref().and_then(PackageJson::dev_script);
-    let framework = adapter.dev_server(root, io)?;
+    let framework = project.dev_server(root, io)?;
     let is_script = configured.is_none() && script.is_some();
     let command = configured
         // Most dev servers take --port.

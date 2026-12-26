@@ -222,7 +222,7 @@ export function saveCdnCredential(source: CdnSource, credential: MediaCredential
 
 export async function listComponents(repo: RepoSession) {
   const { path: documentPath } = repo.requireDocument();
-  const found = await componentsOf(repo.root, repo.project.project.type, documentPath);
+  const found = await componentsOf(repo.root, repo.project, documentPath);
   return {
     components: found.map(({ name, path }) => ({
       name,
@@ -456,7 +456,7 @@ export async function openComponentForm(repo: RepoSession, name: string, path: s
     throw new Error("This project doesn't support component blocks.");
   }
   const document = repo.requireDocument();
-  const components = await componentsOf(repo.root, project.project.type, document.path);
+  const components = await componentsOf(repo.root, project, document.path);
   const listed = components.find((found) => found.name === name && found.path === path);
   if (!listed) throw new Error(`${name} is no longer in the site's components.`);
   const [schema = null] = await componentFields(project, [listed]);

@@ -1,12 +1,14 @@
-//! Tells which framework a folder is a site of, by the markers that each
-//! adapter names.
+//! Tells which framework a folder is a site of, and which content libraries it
+//! has, by the markers that each names.
 
 pub use crate::project::registry::{ProjectType, PROJECT_TYPES};
 
 use crate::posto::config::{parse_posto_index, POSTO_DIR, POSTO_INDEX_PATH};
+use crate::project::content_source::ContentSource;
 use crate::project::package_json::PackageJson;
-use crate::project::registry::project_adapter;
+use crate::project::registry::{project_adapter, CONTENT_LIBRARIES};
 use crate::project::workspace::ProjectInventory;
+use crate::project::Project;
 use crate::types::{PathKind, ProjectIo};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +17,10 @@ use serde::{Deserialize, Serialize};
 pub struct ProjectInfo {
     #[serde(rename = "type")]
     pub kind: ProjectType,
+    /// Where its content comes from, by name: the framework, if it has a notion
+    /// of content, and any content libraries.
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub signals: Vec<String>,
     pub has_posto_dir: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,12 +128,27 @@ fn adapter_markers() -> impl Iterator<Item = (ProjectType, Marker)> {
     })
 }
 
+fn library_markers(
+    libraries: &[&'static dyn ContentSource],
+) -> impl Iterator<Item = (&'static str, Marker)> {
+    let markers = libraries.iter().map(|library| {
+        let markers = library.markers().into_iter();
+        markers.map(|marker| (library.name(), marker))
+    });
+    markers.collect::<Vec<_>>().into_iter().flatten()
+}
+
 /// Every path that detection looks at. Finding projects in a folder, watching
 /// it and the rules for what a change affects all use this list.
 pub fn project_markers() -> Vec<ProjectMarker> {
     let own = [PACKAGE, POSTO, POSTO_INDEX].into_iter();
     let mut markers: Vec<_> = own.chain(WORKSPACE_MANIFESTS.map(file)).collect();
-    for marker in adapter_markers().filter_map(|(_, marker)| marker.path()) {
+    let frameworks = adapter_markers().map(|(_, marker)| marker);
+    let libraries = library_markers(CONTENT_LIBRARIES).map(|(_, marker)| marker);
+    for marker in frameworks
+        .chain(libraries)
+        .filter_map(|marker| marker.path())
+    {
         if !markers.contains(&marker) {
             markers.push(marker);
         }
@@ -150,6 +171,15 @@ pub fn project_inventory(
     io: &dyn ProjectIo,
     is_there: impl Fn(ProjectMarker) -> Result<bool, String>,
 ) -> Result<ProjectInventory, String> {
+    inventory_with(CONTENT_LIBRARIES, dir, io, is_there)
+}
+
+fn inventory_with(
+    libraries: &[&'static dyn ContentSource],
+    dir: &str,
+    io: &dyn ProjectIo,
+    is_there: impl Fn(ProjectMarker) -> Result<bool, String>,
+) -> Result<ProjectInventory, String> {
     let dir = dir.strip_suffix('/').unwrap_or(dir);
     let read = |marker: ProjectMarker| match is_there(marker)? {
         true => io.read_text_file_optional(&format!("{dir}/{}", marker.path)),
@@ -166,9 +196,8 @@ pub fn project_inventory(
         let kind = PathKind::Directory;
         is_there(ProjectMarker { path, kind }) == Ok(true)
     };
-    let mut signals = Vec::new();
-    for (kind, marker) in adapter_markers() {
-        let is_own = match (marker, marker.path()) {
+    let is_found = |marker: Marker| -> Result<bool, String> {
+        Ok(match (marker, marker.path()) {
             (Marker::Nearby(_), _) => false,
             (Marker::Package(name), _) => {
                 let package = package.as_ref();
@@ -183,9 +212,20 @@ pub fn project_inventory(
             }),
             (_, Some(path)) => is_there(path)?,
             (_, None) => false,
-        };
-        if is_own {
-            signals.push((marker.strength(), kind, marker.signal()));
+        })
+    };
+    let mut signals = Vec::new();
+    for (kind, marker) in adapter_markers() {
+        if is_found(marker)? {
+            // A site of a framework has markers of those it's built on too.
+            let strength = (project_adapter(kind).precedence(), marker.strength());
+            signals.push((strength, kind, marker.signal()));
+        }
+    }
+    let mut sources: Vec<String> = Vec::new();
+    for (name, marker) in library_markers(libraries) {
+        if !sources.iter().any(|known| known == name) && is_found(marker)? {
+            sources.push(name.to_string());
         }
     }
     signals.sort_by_key(|(strength, ..)| std::cmp::Reverse(*strength));
@@ -197,6 +237,7 @@ pub fn project_inventory(
             .into_iter()
             .map(|(_, kind, signal)| (kind, signal))
             .collect(),
+        sources,
         has_package,
         has_workspaces,
         has_posto: is_there(POSTO)?,
@@ -214,10 +255,16 @@ pub fn detect_project(root: &str, io: &dyn ProjectIo) -> Result<ProjectInfo, Str
 }
 
 /// The kind of project that a folder is: what `.posto/` says, or else what the
-/// strongest signal does.
+/// strongest signal does. Content libraries are those that are there, whatever
+/// the framework.
 pub fn classify(inventory: &ProjectInventory) -> ProjectInfo {
     let info = |kind: ProjectType, signals: Vec<String>| ProjectInfo {
         kind,
+        sources: Project::from(kind)
+            .source_names()
+            .map(str::to_string)
+            .chain(inventory.sources.iter().cloned())
+            .collect(),
         signals,
         has_posto_dir: inventory.has_posto || inventory.posto_index.is_some(),
         diagnostic: None,
@@ -241,4 +288,70 @@ pub fn classify(inventory: &ProjectInventory) -> ProjectInfo {
     };
     let own = inventory.signals.iter().filter(|(other, _)| other == kind);
     info(*kind, own.map(|(_, signal)| signal.clone()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body_syntax::BodySyntax;
+    use crate::project::content_source::BodyFile;
+    use std::collections::BTreeMap;
+
+    struct Files(BTreeMap<&'static str, &'static str>);
+
+    impl ProjectIo for Files {
+        fn path_exists(&self, path: &str, _: Option<PathKind>) -> Result<bool, String> {
+            Ok(self.0.contains_key(path))
+        }
+        fn read_text_file_optional(&self, path: &str) -> Result<Option<String>, String> {
+            Ok(self.0.get(path).map(|text| text.to_string()))
+        }
+        fn list_dir_files_optional(
+            &self,
+            _: &str,
+            _: &[&str],
+        ) -> Result<Option<Vec<crate::DirFile>>, String> {
+            Ok(None)
+        }
+    }
+
+    struct Library;
+
+    impl ContentSource for Library {
+        fn name(&self) -> &'static str {
+            "library"
+        }
+        fn markers(&self) -> Vec<Marker> {
+            vec![Marker::Config("library.config.ts"), Marker::Package("lib")]
+        }
+        fn body_syntax(&self, _: &BodyFile) -> BodySyntax {
+            BodySyntax::MARKDOWN
+        }
+    }
+
+    #[test]
+    fn libraries_are_found_beside_any_framework() {
+        let found = |files: &[(&'static str, &'static str)]| {
+            let io = Files(files.iter().copied().collect());
+            let is_there = |marker: ProjectMarker| {
+                io.path_exists(&format!("/site/{}", marker.path), Some(marker.kind))
+            };
+            let info = classify(&inventory_with(&[&Library], "/site", &io, is_there).unwrap());
+            (info.kind.as_str(), info.sources)
+        };
+        let config = ("/site/library.config.ts", "");
+        let package = (
+            "/site/package.json",
+            r#"{"dependencies": {"lib": "1", "next": "1"}}"#,
+        );
+        assert_eq!(found(&[config, package]), ("next", vec!["library".into()]));
+        assert_eq!(found(&[config]), ("generic", vec!["library".into()]));
+        let astro = ("/site/astro.config.mjs", "");
+        let both = vec!["astro".to_string(), "library".to_string()];
+        assert_eq!(found(&[config, astro]), ("astro", both.clone()));
+        // `project` is only about the framework.
+        let posto = ("/site/.posto/index.json", r#"{"project": "astro"}"#);
+        assert_eq!(found(&[config, package, posto]), ("astro", both));
+        assert_eq!(found(&[astro]), ("astro", vec!["astro".into()]));
+    }
 }

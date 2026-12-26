@@ -12,21 +12,20 @@ mod shortcodes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::paths::{extension, joined, name_of};
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
-    StartingContent,
+use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::content_source::{
+    BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
-use crate::project::entry_ids::EntryIdSource;
+use crate::project::entry_ids::{EntryFile, EntryIdSource};
 use crate::project::layout::SiteLayout;
 use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
 use crate::project::settings::{base_path, folder_or, toml_settings, with_output};
-use crate::shortcodes::Shortcodes;
 use crate::types::{IdScheme, ProjectIo, SiteConfig};
 use archetype::{render, Archetype, Page, BUILT_IN};
-use config::{HugoConfig, CONFIGS, DEVELOPMENT, OLD_CONFIGS, PRODUCTION};
+use config::{split_language, HugoConfig, CONFIGS, DEVELOPMENT, OLD_CONFIGS, PRODUCTION};
 use layout::hugo_layout;
 use regex::Regex;
 use routes::{hugo_page_list, hugo_routes};
@@ -48,18 +47,16 @@ pub struct HugoAdapter;
 
 pub static HUGO_ADAPTER: HugoAdapter = HugoAdapter;
 
-/// A file's name without its extension, and what looks like a language at the
-/// end of it: `first` and `fr` of `first.fr.md`. In `announcing-3.6.md`, the
-/// dot belongs to the name.
-fn name_and_language(name: &str) -> (&str, &str) {
-    static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?i)[a-z]{2,3}(?:-[a-z0-9]{2,8})*$").expect("language codes")
-    });
+/// A file's name without its extension, and the language at the end of it:
+/// `first` and `fr` of `first.fr.md`, for a site with French.
+fn name_and_language<'n>(name: &'n str, languages: &[String]) -> (&'n str, String) {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let parts = stem.rsplit_once('.');
-    parts
-        .filter(|(_, code)| LANGUAGE.is_match(code))
-        .unwrap_or((stem, ""))
+    let is_known = |code: &str| languages.iter().any(|known| known == code);
+    split_language(stem, is_known).unwrap_or((stem, String::new()))
+}
+
+fn languages_of<'a>(entry: &EntryFile<'a>) -> &'a [String] {
+    entry.site.map_or(&[], |(config, _)| &config.name_languages)
 }
 
 /// Hugo knows a page by its place in the content, and a term by its name,
@@ -68,9 +65,9 @@ fn name_and_language(name: &str) -> (&str, &str) {
 struct HugoEntryIds;
 
 impl EntryIdSource for HugoEntryIds {
-    fn derive(&self, rel_path: &str, _slug: Option<&str>) -> String {
-        let (folder, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
-        match name_and_language(name).0 {
+    fn derive(&self, entry: &EntryFile) -> String {
+        let (folder, name) = entry.path.rsplit_once('/').unwrap_or(("", entry.path));
+        match name_and_language(name, languages_of(entry)).0 {
             "index" | "_index" => folder.to_string(),
             name if folder.is_empty() => name.to_string(),
             name => format!("{folder}/{name}"),
@@ -78,17 +75,16 @@ impl EntryIdSource for HugoEntryIds {
     }
 
     /// `first.fr.md` is another page than `first.md`, and `first.html` isn't.
-    fn unique(&self, rel_path: &str, slug: Option<&str>) -> String {
-        let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
-        let (_, language) = name_and_language(name);
-        format!("{}.{language}", self.derive(rel_path, slug))
+    fn unique(&self, entry: &EntryFile) -> String {
+        let (_, language) = name_and_language(name_of(entry.path), languages_of(entry));
+        format!("{}.{language}", self.derive(entry))
     }
 }
 
 /// What `ref` and `relref` can call the page with this file in the content.
-fn names_of(path: &str) -> Vec<String> {
+fn names_of(path: &str, languages: &[String]) -> Vec<String> {
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let (stem, _) = name_and_language(name);
+    let (stem, _) = name_and_language(name, languages);
     let with_all = |page: &str, ends: &[&str]| {
         let short = name_of(page);
         let names = ends.iter().flat_map(|end| {
@@ -118,6 +114,10 @@ fn read_config(root: &str, io: &dyn ProjectIo) -> HugoConfig {
 impl ProjectAdapter for HugoAdapter {
     fn kind(&self) -> ProjectType {
         ProjectType::Hugo
+    }
+
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        Some(&HUGO_ADAPTER)
     }
 
     fn markers(&self) -> Vec<Marker> {
@@ -151,18 +151,6 @@ impl ProjectAdapter for HugoAdapter {
             io,
             &self.output_paths(root, io),
         )
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        content::derived_config(root, &read_config(root, io), io).map(Some)
-    }
-
-    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
-        BodySyntax::for_markdown(path, TemplateSyntax::HUGO, Some(shortcodes))
     }
 
     fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -234,6 +222,28 @@ impl ProjectAdapter for HugoAdapter {
             folder_or(read_config(root, io).text("publishDir"), "public"),
             &["resources", ".hugo_build.lock"],
         )
+    }
+
+    fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
+        vec![read_config(root, io).themes_folder()]
+    }
+}
+
+impl ContentSource for HugoAdapter {
+    fn name(&self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        content::derived_config(root, &read_config(root, io), io).map(Some)
+    }
+
+    fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
+        BodySyntax::for_markdown(file.path, TemplateSyntax::HUGO, Some(file.shortcodes))
     }
 
     fn starting_content(
@@ -315,16 +325,14 @@ impl ProjectAdapter for HugoAdapter {
             let function = r#"\b(?:(?:[Rr]el)?[Rr]ef\s+\S+|GetPage)\s+["`]"#;
             Regex::new(&format!(r#"(?:{shortcode}|{function})(?P<page>[^"`\n]+)"#)).expect("refs")
         });
-        let folders = read_config(root, io).content_folders().into_iter();
+        let config = read_config(root, io);
+        let folders = config.content_folders().into_iter();
+        let languages = config.name_languages();
         Some(PageNames {
             folders: folders.map(|folder| folder.path).collect(),
             links: &LINKS,
-            of: names_of,
+            of: Arc::new(move |path| names_of(path, &languages)),
         })
-    }
-
-    fn package_folders(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
-        vec![read_config(root, io).themes_folder()]
     }
 
     fn capabilities(&self) -> Capabilities {

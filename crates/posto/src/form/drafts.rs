@@ -92,11 +92,11 @@ impl ReferenceDraft {
                 config: &data.schemas.config,
                 root: &root,
                 groups: &data.groups,
-                entry_ids: data.adapter().capabilities().entry_ids,
+                project: &data.project,
                 developer_mode: false,
                 choices: None,
             };
-            create_reference_entry(&collection, &field, &values, &context, data.adapter())
+            create_reference_entry(&collection, &field, &values, &context)
                 .map(|created| created.value)
         };
         let created = session.update(cx, |session, cx| session.change_files(cx, create));

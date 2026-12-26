@@ -71,7 +71,7 @@ export async function affectedBy(
   return new Set(
     await invoke<InvalidationScope[]>("affected_by", {
       root,
-      project: project.type,
+      project,
       config,
       paths,
     }),
@@ -118,7 +118,7 @@ export function pageOfFile(
   file: string,
 ): Promise<Page | null> {
   const { project, config } = loaded;
-  return invoke("page_of_file", { root, project: project.type, config, file });
+  return invoke("page_of_file", { root, project, config, file });
 }
 
 /** The key of the file whose page is at `route`. */
@@ -128,7 +128,7 @@ export function fileOfPage(
   route: string,
 ): Promise<string | null> {
   const { project, config } = loaded;
-  return invoke("file_of_page", { root, project: project.type, config, route });
+  return invoke("file_of_page", { root, project, config, route });
 }
 
 export function siteUrl(root: string, project: ProjectType): Promise<string | null> {
@@ -158,7 +158,8 @@ export async function referenceChoices(input: {
   const { root, project, collection, field } = input;
   return invoke("reference_options", {
     root,
-    project: project.project.type,
+    project: project.project,
+    config: project.config,
     collection,
     field,
     files: filesNear(root, collection, input.groups),
@@ -175,27 +176,29 @@ export function createReferencedEntry(input: {
   values: Record<string, unknown>;
 }): Promise<{ value: string; notices: string[] }> {
   const { project, config } = input.project;
-  return invoke("create_referenced_entry", { ...input, project: project.type, config });
+  return invoke("create_referenced_entry", { ...input, project, config });
 }
 
 export function listComponents(
   root: string,
-  project: ProjectType,
+  loaded: Pick<LoadedProject, "project" | "config">,
   documentPath: string,
 ): Promise<InsertableComponent[]> {
-  return invoke("list_components", { root, project, documentPath });
+  const { project, config } = loaded;
+  return invoke("list_components", { root, project, config, documentPath });
 }
 
 /** The components a document's import statements name, by the names they have
  * in it. */
 export function importedComponents(
+  root: string,
   loaded: Pick<LoadedProject, "project" | "config">,
   documentPath: string,
   statements: string[],
 ): Promise<Record<string, ImportedComponent>> {
   if (statements.length === 0) return Promise.resolve({});
   const { project, config } = loaded;
-  return invoke("imported_components", { project: project.type, config, documentPath, statements });
+  return invoke("imported_components", { root, project, config, documentPath, statements });
 }
 
 /** The editable props of several components, null where there's no schema. */
@@ -205,7 +208,7 @@ export function componentFields(
 ): Promise<Array<ComponentFields | null>> {
   if (components.length === 0) return Promise.resolve([]);
   return invoke("component_fields", {
-    project: loaded.project.type,
+    project: loaded.project,
     config: loaded.config,
     components,
   });
@@ -220,7 +223,7 @@ export function createFile(
   const { project, config } = loaded;
   return invoke("create_file", {
     root,
-    project: project.type,
+    project,
     config,
     group: { ...folder, files: [] },
   });
@@ -245,7 +248,7 @@ export function renameEntry(
   filename: string,
 ): Promise<RenamedEntry> {
   const { project, config } = loaded;
-  return invoke("rename_entry", { root, project: project.type, config, path, filename });
+  return invoke("rename_entry", { root, project, config, path, filename });
 }
 
 /** Gives an entry the name that a template makes of its fields. */
@@ -255,7 +258,7 @@ export function regenerateFilename(
   input: { path: string; content: string; template: string },
 ): Promise<RenamedEntry> {
   const { project, config } = loaded;
-  return invoke("regenerate_filename", { root, project: project.type, config, ...input });
+  return invoke("regenerate_filename", { root, project, config, ...input });
 }
 
 /** What deleting a file takes with it. */

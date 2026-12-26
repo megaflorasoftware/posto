@@ -3,10 +3,25 @@ import type { Diagnostic, Field, SiteConfig } from "../site/config";
 // What Rust says about a site (crates/posto-engine/src/mobile.rs). Detection,
 // schemas and each framework's rules live there; nothing here derives them.
 
-export type ProjectType = "astro" | "eleventy" | "hugo" | "jekyll" | "zola" | "generic";
+export type ProjectType =
+  | "astro"
+  | "eleventy"
+  | "hugo"
+  | "jekyll"
+  | "zola"
+  | "next"
+  | "nuxt"
+  | "sveltekit"
+  | "tanstack-start"
+  | "react-router"
+  | "solid-start"
+  | "vite"
+  | "generic";
 
 export interface ProjectInfo {
   type: ProjectType;
+  /** Where its content comes from: the framework, and any content libraries. */
+  sources: string[];
   signals: string[];
   hasPostoDir: boolean;
   diagnostic?: string;
@@ -25,6 +40,10 @@ export interface TemplateTags {
   openings: string[];
   /** Those whose content isn't Markdown either. */
   verbatim: string[];
+  /** Syntax that Posto doesn't know, as regular expressions: for the line that a
+   * block starts with, whose first group is the line that ends it, and for what's
+   * among text. */
+  unknown?: { blocks: string[]; inline: string[] };
 }
 
 /** A mistake in the site's settings, or something of its schemas that Posto
@@ -49,6 +68,8 @@ export interface LoadedProject {
   /** Those with media, for people to browse. New files go in the first. */
   staticFolders: Array<{ path: string; label: string }>;
   templates: TemplateTags;
+  /** Those of collections that have others, by name. */
+  collectionTemplates?: Record<string, TemplateTags>;
   watch: { workspace: string[]; ignore: Array<{ path: string; except: string[] }> };
 }
 
@@ -191,7 +212,7 @@ export interface EntryDeletion {
 
 /** A project before one is loaded. */
 export const EMPTY_PROJECT: LoadedProject = {
-  project: { type: "generic", signals: [], hasPostoDir: false },
+  project: { type: "generic", sources: [], signals: [], hasPostoDir: false },
   config: { media: [], content: [] },
   newEntryFolders: {},
   error: null,

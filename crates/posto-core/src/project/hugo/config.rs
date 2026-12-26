@@ -44,6 +44,21 @@ pub(crate) enum NameLanguage<'a> {
     Off,
 }
 
+/// A name without its extension as the name without its language, and that
+/// language. Any other dot belongs to the name: `announcing-3.6`, `node.js`.
+pub(super) fn split_language(
+    name: &str,
+    is_known: impl Fn(&str) -> bool,
+) -> Option<(&str, String)> {
+    let mut dots = name.match_indices('.').map(|(at, _)| at).rev();
+    let mut end = name.len();
+    dots.find_map(|dot| {
+        let code = name[dot + 1..end].to_lowercase();
+        end = dot;
+        is_known(&code).then_some((&name[..dot], code))
+    })
+}
+
 fn lower_case(value: Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -184,20 +199,24 @@ impl HugoConfig {
         default.unwrap_or_else(|| "en".into()).to_lowercase()
     }
 
-    /// The language in a name without its extension. Any other dot belongs to
-    /// the name: `announcing-3.6`.
-    pub fn language_in<'n>(&self, name: &'n str) -> NameLanguage<'n> {
+    /// What a file's name can have as its language: the ones that are off too,
+    /// and the default one even if no other is set up.
+    pub fn name_languages(&self) -> Vec<String> {
         let known = self.get(&["languages"]).and_then(Value::as_object);
+        let mut codes = vec![self.default_language()];
+        for code in known.into_iter().flat_map(|known| known.keys()) {
+            if !codes.contains(code) {
+                codes.push(code.clone());
+            }
+        }
+        codes
+    }
+
+    /// The language in a name without its extension.
+    pub fn language_in<'n>(&self, name: &'n str) -> NameLanguage<'n> {
+        let known = self.name_languages();
         let default = self.default_language();
-        let mut dots = name.match_indices('.').map(|(at, _)| at).rev();
-        let mut end = name.len();
-        let found = dots.find_map(|dot| {
-            let code = name[dot + 1..end].to_lowercase();
-            end = dot;
-            let is_known = code == default || known.is_some_and(|known| known.contains_key(&code));
-            is_known.then_some((&name[..dot], code))
-        });
-        match found {
+        match split_language(name, |code| known.iter().any(|known| known == code)) {
             None => NameLanguage::None,
             Some((name, code)) if code == default || self.language_codes().contains(&code) => {
                 NameLanguage::Is(name, code)

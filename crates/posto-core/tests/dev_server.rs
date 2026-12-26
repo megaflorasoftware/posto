@@ -6,7 +6,7 @@ use posto_core::project::adapter::IgnoreRule;
 use posto_core::project::detect::{detect_project, ProjectType};
 use posto_core::project::dev_server::{dev_server, DevServer, ServerFailure};
 use posto_core::project::folders::{is_unwatched, unpublished, watch_ignores};
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use project_support::MemoryIo;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
@@ -22,7 +22,7 @@ fn site(files: Files) -> (ProjectType, MemoryIo) {
 
 fn serve(files: Files) -> Result<DevServer, String> {
     let (kind, io) = site(files);
-    dev_server("/site", project_adapter(kind), &io)
+    dev_server("/site", &Project::from(kind), &io)
 }
 
 /// The command, whether it needs Node, and the program it needs.
@@ -266,7 +266,7 @@ fn pages_can_be_under_a_path() {
 fn builds_write_where_the_config_says() {
     let first = |path, source| {
         let (kind, io) = site(&[(path, source)]);
-        project_adapter(kind).output_paths("/site", &io)[0].clone()
+        Project::from(kind).output_paths("/site", &io)[0].clone()
     };
     let folders = "export default () => { return { dir: { input: 'src', output: 'public' } } }";
     for (path, source, expected) in [
@@ -294,7 +294,7 @@ fn builds_write_where_the_config_says() {
 fn only_its_own_frameworks_output_is_not_watched() {
     let rules = |files| {
         let (kind, io) = site(files);
-        watch_ignores(project_adapter(kind), "/site", &io)
+        watch_ignores(&Project::from(kind), "/site", &io)
     };
     let (astro, hugo) = (
         rules(&[("astro.config.mjs", "")]),
@@ -329,10 +329,10 @@ fn only_its_own_frameworks_output_is_not_watched() {
 #[test]
 fn a_page_in_a_folder_called_build_is_watched_and_published() {
     let (kind, io) = site(&[("eleventy.config.js", ""), ("build/a.md", "# A")]);
-    let adapter = project_adapter(kind);
-    let rules = watch_ignores(adapter, "/site", &io);
+    let project = &Project::from(kind);
+    let rules = watch_ignores(project, "/site", &io);
     assert!(!is_unwatched("build/a.md", &rules) && is_unwatched("_site/a.html", &rules));
-    let rules = unpublished(adapter, "/site", &io);
+    let rules = unpublished(project, "/site", &io);
     assert!(!rules.iter().any(|rule| rule.path == "build"));
 }
 
@@ -340,7 +340,7 @@ fn a_page_in_a_folder_called_build_is_watched_and_published() {
 fn a_site_does_not_publish_what_its_tools_write() {
     let paths = |files| {
         let (kind, io) = site(files);
-        unpublished(project_adapter(kind), "/site", &io)
+        unpublished(&Project::from(kind), "/site", &io)
     };
     let has = |rules: &[IgnoreRule], path: &str| rules.iter().any(|rule| rule.path == path);
     let hugo = paths(&[("hugo.toml", "publishDir = 'docs'")]);

@@ -10,10 +10,9 @@
 //! that with where Posto expects the pages instead.
 
 use posto_backend::NativeIo;
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::detect_project;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{readable_route, SiteFiles};
+use posto_core::project::Project;
 use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::{collection_files, new_entry_folder, takes_entries};
 use posto_core::{Collection, Field, FileGroup, PathSegment};
@@ -90,7 +89,7 @@ fn edit(
     root: &str,
     groups: &[FileGroup],
     schemas: &Schemas,
-    adapter: &dyn ProjectAdapter,
+    adapter: &Project,
 ) {
     if entry.data_file.is_some() {
         return edit_data(entry, root, groups);
@@ -141,7 +140,7 @@ fn edit(
 /// the site itself leaves out are only printed.
 fn check_built(root: &str, built: &str, groups: &[FileGroup], schemas: &Schemas) {
     let kind = detect_project(root, &NativeIo).expect("detected").kind;
-    let routes = project_adapter(kind).file_routes(&SiteFiles {
+    let routes = Project::from(kind).file_routes(&SiteFiles {
         root,
         config: &schemas.config,
         groups,
@@ -186,7 +185,7 @@ fn real_sites_have_collections() {
     let edits = std::env::var("POSTO_EDIT").is_ok();
     for root in sites.split(':').filter(|root| !root.is_empty()) {
         let project = detect_project(root, &NativeIo).expect("detected");
-        let adapter = project_adapter(project.kind);
+        let adapter = &Project::from(project.kind);
         let schemas = Schemas::load(root, adapter, &NativeIo, None);
         let mut groups = load_physical_groups(root).expect("listed");
         groups.extend(load_data_groups(root, Some(&schemas.config)));

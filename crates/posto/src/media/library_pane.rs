@@ -787,8 +787,9 @@ impl LibraryPane {
     ) -> Option<impl Fn(&str, LeftBehind) -> Result<MediaOutcome, String> + Send + Sync + 'static>
     {
         let (root, config) = (self.context.root(cx), self.context.config(cx));
-        let (groups, entry_ids) = (self.context.groups(cx), self.context.entry_ids(cx));
+        let groups = self.context.groups(cx);
         let (item, place) = (entry.item.clone(), self.place.clone());
+        let entry_ids = self.context.library_ids_of(&place, cx);
         if matches!(item, MediaItem::Asset(_)) && !matches!(place, Place::Library { .. }) {
             return None;
         }

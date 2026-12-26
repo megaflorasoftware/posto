@@ -4,13 +4,14 @@ mod project_support;
 
 use posto_core::project::adapter::{
     invalidation_scopes_for_paths, invalidation_scopes_for_rules, ComponentRef, InvalidationRule,
-    InvalidationScope, ProjectAdapter,
+    InvalidationScope,
 };
 use posto_core::project::astro::ASTRO_ADAPTER;
-use posto_core::project::eleventy::ELEVENTY_ADAPTER;
-use posto_core::project::generic::GENERIC_ADAPTER;
-use posto_core::project::hugo::HUGO_ADAPTER;
-use posto_core::project::jekyll::JEKYLL_ADAPTER;
+use posto_core::project::content_source::ContentSource as _;
+use posto_core::project::detect::ProjectType;
+use posto_core::project::entry_ids::EntryFile;
+use posto_core::project::registry::project_adapter;
+use posto_core::project::{Project, SiteView};
 use posto_core::SiteConfig;
 use project_support::MemoryIo;
 use serde_json::json;
@@ -18,19 +19,26 @@ use serde_json::json;
 #[test]
 fn astro_owns_its_entry_id_behavior() {
     let ids = ASTRO_ADAPTER.capabilities().entry_ids.unwrap();
-    assert_eq!(ids.derive("Hello World/index.md", None), "hello-world");
-    assert_eq!(ids.derive("post.md", Some("custom-id")), "custom-id");
-    assert!(GENERIC_ADAPTER.capabilities().entry_ids.is_none());
+    let entry = EntryFile::at("Hello World/index.md");
+    assert_eq!(ids.derive(&entry), "hello-world");
+    let fields = [("slug".to_string(), "custom-id".to_string())].into();
+    let entry = EntryFile {
+        fields: Some(&fields),
+        ..EntryFile::at("post.md")
+    };
+    assert_eq!(ids.derive(&entry), "custom-id");
+    assert!(!Project::from(ProjectType::Generic).has_entry_ids());
 }
 
 #[test]
 fn invalidations_return_only_affected_refresh_scopes() {
+    use posto_core::project::detect::ProjectType as Kind;
     use InvalidationScope::*;
-    let scopes = |adapter: &dyn ProjectAdapter, path: &str| {
-        invalidation_scopes_for_paths(adapter, "/site", &[path], None)
+    let scopes = |kind: Kind, path: &str| {
+        invalidation_scopes_for_paths(&kind.into(), "/site", &[path], None)
     };
     assert_eq!(
-        scopes(&ASTRO_ADAPTER, "/site/src/content.config.ts"),
+        scopes(Kind::Astro, "/site/src/content.config.ts"),
         [DerivedConfig, ComponentSchemas, SiteUrl, Routes]
     );
     // Any script can have a constant that the config uses, or a function that
@@ -42,25 +50,21 @@ fn invalidations_return_only_affected_refresh_scopes() {
     ] {
         let path = format!("/site/{path}");
         let expected = [DerivedConfig, ComponentSchemas, SiteUrl, Routes];
-        assert_eq!(scopes(&ASTRO_ADAPTER, &path), expected, "{path}");
+        assert_eq!(scopes(Kind::Astro, &path), expected, "{path}");
     }
-    assert!(scopes(&ASTRO_ADAPTER, "/site/app/pages/a/[id].astro").contains(&Routes));
-    assert!(scopes(&ASTRO_ADAPTER, "/site/app/components/a.astro").contains(&ComponentSchemas));
-    let adapters: [(&dyn ProjectAdapter, _, _); 3] = [
+    assert!(scopes(Kind::Astro, "/site/app/pages/a/[id].astro").contains(&Routes));
+    assert!(scopes(Kind::Astro, "/site/app/components/a.astro").contains(&ComponentSchemas));
+    let adapters = [
+        (Kind::Eleventy, "eleventy.config.js", "src/posts/list.njk"),
         (
-            &ELEVENTY_ADAPTER,
-            "eleventy.config.js",
-            "src/posts/list.njk",
-        ),
-        (
-            &HUGO_ADAPTER,
+            Kind::Hugo,
             "config/_default/hugo.toml",
             "layouts/single.html",
         ),
-        (&JEKYLL_ADAPTER, "_config.yml", "about.html"),
+        (Kind::Jekyll, "_config.yml", "about.html"),
     ];
-    for (adapter, settings, template) in adapters {
-        let of = |path: &str| scopes(adapter, &format!("/site/{path}"));
+    for (kind, settings, template) in adapters {
+        let of = |path: &str| scopes(kind, &format!("/site/{path}"));
         assert!(of(settings).contains(&SiteUrl) && of(settings).contains(&Routes));
         assert_eq!(of(template), [Routes], "{template}");
         // Hugo's fields come from its pages.
@@ -72,22 +76,19 @@ fn invalidations_return_only_affected_refresh_scopes() {
     }
     // A folder's data says what its entries inherit.
     let data = "/site/src/posts/posts.json";
-    assert_eq!(scopes(&ELEVENTY_ADAPTER, data), [Routes, DerivedConfig]);
+    assert_eq!(scopes(Kind::Eleventy, data), [Routes, DerivedConfig]);
+    assert_eq!(scopes(Kind::Jekyll, "/site/_data/nav.yml"), [DerivedConfig]);
+    assert_eq!(scopes(Kind::Astro, "/site/src/content/a.mdx"), []);
     assert_eq!(
-        scopes(&JEKYLL_ADAPTER, "/site/_data/nav.yml"),
-        [DerivedConfig]
-    );
-    assert_eq!(scopes(&ASTRO_ADAPTER, "/site/src/content/a.mdx"), []);
-    assert_eq!(
-        scopes(&GENERIC_ADAPTER, "/site/astro.config.mjs"),
+        scopes(Kind::Generic, "/site/astro.config.mjs"),
         [ProjectType]
     );
     for path in ["/site/.astro", "/site/content", "/site/archetypes"] {
-        assert_eq!(scopes(&GENERIC_ADAPTER, path), [ProjectType], "{path}");
+        assert_eq!(scopes(Kind::Generic, path), [ProjectType], "{path}");
     }
-    assert!(scopes(&ASTRO_ADAPTER, "/site/components/callout.astro").contains(&ComponentSchemas));
-    assert!(scopes(&GENERIC_ADAPTER, "/site/public/CNAME").contains(&SiteUrl));
-    assert!(scopes(&ASTRO_ADAPTER, "/site/astro.config.mjs").contains(&SiteUrl));
+    assert!(scopes(Kind::Astro, "/site/components/callout.astro").contains(&ComponentSchemas));
+    assert!(scopes(Kind::Generic, "/site/public/CNAME").contains(&SiteUrl));
+    assert!(scopes(Kind::Astro, "/site/astro.config.mjs").contains(&SiteUrl));
 }
 
 #[test]
@@ -213,8 +214,6 @@ fn astro_component_capabilities_provide_neutral_refs_fields_slots_and_imports() 
 #[test]
 fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
     use posto_core::project::adapter::SiteComponents;
-    use posto_core::project::detect::ProjectType;
-    use posto_core::project::registry::project_adapter;
     use posto_core::shortcodes::{Content, TagForm};
     use posto_core::ComponentSyntax;
     let io = MemoryIo::new([
@@ -246,8 +245,8 @@ fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
             "",
         ),
     ]);
-    let adapter = project_adapter(ProjectType::Hugo);
-    let source = adapter.capabilities().component_blocks.unwrap();
+    let own = project_adapter(ProjectType::Hugo).content().unwrap();
+    let source = own.capabilities().component_blocks.unwrap();
     assert_eq!(source.form(), TagForm::Angle);
     let site = SiteComponents::load(Some(source), "/site", &SiteConfig::default(), &io);
     let names = |name: &str| -> Vec<&str> {
@@ -271,7 +270,16 @@ fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
     );
     assert_eq!(content("{{< figure >}}"), Some(Content::None));
 
-    let syntax = |kind, path| project_adapter(kind).body_syntax(path, &site.shortcodes);
+    let config = SiteConfig::default();
+    let view = SiteView {
+        root: "/site",
+        config: &config,
+        io: &io,
+    };
+    let syntax = |kind, path| {
+        let project = Project::from(kind);
+        project.body_syntax(&view, path, &project.components(&view))
+    };
     let hugo = syntax(ProjectType::Hugo, "/site/content/a.md");
     assert!(matches!(hugo.components, ComponentSyntax::Shortcodes(_)));
     assert!(!hugo.templates.output && hugo.templates.shortcodes);
@@ -284,15 +292,12 @@ fn hugo_shortcodes_come_from_the_site_its_theme_and_hugo() {
 #[test]
 fn eleventy_shortcodes_come_from_the_config_and_what_it_imports() {
     use posto_core::project::adapter::SiteComponents;
-    use posto_core::project::detect::ProjectType;
-    use posto_core::project::registry::project_adapter;
     use posto_core::shortcodes::{Content, TagForm};
     use posto_core::Label;
     let load = |files: &[(&str, &str)]| {
         let io = MemoryIo::new(files.iter().copied());
-        let source = project_adapter(ProjectType::Eleventy)
-            .capabilities()
-            .component_blocks;
+        let own = project_adapter(ProjectType::Eleventy).content().unwrap();
+        let source = own.capabilities().component_blocks;
         SiteComponents::load(source, "/site", &SiteConfig::default(), &io)
     };
     let labels = |site: &SiteComponents, name: &str| -> Vec<(String, String)> {
@@ -402,9 +407,9 @@ fn many_changed_paths_are_matched_quickly() {
         .map(|n| format!("/site/src/content/posts/{n}.md"))
         .collect();
     let started = std::time::Instant::now();
-    for adapter in [&ASTRO_ADAPTER as &dyn ProjectAdapter, &ELEVENTY_ADAPTER] {
+    for kind in [ProjectType::Astro, ProjectType::Eleventy] {
         assert_eq!(
-            invalidation_scopes_for_paths(adapter, "/site", &paths, None),
+            invalidation_scopes_for_paths(&kind.into(), "/site", &paths, None),
             []
         );
     }

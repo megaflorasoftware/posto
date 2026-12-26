@@ -1,7 +1,9 @@
-//! Project detection and the per-framework adapters.
+//! What a site is built with: its framework and content sources.
 
 pub mod adapter;
+pub mod app_frameworks;
 pub mod astro;
+pub mod content_source;
 pub(crate) mod conventions;
 pub mod data_document;
 pub mod data_files;
@@ -24,5 +26,8 @@ pub mod page_names;
 pub mod registry;
 pub mod routes;
 mod settings;
+mod site;
 pub mod workspace;
 pub mod zola;
+
+pub use site::{Derived, Project, ProjectComponents, SiteView};

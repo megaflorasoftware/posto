@@ -1,6 +1,6 @@
 //! Which syntax in a body belongs to the site's tools rather than to Markdown.
 //!
-//! The project's adapter says which it is for a file, as `{{ x }}` is a template
+//! The file's content source says which it is for a file, as `{{ x }}` is a template
 //! in Eleventy and only text in Astro and Hugo.
 
 use crate::shortcodes::Shortcodes;
@@ -97,22 +97,40 @@ pub enum ComponentSyntax {
     Shortcodes(Arc<Shortcodes>),
 }
 
+/// Components, or anything else, in a syntax that Posto doesn't know, such as
+/// Vue's in MDC. They're kept byte for byte and shown as their source. The
+/// patterns are regular expressions that mean the same in JavaScript, as the
+/// phones' editor has them too.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct UnknownSyntax {
+    /// Match the line that a block starts with. A block goes on to the line
+    /// that is the pattern's first group and nothing else, or to the end of the
+    /// text without one: `^(::+)[a-z]` for `::card` up to `::`. A pattern
+    /// without a group is for a line by itself.
+    pub blocks: &'static [&'static str],
+    /// Match one among text, from its start.
+    pub inline: &'static [&'static str],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BodySyntax {
     pub templates: TemplateSyntax,
     pub components: ComponentSyntax,
+    pub unknown: Option<&'static UnknownSyntax>,
 }
 
 impl BodySyntax {
     pub const MARKDOWN: BodySyntax = BodySyntax {
         templates: TemplateSyntax::ANY,
         components: ComponentSyntax::None,
+        unknown: None,
     };
     /// Braces are expressions here, so `{{ x }}` is an object and not a
     /// template.
     pub const MDX: BodySyntax = BodySyntax {
         templates: TemplateSyntax::NONE,
         components: ComponentSyntax::Jsx,
+        unknown: None,
     };
 
     /// The syntax of a file in a project that says nothing about it.
@@ -139,6 +157,7 @@ impl BodySyntax {
             components: shortcodes.map_or(ComponentSyntax::None, |shortcodes| {
                 ComponentSyntax::Shortcodes(shortcodes.clone())
             }),
+            unknown: None,
         }
     }
 

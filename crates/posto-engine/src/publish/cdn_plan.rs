@@ -31,7 +31,7 @@ use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, uses_placeholder,
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::schema::matching::match_entry;
 use posto_core::{
     CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
@@ -228,18 +228,21 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
         return Ok(Vec::new());
     }
     let project = detect_project(context.root, &NativeIo)?;
-    let Some(schemas) = project_adapter(project.kind).schema_sources(context.root, &NativeIo)
-    else {
-        return Ok(Vec::new());
-    };
-    for path in schemas.definitions {
+    let schemas = Project::from(project).schema_sources(context.root, &NativeIo);
+    let defined = schemas.into_iter().flat_map(|schemas| {
+        let generated = schemas.generated;
+        let paths = schemas.definitions.into_iter();
+        paths.map(move |path| (path, generated))
+    });
+    for (path, generated) in defined {
         let source =
             posto_backend::fs::read_text_file_optional(format!("{}/{path}", context.root))?;
         if source.is_some_and(|source| source.contains("value=posto.media.")) {
-            return Ok(vec![format!(
-                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit {}, then publish again.",
-                schemas.generated
-            )]);
+            let unread = format!("{path} assigns images to a CDN source, but Posto can't read");
+            return Ok(vec![match generated {
+                Some(folder) => format!("{unread} this site's generated schemas. Run the site once and commit {folder}, then publish again."),
+                None => format!("{unread} this site's schemas, so it can't tell which."),
+            }]);
         }
     }
     Ok(Vec::new())

@@ -33,16 +33,16 @@ use posto_core::posto::config::{
     update_posto_index_source, PostoCollectionSettings,
 };
 use posto_core::project::adapter::{
-    ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope, ProjectAdapter,
+    ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope,
 };
 use posto_core::project::detect::{detect_project, ProjectInfo, ProjectType};
 use posto_core::project::folders::watch_ignores;
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
 use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_projects, ProjectCandidate,
     WorkspaceDecision,
 };
+use posto_core::project::{Project, SiteView};
 use posto_core::schema::matching::{
     match_collection_for_dir, match_entry, new_entry_folder, takes_entries,
 };
@@ -75,6 +75,9 @@ pub struct LoadedProject {
     /// Those with media, for people to browse. New files go in the first.
     pub static_folders: Vec<StaticMediaFolder>,
     pub templates: TemplateTags,
+    /// Those of collections that have others, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub collection_templates: BTreeMap<String, TemplateTags>,
     pub watch: WatchRules,
 }
 
@@ -86,13 +89,27 @@ pub struct TemplateTags {
     pub openings: Vec<String>,
     /// Those whose content isn't Markdown either.
     pub verbatim: Vec<String>,
+    /// Syntax that nobody here knows, which is kept as it is too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<UnknownTags>,
+}
+
+/// As in [`UnknownSyntax`](posto_core::body_syntax::UnknownSyntax).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownTags {
+    pub blocks: Vec<String>,
+    pub inline: Vec<String>,
 }
 
 impl TemplateTags {
-    fn of(adapter: &dyn ProjectAdapter) -> Self {
-        let syntax = adapter
-            .body_syntax("page.md", &Default::default())
-            .templates;
+    fn of(project: &Project, site: &SiteView, collection: Option<&Collection>) -> Self {
+        let body = project.collection_syntax(site, collection, "page.md");
+        let texts = |texts: &[&str]| texts.iter().map(ToString::to_string).collect();
+        let unknown = body.unknown.map(|unknown| UnknownTags {
+            blocks: texts(unknown.blocks),
+            inline: texts(unknown.inline),
+        });
+        let syntax = body.templates;
         let openings = [
             ("{{<", syntax.shortcodes),
             ("{{%", syntax.shortcodes),
@@ -104,7 +121,8 @@ impl TemplateTags {
         let used = openings.into_iter().filter(|(_, used)| *used);
         Self {
             openings: used.map(|(opening, _)| opening.to_string()).collect(),
-            verbatim: syntax.verbatim.iter().map(ToString::to_string).collect(),
+            verbatim: texts(syntax.verbatim),
+            unknown,
         }
     }
 }
@@ -145,23 +163,33 @@ pub fn load_project(root: String) -> Result<LoadedProject, String> {
 }
 
 pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject, String> {
-    let project = detect_project(root, io)?;
-    let adapter = project_adapter(project.kind);
-    let schemas = Schemas::load(root, adapter, io, None);
-    let capabilities = adapter.capabilities();
-    let ignore = watch_ignores(adapter, root, io).into_iter();
+    let info = detect_project(root, io)?;
+    let project = Project::from(&info);
+    let schemas = Schemas::load(root, &project, io, None);
+    let ignore = watch_ignores(&project, root, io).into_iter();
+    let site = SiteView {
+        root,
+        config: &schemas.config,
+        io,
+    };
+    let templates = TemplateTags::of(&project, &site, None);
+    let others = schemas.config.content.iter().filter_map(|entry| {
+        let own = TemplateTags::of(&project, &site, Some(entry));
+        (own != templates).then(|| (entry.name.clone(), own))
+    });
     Ok(LoadedProject {
-        notices: site_notices(&project, &schemas),
+        notices: site_notices(&info, &schemas),
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
-            derives_collections: capabilities.derives_collections,
-            component_blocks: imported_from(project.kind).is_some(),
-            entry_ids: capabilities.entry_ids.is_some(),
+            derives_collections: project.derives_collections(),
+            component_blocks: project.imports_components(),
+            entry_ids: project.has_entry_ids(),
         },
         frontmatter: (schemas.config.frontmatter)
             .or(schemas.config.usual_frontmatter)
             .unwrap_or_default(),
-        templates: TemplateTags::of(adapter),
+        collection_templates: others.collect(),
+        templates,
         watch: WatchRules {
             workspace: workspace_files().into_iter().map(String::from).collect(),
             ignore: ignore
@@ -175,7 +203,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
         new_entry_folders: new_entry_folders(&schemas.config),
         config: (*schemas.config).clone(),
         error: schemas.error,
-        project,
+        project: info,
     })
 }
 
@@ -199,11 +227,11 @@ pub fn repository_projects(root: String) -> Result<RepositoryProjects, String> {
 /// What has to be read again after `paths` changed.
 pub fn affected_by(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     paths: Vec<String>,
 ) -> Vec<InvalidationScope> {
-    changes::affected_by(&root, project_adapter(project), &config, &paths)
+    changes::affected_by(&root, &project, &config, &paths)
 }
 
 /// A folder in the sidebar, or a data file with its entries.
@@ -321,14 +349,10 @@ pub struct Page {
 
 /// Which page each file makes, by the framework's conventions: a phone can't
 /// ask the framework itself.
-fn route_index(
-    root: &str,
-    project: ProjectType,
-    config: &SiteConfig,
-) -> Result<RouteIndex, String> {
+fn route_index(root: &str, project: &Project, config: &SiteConfig) -> Result<RouteIndex, String> {
     let mut groups = load_physical_groups(root)?;
     groups.extend(load_data_groups(root, Some(config)));
-    let routes = project_adapter(project).file_routes(&SiteFiles {
+    let routes = project.file_routes(&SiteFiles {
         root,
         config,
         groups: &groups,
@@ -340,11 +364,11 @@ fn route_index(
 /// The likeliest page of the file with this key, if it makes one.
 pub fn page_of_file(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     file: String,
 ) -> Result<Option<Page>, String> {
-    let index = route_index(&root, project, &config)?;
+    let index = route_index(&root, &project, &config)?;
     let route = index.routes_of(&file).into_iter().next();
     Ok(route.map(|route| Page {
         route: route.route,
@@ -355,11 +379,11 @@ pub fn page_of_file(
 /// The key of the file whose page is at `route`.
 pub fn file_of_page(
     root: String,
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     route: String,
 ) -> Result<Option<String>, String> {
-    let index = route_index(&root, project, &config)?;
+    let index = route_index(&root, &project, &config)?;
     Ok(index.file_at(&route).map(str::to_string))
 }
 
@@ -371,7 +395,7 @@ pub fn favicon(backend: &Backend, root: String) -> Option<String> {
 
 /// The site's address, as its own files give it.
 pub fn site_url(root: String, project: ProjectType) -> Result<Option<String>, String> {
-    resolve_site_url(&root, project_adapter(project), &NativeIo)
+    resolve_site_url(&root, &project.into(), &NativeIo)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -382,29 +406,36 @@ pub struct InsertableComponent {
     pub import: String,
 }
 
-/// Where a site's components are, if documents import them. Mobile's editor
-/// doesn't know shortcodes, and keeps them as they are.
-fn imported_from(project: ProjectType) -> Option<&'static dyn ComponentSchemaSource> {
-    let source = project_adapter(project).capabilities().component_blocks;
+/// Where the components are that a document can import. Mobile's editor doesn't
+/// know shortcodes, and keeps them as they are.
+fn imported_from(
+    project: &Project,
+    site: &SiteView,
+    document_path: &str,
+) -> Option<&'static dyn ComponentSchemaSource> {
+    let source = project.component_source(site, document_path);
     source.filter(|source| source.form() == TagForm::Jsx)
 }
 
 /// The components that can be inserted into a document.
 pub fn list_components(
     root: String,
-    project: ProjectType,
+    project: Project,
+    config: SiteConfig,
     document_path: String,
 ) -> Result<Vec<InsertableComponent>, String> {
-    list_components_from(&root, project, &document_path, &NativeIo)
+    list_components_from(&root, &project, &config, &document_path, &NativeIo)
 }
 
 pub fn list_components_from(
     root: &str,
-    project: ProjectType,
+    project: &Project,
+    config: &SiteConfig,
     document_path: &str,
     io: &dyn ProjectIo,
 ) -> Result<Vec<InsertableComponent>, String> {
-    let Some(source) = imported_from(project) else {
+    let site = SiteView { root, config, io };
+    let Some(source) = imported_from(project, &site, document_path) else {
         return Ok(Vec::new());
     };
     let components = source.list_components(root, io)?.into_iter();
@@ -429,12 +460,18 @@ pub struct ImportedComponent {
 /// The components a document's import statements name, by the names they have
 /// in it.
 pub fn imported_components(
-    project: ProjectType,
+    root: String,
+    project: Project,
     config: SiteConfig,
     document_path: String,
     statements: Vec<String>,
 ) -> BTreeMap<String, ImportedComponent> {
-    let Some(source) = imported_from(project) else {
+    let site = SiteView {
+        root: &root,
+        config: &config,
+        io: &NativeIo,
+    };
+    let Some(source) = imported_from(&project, &site, &document_path) else {
         return BTreeMap::new();
     };
     let imports = statements.iter().flat_map(|text| import_bindings(text));
@@ -454,28 +491,22 @@ pub fn imported_components(
 /// The editable props of several components. `null` for one whose schema the
 /// framework doesn't own, or whose source can't be read.
 pub fn component_fields(
-    project: ProjectType,
+    project: Project,
     config: SiteConfig,
     components: Vec<ComponentRef>,
 ) -> Vec<Option<ComponentFields>> {
-    component_fields_from(project, &config, &components, &NativeIo)
+    component_fields_from(&project, &config, &components, &NativeIo)
 }
 
 pub fn component_fields_from(
-    project: ProjectType,
+    project: &Project,
     config: &SiteConfig,
     components: &[ComponentRef],
     io: &dyn ProjectIo,
 ) -> Vec<Option<ComponentFields>> {
-    let source = imported_from(project);
     components
         .iter()
-        .map(|component| {
-            source?
-                .component_fields(component, io, Some(config))
-                .ok()
-                .flatten()
-        })
+        .map(|component| project.component_fields(component, config, io))
         .collect()
 }
 

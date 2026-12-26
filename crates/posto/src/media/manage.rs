@@ -109,7 +109,8 @@ pub fn move_media(
     cx: &mut App,
 ) -> Task<Result<bool, String>> {
     let (config, groups) = (context.config(cx), context.groups(cx));
-    let (root, entry_ids) = (context.root(cx), context.entry_ids(cx));
+    let root = context.root(cx);
+    let entry_ids = context.library_ids_of(place, cx);
     let place = place.clone();
     let work = move |left_behind| match &place {
         Place::Library { library, .. } => {
@@ -828,7 +829,8 @@ impl EditDialog {
             (MediaItem::Asset(asset), Place::Library { library, .. }, Some(fields)) => {
                 let metadata = fields.read(cx).form().draft_values();
                 let (asset, library) = (asset.clone(), library.clone());
-                let (config, entry_ids) = (self.context.config(cx), self.context.entry_ids(cx));
+                let config = self.context.config(cx);
+                let entry_ids = self.context.entry_ids(&library.collection, cx);
                 let work = move |left_behind| {
                     save_library_edit(LibraryEdit {
                         root: &root,

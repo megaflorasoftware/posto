@@ -58,10 +58,18 @@ impl MediaContext {
         self.site.read(cx).data.schemas.config.clone()
     }
 
-    /// How the framework names a library's entries.
-    pub fn entry_ids(&self, cx: &App) -> &'static dyn EntryIdSource {
-        let capabilities = self.site.read(cx).data.adapter().capabilities();
-        capabilities.entry_ids.unwrap_or(&PATH_ENTRY_IDS)
+    /// How a library's entries are named.
+    pub fn entry_ids(&self, library: &str, cx: &App) -> &'static dyn EntryIdSource {
+        let data = &self.site.read(cx).data;
+        data.project.library_ids(&data.schemas.config, library)
+    }
+
+    /// The same for a place that may be a library. A folder has no entries.
+    fn library_ids_of(&self, place: &browser::Place, cx: &App) -> &'static dyn EntryIdSource {
+        match place {
+            browser::Place::Library { library, .. } => self.entry_ids(&library.collection, cx),
+            browser::Place::Folder(_) => &PATH_ENTRY_IDS,
+        }
     }
 
     pub fn groups(&self, cx: &App) -> Arc<Vec<FileGroup>> {

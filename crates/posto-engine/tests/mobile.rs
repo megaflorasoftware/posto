@@ -4,8 +4,8 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentRef, InvalidationScope};
 use posto_core::project::detect::{detect_project, ProjectType};
-use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::{RouteIndex, SiteFiles};
+use posto_core::project::Project;
 use posto_core::schema::matching::match_entry;
 use posto_core::{DirFile, Field, FileEntry, FileGroup, PathKind, ProjectIo, SiteConfig};
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
@@ -77,11 +77,12 @@ fn the_demo_answers_what_rust_does() {
     let io = DemoFiles(serde_json::from_str(&files).expect("files"));
     let project = mobile::load_project_from(ROOT, &io).expect("project");
     assert_eq!(project.error, None);
-    let kind = project.project.kind;
+    let own = Project::from(&project.project);
     let document = format!("{ROOT}/src/blog/post.mdx");
-    let list = mobile::list_components_from(ROOT, kind, &document, &io).expect("components");
+    let list = mobile::list_components_from(ROOT, &own, &project.config, &document, &io)
+        .expect("components");
     let refs: Vec<ComponentRef> = list.iter().map(|listed| listed.component.clone()).collect();
-    let fields = mobile::component_fields_from(kind, &project.config, &refs, &io);
+    let fields = mobile::component_fields_from(&own, &project.config, &refs, &io);
     let fields: BTreeMap<_, _> = refs
         .iter()
         .map(|component| &component.path)
@@ -139,7 +140,7 @@ fn real_sites_get_what_desktop_has() {
         };
         // As `SiteData::load` in the desktop app.
         let project = detect_project(root, &NativeIo).expect("project");
-        let adapter = project_adapter(project.kind);
+        let adapter = &Project::from(project.kind);
         let schemas = Schemas::load(root, adapter, &NativeIo, None);
         let mut groups = load_physical_groups(root).expect("files");
         groups.extend(load_data_groups(root, Some(&schemas.config)));
@@ -201,7 +202,7 @@ fn real_sites_get_what_desktop_has() {
         for file in &files {
             let ask = |file: &str| {
                 let root = root.to_string();
-                mobile::page_of_file(root, project.kind, config.clone(), file.to_string())
+                mobile::page_of_file(root, (&project).into(), config.clone(), file.to_string())
             };
             let page = ask(file).expect("page");
             let desktop = index.routes_of(file).into_iter().next();
@@ -255,12 +256,12 @@ fn a_site_comes_with_everything_it_defines() {
     );
     let ask = |file: &str| {
         let (root, config) = (site.root.clone(), project.config.clone());
-        mobile::page_of_file(root, ProjectType::Hugo, config, site.at(file)).expect("page")
+        mobile::page_of_file(root, ProjectType::Hugo.into(), config, site.at(file)).expect("page")
     };
     let page = ask("content/posts/one.md").expect("page");
     assert_eq!(page.route.trim_end_matches('/'), "/posts/one");
     let (root, config) = (site.root.clone(), project.config.clone());
-    let file = mobile::file_of_page(root, ProjectType::Hugo, config, page.route);
+    let file = mobile::file_of_page(root, ProjectType::Hugo.into(), config, page.route);
     assert_eq!(file.expect("file"), Some(site.at("content/posts/one.md")));
     let ignored = json["watch"]["ignore"].as_array().expect("rules");
     assert!(ignored.iter().any(|rule| rule["path"] == "public"));
@@ -335,7 +336,12 @@ fn a_changed_file_says_what_to_read_again() {
     let config = loaded(&site);
     let affected = |path: &str| {
         let paths = vec![site.at(path)];
-        mobile::affected_by(site.root.clone(), ProjectType::Hugo, config.clone(), paths)
+        mobile::affected_by(
+            site.root.clone(),
+            ProjectType::Hugo.into(),
+            config.clone(),
+            paths,
+        )
     };
     assert_eq!(
         affected(".posto/collections/posts.json"),
@@ -362,8 +368,14 @@ fn links_to_a_renamed_page_follow_it() {
     let config = loaded(&site);
     let path = site.at("content/posts/one.md");
     let name = "two.md".to_string();
-    let renamed =
-        mobile::rename_entry(site.root.clone(), ProjectType::Hugo, config, path, name).unwrap();
+    let renamed = mobile::rename_entry(
+        site.root.clone(),
+        ProjectType::Hugo.into(),
+        config,
+        path,
+        name,
+    )
+    .unwrap();
     assert_eq!(renamed.path, site.at("content/posts/two.md"));
     let problem = renamed.problem.expect("a link that stays");
     assert!(problem.contains("content/links.md") && !problem.contains("about.md"));
@@ -383,7 +395,7 @@ fn a_new_folder_can_be_a_collection() {
     ]);
     let config = loaded(&site);
     let derives = |path: &str| {
-        let kind = ProjectType::Eleventy;
+        let kind = Project::from(ProjectType::Eleventy);
         mobile::affected_by(site.root.clone(), kind, config.clone(), vec![site.at(path)])
             .contains(&InvalidationScope::DerivedConfig)
     };
@@ -401,7 +413,8 @@ fn a_documents_components_are_found_through_its_imports() {
         ("src/components/Card.astro", card),
     ]);
     let imported = mobile::imported_components(
-        ProjectType::Astro,
+        site.root.clone(),
+        ProjectType::Astro.into(),
         SiteConfig::default(),
         site.at("src/content/posts/a.mdx"),
         vec![
@@ -435,11 +448,14 @@ fn shortcodes_are_not_components_there() {
         assert_eq!(project.project.kind, kind);
         assert!(!project.capabilities.component_blocks);
         let document = site.at("content/a.md");
-        let listed = mobile::list_components(site.root.clone(), kind, document.clone());
+        let (root, own) = (site.root.clone(), Project::from(kind));
+        let config = SiteConfig::default();
+        let listed =
+            mobile::list_components(root.clone(), own.clone(), config.clone(), document.clone());
         assert_eq!(listed.expect("components"), []);
         let statements = vec!["import note from './note';".to_string()];
-        let config = SiteConfig::default();
-        let imported = mobile::imported_components(kind, config.clone(), document, statements);
+        let imported =
+            mobile::imported_components(root, own.clone(), config.clone(), document, statements);
         assert!(imported.is_empty());
         let shortcode = ComponentRef {
             name: "figure".into(),
@@ -447,7 +463,7 @@ fn shortcodes_are_not_components_there() {
             export: None,
         };
         assert_eq!(
-            mobile::component_fields(kind, config, vec![shortcode]),
+            mobile::component_fields(own, config, vec![shortcode]),
             [None]
         );
     }
@@ -476,10 +492,16 @@ fn references_offer_the_entries_a_collection_has() {
     let files = listing.groups.iter().flat_map(|group| &group.files);
     let files = serde_json::to_value(files.collect::<Vec<_>>()).expect("json");
     let files: Vec<FileEntry> = serde_json::from_value(files).expect("files");
-    let offered = |project, field: &Field| {
-        let (root, config) = (site.root.clone(), config.content[0].clone());
-        let options =
-            mobile::reference_options(root, project, config, field.clone(), files.clone());
+    let offered = |project: ProjectType, field: &Field| {
+        let (root, collection) = (site.root.clone(), config.content[0].clone());
+        let options = mobile::reference_options(
+            root,
+            project.into(),
+            config.clone(),
+            collection,
+            field.clone(),
+            files.clone(),
+        );
         let options = options.into_iter();
         options
             .map(|option| (option.value, option.label))
@@ -501,7 +523,7 @@ fn references_offer_the_entries_a_collection_has() {
         let values = json!({ "title": "Eve" }).as_object().cloned();
         mobile::create_referenced_entry(
             site.root.clone(),
-            ProjectType::Astro,
+            ProjectType::Astro.into(),
             config.clone(),
             "authors".into(),
             field.clone(),
@@ -522,8 +544,8 @@ fn new_files_have_the_sites_frontmatter() {
         ..FileGroup::default()
     };
     let made = |entry: CreatedEntry| (std::fs::read_to_string(&entry.path).expect("made"), entry);
-    let kind = ProjectType::Hugo;
-    let file = mobile::create_file(site.root.clone(), kind, config.clone(), group);
+    let kind = Project::from(ProjectType::Hugo);
+    let file = mobile::create_file(site.root.clone(), kind.clone(), config.clone(), group);
     let (content, file) = made(file.expect("a file"));
     assert_eq!(file.path, site.at("content/posts/untitled.md"));
     // What Hugo starts a page with, in the site's format.
@@ -537,7 +559,14 @@ fn new_files_have_the_sites_frontmatter() {
         let (root, config) = (site.root.clone(), config.clone());
         let field = json!({ "name": "post", "type": "reference" });
         let field = serde_json::from_value(field).expect("field");
-        mobile::create_referenced_entry(root, kind, config, collection.into(), field, values)
+        mobile::create_referenced_entry(
+            root,
+            kind.clone(),
+            config,
+            collection.into(),
+            field,
+            values,
+        )
     };
     // `one.md` is taken.
     let made = entry("posts").expect("entry");
@@ -680,7 +709,7 @@ fn an_entry_that_is_a_folder_is_listed_as_one_and_made_with_its_files() {
         path: site.at("content/trips"),
         ..FileGroup::default()
     };
-    let made = mobile::create_file(site.root.clone(), ProjectType::Hugo, config, group);
+    let made = mobile::create_file(site.root.clone(), ProjectType::Hugo.into(), config, group);
     let made = made.expect("made");
     assert_eq!(made.path, site.at("content/trips/untitled/index.md"));
     let copied = std::fs::read_to_string(site.at("content/trips/untitled/cover.jpg"));
@@ -710,7 +739,7 @@ fn entries_of_data_files_are_made_and_deleted_in_place() {
         data_collection: group.data_collection.clone(),
         ..FileGroup::default()
     };
-    let kind = ProjectType::Jekyll;
+    let kind = Project::from(ProjectType::Jekyll);
     let made = mobile::create_file(site.root.clone(), kind, config.clone(), asked);
     let made = made.expect("made").data_entry.expect("an entry");
     let read = || std::fs::read_to_string(site.at("_data/people.yml")).expect("people");
@@ -733,8 +762,13 @@ fn renaming_an_entry_takes_all_of_it_along() {
     let config = loaded(&site);
     let rename = |path: &str, name: &str| {
         let (root, config) = (site.root.clone(), config.clone());
-        let done =
-            mobile::rename_entry(root, ProjectType::Hugo, config, site.at(path), name.into());
+        let done = mobile::rename_entry(
+            root,
+            ProjectType::Hugo.into(),
+            config,
+            site.at(path),
+            name.into(),
+        );
         done.expect("answer")
     };
     let exists = |path: &str| Path::new(&site.at(path)).exists();
@@ -781,7 +815,7 @@ fn a_name_follows_its_template() {
     let regenerate = |content: &str| {
         let (root, config) = (site.root.clone(), config.clone());
         let (content, template) = (content.to_string(), "{fields.title|slug}-x.md".to_string());
-        let kind = ProjectType::Hugo;
+        let kind = Project::from(ProjectType::Hugo);
         mobile::regenerate_filename(root, kind, config, two.clone(), content, template)
     };
     let broken = regenerate("+++\ntitle = \n+++\n").expect("answer");
@@ -803,7 +837,7 @@ fn a_jekyll_post_keeps_its_date_and_one_without_is_reported() {
     assert!(diagnostics[0].message.contains("_posts/lost.md"));
     let renamed = mobile::rename_entry(
         site.root.clone(),
-        ProjectType::Jekyll,
+        ProjectType::Jekyll.into(),
         project.config,
         site.at("_posts/2024-01-05-a.md"),
         "b.md".into(),
@@ -892,7 +926,7 @@ fn a_site_comes_with_what_is_wrong_with_it() {
     let notices = |site: &Site| {
         let project = mobile::load_project(site.root.clone()).expect("project");
         let info = detect_project(&site.root, &NativeIo).expect("project");
-        let adapter = project_adapter(info.kind);
+        let adapter = &Project::from(info.kind);
         let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
         assert_eq!(project.notices, site_notices(&info, &schemas));
         project.notices
@@ -1253,7 +1287,7 @@ fn a_librarys_images_are_saved_and_moved_with_what_refers_to_them() {
         let mut values = asset.metadata.clone();
         values.insert("alt".into(), json!(alt));
         let filename = filename.map(String::from);
-        let kind = ProjectType::Astro;
+        let kind = Project::from(ProjectType::Astro);
         mobile::save_library_image(
             root,
             kind,
@@ -1284,7 +1318,7 @@ fn a_librarys_images_are_saved_and_moved_with_what_refers_to_them() {
 
     let moved = mobile::move_library_images(
         site.root.clone(),
-        ProjectType::Astro,
+        ProjectType::Astro.into(),
         config.clone(),
         "photos".into(),
         vec![site.at("src/photos/port.yaml")],
@@ -1488,7 +1522,7 @@ fn an_edit_after_a_rename_keeps_the_pages_own_links() {
     let config = loaded(&site);
     let path = site.at("src/pages/one.md");
     let (root, name) = (site.root.clone(), "two.md".to_string());
-    let renamed = mobile::rename_entry(root, ProjectType::Astro, config, path, name);
+    let renamed = mobile::rename_entry(root, ProjectType::Astro.into(), config, path, name);
     let path = renamed.expect("renamed").path;
     let followed = before.replace("/one/", "/two/");
     assert_eq!(std::fs::read_to_string(&path).expect("file"), followed);

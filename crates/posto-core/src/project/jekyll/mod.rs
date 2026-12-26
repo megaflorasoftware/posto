@@ -6,9 +6,9 @@ mod routes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::paths::{folder_of, joined};
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, InvalidationRule, InvalidationScope, NewEntry, ProjectAdapter,
-    StartingContent,
+use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::content_source::{
+    BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
 use crate::project::conventions::{keeping_date, like_siblings, starting_with, DATED};
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
@@ -17,7 +17,6 @@ use crate::project::layout::SiteLayout;
 use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
-use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset, Utc};
 use config::{
@@ -49,6 +48,10 @@ impl ProjectAdapter for JekyllAdapter {
         ProjectType::Jekyll
     }
 
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        Some(&JEKYLL_ADAPTER)
+    }
+
     fn markers(&self) -> Vec<Marker> {
         // Hexo's config is named like Jekyll's.
         let is_own = |found: &FoundConfig| {
@@ -61,18 +64,6 @@ impl ProjectAdapter for JekyllAdapter {
 
     fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
         jekyll_layout(root, io, &jekyll_output(root, io))
-    }
-
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        load_jekyll_config(root, io)
-    }
-
-    fn body_syntax(&self, path: &str, shortcodes: &Arc<Shortcodes>) -> BodySyntax {
-        BodySyntax::for_markdown(path, TemplateSyntax::LIQUID, Some(shortcodes))
     }
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
@@ -112,6 +103,24 @@ impl ProjectAdapter for JekyllAdapter {
     /// Jekyll leaves out a post of a day that hasn't begun by the site's clock.
     fn now(&self, root: &str, io: &dyn ProjectIo) -> DateTime<FixedOffset> {
         JekyllSite::read(root, io).local(Utc::now())
+    }
+}
+
+impl ContentSource for JekyllAdapter {
+    fn name(&self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    fn load_derived_config(
+        &self,
+        root: &str,
+        io: &dyn ProjectIo,
+    ) -> Result<Option<DerivedConfig>, String> {
+        load_jekyll_config(root, io)
+    }
+
+    fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
+        BodySyntax::for_markdown(file.path, TemplateSyntax::LIQUID, Some(file.shortcodes))
     }
 
     /// The layout that the others have. Without one, a post is a bare text.
@@ -177,7 +186,7 @@ impl ProjectAdapter for JekyllAdapter {
         Some(PageNames {
             folders: vec![JekyllSite::read(root, io).folder("source", "")],
             links: &LINKS,
-            of: names_of,
+            of: Arc::new(names_of),
         })
     }
 

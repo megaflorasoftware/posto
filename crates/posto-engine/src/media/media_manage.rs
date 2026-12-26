@@ -20,7 +20,7 @@ use crate::file_paths::names_for_question;
 use posto_backend::media::deletes::DeleteIntent;
 use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::media::sources::cdn_object_for_url;
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{CdnSource, FileGroup, MediaLibrary, PathSegment, SiteConfig};
 use serde_json::{Map, Value};
@@ -559,7 +559,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         .unwrap_or_default();
     let plan = plan_with(ImageLibraryRelocation {
         old_entry_id: asset.entry_id.clone(),
-        new_entry_id: entry_ids.derive(relative_metadata, None),
+        new_entry_id: entry_ids.derive(&EntryFile::at(relative_metadata)),
         old_image_path: image_path.clone(),
         new_image_path: target_image_path.clone(),
         new_alt: metadata_alt(&next_metadata),

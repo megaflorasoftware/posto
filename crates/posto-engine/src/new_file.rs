@@ -8,7 +8,8 @@ use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
 use posto_core::js::scalar_string;
-use posto_core::project::adapter::{NewEntry, ProjectAdapter};
+use posto_core::project::content_source::NewEntry;
+use posto_core::project::Project;
 use posto_core::schema::filename::{
     bundle_pattern, collection_extension, date_tokens, entry_filename_pattern, generate_filename,
     new_entry_values_at, renamed_filename, renamed_folder,
@@ -17,7 +18,7 @@ use posto_core::schema::frontmatter_fields;
 use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
     belongs, bundle_folder, collection_folder, match_collection_for_dir, match_entry,
-    new_entry_folder, path_in_collection,
+    new_entry_folder,
 };
 use posto_core::schema::usage::fields_in;
 use posto_core::{
@@ -27,7 +28,7 @@ use posto_core::{
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::cell::LazyCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 /// A file to create.
@@ -57,32 +58,34 @@ impl NewFile {
 pub struct NewFileSite<'a> {
     pub root: &'a str,
     pub config: &'a SiteConfig,
-    pub adapter: &'a dyn ProjectAdapter,
+    pub project: &'a Project,
     pub io: &'a dyn ProjectIo,
 }
 
-/// The ID that an entry's values give it. Astro makes text of a number.
-pub(crate) fn own_slug(values: &Map<String, Value>) -> Option<String> {
-    let slug = values.get("slug").map(scalar_string);
-    slug.filter(|slug| !slug.is_empty())
+/// The values of an entry that its ID can depend on, as they're listed with
+/// files. Astro makes text of a number.
+pub(crate) fn scalars(values: &Map<String, Value>) -> BTreeMap<String, String> {
+    let values = values.iter().filter(|(_, value)| is_scalar(value));
+    values
+        .map(|(key, value)| (key.clone(), scalar_string(value)))
+        .collect()
+}
+
+fn is_scalar(value: &Value) -> bool {
+    matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
 
 /// The entry that a file at `to` would share its ID with, among `others`: to
 /// the framework, only one of them would be there. `from` is where the file is
-/// now, if it's there already, and `slug` the ID that it gives itself.
+/// now, if it's there already, and `fields` what it has in its frontmatter.
 pub(crate) fn same_entry<'a>(
     (root, config): (&str, &SiteConfig),
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     from: Option<&str>,
     to: &str,
-    slug: Option<&str>,
+    fields: Option<&BTreeMap<String, String>>,
     others: impl Iterator<Item = &'a FileEntry> + Clone,
 ) -> Option<&'a FileEntry> {
-    let ids = adapter.capabilities().entry_ids?;
-    let id = |collection: &Collection, path: &str, slug: Option<&str>| {
-        let relative = path_in_collection(collection, root, path);
-        ids.unique(relative.unwrap_or(path), slug)
-    };
     let goes_along = |path: &str| {
         from.is_some_and(|from| {
             let (own, _) = moves_with(from, to);
@@ -97,17 +100,14 @@ pub(crate) fn same_entry<'a>(
             && belongs(collection, root, to)
     });
     collections.find_map(|collection| {
-        let new = id(collection, to, slug);
-        if from.is_some_and(|from| id(collection, from, slug) == new) {
+        let ids = project.entry_ids(root, config, collection)?;
+        let new = ids.unique(to, fields);
+        if from.is_some_and(|from| ids.unique(from, fields) == new) {
             return None;
         }
         others.clone().find(|file| {
-            let own = file.frontmatter.as_ref();
-            let own = own
-                .and_then(|values| values.get("slug"))
-                .map(String::as_str);
             belongs(collection, root, &file.path)
-                && id(collection, &file.path, own) == new
+                && ids.unique(&file.path, file.frontmatter.as_ref()) == new
                 && !goes_along(&file.path)
         })
     })
@@ -183,7 +183,7 @@ pub fn build_new_file(
     let Some(entry) = entry else {
         return Ok(untitled(group, format));
     };
-    let now = site.adapter.now(site.root, site.io);
+    let now = site.project.now(site.root, site.io);
     let values = new_entry_values_at(now, entry_filename_pattern(entry), entry);
     let file = new_entry_file(site, entry, group, &values, format);
     // Only `.posto` gives a collection without a schema of its own defaults.
@@ -230,7 +230,7 @@ fn start_entry(
 ) -> Result<NewFile, String> {
     let in_site = |path: &str| format!("{}/{path}", site.root);
     let relative = file.path.strip_prefix(&format!("{}/", site.root));
-    let starting = site.adapter.starting_content(
+    let starting = site.project.starting_content(
         &NewEntry {
             root: site.root,
             config: site.config,
@@ -238,7 +238,7 @@ fn start_entry(
             path: relative.unwrap_or(&file.path),
             values,
             format,
-            now: site.adapter.now(site.root, site.io),
+            now: site.project.now(site.root, site.io),
         },
         site.io,
     )?;
@@ -313,7 +313,7 @@ pub fn new_entry_file(
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
     let pattern = entry_filename_pattern(entry);
-    let dates = date_tokens(site.adapter.now(site.root, site.io));
+    let dates = date_tokens(site.project.now(site.root, site.io));
     let generated = generate_filename(pattern, entry, values, Some(&dates));
     let generated = crate::date_values::js_trim(&generated);
     // A template over empty fields can expand to "", "/" or a bare ".mdx",
@@ -353,27 +353,26 @@ pub fn new_entry_file(
         Some((_, file)) => format!("{name}/{file}"),
         None => name.to_string(),
     };
-    let slug = own_slug(values);
-    let slug = slug.as_deref();
-    let others = LazyCell::new(|| with_slugs(site, entry, group));
+    let fields = scalars(values);
+    let others = LazyCell::new(|| with_fields(site, entry, group));
     let name = dedupe_filename(&name, |name| {
         let to = format!("{}/{}", group.path, in_bundle(name));
         let place = (site.root, site.config);
-        let same = || same_entry(place, site.adapter, None, &to, slug, others.iter());
+        let same = || same_entry(place, site.project, None, &to, Some(&fields), others.iter());
         taken.contains(name) || same().is_some()
     });
     entry_at(entry, group, in_bundle(&name), values, format)
 }
 
-/// The entries in a folder, with the IDs that they give themselves.
-fn with_slugs(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<FileEntry> {
+/// The entries in a folder, with what their IDs can depend on.
+fn with_fields(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<FileEntry> {
     let files = group.files.iter();
     let files = files.filter(|file| {
-        site.adapter.capabilities().entry_ids.is_some()
+        site.project.names_entries(site.config, &entry.name)
             && belongs(entry, site.root, &file.path)
             && can_have_frontmatter(&file.path)
     });
-    let with_slug = files.map(|file| {
+    let with_fields = files.map(|file| {
         let read = site.io.front_matter(&file.path);
         let scalars = read.map(|read| read.scalars.iter().cloned().collect());
         FileEntry {
@@ -385,7 +384,7 @@ fn with_slugs(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<F
         .files
         .iter()
         .filter(|file| !can_have_frontmatter(&file.path));
-    with_slug.chain(others.cloned()).collect()
+    with_fields.chain(others.cloned()).collect()
 }
 
 /// `trip` of `trip.fr.md`, and of the folder `trip`.
@@ -516,9 +515,10 @@ impl<'a> EntryName<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_core::project::adapter::StartingContent;
-    use posto_core::project::generic::GENERIC_ADAPTER;
-    use posto_core::FileEntry;
+    use posto_core::project::content_source::{BodyFile, ContentSource, StartingContent};
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::registry::project_adapter;
+    use posto_core::{BodySyntax, FileEntry};
     use serde_json::json;
 
     fn config(entry: Value) -> SiteConfig {
@@ -526,10 +526,11 @@ mod tests {
     }
 
     fn site(config: &SiteConfig) -> NewFileSite<'_> {
+        static GENERIC: LazyLock<Project> = LazyLock::new(|| ProjectType::Generic.into());
         NewFileSite {
             root: "/site",
             config,
-            adapter: &GENERIC_ADAPTER,
+            project: &GENERIC,
             io: &posto_backend::NativeIo,
         }
     }
@@ -826,12 +827,17 @@ mod tests {
         }
     }
 
-    /// An adapter whose site has a template for new entries.
-    struct Templated(&'static str);
+    const TEMPLATE: &str = "+++\n# About\ntitle = 'From the template'\n+++\nText\n";
 
-    impl ProjectAdapter for Templated {
-        fn output_paths(&self, _: &str, _: &dyn ProjectIo) -> Vec<String> {
-            Vec::new()
+    /// A source that has a template for new entries.
+    struct Templated;
+
+    impl ContentSource for Templated {
+        fn name(&self) -> &'static str {
+            "templated"
+        }
+        fn body_syntax(&self, _: &BodyFile) -> BodySyntax {
+            BodySyntax::MARKDOWN
         }
         fn starting_content(
             &self,
@@ -840,49 +846,10 @@ mod tests {
         ) -> Result<Option<StartingContent>, String> {
             assert_eq!(entry.path, "posts/untitled.md");
             Ok(Some(StartingContent {
-                content: self.0.into(),
+                content: TEMPLATE.into(),
                 files: vec![("templates/a.jpg".into(), "posts/a.jpg".into())],
                 notices: vec!["Something was left out.".into()],
             }))
-        }
-        fn kind(&self) -> posto_core::project::detect::ProjectType {
-            GENERIC_ADAPTER.kind()
-        }
-        fn layout(
-            &self,
-            root: &str,
-            io: &dyn ProjectIo,
-        ) -> posto_core::project::layout::SiteLayout {
-            GENERIC_ADAPTER.layout(root, io)
-        }
-        fn markers(&self) -> Vec<posto_core::project::detect::Marker> {
-            Vec::new()
-        }
-        fn body_syntax(
-            &self,
-            path: &str,
-            shortcodes: &std::sync::Arc<posto_core::shortcodes::Shortcodes>,
-        ) -> posto_core::BodySyntax {
-            GENERIC_ADAPTER.body_syntax(path, shortcodes)
-        }
-        fn invalidations(
-            &self,
-            _: Option<&SiteConfig>,
-        ) -> Vec<posto_core::project::adapter::InvalidationRule> {
-            Vec::new()
-        }
-        fn file_routes(
-            &self,
-            _: &posto_core::project::routes::SiteFiles,
-        ) -> Vec<posto_core::project::routes::FileRoute> {
-            Vec::new()
-        }
-        fn dev_server(
-            &self,
-            root: &str,
-            io: &dyn ProjectIo,
-        ) -> Result<posto_core::project::dev_server::FrameworkServer, String> {
-            GENERIC_ADAPTER.dev_server(root, io)
         }
     }
 
@@ -907,7 +874,7 @@ mod tests {
             let site = NewFileSite {
                 root: &root,
                 config: &config,
-                adapter: &posto_core::project::jekyll::JEKYLL_ADAPTER,
+                project: &ProjectType::Jekyll.into(),
                 io: &posto_backend::NativeIo,
             };
             let day = || {
@@ -928,7 +895,6 @@ mod tests {
 
     #[test]
     fn a_sites_own_template_starts_new_entries() {
-        const TEMPLATE: &str = "+++\n# About\ntitle = 'From the template'\n+++\nText\n";
         let mut config = config(json!({
             "name": "posts", "type": "collection", "path": "posts", "filenameFallback": "{primary}.md",
             "fields": [
@@ -936,11 +902,20 @@ mod tests {
                 {"name": "status", "type": "string", "default": "new"}
             ]
         }));
+        let origin = posto_core::Origin {
+            source: "templated".into(),
+            name: None,
+        };
+        config.sources.insert("posts".into(), origin);
+        let project = Project::new(
+            project_adapter(ProjectType::Generic),
+            [&Templated as &dyn ContentSource],
+        );
         let build = |config: &SiteConfig, values: Option<Value>| {
             let site = NewFileSite {
                 root: "/site",
                 config,
-                adapter: &Templated(TEMPLATE),
+                project: &project,
                 io: &posto_backend::NativeIo,
             };
             let group = group("/site/posts", &[]);
@@ -949,7 +924,7 @@ mod tests {
                 None => build_new_file(site, &group, format),
                 Some(values) => {
                     let values = values.as_object().expect("values");
-                    // The name comes from the title, which the adapter checks.
+                    // The name comes from the title, which the source checks.
                     build_filled_file(site, &config.content[0], &group, values, format)
                 }
             }

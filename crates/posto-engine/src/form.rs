@@ -41,7 +41,7 @@ use posto_core::project::data_document::{
     ParsedDataDocument,
 };
 use posto_core::project::entry_identity::{entry_at, find_entry, follow_entry, EntryProblem};
-use posto_core::project::entry_ids::EntryIdSource;
+use posto_core::project::Project;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{new_entry_extension, new_entry_folder, takes_entries};
@@ -132,7 +132,7 @@ pub struct FormContext<'a> {
     pub config: &'a SiteConfig,
     pub root: &'a str,
     pub groups: &'a [FileGroup],
-    pub entry_ids: Option<&'a dyn EntryIdSource>,
+    pub project: &'a Project,
     /// Shows the controls that write `.posto` settings.
     pub developer_mode: bool,
     /// Those worked out before for the same site. `None` starts anew.
@@ -635,10 +635,12 @@ fn image_library<'a>(
     field: &Field,
     context: &FormContext,
 ) -> Option<&'a MediaLibrary> {
-    if field.options.id_scheme != Some(IdScheme::Framework) || context.entry_ids.is_none() {
+    let collection = field.options.collection.as_ref()?;
+    if field.options.id_scheme != Some(IdScheme::Framework)
+        || !context.project.names_entries(config, collection)
+    {
         return None;
     }
-    let collection = field.options.collection.as_ref()?;
     config
         .media_libraries
         .iter()
@@ -2183,6 +2185,7 @@ fn set_nested(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::project::detect::ProjectType;
     use serde_json::json;
 
     fn fields(value: Value) -> Vec<Field> {
@@ -2201,11 +2204,12 @@ mod tests {
     }
 
     fn context(config: &SiteConfig) -> FormContext<'_> {
+        static GENERIC: LazyLock<Project> = LazyLock::new(|| ProjectType::Generic.into());
         FormContext {
             config,
             root: "/site",
             groups: &[],
-            entry_ids: None,
+            project: &GENERIC,
             developer_mode: true,
             choices: None,
         }

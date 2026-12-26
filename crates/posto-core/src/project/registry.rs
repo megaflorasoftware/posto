@@ -1,8 +1,12 @@
-//! The frameworks that Posto knows. This list is the only one: what each is
-//! recognized by and does is up to its adapter.
+//! The frameworks and content libraries that Posto knows. These lists are the
+//! only ones: what each is recognized by and does is up to itself.
 
 use crate::project::adapter::ProjectAdapter;
+use crate::project::app_frameworks::{
+    NEXT, NUXT, REACT_ROUTER, SOLID_START, SVELTEKIT, TANSTACK_START, VITE,
+};
 use crate::project::astro::ASTRO_ADAPTER;
+use crate::project::content_source::ContentSource;
 use crate::project::eleventy::ELEVENTY_ADAPTER;
 use crate::project::generic::GENERIC_ADAPTER;
 use crate::project::hugo::HUGO_ADAPTER;
@@ -11,7 +15,7 @@ use crate::project::zola::ZOLA_ADAPTER;
 use serde::{Deserialize, Serialize};
 
 macro_rules! project_types {
-    ($($kind:ident $name:literal => $adapter:ident,)*) => {
+    ($($kind:ident $name:literal $label:literal => $adapter:ident,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum ProjectType {
             $(#[serde(rename = $name)] $kind,)*
@@ -29,7 +33,7 @@ macro_rules! project_types {
 
             fn label(self) -> &'static str {
                 match self {
-                    $(Self::$kind => stringify!($kind),)*
+                    $(Self::$kind => $label,)*
                 }
             }
         }
@@ -44,13 +48,24 @@ macro_rules! project_types {
 
 // Of two that a folder says as much for, the first counts.
 project_types! {
-    Astro "astro" => ASTRO_ADAPTER,
-    Eleventy "eleventy" => ELEVENTY_ADAPTER,
-    Hugo "hugo" => HUGO_ADAPTER,
-    Jekyll "jekyll" => JEKYLL_ADAPTER,
-    Zola "zola" => ZOLA_ADAPTER,
-    Generic "generic" => GENERIC_ADAPTER,
+    Astro "astro" "Astro" => ASTRO_ADAPTER,
+    Eleventy "eleventy" "Eleventy" => ELEVENTY_ADAPTER,
+    Hugo "hugo" "Hugo" => HUGO_ADAPTER,
+    Jekyll "jekyll" "Jekyll" => JEKYLL_ADAPTER,
+    Zola "zola" "Zola" => ZOLA_ADAPTER,
+    Next "next" "Next.js" => NEXT,
+    Nuxt "nuxt" "Nuxt" => NUXT,
+    SvelteKit "sveltekit" "SvelteKit" => SVELTEKIT,
+    TanStackStart "tanstack-start" "TanStack Start" => TANSTACK_START,
+    ReactRouter "react-router" "React Router" => REACT_ROUTER,
+    SolidStart "solid-start" "SolidStart" => SOLID_START,
+    Vite "vite" "Vite" => VITE,
+    Generic "generic" "Generic" => GENERIC_ADAPTER,
 }
+
+/// Sources that any framework's site can have besides the framework's own. The
+/// first of two with a collection of the same name keeps the name.
+pub const CONTENT_LIBRARIES: &[&dyn ContentSource] = &[];
 
 impl ProjectType {
     /// The framework's name, if it is one.

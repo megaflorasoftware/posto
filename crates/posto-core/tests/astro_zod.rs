@@ -3,11 +3,11 @@
 
 mod project_support;
 
-use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::astro::config_source::load_content_config;
 use posto_core::project::astro::content_config::ContentConfig;
 use posto_core::project::astro::json_schema::{entry_fields, schema_fields};
 use posto_core::project::astro::{load_astro_derived_config, ASTRO_ADAPTER};
+use posto_core::project::content_source::ContentSource as _;
 use posto_core::{Field, SiteConfig};
 use project_support::{read_fixture, MemoryIo};
 use std::collections::BTreeMap;

@@ -4,7 +4,7 @@ use posto_backend::paths::PathExt as _;
 use posto_backend::NativeIo;
 use posto_core::project::adapter::InvalidationScope;
 use posto_core::project::detect::ProjectType;
-use posto_core::project::registry::project_adapter;
+use posto_core::project::Project;
 use posto_core::{Collection, SiteConfig};
 use posto_engine::changes::affected_by;
 use posto_engine::data_entries::{add_data_entry, remove_data_entry_from};
@@ -37,8 +37,8 @@ impl Site {
     }
 
     fn config(&self) -> SiteConfig {
-        let adapter = project_adapter(ProjectType::Generic);
-        let schemas = Schemas::load(&self.root, adapter, &NativeIo, None);
+        let project = &Project::from(ProjectType::Generic);
+        let schemas = Schemas::load(&self.root, project, &NativeIo, None);
         assert_eq!(schemas.error, None);
         (*schemas.config).clone()
     }
@@ -164,8 +164,8 @@ fn the_file_can_change_how_its_entries_are_told_apart() {
     let (site, _) = described("menu.json", NAV, json!({}));
     let config = site.config();
     let changed = [format!("{}/menu.json", site.root)];
-    let adapter = project_adapter(ProjectType::Generic);
-    let affected = affected_by(&site.root, adapter, &config, &changed);
+    let project = &Project::from(ProjectType::Generic);
+    let affected = affected_by(&site.root, project, &config, &changed);
     assert!(affected.contains(&InvalidationScope::DerivedConfig));
     site.write("menu.json", r#"[{"id": "a", "label": "A"}]"#);
     let data_file = site.config().content.remove(0).data_file;
@@ -209,8 +209,8 @@ fn places_that_are_not_there_are_reported() {
     let config = site.config();
     site.write("content/_index.md", "Home\n");
     let added = [format!("{}/content/_index.md", site.root)];
-    let adapter = project_adapter(ProjectType::Generic);
-    let affected = affected_by(&site.root, adapter, &config, &added);
+    let project = &Project::from(ProjectType::Generic);
+    let affected = affected_by(&site.root, project, &config, &added);
     assert!(affected.contains(&InvalidationScope::DerivedConfig));
     assert_eq!(site.problems().len(), 3);
 }
