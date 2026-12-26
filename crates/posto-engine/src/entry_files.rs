@@ -213,7 +213,8 @@ pub fn deletion(root: &str, config: &SiteConfig, file: &FileEntry) -> Deletion {
     let Some(folder) = name.folder().filter(|_| file.data_entry.is_none()) else {
         return found;
     };
-    let is_other_page = |name: &String| name.starts_with("index.") && name != own;
+    let is_other_page =
+        |name: &String| entry.is_some_and(|entry| entry.is_index(name)) && name != own;
     if language_in_name(own, &config.languages).is_some()
         && posto_backend::fs::names_in(&folder)
             .iter()

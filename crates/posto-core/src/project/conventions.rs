@@ -330,7 +330,8 @@ pub(crate) fn like_siblings(
         // The folder's own page isn't like those in it.
         .filter(|file| {
             let own = file.path.strip_prefix(folder.trim_end_matches('/'));
-            !own.is_some_and(|own| own.starts_with("/index."))
+            let own = own.and_then(|own| own.strip_prefix('/'));
+            !own.is_some_and(|own| collection.is_index(own))
         })
         .collect();
     let day = |file: &DirFile| {

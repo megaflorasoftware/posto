@@ -56,6 +56,11 @@ describe("a site's layout", () => {
       sectionPages: true,
     };
     expect(addressInDocument(sections, section, "content/posts/a.png")).toBeNull();
+    const own = "content/posts/trip/+page.md";
+    const image = "content/posts/trip/a.png";
+    const served: SiteLayout = { ...sections, pageFiles: true };
+    expect(addressInDocument(served, own, image)).toBe("/docs/posts/trip/a.png");
+    expect(addressInDocument({ ...served, indexNames: ["+page"] }, own, image)).toBeNull();
   });
 
   test("only a source folder without an address is referred to by path", () => {

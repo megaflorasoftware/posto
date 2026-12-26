@@ -307,6 +307,8 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "dataFile": "a.md" }), "dataFile must be a JSON, YAML or TOML file"),
         (json!({ "file": "a.png" }), "file must be a Markdown, JSON, YAML or TOML file"),
         (json!({ "path": "posts", "layout": "folder" }), "layout must be one of file, bundle, mixed"),
+        (json!({ "path": "posts", "indexName": "+page.md" }), "indexName must be a file's name without its extension, such as +page"),
+        (json!({ "file": "a.md", "indexName": "page" }), "indexName isn't used: file is a single file"),
         (json!({ "path": "posts", "include": [] }), "include is empty"),
         (json!({ "path": "posts", "include": "**/*.md" }), "include must be a list"),
         (json!({ "path": "posts", "include": ["*.md", "/a.md"] }), "include[1] must be relative to path, and in it"),
@@ -625,6 +627,49 @@ fn a_template_goes_where_its_field_is() {
     assert_eq!(problems(guessed, doc), Vec::<String>::new());
 }
 
+#[test]
+fn a_collection_names_the_files_of_its_folders() {
+    let fallback = |collection: &Collection| {
+        let pattern = collection.filename_fallback.clone().unwrap();
+        (collection.index_name.clone(), pattern)
+    };
+    let page = |pattern: &str| (Some("+page".to_string()), pattern.to_string());
+    let blog =
+        defined(json!({ "path": "src/routes/blog", "layout": "bundle", "indexName": "+page" }));
+    assert_eq!(fallback(&blog), page("{primary}/+page.md"));
+    let only = json!({ "path": "app", "include": ["**/page.mdx"], "layout": "bundle", "indexName": "page" });
+    let expected = (Some("page".to_string()), "{primary}/page.mdx".to_string());
+    assert_eq!(fallback(&defined(only)), expected);
+    // Single files are entries here too, and a new one is.
+    let mixed = json!({ "path": "blog", "layout": "mixed", "indexName": "+page" });
+    assert_eq!(fallback(&defined(mixed)), page("{primary}.md"));
+    // `index` needs no saying, and changes nothing that's written today.
+    let usual = defined(json!({ "path": "blog", "layout": "bundle" }));
+    assert_eq!(fallback(&usual), (None, "{primary}.md".into()));
+
+    let derived = json!({ "content": [{ "name": "trips", "path": "trips", "guessed": true, "fields": [],
+        "layout": "mixed", "filenameFallback": "{year}-{primary}/index.mdx" }] });
+    let named = |doc: Value| {
+        let (config, found) = merged(derived.clone(), &[("trips", doc)]);
+        assert_eq!(found, Vec::<String>::new());
+        fallback(&config.content[0])
+    };
+    let expected = page("{year}-{primary}/+page.mdx");
+    assert_eq!(named(json!({ "indexName": "+page" })), expected);
+    assert_eq!(
+        named(json!({ "path": "trips", "indexName": "+page" })),
+        expected
+    );
+
+    let files = json!({ "path": "blog", "indexName": "+page" });
+    let reason = "indexName is for entries that are folders, and here each is a file. Set \
+                  \"layout\" to \"bundle\" or \"mixed\"";
+    assert_eq!(problems(json!({}), files), [reason]);
+    let wrong = json!({ "path": "blog", "layout": "bundle", "indexName": "a/b" });
+    let (config, found) = merged(json!({}), &[("posts", wrong)]);
+    assert_eq!((config.content[0].index(), found.len()), ("index", 1));
+}
+
 /// The first key that says where a collection is counts, even with a mistake.
 #[test]
 fn a_collection_is_in_one_place() {
@@ -907,7 +952,7 @@ fn the_parser_reads_every_key_the_schemas_offer() {
     let samples = json!({
         "displayName": "a", "entryName": "a", "filename": "a.md", "sort": { "by": "a" },
         "pinned": ["a"], "path": "a", "dataFile": "a.json", "file": "a.md", "include": ["*.md"],
-        "exclude": ["a.md"], "layout": "bundle", "fields": { "a": { "type": "string" } }
+        "exclude": ["a.md"], "layout": "bundle", "indexName": "+page", "fields": { "a": { "type": "string" } }
     });
     let elsewhere = ["$schema", "version"];
     for key in keys(&collection, "/properties") {

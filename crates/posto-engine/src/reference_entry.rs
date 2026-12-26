@@ -75,7 +75,7 @@ pub fn create_reference_entry(
         .ok_or("Posto doesn't know where this collection's files are.")?;
     let dir = format!("{}/{folder}", context.root);
     let dir = dir.trim_end_matches('/').to_string();
-    let group = folder_on_disk(dir);
+    let group = folder_on_disk(dir, &context.config.layout);
     let format = collection_format(context.root, collection, context.config);
     let site = NewFileSite {
         root: context.root,

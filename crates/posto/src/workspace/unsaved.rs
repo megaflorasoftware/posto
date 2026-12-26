@@ -6,6 +6,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{prelude::*, *};
+use posto_core::project::layout::SiteLayout;
 use posto_engine::editor_pane::lost_notice;
 use posto_engine::form::Unsaved;
 use std::rc::Rc;
@@ -64,6 +65,8 @@ pub fn quit(cx: &mut App) {
 /// What would be gone with a window.
 #[derive(Default)]
 struct Losses {
+    /// Which files go by the name of their folder.
+    layout: SiteLayout,
     /// By file, those that couldn't be saved.
     values: Vec<(String, Vec<Unsaved>)>,
     /// Files that couldn't be written, such as read-only ones.
@@ -76,7 +79,7 @@ impl Losses {
     }
 
     fn notice(&self) -> Option<String> {
-        lost_notice(&self.values, &self.unwritten)
+        lost_notice(&self.layout, &self.values, &self.unwritten)
     }
 }
 
@@ -84,7 +87,10 @@ impl Workspace {
     fn losses(&self, cx: &App) -> Losses {
         let file = self.session.read(cx).file();
         let unwritten = file.file_path().filter(|_| file.could_not_save());
+        let site = self.site.as_ref().map(|site| site.read(cx));
+        let layout = site.map(|site| site.data.schemas.config.layout.clone());
         Losses {
+            layout: layout.unwrap_or_default(),
             values: self.editor.read(cx).unsaved(cx),
             unwritten: unwritten
                 .map(str::to_string)
@@ -119,7 +125,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 let losses = Losses {
                     values: this.editor.read(cx).unsaved_in_site(cx),
-                    unwritten: this.losses(cx).unwritten,
+                    ..this.losses(cx)
                 };
                 let Some(notice) = losses.notice() else {
                     return go(this, window, cx);

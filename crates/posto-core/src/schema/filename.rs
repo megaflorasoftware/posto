@@ -1,6 +1,7 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
+use super::matching::is_named;
 use super::names::value_named;
 use super::validate::validate_value;
 use super::values::starting_value;
@@ -336,25 +337,20 @@ fn language_suffix(name: &str) -> Option<&str> {
     (known && region.is_none_or(is_region)).then(|| &stem[dot..])
 }
 
-/// Whether a file is its folder's own page (`index.md`), in any language. Such
-/// a name says what the file is.
-fn is_index_file(name: &str) -> bool {
-    name.starts_with("index.")
-}
-
 /// A filename template as that for a name alone, and the index file it names
 /// in a folder of that name: `{primary}` and `index.md` for
-/// `{primary}/index.md`. Other templates name a file.
-pub fn bundle_pattern(pattern: &str) -> Option<(&str, &str)> {
+/// `{primary}/index.md`, where `index` is what the collection calls those.
+/// Other templates name a file.
+pub fn bundle_pattern<'a>(pattern: &'a str, index: &str) -> Option<(&'a str, &'a str)> {
     let (folder, file) = pattern.rsplit_once('/')?;
-    let is_bundle = is_index_file(file) && !folder.contains('/');
+    let is_bundle = is_named(file, index) && !folder.contains('/');
     is_bundle.then_some((folder, file))
 }
 
 /// What a filename template calls an entry, without the file's type.
-fn stem_pattern(pattern: &str) -> &str {
+fn stem_pattern<'a>(pattern: &'a str, entry: &Collection) -> &'a str {
     static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[A-Za-z0-9]+$").unwrap());
-    let stem = bundle_pattern(pattern).map(|(folder, _)| folder);
+    let stem = bundle_pattern(pattern, entry.index()).map(|(folder, _)| folder);
     stem.unwrap_or_else(|| {
         let end = EXTENSION.find(pattern).map(|found| found.start());
         &pattern[..end.unwrap_or(pattern.len())]
@@ -368,7 +364,13 @@ pub fn renamed_folder(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    renamed(stem_pattern(pattern), entry, values, current_name, None)
+    renamed(
+        stem_pattern(pattern, entry),
+        entry,
+        values,
+        current_name,
+        None,
+    )
 }
 
 /// Filename a file should have after its frontmatter changed, per the
@@ -385,13 +387,13 @@ pub fn renamed_filename(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    if is_index_file(current_name) {
+    if entry.is_index(current_name) {
         return None;
     }
     // Where new entries are folders, a file is still named like them.
     let extension = current_name.rfind('.').filter(|dot| *dot > 0);
     let extension = extension.map_or("", |dot| &current_name[dot..]);
-    let pattern = format!("{}{extension}", stem_pattern(pattern));
+    let pattern = format!("{}{extension}", stem_pattern(pattern, entry));
     let language = language_suffix(current_name);
     renamed(&pattern, entry, values, current_name, language)
 }

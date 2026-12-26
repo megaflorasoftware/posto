@@ -223,3 +223,156 @@ fn a_slug_can_be_a_number() {
     assert_eq!(kept.problem, None);
     assert_eq!(site.short(&kept.path), "src/people/ada.md");
 }
+
+/// Everything that's done with an entry whose folder has an `index` is the same
+/// where the collection has another name for those files.
+#[test]
+fn an_entry_can_be_a_folder_with_an_index_of_any_name() {
+    for (index, settings) in [
+        (
+            "index",
+            json!({ "filename": "{fields.title|slug}/index.md" }),
+        ),
+        (
+            "+page",
+            json!({ "indexName": "+page", "filename": "{fields.title|slug}/+page.md" }),
+        ),
+        (
+            "page",
+            json!({ "indexName": "page", "filename": "{fields.title|slug}/page.md" }),
+        ),
+    ] {
+        let mut settings = settings;
+        settings["path"] = json!("src/routes/blog");
+        settings["layout"] = json!("bundle");
+        settings["fields"] = json!({ "title": { "type": "string" },
+            "related": { "type": "reference", "options": { "collection": "blog" } } });
+        let settings = settings.to_string();
+        let own = |name: &str| format!("src/routes/blog/{name}/{index}.md");
+        let (trip, french, tour) = (
+            own("trip"),
+            own("trip").replace(".md", ".fr.md"),
+            own("tour"),
+        );
+        let refers = format!(
+            "---\ntitle: Tour\nrelated: \"{trip}\"\n---\n[Trip](../trip/{index}.md) ![](../trip/a.jpg)\n"
+        );
+        let site = Site::new(
+            &[
+                ("package.json", "{}"),
+                (".posto/index.json", r#"{ "project": "generic" }"#),
+                (".posto/collections/blog.json", &settings),
+            ],
+            &[
+                (&trip, "---\ntitle: Trip\n---\n![](a.jpg)\n"),
+                (&french, "---\ntitle: Voyage\n---\n"),
+                (&tour, &refers),
+                ("src/routes/blog/trip/a.jpg", "jpg"),
+                ("src/routes/blog/trip/notes.md", "Notes\n"),
+            ],
+        );
+        assert_eq!(site.config.diagnostics, None);
+        let listed = || {
+            let listing = mobile::list_site(site.root.clone(), site.config.clone());
+            let nodes = listing.expect("listed").sidebar.nodes;
+            let blog = nodes.into_iter().find(|node| node.label == "Blog");
+            let files = blog.expect("the collection").files.into_iter();
+            let mut names: Vec<_> = files.map(|file| file.name).collect();
+            names.sort();
+            names
+        };
+        // The French one too, as nothing says which languages the site has.
+        assert_eq!(listed(), ["tour", "trip", "trip"], "{index}");
+
+        // A new one is a folder too, whose name is free.
+        let create = || {
+            let group = posto_core::FileGroup {
+                path: site.at("src/routes/blog"),
+                ..Default::default()
+            };
+            let (root, config) = (site.root.clone(), site.config.clone());
+            let made = mobile::create_file(root, site.kind, config, group);
+            site.short(&made.expect("made").path)
+        };
+        assert_eq!(create(), own("untitled"));
+        assert_eq!(create(), own("untitled-2"));
+        // Its title names the folder, and not the file in it.
+        let content = "---\ntitle: Sea Trip\n---\n".to_string();
+        let (root, config) = (site.root.clone(), site.config.clone());
+        let path = site.at(&own("untitled"));
+        let named = mobile::follow_filename_template(root, config, path, content).expect("answer");
+        assert_eq!(site.short(&named.path), own("sea-trip"));
+
+        // All of the folder moves, and what refers to it follows.
+        let (path, problem) = site.rename(&trip, "voyage");
+        assert_eq!((path, problem), (own("voyage"), None));
+        let read = |path: &str| std::fs::read_to_string(site.at(path)).expect("file");
+        let expected = refers.replace("trip/", "voyage/");
+        assert_eq!(read(&tour), expected, "{index}");
+        assert!(read("src/routes/blog/voyage/a.jpg") == "jpg");
+        assert_eq!(
+            listed(),
+            ["sea-trip", "tour", "untitled-2", "voyage", "voyage"]
+        );
+
+        // So does deleting take all of it.
+        let voyage = posto_core::FileEntry {
+            name: "voyage".into(),
+            path: site.at(&own("voyage")),
+            ..Default::default()
+        };
+        let (root, config) = (site.root.clone(), site.config.clone());
+        let deletion = mobile::entry_deletion(root, config, voyage.clone());
+        assert_eq!(deletion.folder, Some(site.at("src/routes/blog/voyage")));
+        let question = deletion.question.expect("asked").message;
+        assert!(
+            question.contains("a.jpg") && question.contains("notes.md"),
+            "{question}"
+        );
+        mobile::delete_entry(voyage, deletion.folder).expect("deleted");
+        assert!(!std::path::Path::new(&site.at("src/routes/blog/voyage")).exists());
+    }
+}
+
+/// `.posto` can't change what the framework calls an entry.
+#[test]
+fn an_index_of_another_name_is_part_of_the_frameworks_id() {
+    let mut astro = ASTRO.to_vec();
+    let settings = r#"{ "layout": "mixed", "indexName": "post" }"#;
+    astro.retain(|(path, _)| *path != ".posto/collections/people.json");
+    astro.push((".posto/collections/people.json", settings));
+    let site = Site::new(
+        &astro,
+        &[
+            ("src/people/ada/post.md", PAGE),
+            ("src/people/bob/index.md", PAGE),
+        ],
+    );
+    let field = Field {
+        kind: "reference".into(),
+        options: serde_json::from_value(json!({ "collection": "people", "idScheme": "framework" }))
+            .expect("options"),
+        ..Field::default()
+    };
+    let groups = load_physical_groups(&site.root).expect("listed");
+    let files: Vec<_> = groups.into_iter().flat_map(|group| group.files).collect();
+    let people = site
+        .config
+        .content
+        .iter()
+        .find(|entry| entry.name == "people");
+    let ids = project_adapter(site.kind).capabilities().entry_ids;
+    let options = posto_engine::form_model::reference_options(
+        &files
+            .into_iter()
+            .filter(|file| file.path.contains("/people/"))
+            .collect::<Vec<_>>(),
+        &field,
+        people,
+        &site.root,
+        ids.map(|ids| ids as &dyn posto_core::project::entry_ids::EntryIdSource),
+    );
+    let mut ids: Vec<_> = options.into_iter().map(|option| option.value).collect();
+    ids.sort();
+    assert_eq!(ids, ["ada/post", "bob"]);
+}

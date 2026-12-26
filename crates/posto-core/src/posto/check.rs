@@ -6,7 +6,8 @@
 
 use super::config::{newer_version, posto_collection_path, POSTO_CONFIG_VERSION, POSTO_INDEX_PATH};
 use super::definition::{
-    data_format, field_option_applies, is_negated, media_folder, site_path, takes_children, PLACES,
+    data_format, field_option_applies, is_index_name, is_negated, media_folder, site_path,
+    takes_children, PLACES,
 };
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
@@ -162,7 +163,7 @@ fn check_place(doc: &Map<String, Value>, report: &mut Report) {
             let reason = format!("isn't used beside {used}: a collection is in one place");
             report.add("unused-key", key, reason);
         }
-        for key in ["include", "exclude", "layout"] {
+        for key in ["include", "exclude", "layout", "indexName"] {
             if *used != "path" && doc.contains_key(key) {
                 let reason = format!("isn't used: {used} is a single file");
                 report.add("unused-key", key, reason);
@@ -186,6 +187,10 @@ fn check_place(doc: &Map<String, Value>, report: &mut Report) {
                 "must be a Markdown, JSON, YAML or TOML file",
             );
         }
+    }
+    if text("indexName").is_some_and(|name| !is_index_name(name)) {
+        let reason = "must be a file's name without its extension, such as +page";
+        report.add("bad-name", "indexName", reason);
     }
     for key in ["include", "exclude"] {
         let globs = doc.get(key).and_then(Value::as_array);

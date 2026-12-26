@@ -29,6 +29,7 @@ use gpui_kit::component::{
     WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
+use posto_core::project::layout::SiteLayout;
 use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, FileEntry, MediaLibrary, ValuePath};
@@ -345,7 +346,7 @@ impl EditorPane {
     fn stash(&mut self, cx: &App) -> Option<String> {
         let file = self.file.take()?;
         let form = file.fields.read(cx).form();
-        let notice = left_unsaved_notice(&file.path, &form.unsaved())?;
+        let notice = left_unsaved_notice(&self.layout(cx), &file.path, &form.unsaved())?;
         self.left.put(form.clone());
         Some(notice)
     }
@@ -794,14 +795,19 @@ impl EditorPane {
             .update(cx, |session, cx| session.edit_form(change, cx));
     }
 
+    fn layout(&self, cx: &App) -> SiteLayout {
+        let site = self.site.as_ref().map(|site| site.read(cx));
+        site.map(|site| site.data.schemas.config.layout.clone())
+            .unwrap_or_default()
+    }
+
     fn header(&self, cx: &App) -> EditorHeader {
         let file = self.file.as_ref();
         let site = self.site.as_ref().map(|site| site.read(cx));
-        let layout = site.map(|site| site.data.schemas.config.layout.clone());
         let data_entry = self.session.read(cx).file().data_entry();
         let mut header = editor_header(
             &site.map(|site| site.root()).unwrap_or_default(),
-            &layout.unwrap_or_default(),
+            &self.layout(cx),
             self.path(),
             self.session.read(cx).file().content(),
             file.and_then(|file| file.entry.as_ref()),

@@ -48,6 +48,8 @@ pub struct Definition {
     pub include: Option<Vec<String>>,
     pub exclude: Option<Vec<String>>,
     pub layout: Option<EntryLayout>,
+    /// What the file of an entry that is a folder is called.
+    pub index_name: Option<String>,
     /// Without a type, a field only says how the framework's own looks.
     pub fields: Vec<Field>,
 }
@@ -64,6 +66,12 @@ pub(super) fn site_path(text: &str) -> Option<String> {
         .filter(|segment| !matches!(*segment, "" | "."))
         .collect();
     (!segments.contains(&"..")).then(|| segments.join("/"))
+}
+
+/// Whether this can be what index files are called. What follows a dot is their
+/// language or extension.
+pub(super) fn is_index_name(name: &str) -> bool {
+    !js_trim(name).is_empty() && !name.contains(['.', '/', '\\'])
 }
 
 pub(crate) fn data_format(path: &str) -> Option<DataFormat> {
@@ -157,6 +165,7 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
         include: globs("include"),
         exclude: globs("exclude"),
         layout: take(doc, "layout"),
+        index_name: take(doc, "indexName").filter(|name: &String| is_index_name(name)),
         fields: doc
             .get("fields")
             .and_then(Value::as_object)
@@ -245,6 +254,7 @@ impl Definition {
             ..Collection::default()
         };
         self.locate(&mut collection, derived);
+        self.report_unused_index_name(&collection, report);
         report_untyped(&self.fields, "fields", report);
         Some(collection)
     }
@@ -264,6 +274,7 @@ impl Definition {
                 ("include", self.include.is_some()),
                 ("exclude", self.exclude.is_some()),
                 ("layout", self.layout.is_some()),
+                ("indexName", self.index_name.is_some()),
             ] {
                 if given {
                     report.add(
@@ -274,7 +285,18 @@ impl Definition {
                 }
             }
         }
+        self.report_unused_index_name(collection, report);
         adjust_fields(&mut collection.fields, &self.fields, "fields", report);
+    }
+
+    fn report_unused_index_name(&self, collection: &Collection, report: &mut Report) {
+        let is_folder = collection.kind == EntryType::Collection && collection.data_file.is_none();
+        let files = matches!(collection.layout, None | Some(EntryLayout::File));
+        if self.index_name.is_some() && is_folder && files {
+            let reason = "is for entries that are folders, and here each is a file. Set \
+                          \"layout\" to \"bundle\" or \"mixed\"";
+            report.add("unused-key", "indexName", reason);
+        }
     }
 
     /// What's said here about the location replaces what was known of it.
@@ -284,6 +306,7 @@ impl Definition {
             collection.include = None;
             collection.exclude = None;
             collection.layout = None;
+            collection.index_name = None;
             collection.kind = EntryType::Collection;
             collection.data_file = None;
             match place {
@@ -315,6 +338,11 @@ impl Definition {
         if self.include.is_some() {
             collection.include.clone_from(&self.include);
         }
+        // What the name of new entries is written with.
+        let mut index = collection.index().to_string();
+        if self.index_name.is_some() {
+            collection.index_name.clone_from(&self.index_name);
+        }
         if self.place.is_some() || self.include.is_some() {
             // These said the same of the location that was replaced.
             collection.subfolders = None;
@@ -328,9 +356,16 @@ impl Definition {
             if self.layout.is_none() && self.place.is_some() {
                 collection.layout = known.and_then(|known| known.layout);
             }
+            if self.index_name.is_none() && self.place.is_some() {
+                collection.index_name = known.and_then(|known| known.index_name.clone());
+            }
+            if let Some(known) = known {
+                index = known.index().to_string();
+            }
             let known = known.and_then(|known| known.filename_fallback.as_deref());
             let known = known.filter(|name| {
-                bundle_pattern(name).is_none() || collection.layout != Some(EntryLayout::File)
+                bundle_pattern(name, &index).is_none()
+                    || collection.layout != Some(EntryLayout::File)
             });
             let known = known.and_then(|name| name.rsplit_once('.'));
             let (name, usual) = known.unwrap_or(("{primary}", "md"));
@@ -345,6 +380,29 @@ impl Definition {
             let extension = extension.as_deref().unwrap_or(usual);
             collection.filename_fallback = Some(format!("{name}.{extension}"));
         }
+        self.name_new_folders(collection, &index);
+    }
+
+    /// Has new entries get the index name that's given, where the template for
+    /// them had `index`. A framework that has another name for those files makes
+    /// no pages of others, so without a template each entry gets a folder.
+    fn name_new_folders(&self, collection: &mut Collection, index: &str) {
+        if self.index_name.is_none() {
+            return;
+        }
+        let own = collection.index().to_string();
+        let Some(pattern) = &mut collection.filename_fallback else {
+            return;
+        };
+        let renamed = match bundle_pattern(pattern, index) {
+            Some((folder, file)) => format!("{folder}/{own}{}", &file[index.len()..]),
+            None if collection.layout == Some(EntryLayout::Bundle) && !pattern.contains('/') => {
+                let (name, extension) = pattern.rsplit_once('.').unwrap_or((pattern, "md"));
+                format!("{name}/{own}.{extension}")
+            }
+            None => return,
+        };
+        *pattern = renamed;
     }
 }
 

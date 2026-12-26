@@ -319,7 +319,7 @@ pub fn new_entry_file(
     // A template over empty fields can expand to "", "/" or a bare ".mdx",
     // which the sidebar would hide as a dotfile. Those become an always
     // visible `untitled.<ext>`.
-    let bundle = bundle_pattern(pattern);
+    let bundle = bundle_pattern(pattern, entry.index());
     let named = match bundle {
         Some((_, file)) => generated.strip_suffix(&format!("/{file}")).unwrap_or(""),
         None => generated,

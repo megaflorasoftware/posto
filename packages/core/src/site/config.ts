@@ -75,6 +75,9 @@ export interface Collection {
   include?: string[];
   exclude?: string[];
   layout?: "file" | "bundle" | "mixed";
+  /** What the file of an entry that is a folder is called, without its
+   * extension: `index` without it. */
+  indexName?: string;
   /** Where the entries are couldn't be determined. */
   unresolved?: boolean;
   /** Filename template for new entries (e.g. `{year}-{month}-{day}-{primary}.md`). */

@@ -66,6 +66,10 @@
       "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file, `mixed` for both.",
       "enum": ["file", "bundle", "mixed"]
     },
+    "indexName": {
+      "description": "What the file of an entry that is a folder is called, without its extension: `+page` for SvelteKit's `+page.md`, `page` for Next.js's `page.mdx`. `index` without it. For a `layout` of `bundle` or `mixed`.",
+      "type": "string"
+    },
     "fields": { "$ref": "#/$defs/fields" }
   },
   "$defs": {

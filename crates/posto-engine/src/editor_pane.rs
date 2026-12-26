@@ -223,10 +223,10 @@ pub fn unsaved_notice(unsaved: &[Unsaved]) -> Option<String> {
 /// What to call the file at `path` beside those at `others`: its name, with as
 /// many of its folders as tell it from them. The name of an index says nothing
 /// without its folder.
-fn name_among<'a>(path: &'a str, others: &[&str]) -> &'a str {
+fn name_among<'a>(layout: &SiteLayout, path: &'a str, others: &[&str]) -> &'a str {
     let ends: Vec<_> = path.rmatch_indices('/').map(|(at, _)| at + 1).collect();
     let file = &path[ends.first().copied().unwrap_or(0)..];
-    let index = file.starts_with("index.") || file.starts_with("_index.");
+    let index = layout.is_index(file) || file.starts_with("_index.");
     let names = ends.iter().skip(usize::from(index)).map(|at| &path[*at..]);
     let is_shared = |name: &str| {
         let mut others = others.iter().filter(|other| **other != path);
@@ -241,8 +241,8 @@ fn name_among<'a>(path: &'a str, others: &[&str]) -> &'a str {
 }
 
 /// The same once the file at `path` is no longer shown.
-pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
-    let name = name_among(path, &[]);
+pub fn left_unsaved_notice(layout: &SiteLayout, path: &str, unsaved: &[Unsaved]) -> Option<String> {
+    let name = name_among(layout, path, &[]);
     let fields = unsaved_list(unsaved)?;
     Some(format!(
         "Not saved in {name}: {fields}. Open it again before you quit Posto to finish."
@@ -251,12 +251,16 @@ pub fn left_unsaved_notice(path: &str, unsaved: &[Unsaved]) -> Option<String> {
 
 /// What would be lost with a window: for each file, by its path, the values
 /// that couldn't be saved, and the files that couldn't be written.
-pub fn lost_notice(files: &[(String, Vec<Unsaved>)], unwritten: &[String]) -> Option<String> {
+pub fn lost_notice(
+    layout: &SiteLayout,
+    files: &[(String, Vec<Unsaved>)],
+    unwritten: &[String],
+) -> Option<String> {
     let paths = files.iter().map(|(path, _)| path).chain(unwritten);
     let paths: Vec<_> = paths.map(String::as_str).collect();
     let names: Vec<_> = unwritten
         .iter()
-        .map(|path| name_among(path, &paths))
+        .map(|path| name_among(layout, path, &paths))
         .collect();
     let unwritten = (!names.is_empty()).then(|| {
         format!(
@@ -267,7 +271,7 @@ pub fn lost_notice(files: &[(String, Vec<Unsaved>)], unwritten: &[String]) -> Op
     let lines: Vec<_> = files
         .iter()
         .filter_map(|(path, unsaved)| {
-            let name = name_among(path, &paths);
+            let name = name_among(layout, path, &paths);
             Some(format!("{name}: {}.", unsaved_list(unsaved)?))
         })
         .collect();
@@ -320,12 +324,12 @@ mod tests {
             ("/site/b.md".to_string(), Vec::new()),
         ];
         assert_eq!(
-            lost_notice(&files, &[]).as_deref(),
+            lost_notice(&SiteLayout::default(), &files, &[]).as_deref(),
             Some("These values don't fit their fields, so they aren't in the files:\na.md: Title is required; Price: Must be at least 1.")
         );
-        assert_eq!(lost_notice(&files[1..], &[]), None);
+        assert_eq!(lost_notice(&SiteLayout::default(), &files[1..], &[]), None);
         assert_eq!(
-            lost_notice(&files[1..], &["/site/b.md".into()]).as_deref(),
+            lost_notice(&SiteLayout::default(), &files[1..], &["/site/b.md".into()]).as_deref(),
             Some("Saving failed, so your last edits aren't in b.md.")
         );
     }
@@ -342,8 +346,9 @@ mod tests {
             // An entry of a data file.
             "/site/data/people.json/ada",
         ];
+        let layout = SiteLayout::default();
         assert_eq!(
-            paths.map(|path| name_among(path, &paths)),
+            paths.map(|path| name_among(&layout, path, &paths)),
             [
                 "one/index.md",
                 "posts/two/index.md",
@@ -354,7 +359,14 @@ mod tests {
                 "ada"
             ]
         );
-        assert_eq!(name_among("index.md", &paths), "index.md");
+        assert_eq!(name_among(&layout, "index.md", &paths), "index.md");
+        let page = "/site/src/routes/one/+page.md";
+        assert_eq!(name_among(&layout, page, &[]), "+page.md");
+        let layout = SiteLayout {
+            index_names: vec!["+page".into()],
+            ..layout
+        };
+        assert_eq!(name_among(&layout, page, &[]), "one/+page.md");
     }
 
     #[test]

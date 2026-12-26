@@ -2,6 +2,7 @@
 
 use crate::ui::PublishedSizes;
 use gpui_kit::{prelude::*, *};
+use posto_core::project::layout::SiteLayout;
 use posto_core::project::media_library::image_srcset;
 use posto_core::{FileEntry, MediaLibrary};
 use posto_engine::current_file::AUTOSAVE_DELAY;
@@ -313,7 +314,7 @@ impl MediaIndex {
     /// Keeps an entry's form that's no longer shown if it has values that
     /// couldn't be saved. Returns what to tell the user then.
     pub fn leave(&mut self, form: &Form) -> Option<String> {
-        let notice = left_unsaved_notice(form.path(), &form.unsaved())?;
+        let notice = left_unsaved_notice(&SiteLayout::default(), form.path(), &form.unsaved())?;
         self.left.insert(form.path().to_string(), form.clone());
         Some(notice)
     }
