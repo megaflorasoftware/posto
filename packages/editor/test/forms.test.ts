@@ -531,3 +531,34 @@ describe("values that don't fit their field", () => {
     expect(post("video").needsRaw).toBe(true);
   });
 });
+
+describe("an entry that is a data file", () => {
+  const name: Field = { name: "name", type: "string" };
+  const tags: Field = { name: "tags", type: "string", list: true };
+  const open = (content: string, format: "yaml" | "json" | "toml") =>
+    new DataEntryForm(content, { fields: [name, tags], error: null }, format, () =>
+      entry([name, tags]),
+    );
+
+  test("has the whole file as its fields", () => {
+    const jane = open("# Who\nname: Jane # her\nage: 007\ntags: a", "yaml");
+    expect(jane.values()).toEqual({ name: "Jane", age: 7, tags: ["a"] });
+    expect(jane.edit(["name"], "Janet").content).toContain(
+      '# Who\nname: "Janet" # her\nage: 007\ntags: a',
+    );
+    expect(jane.listAppend(["tags"], "b").content).toContain('tags: [ a, "b" ]');
+    const json = open('{\n\t"name": "A",\n\t"n": 1\n}', "json");
+    expect(json.edit(["name"], "B").content).toBe('{\n\t"name": "B",\n\t"n": 1\n}');
+    expect(open("", "yaml").edit(["name"], "A").content).toBe('name: "A"\n');
+  });
+
+  test("isn't edited where that would change its numbers", () => {
+    for (const number of ["1.0", "12345678901234567890", "1e3"]) {
+      const content = `{ "name": "A 1.0", "n": ${number} }`;
+      const json = open(content, "json");
+      expect(json.readOnly).toContain("numbers");
+      expect(json.edit(["name"], "B").content).toBe(content);
+    }
+    expect(open('{ "name": "1.0 e", "n": -1.5 }', "json").readOnly).toBeNull();
+  });
+});

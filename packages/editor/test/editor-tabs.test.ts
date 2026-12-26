@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, test } from "vitest";
+import type { Collection } from "@posto/core/site/config";
 import { defaultEditorTabForFile, editorTabsForFile } from "../src/components/EditorPane";
 
 describe("editorTabsForFile", () => {
@@ -24,6 +25,23 @@ describe("editorTabsForFile", () => {
     };
     expect(editorTabsForFile({ ...file, needsRaw: true })).toEqual(["content", "raw"]);
     expect(editorTabsForFile({ ...file, needsRaw: false })).toEqual(["content"]);
+  });
+
+  test("shows the form of an entry that is a data file, or of an unknown type", () => {
+    const entry: Collection = { name: "people", type: "collection", path: "people", fields: [] };
+    const tabs = (name: string, fileContent: string) =>
+      editorTabsForFile({ filePath: `/site/${name}`, fileContent, entry });
+    expect(tabs("a.yml", "name: A\n")).toEqual(["content"]);
+    expect(tabs("a.yml", "")).toEqual(["content"]);
+    expect(tabs("a.json", '{ "name": "A" }')).toEqual(["content"]);
+    expect(tabs("a.json", "[1]")).toEqual(["raw"]);
+    expect(tabs("a.toml", "name = ")).toEqual(["raw"]);
+    expect(tabs("a.svx", "---\ntitle: A\n---\n")).toEqual(["content"]);
+    expect(tabs("a.svx", "<script></script>")).toEqual(["raw"]);
+    expect(tabs("a.njk", "No fields")).toEqual(["content"]);
+    const file = { filePath: "/site/a.yml", fileContent: "name: A\n", entry: null };
+    expect(editorTabsForFile(file)).toEqual(["raw"]);
+    expect(defaultEditorTabForFile("/site/a.yml")).toBe("content");
   });
 
   test("defaults each newly opened structured document to the visual editor", () => {

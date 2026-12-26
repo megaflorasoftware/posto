@@ -3,6 +3,7 @@ import { ActionIcon, Alert, TextInput } from "@mantine/core";
 import { Code2, Maximize2, RefreshCw, X } from "lucide-react";
 import type { RunChange } from "../fileChanges";
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { dataDocumentFormat } from "@posto/core/project/dataDocument";
 import type { Collection } from "@posto/core/site/config";
 import type { KnownEntry } from "@posto/core/project/project";
 import { FormEditor } from "./FormEditor";
@@ -101,6 +102,9 @@ export function EditorPane(props: {
   );
   const activeTab = resolveEditorTab(tabs, editorTab);
   const showForm = activeTab !== "raw";
+  const dataFormat = filePath
+    ? (props.knownEntry?.entry.format ?? dataDocumentFormat(filePath))
+    : null;
   const fullscreenAction = props.onFullscreen ? (
     <ActionIcon
       size={26}
@@ -259,13 +263,14 @@ export function EditorPane(props: {
       <div className="pane-content">
         {!showForm ? (
           rawEditor
-        ) : props.knownEntry && entry ? (
+        ) : dataFormat && entry ? (
           <DataFormEditor
             key={documentKey}
             path={filePath}
             content={fileContent}
             entry={entry}
-            dataEntry={props.knownEntry}
+            dataEntry={props.knownEntry ?? null}
+            format={dataFormat}
             missing={props.missingEntry ?? null}
             config={props.project.config}
             root={props.root}

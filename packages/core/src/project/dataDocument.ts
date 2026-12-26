@@ -1,4 +1,4 @@
-import { Document, parseDocument } from "yaml";
+import type { Document } from "yaml";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import {
   appendListItem,
@@ -6,6 +6,7 @@ import {
   getValue,
   makeList,
   moveListItem,
+  parseYaml,
   removeListItem,
   setValue,
   withLineEndings,
@@ -36,6 +37,16 @@ export interface ParsedDataDocument {
 const TOML_COMMENTS =
   "This file has comments, which editing it on this device would remove. Edit it on a computer.";
 
+/** The same for JSON's numbers: this device knows `1.0` and very large ones as
+ * something else. */
+const JSON_NUMBERS =
+  "This file has numbers that editing it on this device would change. Edit it on a computer.";
+
+function hasOwnNumbers(source: string): boolean {
+  const numbers = source.replace(/"(?:[^"\\]|\\.)*"/g, "").match(/-?\d[\d.eE+-]*/g) ?? [];
+  return numbers.some((text) => String(Number(text)) !== text);
+}
+
 function requireWritable(parsed: ParsedDataDocument): void {
   if (parsed.readOnly) throw new Error(parsed.readOnly);
 }
@@ -60,19 +71,27 @@ export function dataDocumentFormat(path: string): DataDocumentFormat | null {
   return null;
 }
 
+/** Whether a data file can be an entry as a whole: an object, or nothing yet. */
+export function holdsFields(source: string, format: DataDocumentFormat): boolean {
+  const { error, value } = parseDataDocument(source, format);
+  return error === undefined && (value === null || isRecord(value));
+}
+
 export function parseDataDocument(source: string, format: DataDocumentFormat): ParsedDataDocument {
   try {
     if (format === "yaml") {
-      const yaml = parseDocument(source);
+      const yaml = parseYaml(source);
       const error = yaml.errors[0]?.message;
       return { format, source, yaml, value: error ? undefined : yaml.toJS(), error };
     }
-    return {
-      format,
-      source,
-      value: format === "json" ? JSON.parse(source) : parseToml(source),
-      ...(format === "toml" && source.includes("#") ? { readOnly: TOML_COMMENTS } : {}),
-    };
+    const value = format === "json" ? JSON.parse(source) : parseToml(source);
+    if (format === "toml" && source.includes("#")) {
+      return { format, source, value, readOnly: TOML_COMMENTS };
+    }
+    if (format === "json" && hasOwnNumbers(source)) {
+      return { format, source, value, readOnly: JSON_NUMBERS };
+    }
+    return { format, source, value };
   } catch (error) {
     return {
       format,

@@ -634,6 +634,8 @@ export class DataEntryForm extends DocumentForm {
   private lost: string | null;
   readonly hasNull: boolean;
 
+  /** Without a `given.dataEntry` or a reason that it's missing, the entry is all
+   * of the file. */
   constructor(
     content: string,
     given: FormFields,
@@ -644,7 +646,7 @@ export class DataEntryForm extends DocumentForm {
     this.parsed = parseDataDocument(content, format);
     this.source = content;
     this.hasNull = format !== "toml";
-    this.entryPath = given.dataEntry?.path ?? null;
+    this.entryPath = given.dataEntry?.path ?? (given.missing ? null : []);
     this.lost = given.missing ?? null;
   }
 
