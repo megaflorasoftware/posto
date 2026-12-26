@@ -11,7 +11,9 @@ use super::definition::{
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
 use crate::schema::matching::is_content_extension;
-use crate::types::Diagnostic;
+use crate::schema::validate::compiled;
+use crate::types::{Diagnostic, Pattern};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
@@ -244,6 +246,17 @@ fn check_fields(fields: &Map<String, Value>, key: &str, report: &mut Report) {
                     let reason = format!("has no effect on a {kind} field");
                     report.add("unused-key", &format!("{key}.options.{option}"), reason);
                 }
+            }
+        }
+        let pattern = field.get("pattern");
+        if let Some(pattern) = pattern.and_then(|pattern| Pattern::deserialize(pattern).ok()) {
+            if let Err(error) = compiled(&pattern) {
+                let key = match pattern {
+                    Pattern::Regex(_) => child(&key, "pattern"),
+                    Pattern::WithMessage { .. } => child(&key, "pattern.regex"),
+                };
+                let reason = format!("isn't used, as it isn't a valid regular expression: {error}");
+                report.add("bad-pattern", &key, reason);
             }
         }
         if let Some(children) = field.get("fields").and_then(Value::as_object) {

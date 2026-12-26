@@ -175,6 +175,29 @@ pub fn belongs(collection: &Collection, root: &str, file_path: &str) -> bool {
     relative(root, file_path).is_some_and(|path| claim(collection, path).is_some())
 }
 
+/// A file that two collections in one folder have an equal claim to: one of
+/// `files`, or without those a new one in the folder.
+pub(crate) fn contested(
+    first: &Collection,
+    second: &Collection,
+    files: Option<&[String]>,
+) -> Option<String> {
+    let both = |path: &String| {
+        let claimed = claim(first, path);
+        claimed.is_some() && claimed == claim(second, path)
+    };
+    match files {
+        Some(files) => files.iter().find(|path| both(path)).cloned(),
+        None => {
+            let folders = [first, second].map(new_entry_folder);
+            let mut new = folders.iter().flatten().flat_map(|folder| {
+                CONTENT_EXTENSIONS.map(|extension| new_entry(folder, extension))
+            });
+            new.find(both)
+        }
+    }
+}
+
 /// The collection's files among the site's, once each. A reference can name
 /// any of them.
 pub fn collection_files<'a>(

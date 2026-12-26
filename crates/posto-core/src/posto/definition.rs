@@ -360,6 +360,16 @@ pub(super) fn field_mut<'a>(fields: &'a mut [Field], path: &str) -> Option<&'a m
     field_mut(parent.fields.as_mut()?, rest)
 }
 
+/// The same, only to look at it.
+pub(super) fn field_at<'a>(fields: &'a [Field], path: &str) -> Option<&'a Field> {
+    if let Some(field) = fields.iter().find(|field| field.name == path) {
+        return Some(field);
+    }
+    let (parent, rest) = path.split_once('.')?;
+    let parent = fields.iter().find(|field| field.name == parent)?;
+    field_at(parent.fields.as_ref()?, rest)
+}
+
 /// What to say of settings for a field that isn't there.
 pub(super) const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
 

@@ -10,6 +10,7 @@ use crate::js::scalar_string;
 use crate::types::{Collection, EntryType, PathSegment};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataEntryLocator {
@@ -112,16 +113,50 @@ pub fn data_document_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocato
     }
 }
 
-/// Every record of a document that is a list, by its place counted from 1.
+/// The list that has a document's entries: all of it, or the only list in a map
+/// without records of its own, as TOML can't have a list at the top.
+fn entry_list(root: &Value) -> Option<(Vec<PathSegment>, &Vec<Value>)> {
+    let map = match root {
+        Value::Array(items) => return Some((Vec::new(), items)),
+        root => root.as_object()?,
+    };
+    let mut lists = map.iter().filter(|(_, value)| value.is_array());
+    let (Some((key, Value::Array(items))), None) = (lists.next(), lists.next()) else {
+        return None;
+    };
+    let mut others = map.iter().filter(|(key, _)| *key != "$schema");
+    let has_records = others.any(|(_, value)| is_record(value));
+    (!has_records).then(|| (vec![key.as_str().into()], items))
+}
+
+/// Whether the entries of a document are records in a list that don't all have
+/// an ID of their own, so that only their place tells them apart. `None` for an
+/// empty list, which doesn't say.
+pub fn goes_by_place(parsed: &ParsedDataDocument) -> Option<bool> {
+    let root = parsed.current_value()?;
+    let Some((_, items)) = entry_list(&root) else {
+        return Some(false);
+    };
+    if items.is_empty() {
+        return None;
+    }
+    let records = items.iter().filter(|item| is_record(item)).count();
+    let entries = data_document_entries(parsed);
+    let ids: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    Some(ids.len() < records)
+}
+
+/// Every record of a document's list, by its place counted from 1.
 pub(crate) fn positional_entries(parsed: &ParsedDataDocument) -> Vec<DataEntryLocator> {
-    let Some(Value::Array(items)) = parsed.current_value() else {
+    let root = parsed.current_value().unwrap_or_default();
+    let Some((list, items)) = entry_list(&root) else {
         return Vec::new();
     };
     let records = items.iter().enumerate().filter(|(_, item)| is_record(item));
     records
         .map(|(index, _)| DataEntryLocator {
             id: (index + 1).to_string(),
-            path: vec![PathSegment::Index(index)],
+            path: [&list[..], &[PathSegment::Index(index)]].concat(),
         })
         .collect()
 }
@@ -229,11 +264,12 @@ pub fn append_positional_entry(
     parsed: &mut ParsedDataDocument,
     value: &Map<String, Value>,
 ) -> Option<DataEntryLocator> {
-    let index = parsed.current_value()?.as_array()?.len();
-    append_data_list_item(parsed, &[], &Value::Object(value.clone()));
+    let root = parsed.current_value()?;
+    let (list, items) = entry_list(&root)?;
+    append_data_list_item(parsed, &list, &Value::Object(value.clone()));
     Some(DataEntryLocator {
-        id: (index + 1).to_string(),
-        path: vec![PathSegment::Index(index)],
+        id: (items.len() + 1).to_string(),
+        path: [&list[..], &[PathSegment::Index(items.len())]].concat(),
     })
 }
 

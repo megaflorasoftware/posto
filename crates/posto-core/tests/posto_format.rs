@@ -424,6 +424,113 @@ fn names_the_site_does_not_have_are_reported() {
 }
 
 #[test]
+fn patterns_that_are_no_regex_are_reported() {
+    let doc = json!({ "path": "posts", "fields": {
+        "a": { "type": "string", "pattern": "[a-z" },
+        "b": { "type": "string", "pattern": { "regex": "(", "message": "No" } },
+        "c": { "type": "object", "fields": { "d": { "type": "string", "pattern": "^(?!x)[a-z]+$" } } }
+    } });
+    let found = check_posto_collection("posts", &doc.to_string());
+    let keys: Vec<_> = found
+        .iter()
+        .map(|found| found.message.split(' ').nth(1).unwrap())
+        .collect();
+    assert_eq!(keys, ["fields.a.pattern", "fields.b.pattern.regex"]);
+    assert!(found[0]
+        .message
+        .contains("isn't a valid regular expression"));
+}
+
+/// The problems of a file for `posts`, without its name in front.
+fn problems(derived: Value, doc: Value) -> Vec<String> {
+    let (_, problems) = merged(derived, &[("posts", doc)]);
+    let file = ".posto/collections/posts.json: ";
+    let problems = problems.into_iter();
+    problems
+        .map(|problem| problem.strip_prefix(file).expect("the file").to_string())
+        .collect()
+}
+
+#[test]
+fn defaults_have_to_fit_their_field() {
+    let doc = |field: Value| json!({ "path": "posts", "fields": { "x": field } });
+    let select = |default: Value| json!({ "type": "select", "options": { "values": ["a", 1] }, "default": default });
+    let list = |default: Value| json!({ "type": "number", "list": true, "default": default });
+    for (field, expected) in [
+        (json!({ "type": "string", "default": 5 }), "must be text"),
+        (
+            json!({ "type": "number", "default": "5" }),
+            "must be a number",
+        ),
+        (
+            json!({ "type": "boolean", "default": "yes" }),
+            "must be true or false",
+        ),
+        (json!({ "type": "date", "default": true }), "must be text"),
+        (json!({ "type": "image", "default": {} }), "must be text"),
+        (select(json!("b")), "must be one of options.values"),
+        (select(json!("1")), "must be one of options.values"),
+        (list(json!(5)), "must be a list, as the field is one"),
+        (list(json!([1, "2"])), "has an item that must be a number"),
+        (
+            json!({ "type": "string", "default": ["a"] }),
+            "must be text",
+        ),
+    ] {
+        let found = problems(json!({}), doc(field.clone()));
+        assert_eq!(found, [format!("fields.x.default {expected}")], "{field}");
+    }
+    for field in [
+        json!({ "type": "string", "default": "" }),
+        json!({ "type": "date", "default": "2024-01-01" }),
+        json!({ "type": "string", "default": null }),
+        json!({ "type": "object", "fields": {}, "default": {} }),
+        select(json!(1)),
+        list(json!([])),
+    ] {
+        assert_eq!(problems(json!({}), doc(field)), Vec::<String>::new());
+    }
+    // One in an object, and one for a field whose type Posto worked out.
+    let inside =
+        json!({ "type": "object", "fields": { "y": { "type": "number", "default": "a" } } });
+    let found = problems(json!({}), doc(inside));
+    assert_eq!(found, ["fields.x.y.default must be a number"]);
+    let guessed = json!({ "content": [{ "name": "posts", "path": "posts", "guessed": true, "fields": [
+        { "name": "draft", "type": "boolean", "options": { "inferred": true } }
+    ] }] });
+    let found = problems(
+        guessed,
+        json!({ "fields": { "draft": { "default": "no" } } }),
+    );
+    assert_eq!(found, ["fields.draft.default must be true or false"]);
+}
+
+#[test]
+fn templates_have_to_name_fields_that_are_there() {
+    let fields = json!({
+        "title": { "type": "string" },
+        "seo": { "type": "object", "fields": { "title": { "type": "string", "template": "{fields.titel}" } } },
+        "path": { "type": "string", "template": "{fields.seo.title|slug}-{fields.id}-{lang}" },
+        "filename": { "template": "{year}-{primary}-{fields.nmae|slug}.md" }
+    });
+    let doc = json!({ "path": "posts", "entryName": "{title}: {fields.sumary}", "fields": fields });
+    assert_eq!(
+        problems(json!({}), doc),
+        [
+            "entryName names \"sumary\", which isn't a field of this collection",
+            "fields.path.template names \"lang\", which isn't a field of this collection",
+            "fields.filename.template names \"nmae\", which isn't a field of this collection",
+            "fields.seo.title.template names \"titel\", which isn't a field of this collection",
+        ]
+    );
+    let legacy = json!({ "path": "posts", "filename": "{fields.a}.md", "fields": { "b": { "type": "string" } } });
+    assert_eq!(problems(json!({}), legacy).len(), 1);
+    // Without a schema, any may be there.
+    let unknown = json!({ "path": "posts", "entryName": "{fields.anything}" });
+    assert_eq!(problems(json!({}), unknown), Vec::<String>::new());
+}
+
+#[test]
 fn media_folders_join_the_frameworks() {
     let index = parse_posto_index(
         &json!({ "frontmatter": "toml", "media": { "folders": [

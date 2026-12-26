@@ -6,6 +6,7 @@ use posto_core::posto::config::{
     check_posto_names, merge_posto_config, parse_posto_collection, parse_posto_index, PostoConfig,
     POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH,
 };
+use posto_core::posto::places::settle_places;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
@@ -49,6 +50,13 @@ impl Schemas {
         let layout = adapter.layout(root, io);
         let mut config =
             resolve_effective_config(derived.as_ref(), posto.as_ref(), adapter, layout);
+        if let Some(posto) = &posto {
+            let derived = derived.as_ref().map_or(&[][..], |derived| &derived.content);
+            let found = settle_places(root, &mut config, derived, posto, io);
+            if !found.is_empty() {
+                config.diagnostics.get_or_insert_default().extend(found);
+            }
+        }
         adapter.settle(root, &mut config, io);
         Schemas {
             root: root.to_string(),

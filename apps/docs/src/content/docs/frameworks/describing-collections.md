@@ -92,7 +92,7 @@ static/
 
 An Eleventy site is described the same way. Paths start at the root of the site, so with `src` as the input folder they're `src/posts` and `src/_data/authors.json`.
 
-`$schema` is optional. With it, editors such as VS Code complete keys and mark mistakes. Posto also lists mistakes at the top of the sidebar, with the file and key. A key with a mistake is left out, and the rest of the file still counts.
+`$schema` is optional. With it, editors such as VS Code complete keys and mark mistakes. Posto also lists mistakes, with the file and key: open the notices at the bottom of the sidebar. A key with a mistake is left out, and the rest of the file still counts.
 
 ## Where the entries are
 

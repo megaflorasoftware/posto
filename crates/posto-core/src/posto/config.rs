@@ -18,22 +18,28 @@
 //! through `JSON.stringify(doc, null, 2)` rules (see `crate::jsext`).
 
 use super::check::{child, Report};
-use super::definition::{field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD};
+use super::definition::{
+    field_at, field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD,
+};
 use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{
     js_key_order, js_number, js_trim, parse_json, parse_json_whole, stringify_pretty,
 };
 use crate::media::sources::parse_cdn_sources;
 use crate::project::folders::is_within;
+use crate::schema::filename::{pattern_fields, template_fields};
 use crate::schema::matching::named_folders;
+use crate::schema::validate::{is_choice, wrong_kind};
 use crate::types::{
     CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
     MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
 };
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub const POSTO_DIR: &str = ".posto";
 pub const POSTO_INDEX_PATH: &str = ".posto/index.json";
@@ -98,7 +104,7 @@ pub struct PostoConfig {
 impl PostoConfig {
     /// Whether Posto knows the format of a collection's file, so that it can say
     /// what's wrong with it.
-    fn knows_format_of(&self, collection: &PostoCollectionSettings) -> bool {
+    pub(super) fn knows_format_of(&self, collection: &PostoCollectionSettings) -> bool {
         !self.newer && !collection.newer
     }
 }
@@ -524,6 +530,12 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
             report.add("unknown-collection", "", reason);
         }
         check_field_names(config, &settings.definition.fields, "fields", &mut report);
+        let entry = config.content.iter().find(|entry| entry.name == *name);
+        if let Some(entry) = entry {
+            let fields = &settings.definition.fields;
+            check_defaults(&entry.fields, fields, "fields", &mut report);
+            check_templates(entry, settings, &mut report);
+        }
         found.append(&mut report.found);
     }
     found
@@ -555,6 +567,93 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
         }
         let children = field.fields.as_deref().unwrap_or_default();
         check_field_names(config, children, &key, report);
+    }
+}
+
+/// Defaults that new entries can't start with. One that the site's own schema
+/// decides was reported already.
+fn check_defaults(fields: &[Field], given: &[Field], key: &str, report: &mut Report) {
+    for given in given {
+        let key = child(key, &given.name);
+        let Some(field) = field_at(fields, &given.name) else {
+            continue;
+        };
+        let used = given.default.as_ref();
+        if let Some(value) = used.filter(|_| given.default == field.default) {
+            if let Some(expected) = other_than_a_default(field, value) {
+                report.add("bad-default", &child(&key, "default"), expected);
+            }
+        }
+        let (children, given) = (field.fields.as_deref(), given.fields.as_deref());
+        check_defaults(
+            children.unwrap_or_default(),
+            given.unwrap_or_default(),
+            &key,
+            report,
+        );
+    }
+}
+
+/// What a default has to be, if it isn't. `null` is none at all.
+fn other_than_a_default(field: &Field, value: &Value) -> Option<String> {
+    let one = |value: &Value| -> Option<String> {
+        let kind = field.kind.as_str();
+        // A file can have a number where text goes, but here it's a mistake.
+        let text = matches!(kind, "string" | "text" | "date" | "image");
+        if text && !value.is_string() {
+            return Some("must be text".into());
+        }
+        if kind == "reference" && !value.is_string() && !value.is_number() {
+            return Some("must be text".into());
+        }
+        let choices = field.options.values.as_deref().unwrap_or_default();
+        if kind == "select" && !is_choice(choices, value) {
+            return Some("must be one of options.values".into());
+        }
+        let wrong = wrong_kind(field, value)?;
+        Some(wrong.replacen("Must", "must", 1))
+    };
+    match value {
+        Value::Null => None,
+        Value::Array(items) if field.is_list() => {
+            let wrong = items.iter().find_map(one)?;
+            Some(format!("has an item that {wrong}"))
+        }
+        _ if field.is_list() => Some("must be a list, as the field is one".into()),
+        value => one(value),
+    }
+}
+
+/// Templates that name fields the collection doesn't have. Without a schema, any
+/// field may be there, and so may an ID that the schema doesn't have.
+fn check_templates(entry: &Collection, settings: &PostoCollectionSettings, report: &mut Report) {
+    if entry.fields.is_empty() || entry.guessed == Some(true) {
+        return;
+    }
+    let mut check = |key: &str, names: Vec<String>| {
+        for name in names {
+            let is_id = name == "id" || name == "slug";
+            if !is_id && field_at(&entry.fields, &name).is_none() {
+                let reason = format!("names \"{name}\", which isn't a field of this collection");
+                report.add("unknown-field", key, reason);
+            }
+        }
+    };
+    if let Some(template) = &settings.entry_name {
+        check("entryName", entry_name_fields(template));
+    }
+    if let Some(template) = &settings.filename {
+        check("filename", pattern_fields(template, entry));
+    }
+    for (name, schema) in settings.fields.iter().flatten() {
+        let Some(template) = schema.as_ref().and_then(|schema| schema.template.as_ref()) else {
+            continue;
+        };
+        let names = match name.as_str() {
+            "filename" => pattern_fields(template, entry),
+            _ => template_fields(template).collect(),
+        };
+        check(&child(&child("fields", name), "template"), names);
     }
 }
 
@@ -830,6 +929,16 @@ fn field_name(token: &str) -> &str {
     token.strip_prefix("fields.").unwrap_or(token)
 }
 
+static ENTRY_NAME_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").unwrap());
+
+/// The names of the fields in an entry-name template.
+fn entry_name_fields(template: &str) -> Vec<String> {
+    let tokens = ENTRY_NAME_TOKEN.captures_iter(template);
+    tokens
+        .map(|captures| field_name(&captures[1]).to_string())
+        .collect()
+}
+
 /// Expands an entry-name template over a file's frontmatter scalars:
 /// `{fields.x}` (or `{x}`) inserts the raw value, missing fields insert
 /// nothing. Returns `None` when the result is effectively empty, so callers
@@ -838,9 +947,7 @@ pub fn expand_entry_name(
     template: &str,
     frontmatter: Option<&BTreeMap<String, String>>,
 ) -> Option<String> {
-    static TOKEN: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\{([^}]+)\}").unwrap());
-    let expanded = TOKEN.replace_all(template, |captures: &regex::Captures| {
+    let expanded = ENTRY_NAME_TOKEN.replace_all(template, |captures: &regex::Captures| {
         frontmatter
             .and_then(|frontmatter| frontmatter.get(field_name(&captures[1])))
             .cloned()

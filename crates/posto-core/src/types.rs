@@ -400,8 +400,8 @@ pub struct DataFile {
     pub format: DataFormat,
     /// Repo-root-relative backing file.
     pub path: String,
-    /// The document is a list whose items have no ID. An entry is known by its
-    /// place, counted from 1.
+    /// The document is a list whose items have no ID, or has only such a list in
+    /// it. An entry is known by its place, counted from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positional: Option<bool>,
 }

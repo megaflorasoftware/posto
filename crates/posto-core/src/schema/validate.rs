@@ -85,7 +85,7 @@ fn limit(option: &Option<Number>) -> Option<f64> {
 
 /// What's wrong with a value of another kind than the field's. Text that holds
 /// a number isn't listed: a schema that takes either is a text field too.
-fn wrong_kind(field: &Field, value: &Value) -> Option<&'static str> {
+pub(crate) fn wrong_kind(field: &Field, value: &Value) -> Option<&'static str> {
     let nested = value.is_array() || value.is_object();
     match field.kind.as_str() {
         "number" if !value.is_number() => Some("Must be a number"),
@@ -98,7 +98,7 @@ fn wrong_kind(field: &Field, value: &Value) -> Option<&'static str> {
 }
 
 /// Whether a select offers this value, as this kind: `"1"` isn't `1`.
-fn is_choice(options: &[Value], value: &Value) -> bool {
+pub(crate) fn is_choice(options: &[Value], value: &Value) -> bool {
     options.iter().any(|option| {
         let option = match option {
             Value::Object(record) => match record.get("value") {
@@ -112,6 +112,12 @@ fn is_choice(options: &[Value], value: &Value) -> bool {
             _ => option == value,
         }
     })
+}
+
+/// The regex of a pattern, or why it isn't one. Then it's not used.
+pub(crate) fn compiled(pattern: &Pattern) -> Result<fancy_regex::Regex, String> {
+    let (Pattern::Regex(regex) | Pattern::WithMessage { regex, .. }) = pattern;
+    fancy_regex::Regex::new(regex).map_err(|error| error.to_string())
 }
 
 /// What's wrong with a value that isn't a list or an object, by itself.
@@ -130,7 +136,7 @@ pub fn validate_value(field: &Field, value: &Value) -> Option<String> {
         };
         // An invalid regex in the config doesn't count against the user's
         // content.
-        if let Ok(compiled) = fancy_regex::Regex::new(regex) {
+        if let Ok(compiled) = compiled(pattern) {
             if compiled.is_match(text).is_ok_and(|matched| !matched) {
                 return Some(
                     message.map_or_else(|| format!("Must match pattern {regex}"), str::to_string),

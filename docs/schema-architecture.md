@@ -82,7 +82,15 @@ shows it in place as not saved, and writes it once it's valid. The same goes for
 list items without a value yet. Problems a file already had are shown, and block
 nothing.
 
-**Entries of data files.** A place in a file isn't an entry: a pull, another
+**Entries of data files.** Whether entries go by a key, an ID or their place
+(`DataFile.positional`) follows from the file, also for one that `.posto/`
+describes: records in a list that don't all have an `id` or `slug` of their own go
+by place. An empty list goes by the fields it's to have. TOML has no lists at the
+top, so the only list in a file counts as well. A new entry gets an ID only where
+the others have one, under the same key. `posto::places` settles this when the
+schemas are read, and reports the places that aren't there.
+
+A place in a file isn't an entry: a pull, another
 editor or a delete can put another one there. Whoever holds on to an entry has a
 `DataEntryRef`, with its ID or, in a list without IDs, a fingerprint of its
 content. `project::entry_identity` finds it in the file as it is right before
