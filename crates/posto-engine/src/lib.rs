@@ -22,6 +22,7 @@ pub mod github_session;
 pub mod media;
 pub mod mobile;
 pub mod new_file;
+pub mod notices;
 pub mod page_links;
 pub mod publish;
 mod redirects;

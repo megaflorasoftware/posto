@@ -18,7 +18,7 @@ use crate::field_templates::{collection_settings_path, update_settings_file};
 use crate::form_model::SelectValue;
 use posto_core::posto::config::{
     parse_posto_collection, update_posto_collection_source, update_posto_index_source,
-    PostoCollectionSettings, LABEL_SORT, POSTO_INDEX_PATH,
+    PostoCollectionSettings, PostoFile, LABEL_SORT,
 };
 use posto_core::{Collection, CollectionSort, FileEntry, Label, SortDirection};
 
@@ -127,14 +127,13 @@ impl CollectionSettings {
     }
 
     /// The file's new text, given its present one, whose other keys stay.
-    pub fn content(&self, source: Option<&str>) -> String {
-        update_posto_collection_source(source, &self.settings())
+    pub fn content(&self, file: &PostoFile) -> Result<String, String> {
+        update_posto_collection_source(file, &self.settings())
     }
 
     /// Writes the settings file. Blocks.
     pub fn save(&self, root: &str, collection: &str) -> Result<(), String> {
-        let path = collection_settings_path(root, collection);
-        update_settings_file(&path, |source| self.content(source))
+        update_settings_file(root, Some(collection), |file| self.content(file))
     }
 }
 
@@ -184,15 +183,13 @@ impl CollectionOrder {
     }
 
     /// The file's new text, given its present one, whose other keys stay.
-    pub fn content(&self, source: Option<&str>) -> String {
-        update_posto_index_source(source, &self.order)
+    pub fn content(&self, file: &PostoFile) -> Result<String, String> {
+        update_posto_index_source(file, &self.order)
     }
 
     /// Writes `.posto/index.json`. Blocks.
     pub fn save(&self, root: &str) -> Result<(), String> {
-        update_settings_file(&format!("{root}/{POSTO_INDEX_PATH}"), |source| {
-            self.content(source)
-        })
+        update_settings_file(root, None, |file| self.content(file))
     }
 }
 
@@ -233,8 +230,9 @@ mod tests {
         let mut settings = CollectionSettings::from_source(Some(source.into()));
         settings.display_name = "  ".into();
         settings.entry_name = " {fields.title} ".into();
-        let content: serde_json::Value =
-            serde_json::from_str(&settings.content(Some(source))).expect("json");
+        let file = PostoFile::collection("posts", Some(source), None);
+        let content = settings.content(&file).expect("written");
+        let content: serde_json::Value = serde_json::from_str(&content).expect("json");
         assert_eq!(content["custom"], 1);
         assert_eq!(content.get("displayName"), None);
         assert_eq!(content["entryName"], "{fields.title}");
@@ -273,8 +271,9 @@ mod tests {
         order.move_item(2, -1);
         assert_eq!(order.order, ["a", "c", "b"]);
         let source = r#"{"version":0,"other":true}"#;
+        let content = order.content(&PostoFile::index(Some(source)));
         let content: serde_json::Value =
-            serde_json::from_str(&order.content(Some(source))).expect("json");
+            serde_json::from_str(&content.expect("written")).expect("json");
         assert_eq!(content["other"], true);
         assert_eq!(content["collections"]["order"], json!(["a", "c", "b"]));
         assert_eq!(order.label("a"), "a");

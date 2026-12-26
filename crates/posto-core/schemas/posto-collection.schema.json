@@ -6,6 +6,10 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
+    "version": {
+      "description": "Version of this format, as in `.posto/index.json`, which has it for all files.",
+      "type": "number"
+    },
     "displayName": {
       "description": "The collection's label in Posto.",
       "type": "string"

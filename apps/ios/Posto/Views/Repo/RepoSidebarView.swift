@@ -32,8 +32,11 @@ struct RepoSidebarView: View {
                     ForEach(view.tree) { node in
                         TreeSection(repo: repo, node: node)
                     }
-                    if repo.app.developerMode {
-                        developerSection(view)
+                    if !view.notices.isEmpty {
+                        siteNotices(view.notices)
+                    }
+                    if repo.app.developerMode, view.orderableCollections.count > 1 {
+                        developerSection
                     }
                 }
             }
@@ -179,11 +182,6 @@ struct RepoSidebarView: View {
                 .id(status.id)
             }
             #endif
-            if let diagnostic = view.projectDiagnostic {
-                Section("Project adapter fallback") {
-                    NoticeRow(message: diagnostic, systemImage: "exclamationmark.triangle", tint: .orange)
-                }
-            }
             if let error = view.error {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -237,30 +235,28 @@ struct RepoSidebarView: View {
         }
     }
 
-    @ViewBuilder
-    private func developerSection(_ view: RepoView) -> some View {
-        if view.orderableCollections.count > 1 || !view.diagnostics.isEmpty {
-            Section("Developer") {
-                if view.orderableCollections.count > 1 {
-                    Button {
-                        repo.collectionOrderOpen = true
-                    } label: {
-                        Label("Collection Order", systemImage: "slider.horizontal.3")
+    /// Mistakes in the site's settings and the like, in one row that opens them.
+    private func siteNotices(_ notices: [SiteNotice]) -> some View {
+        Section {
+            DisclosureGroup {
+                ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(notice.collection ?? "Project").font(.caption.weight(.semibold))
+                        Text(notice.message).font(.caption)
                     }
                 }
-                if !view.diagnostics.isEmpty {
-                    DisclosureGroup {
-                        ForEach(Array(view.diagnostics.enumerated()), id: \.offset) { _, diagnostic in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(diagnostic.collection.map { "\($0) · \(diagnostic.feature)" } ?? diagnostic.feature)
-                                    .font(.caption.weight(.semibold))
-                                Text(diagnostic.message).font(.caption)
-                            }
-                        }
-                    } label: {
-                        Label("\(view.diagnostics.count) schema \(view.diagnostics.count == 1 ? "notice" : "notices")", systemImage: "exclamationmark.triangle")
-                    }
-                }
+            } label: {
+                Label("\(notices.count) site \(notices.count == 1 ? "notice" : "notices")", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    private var developerSection: some View {
+        Section("Developer") {
+            Button {
+                repo.collectionOrderOpen = true
+            } label: {
+                Label("Collection Order", systemImage: "slider.horizontal.3")
             }
         }
     }

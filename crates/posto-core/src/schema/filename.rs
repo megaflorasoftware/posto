@@ -157,6 +157,12 @@ pub fn expand_field_template(template: &str, values: &Map<String, Value>) -> Opt
     (!missing).then(|| expanded.into_owned())
 }
 
+/// The names of the fields in a template that [`expand_field_template`] takes.
+pub(crate) fn template_fields(template: &str) -> impl Iterator<Item = String> + '_ {
+    let tokens = FIELD_TEMPLATE_TOKEN.captures_iter(template);
+    tokens.map(|captures| captures[1].to_string())
+}
+
 struct FilenameFieldToken {
     name: String,
     slugged: bool,

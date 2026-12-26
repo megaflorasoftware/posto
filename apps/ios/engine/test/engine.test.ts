@@ -665,6 +665,55 @@ describe("repository session", () => {
     });
   });
 
+  it("tells everyone about mistakes in the settings, and developers the rest", async () => {
+    const notice = { feature: "posto-config", collection: "blog", code: "bad-path" };
+    changeDemoProject((project) => ({
+      ...project,
+      notices: [
+        { ...notice, message: "path is wrong", technical: false },
+        { ...notice, message: "not an image library", technical: true },
+      ],
+    }));
+    const shown = async (enabled: boolean) => {
+      await call("repo.setDeveloperMode", { enabled });
+      await call("repo.refresh");
+      const view = await call<{ notices: Array<{ message: string }> }>("repo.view");
+      return view.notices.map(({ message }) => message);
+    };
+    expect(await shown(false)).toEqual(["path is wrong"]);
+    expect(await shown(true)).toEqual(["path is wrong", "not an image library"]);
+  });
+
+  it("shows why settings with a mistake in them aren't saved, and leaves them", async () => {
+    const index = "/mock/site/.posto/index.json";
+    const settings = "/mock/site/.posto/collections/blog.json";
+    const write = (path: string, content: string) =>
+      call("backend.invoke", { command: "write_text_file", args: { path, content } });
+    const read = (path: string) =>
+      call<string | null>("backend.invoke", { command: "read_text_file_optional", args: { path } });
+    const before: Record<string, string> = {
+      [index]: (await read(index)) ?? "{}",
+      [settings]: (await read(settings)) ?? "{}",
+    };
+    const broken = '{ "project": "astro", }';
+    for (const path of [index, settings]) await write(path, broken);
+    await expect(call("collections.saveOrder", { order: ["blog"] })).rejects.toThrow(/a mistake/);
+    await expect(
+      call("collections.save", {
+        name: "blog",
+        displayName: "Blog",
+        entryName: "",
+        sortBy: null,
+        sortDirection: "desc",
+        pinned: [],
+      }),
+    ).rejects.toThrow(/a mistake/);
+    for (const path of [index, settings]) {
+      expect(await read(path)).toBe(broken);
+      await write(path, before[path]);
+    }
+  });
+
   it("creates a new entry in a collection and opens it", async () => {
     const view = await call<{ tree: TreeNode[]; root: string }>("repo.view");
     const blog = view.tree.find((node) => node.label === "Writing")!;

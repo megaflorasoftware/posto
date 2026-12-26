@@ -9,7 +9,7 @@ use posto_core::media::sources::{
 };
 use posto_core::posto::annotations::{field_default_annotation, FieldDefault, FieldDefaultSource};
 use posto_core::posto::config::{
-    merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig,
+    merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig, PostoFile,
 };
 use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::astro::json_schema::schema_fields;
@@ -160,7 +160,8 @@ fn posto_index_parses_sources_alongside_existing_settings() {
 #[test]
 fn collection_order_updates_preserve_sources() {
     let source = json!({ "version": 0, "media": { "sources": [bunny()] } }).to_string();
-    let updated = update_posto_index_source(Some(&source), &strings(&["posts"]));
+    let updated =
+        update_posto_index_source(&PostoFile::index(Some(&source)), &strings(&["posts"])).unwrap();
     assert_eq!(
         parse_posto_index(&updated).media_sources.unwrap()[0].bucket,
         "my-site-media"

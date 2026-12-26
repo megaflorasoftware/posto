@@ -618,12 +618,14 @@ fn jekyll_posts_have_a_date_whatever_their_collection_is_called() {
     for (name, place) in [("posts", "_posts"), ("articles", "travel/_posts")] {
         let file = format!(".posto/collections/{name}.json");
         let settings = format!(r#"{{ "path": "{place}" }}"#);
+        let there = format!("{place}/2024-01-04-first.md");
         let site = described(
             ProjectType::Jekyll,
             &[
                 ("_config.yml", "title: Mine\n"),
                 (&file, &settings),
                 ("_posts/2024-01-05-one.md", "---\ntitle: One\n---\n"),
+                (&there, "---\ntitle: First\n---\n"),
                 ("_layouts/post.html", ""),
             ],
         );

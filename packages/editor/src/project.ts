@@ -6,7 +6,7 @@
 import { invoke, type FileEntry, type FileGroup, type SiteListing } from "@posto/ipc";
 import type { Collection, Field, FieldTemplateSchema, SiteConfig } from "@posto/core/site/config";
 import type { SelectValue } from "./formModel";
-import { POSTO_COLLECTIONS_DIR, POSTO_INDEX_PATH } from "@posto/core/posto/config";
+import { POSTO_COLLECTIONS_DIR } from "@posto/core/posto/config";
 import {
   EMPTY_PROJECT,
   type ComponentFields,
@@ -38,7 +38,7 @@ export function repositoryProjects(root: string): Promise<RepositoryProjects> {
 export async function loadProject(root: string, previous?: LoadedProject): Promise<LoadedProject> {
   const loaded = await invoke<LoadedProject>("load_project", { root });
   if (loaded.error && previous && previous.project.type === loaded.project.type) {
-    return { ...previous, error: loaded.error };
+    return { ...previous, error: loaded.error, notices: loaded.notices };
   }
   return loaded;
 }
@@ -285,17 +285,6 @@ export function collectionSettingsPath(root: string, collection: string): string
   return `${root}/${POSTO_COLLECTIONS_DIR}/${collection}.json`;
 }
 
-/** Rewrites a `.posto` file. Rust keeps what it isn't asked to change. */
-async function rewrite(
-  path: string,
-  command: string,
-  args: Record<string, unknown>,
-): Promise<void> {
-  const source = await invoke<string | null>("read_text_file_optional", { path });
-  const content = await invoke<string>(command, { source, ...args });
-  await invoke("write_text_file", { path, content });
-}
-
 /** What the collection's `.posto` file sets, without what the site's own
  * schemas say. */
 export async function loadCollectionPreferences(
@@ -307,13 +296,14 @@ export async function loadCollectionPreferences(
   return source === null ? {} : invoke("collection_preferences", { source });
 }
 
+/** Rust writes `.posto` files. It keeps what it isn't asked to change, and
+ * leaves alone a file it can't give back whole, which is an error. */
 export function saveCollectionPreferences(
   root: string,
   collection: string,
   preferences: CollectionPreferences,
 ): Promise<void> {
-  const path = collectionSettingsPath(root, collection);
-  return rewrite(path, "update_collection_preferences", { preferences });
+  return invoke("save_collection_preferences", { root, collection, preferences });
 }
 
 export function saveFieldTemplate(
@@ -322,12 +312,11 @@ export function saveFieldTemplate(
   field: string,
   schema: FieldTemplateSchema | null,
 ): Promise<void> {
-  const path = collectionSettingsPath(root, collection);
-  return rewrite(path, "update_field_template", { path: field, schema });
+  return invoke("save_field_template", { root, collection, path: field, schema });
 }
 
 export function saveCollectionOrder(root: string, order: string[]): Promise<void> {
-  return rewrite(`${root}/${POSTO_INDEX_PATH}`, "update_collection_order", { order });
+  return invoke("save_collection_order", { root, order });
 }
 
 /** Whether a field stores the ID the framework gives an entry. */

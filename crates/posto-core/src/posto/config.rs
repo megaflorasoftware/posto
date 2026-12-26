@@ -18,27 +18,42 @@
 //! through `JSON.stringify(doc, null, 2)` rules (see `crate::jsext`).
 
 use super::check::{child, Report};
-use super::definition::{field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD};
+use super::definition::{
+    field_at, field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD,
+};
 use crate::frontmatter::FrontmatterFormat;
-use crate::jsext::{js_key_order, js_number, js_trim, parse_json, stringify_pretty};
+use crate::jsext::{
+    js_key_order, js_number, js_trim, parse_json, parse_json_whole, stringify_pretty,
+};
 use crate::media::sources::parse_cdn_sources;
 use crate::project::folders::is_within;
+use crate::schema::filename::{pattern_fields, template_fields};
 use crate::schema::matching::named_folders;
+use crate::schema::validate::{is_choice, wrong_kind};
 use crate::types::{
     CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
     MediaEntry, SiteConfig, SortDirection, TemplateEditBehavior, UNRESOLVED_COLLECTION,
 };
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub const POSTO_DIR: &str = ".posto";
 pub const POSTO_INDEX_PATH: &str = ".posto/index.json";
 pub const POSTO_COLLECTIONS_DIR: &str = ".posto/collections";
 
-/// Schema version written to `index.json`; readers stay tolerant of newer.
+/// Version of the format in `.posto/`, written to `index.json`. A file with a
+/// higher one is read as well as possible and never written.
 pub const POSTO_CONFIG_VERSION: u32 = 0;
+
+/// The version a file says it has, if that's higher than this Posto knows.
+pub(super) fn newer_version(doc: &Map<String, Value>) -> Option<String> {
+    let version = doc.get("version")?.as_f64()?;
+    (version > f64::from(POSTO_CONFIG_VERSION)).then(|| crate::js::number_string(version))
+}
 
 /// Frontmatter field the entries sort by (`fields.date` or plain `date`), or
 /// [`LABEL_SORT`] for the composite entry label.
@@ -60,6 +75,9 @@ pub struct PostoCollectionSettings {
     pub fields: Option<Vec<(String, Option<FieldTemplateSchema>)>>,
     /// Where the entries are and which fields they have.
     pub definition: Definition,
+    /// The file is of a version this Posto doesn't know, so what looks like a
+    /// mistake in it may not be one.
+    pub newer: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +96,17 @@ pub struct PostoConfig {
     pub frontmatter: Option<FrontmatterFormat>,
     /// What's wrong with the files.
     pub diagnostics: Vec<Diagnostic>,
+    /// The index is of a version this Posto doesn't know, and so is all of
+    /// `.posto/`.
+    pub newer: bool,
+}
+
+impl PostoConfig {
+    /// Whether Posto knows the format of a collection's file, so that it can say
+    /// what's wrong with it.
+    pub(super) fn knows_format_of(&self, collection: &PostoCollectionSettings) -> bool {
+        !self.newer && !collection.newer
+    }
 }
 
 /// The settings `.posto/index.json` holds.
@@ -90,6 +119,8 @@ pub struct PostoIndex {
     pub media_sources: Option<Vec<CdnSource>>,
     pub media_folders: Vec<MediaEntry>,
     pub frontmatter: Option<FrontmatterFormat>,
+    /// It's of a version this Posto doesn't know.
+    pub newer: bool,
 }
 
 fn optional_string(value: Option<&Value>) -> Option<String> {
@@ -130,6 +161,7 @@ pub fn parse_posto_index(source: &str) -> PostoIndex {
         frontmatter: doc
             .get("frontmatter")
             .and_then(|format| FrontmatterFormat::deserialize(format).ok()),
+        newer: newer_version(doc).is_some(),
     }
 }
 
@@ -236,6 +268,7 @@ pub fn parse_posto_collection(source: &str) -> Option<PostoCollectionSettings> {
         pinned: string_array(doc.get("pinned")),
         fields: parse_fields(doc.get("fields")),
         definition: parse_definition(doc),
+        newer: newer_version(doc).is_some(),
     };
     (settings != PostoCollectionSettings::default()).then_some(settings)
 }
@@ -359,7 +392,9 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
             report_unknown_templates(&mut defined, settings, &mut report);
             config.content.push(defined);
         }
-        diagnostics.append(&mut report.found);
+        if posto.knows_format_of(settings) {
+            diagnostics.append(&mut report.found);
+        }
     }
     let described: Vec<_> = config
         .content
@@ -472,7 +507,8 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
         schemas.any(|schema| schema.name == name)
     };
     let mut index = Report::index();
-    for name in posto.collection_order.iter().flatten() {
+    let order = posto.collection_order.iter().flatten();
+    for name in order.filter(|_| !posto.newer) {
         if !has_entries(name) && !is_read(name) {
             let reason = format!("names \"{name}\", which isn't a collection of this site");
             index.add("unknown-collection", "collections.order", reason);
@@ -481,6 +517,9 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
     let mut found = index.found;
     for (name, settings) in &posto.collections {
         let mut report = Report::collection(name);
+        if !posto.knows_format_of(settings) {
+            continue;
+        }
         if !has_entries(name) {
             let reason = if is_read(name) {
                 "has no effect: this collection's entries can't be edited in Posto"
@@ -491,6 +530,12 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
             report.add("unknown-collection", "", reason);
         }
         check_field_names(config, &settings.definition.fields, "fields", &mut report);
+        let entry = config.content.iter().find(|entry| entry.name == *name);
+        if let Some(entry) = entry {
+            let fields = &settings.definition.fields;
+            check_defaults(&entry.fields, fields, "fields", &mut report);
+            check_templates(entry, settings, &mut report);
+        }
         found.append(&mut report.found);
     }
     found
@@ -525,25 +570,186 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
     }
 }
 
-// Write-back: the UI reads a file, changes the keys it owns, and rewrites.
-// Unknown keys are preserved verbatim so settings written by a newer posto
-// (or by hand) survive a round-trip through an older build's UI; keys the
-// form cleared are removed, keeping every file a sparse overlay.
-
-/// Whether a settings file can be rewritten without losing what's in it. One
-/// with a mistake reads as empty.
-pub fn is_posto_source(source: &str) -> bool {
-    source.trim().is_empty() || matches!(parse_json(source), Ok(Value::Object(_)))
+/// Defaults that new entries can't start with. One that the site's own schema
+/// decides was reported already.
+fn check_defaults(fields: &[Field], given: &[Field], key: &str, report: &mut Report) {
+    for given in given {
+        let key = child(key, &given.name);
+        let Some(field) = field_at(fields, &given.name) else {
+            continue;
+        };
+        let used = given.default.as_ref();
+        if let Some(value) = used.filter(|_| given.default == field.default) {
+            if let Some(expected) = other_than_a_default(field, value) {
+                report.add("bad-default", &child(&key, "default"), expected);
+            }
+        }
+        let (children, given) = (field.fields.as_deref(), given.fields.as_deref());
+        check_defaults(
+            children.unwrap_or_default(),
+            given.unwrap_or_default(),
+            &key,
+            report,
+        );
+    }
 }
 
-fn parse_source_object(source: Option<&str>) -> Map<String, Value> {
-    source
-        .and_then(|source| parse_json(source).ok())
-        .and_then(|value| match value {
-            Value::Object(doc) => Some(doc),
-            _ => None,
-        })
-        .unwrap_or_default()
+/// What a default has to be, if it isn't. `null` is none at all.
+fn other_than_a_default(field: &Field, value: &Value) -> Option<String> {
+    let one = |value: &Value| -> Option<String> {
+        let kind = field.kind.as_str();
+        // A file can have a number where text goes, but here it's a mistake.
+        let text = matches!(kind, "string" | "text" | "date" | "image");
+        if text && !value.is_string() {
+            return Some("must be text".into());
+        }
+        if kind == "reference" && !value.is_string() && !value.is_number() {
+            return Some("must be text".into());
+        }
+        let choices = field.options.values.as_deref().unwrap_or_default();
+        if kind == "select" && !is_choice(choices, value) {
+            return Some("must be one of options.values".into());
+        }
+        let wrong = wrong_kind(field, value)?;
+        Some(wrong.replacen("Must", "must", 1))
+    };
+    match value {
+        Value::Null => None,
+        Value::Array(items) if field.is_list() => {
+            let wrong = items.iter().find_map(one)?;
+            Some(format!("has an item that {wrong}"))
+        }
+        _ if field.is_list() => Some("must be a list, as the field is one".into()),
+        value => one(value),
+    }
+}
+
+/// Templates that name fields the collection doesn't have. Without a schema, any
+/// field may be there, and so may an ID that the schema doesn't have.
+fn check_templates(entry: &Collection, settings: &PostoCollectionSettings, report: &mut Report) {
+    if entry.fields.is_empty() || entry.guessed == Some(true) {
+        return;
+    }
+    let mut check = |key: &str, names: Vec<String>| {
+        for name in names {
+            let is_id = name == "id" || name == "slug";
+            if !is_id && field_at(&entry.fields, &name).is_none() {
+                let reason = format!("names \"{name}\", which isn't a field of this collection");
+                report.add("unknown-field", key, reason);
+            }
+        }
+    };
+    if let Some(template) = &settings.entry_name {
+        check("entryName", entry_name_fields(template));
+    }
+    if let Some(template) = &settings.filename {
+        check("filename", pattern_fields(template, entry));
+    }
+    for (name, schema) in settings.fields.iter().flatten() {
+        let Some(template) = schema.as_ref().and_then(|schema| schema.template.as_ref()) else {
+            continue;
+        };
+        let names = match name.as_str() {
+            "filename" => pattern_fields(template, entry),
+            _ => template_fields(template).collect(),
+        };
+        check(&child(&child("fields", name), "template"), names);
+    }
+}
+
+// Write-back: the UI reads a file, changes the keys it owns, and rewrites.
+// Unknown keys are preserved verbatim, and so is a value with a mistake in it
+// that isn't what's edited; keys the form cleared are removed, keeping every file
+// a sparse overlay. A file that can't be given back whole isn't written at all.
+
+/// A file in `.posto/` that's about to be rewritten, as it is on disk. Its
+/// writers take nothing less, so none of them can skip the version, which the
+/// index has for all of the files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostoFile<'a> {
+    /// Relative to the site.
+    path: String,
+    source: Option<&'a str>,
+    index: Option<&'a str>,
+}
+
+impl<'a> PostoFile<'a> {
+    /// `.posto/index.json`. Without a source it's a new file.
+    pub fn index(source: Option<&'a str>) -> Self {
+        Self {
+            path: POSTO_INDEX_PATH.to_string(),
+            source,
+            index: None,
+        }
+    }
+
+    /// A collection's file, and the site's index.
+    pub fn collection(name: &str, source: Option<&'a str>, index: Option<&'a str>) -> Self {
+        Self {
+            path: posto_collection_path(name),
+            source,
+            index,
+        }
+    }
+
+    /// What's in the file, to change some of it.
+    fn to_change(&self) -> Result<Map<String, Value>, String> {
+        if let Some(index) = self.index {
+            readable(POSTO_INDEX_PATH, index)?;
+        }
+        self.source
+            .map_or_else(|| Ok(Map::new()), |source| readable(&self.path, source))
+    }
+
+    fn mistake(&self, reason: impl AsRef<str>) -> String {
+        mistake(&self.path, reason.as_ref())
+    }
+}
+
+/// Where the settings of a collection are, relative to the site.
+pub fn posto_collection_path(name: &str) -> String {
+    format!("{POSTO_COLLECTIONS_DIR}/{name}.json")
+}
+
+fn mistake(path: &str, reason: &str) -> String {
+    format!("{path} has a mistake in it, so nothing was changed: {reason}. Fix it first.")
+}
+
+/// A file's content, if Posto knows all of what it says.
+fn readable(path: &str, source: &str) -> Result<Map<String, Value>, String> {
+    if source.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let doc = match parse_json_whole(source) {
+        Ok(Value::Object(doc)) => doc,
+        Ok(_) => return Err(mistake(path, "it must be an object")),
+        Err(error) => return Err(mistake(path, &error)),
+    };
+    if let Some(version) = newer_version(&doc) {
+        return Err(format!(
+            "{path} has version {version} of Posto's settings, and this Posto only knows up to \
+             {POSTO_CONFIG_VERSION}. Nothing was changed. Update Posto to change the settings of \
+             this site."
+        ));
+    }
+    match doc.get("version") {
+        None | Some(Value::Null | Value::Number(_)) => Ok(doc),
+        Some(_) => Err(mistake(path, "version must be a number")),
+    }
+}
+
+/// An object to change in a file, new if there's none. Whatever else is there
+/// would be lost.
+fn object_in(
+    doc: &Map<String, Value>,
+    key: &str,
+    name: &str,
+) -> Result<Map<String, Value>, String> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(object)) => Ok(object.clone()),
+        Some(_) => Err(format!("{name} must be an object")),
+    }
 }
 
 fn serialize(doc: Map<String, Value>) -> String {
@@ -552,11 +758,26 @@ fn serialize(doc: Map<String, Value>) -> String {
     stringify_pretty(&doc) + "\n"
 }
 
+/// Whether the parser takes nothing from this value of a setting, so a form
+/// that shows none hasn't cleared it.
+fn is_unread(key: &str, value: &Value) -> bool {
+    match key {
+        "displayName" | "entryName" | "template" | "editBehavior" => !value.is_string(),
+        "sort" => parse_sort(Some(value)).is_none(),
+        "pinned" => string_array(Some(value)).is_none() && value.as_array() != Some(&Vec::new()),
+        "rows" => !value.is_number(),
+        _ => false,
+    }
+}
+
 fn set_or_remove(doc: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     match value {
         Some(value) => {
             doc.insert(key.to_string(), value);
         }
+        None if doc
+            .get(key)
+            .is_some_and(|value| !value.is_null() && is_unread(key, value)) => {}
         // `shift_remove` keeps the other keys in place, as `delete` does.
         None => {
             doc.shift_remove(key);
@@ -571,32 +792,26 @@ fn direction_str(direction: SortDirection) -> &'static str {
     }
 }
 
-/// Rewrites a `.posto/collections/<name>.json` source with `settings`;
-/// unset settings keys are removed from the file.
+/// Rewrites a `.posto/collections/<name>.json` with `settings`; unset settings
+/// keys are removed from the file.
 pub fn update_posto_collection_source(
-    source: Option<&str>,
+    file: &PostoFile,
     settings: &PostoCollectionSettings,
-) -> String {
-    let mut doc = parse_source_object(source);
+) -> Result<String, String> {
+    let mut doc = file.to_change()?;
     // Templates are edited by `update_posto_field_template_source`; this
     // sidebar settings writer deliberately leaves both new and legacy
     // template keys untouched.
-    set_or_remove(
-        &mut doc,
-        "displayName",
-        settings.display_name.clone().map(Value::String),
-    );
-    set_or_remove(
-        &mut doc,
-        "entryName",
-        settings.entry_name.clone().map(Value::String),
-    );
+    let text = |value: &Option<String>| value.clone().map(Value::String);
+    set_or_remove(&mut doc, "displayName", text(&settings.display_name));
+    set_or_remove(&mut doc, "entryName", text(&settings.entry_name));
     // Removed before release: do not retain settings written by intermediate
     // builds of these features.
     doc.shift_remove("slug");
     doc.shift_remove("mediaDir");
     let sort = settings.sort.as_ref().map(|sort| {
-        let mut object = Map::new();
+        let known = doc.get("sort").and_then(Value::as_object);
+        let mut object = known.cloned().unwrap_or_default();
         object.insert("by".into(), Value::String(sort.by.clone()));
         object.insert(
             "direction".into(),
@@ -611,7 +826,7 @@ pub fn update_posto_collection_source(
         .filter(|pinned| !pinned.is_empty())
         .map(|pinned| Value::Array(pinned.iter().cloned().map(Value::String).collect()));
     set_or_remove(&mut doc, "pinned", pinned);
-    serialize(doc)
+    Ok(serialize(doc))
 }
 
 /// Where the file defines the field a path names: `seo.title` in the fields of
@@ -636,25 +851,18 @@ fn fields_holding<'a, 'b>(
 /// Updates one item-visible field template without disturbing collection
 /// settings or templates owned by other fields. Passing `None` removes it.
 pub fn update_posto_field_template_source(
-    source: Option<&str>,
+    file: &PostoFile,
     path: &str,
     schema: Option<&FieldTemplateSchema>,
-) -> String {
-    let mut doc = parse_source_object(source);
-    let mut fields = doc
-        .get("fields")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+) -> Result<String, String> {
+    let mut doc = file.to_change()?;
+    let mut fields = object_in(&doc, "fields", "fields").map_err(|error| file.mistake(error))?;
     let (fields_of_field, field_name) = fields_holding(&mut fields, path);
     // The rest of the field's definition stays.
-    let mut object = fields_of_field
-        .get(field_name)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut object = object_in(fields_of_field, field_name, &format!("fields.{path}"))
+        .map_err(|error| file.mistake(error))?;
     for key in ["template", "editBehavior", "rows"] {
-        object.shift_remove(key);
+        set_or_remove(&mut object, key, None);
     }
     let value = match schema {
         Some(schema) => {
@@ -686,21 +894,21 @@ pub fn update_posto_field_template_source(
     if is_filename {
         doc.shift_remove("filename");
     }
-    serialize(doc)
+    Ok(serialize(doc))
 }
 
-/// Rewrites a `.posto/index.json` source with the collection order, stamping
-/// the config version on files that don't have one.
-pub fn update_posto_index_source(source: Option<&str>, collection_order: &[String]) -> String {
-    let mut doc = parse_source_object(source);
-    if !doc.get("version").is_some_and(Value::is_number) {
+/// Rewrites `.posto/index.json` with the collection order, stamping the config
+/// version on files that don't have one.
+pub fn update_posto_index_source(
+    file: &PostoFile,
+    collection_order: &[String],
+) -> Result<String, String> {
+    let mut doc = file.to_change()?;
+    if doc.get("version").is_none_or(Value::is_null) {
         doc.insert("version".into(), Value::from(POSTO_CONFIG_VERSION));
     }
-    let mut collections = doc
-        .get("collections")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut collections =
+        object_in(&doc, "collections", "collections").map_err(|error| file.mistake(error))?;
     let order = (!collection_order.is_empty()).then(|| {
         Value::Array(
             collection_order
@@ -713,12 +921,22 @@ pub fn update_posto_index_source(source: Option<&str>, collection_order: &[Strin
     set_or_remove(&mut collections, "order", order);
     let collections = (!collections.is_empty()).then_some(Value::Object(collections));
     set_or_remove(&mut doc, "collections", collections);
-    serialize(doc)
+    Ok(serialize(doc))
 }
 
 /// Field name a sort/template token refers to (`fields.date` → `date`).
 fn field_name(token: &str) -> &str {
     token.strip_prefix("fields.").unwrap_or(token)
+}
+
+static ENTRY_NAME_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").unwrap());
+
+/// The names of the fields in an entry-name template.
+fn entry_name_fields(template: &str) -> Vec<String> {
+    let tokens = ENTRY_NAME_TOKEN.captures_iter(template);
+    tokens
+        .map(|captures| field_name(&captures[1]).to_string())
+        .collect()
 }
 
 /// Expands an entry-name template over a file's frontmatter scalars:
@@ -729,9 +947,7 @@ pub fn expand_entry_name(
     template: &str,
     frontmatter: Option<&BTreeMap<String, String>>,
 ) -> Option<String> {
-    static TOKEN: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\{([^}]+)\}").unwrap());
-    let expanded = TOKEN.replace_all(template, |captures: &regex::Captures| {
+    let expanded = ENTRY_NAME_TOKEN.replace_all(template, |captures: &regex::Captures| {
         frontmatter
             .and_then(|frontmatter| frontmatter.get(field_name(&captures[1])))
             .cloned()

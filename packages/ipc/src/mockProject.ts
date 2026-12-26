@@ -465,9 +465,22 @@ function templatedName(
   return pattern ? renamedFilename(pattern, entry, values, current) : null;
 }
 
-/** `source` with some keys set, and those without a value removed. */
-function changed(source: string | null, keys: Json): string {
-  return JSON.stringify({ ...json(source), ...keys }, null, 2) + "\n";
+/** Sets some keys of a `.posto` file, and removes those without a value. Like
+ * Rust, it leaves alone a file that has a mistake in it. */
+function changeSettings(path: string, files: MockFiles, change: (doc: Json) => Json): null {
+  const source = files.read(path);
+  let doc: unknown;
+  try {
+    doc = JSON.parse(source?.trim() || "{}");
+  } catch {
+    doc = null;
+  }
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) {
+    throw new Error(`${path} has a mistake in it, so nothing was changed. Fix it first.`);
+  }
+  const known = doc as Json;
+  files.write(path, JSON.stringify({ ...known, ...change(known) }, null, 2) + "\n");
+  return null;
 }
 
 function componentSchema(path: string, files: MockFiles): ComponentFields | null {
@@ -480,7 +493,7 @@ function componentSchema(path: string, files: MockFiles): ComponentFields | null
 export function mockProjectCommand(command: string, args: Json, files: MockFiles): unknown {
   const root = args.root as string;
   const config = args.config as SiteConfig;
-  const source = args.source as string | null;
+  const settingsPath = () => `${root}/.posto/collections/${String(args.collection)}.json`;
   switch (command) {
     case "repository_projects": {
       const found = { dir: root, type: "astro", signals: [], hasPostoDir: true };
@@ -602,29 +615,31 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
       deleteEntry(args.file as FileEntry, files);
       return null;
     case "collection_preferences": {
-      const { displayName, entryName, sort, pinned } = json(source);
+      const { displayName, entryName, sort, pinned } = json(args.source as string);
       return { displayName, entryName, sort, pinned };
     }
-    case "update_collection_preferences": {
+    case "save_collection_preferences": {
       const cleared = {
         displayName: undefined,
         entryName: undefined,
         sort: undefined,
         pinned: undefined,
       };
-      return changed(source, { ...cleared, ...(args.preferences as Json) });
+      const preferences = args.preferences as Json;
+      return changeSettings(settingsPath(), files, () => ({ ...cleared, ...preferences }));
     }
-    case "update_field_template": {
-      const fields = (json(source).fields ?? {}) as Record<string, Json | null>;
-      const name = args.path as string;
-      const field = { ...fields[name], template: undefined, editBehavior: undefined };
-      const schema = (args.schema ?? {}) as Json;
-      return changed(source, {
-        fields: { ...fields, [name]: { ...field, rows: undefined, ...schema } },
+    case "save_field_template":
+      return changeSettings(settingsPath(), files, (doc) => {
+        const fields = (doc.fields ?? {}) as Record<string, Json | null>;
+        const name = args.path as string;
+        const field = { ...fields[name], template: undefined, editBehavior: undefined };
+        const schema = (args.schema ?? {}) as Json;
+        return { fields: { ...fields, [name]: { ...field, rows: undefined, ...schema } } };
       });
-    }
-    case "update_collection_order":
-      return changed(source, { collections: { order: args.order } });
+    case "save_collection_order":
+      return changeSettings(`${root}/.posto/index.json`, files, () => ({
+        collections: { order: args.order },
+      }));
     default:
       return undefined;
   }

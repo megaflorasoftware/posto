@@ -2,9 +2,11 @@
 
 use posto_backend::fs::names_in;
 use posto_core::posto::config::POSTO_DIR;
+use posto_core::posto::places::MISSING_PLACE;
 use posto_core::project::adapter::{
     invalidation_scopes_for_paths, InvalidationScope, ProjectAdapter,
 };
+use posto_core::project::folders::is_within;
 use posto_core::schema::matching::is_content_file;
 use posto_core::SiteConfig;
 use std::path::Path;
@@ -21,7 +23,9 @@ pub fn affected_by<S: AsRef<str>>(
     let preferences = format!("{root}/{POSTO_DIR}/");
     let mut paths = paths.iter().map(AsRef::as_ref);
     let derives = |path: &str| {
-        path.starts_with(&preferences) || (has_guesses(config) && changes_folders(path))
+        path.starts_with(&preferences)
+            || (has_guesses(config) && changes_folders(path))
+            || changes_a_place(config, root, path)
     };
     if !scopes.contains(&InvalidationScope::DerivedConfig) && paths.any(derives) {
         scopes.push(InvalidationScope::DerivedConfig);
@@ -33,6 +37,26 @@ pub fn affected_by<S: AsRef<str>>(
 fn has_guesses(config: &SiteConfig) -> bool {
     let mut content = config.content.iter();
     content.any(|collection| collection.guessed == Some(true))
+}
+
+/// Whether what `.posto/` says of a place can be right now where it wasn't, or
+/// the other way around. A data file also says how its entries are told apart.
+fn changes_a_place(config: &SiteConfig, root: &str, path: &str) -> bool {
+    let exists = Path::new(path).exists();
+    let mut diagnostics = config.diagnostics.iter().flatten();
+    if exists && diagnostics.any(|diagnostic| diagnostic.code == MISSING_PLACE) {
+        return true;
+    }
+    let Some(path) = path
+        .strip_prefix(root)
+        .and_then(|path| path.strip_prefix('/'))
+    else {
+        return false;
+    };
+    config.content.iter().any(|collection| {
+        let in_document = collection.data_file.is_some() && collection.path == path;
+        in_document || (!exists && is_within(&collection.path, path))
+    })
 }
 
 /// Whether there can be a folder with content now that wasn't there, or one

@@ -20,7 +20,7 @@ export * from "./entryNames";
 export { isMade, isSameEntry, OpenEntry } from "./openEntry";
 export * from "./droppedImages";
 export * from "./components/PublishModal";
-export * from "./components/SchemaDiagnostics";
+export * from "./components/SiteNotices";
 export * from "./components/WorkspaceChooser";
 export * from "./hooks/useCurrentFile";
 export * from "./hooks/useGitSync";

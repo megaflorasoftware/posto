@@ -92,7 +92,7 @@ static/
 
 An Eleventy site is described the same way. Paths start at the root of the site, so with `src` as the input folder they're `src/posts` and `src/_data/authors.json`.
 
-`$schema` is optional. With it, editors such as VS Code complete keys and mark mistakes. Posto also lists mistakes at the top of the sidebar, with the file and key. A key with a mistake is left out, and the rest of the file still counts.
+`$schema` is optional. With it, editors such as VS Code complete keys and mark mistakes. Posto also lists mistakes, with the file and key: open the notices at the bottom of the sidebar. A key with a mistake is left out, and the rest of the file still counts.
 
 ## Where the entries are
 
@@ -118,7 +118,7 @@ When a file fits several collections, it belongs to the most specific one: a `fi
 
 ## Data files
 
-A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key. The files that Posto finds by itself in the data folder of an Eleventy or Jekyll site can also be plain lists, such as the links of a menu.
+A data file holds a list of objects, or an object with an entry under each key. The objects of a list can each have an `id` or `slug`. Without those it's a plain list, such as the links of a menu. The list can also be the only one in the file, as TOML needs (`[[items]]`). For a file that is one entry, use `file` instead.
 
 An edit changes only the text of what you edit. Comments, formatting, and the other entries stay as they are. When a YAML value has an anchor (`&cover`), its aliases (`*cover`) keep the value they had: editing or deleting the original writes that value out in their place.
 
@@ -191,4 +191,6 @@ Without `frontmatter`, a new file gets the format that most files in its collect
 
 Each of `media.folders` has a `name` for fields to use, the folder as `input`, and the address its files have on the site as `output`. With `"relative": true` content stores paths relative to the document instead, and `output` isn't needed.
 
-Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change.
+Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change, and doesn't save to a file with a mistake that would make it lose something. It says what to fix first.
+
+`version` is the version of this format, which Posto writes itself. Settings of a newer version than your Posto knows still work as far as it can read them, but it doesn't change them until you update it.

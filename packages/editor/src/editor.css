@@ -1244,7 +1244,7 @@ button.picker-card:focus-visible .picker-card-preview,
   color: inherit;
 }
 
-.schema-diagnostics-action {
+.site-notices-action {
   color: var(--mantine-color-yellow-7);
 }
 .image-library-import-dropzone {

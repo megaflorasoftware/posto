@@ -82,7 +82,15 @@ shows it in place as not saved, and writes it once it's valid. The same goes for
 list items without a value yet. Problems a file already had are shown, and block
 nothing.
 
-**Entries of data files.** A place in a file isn't an entry: a pull, another
+**Entries of data files.** Whether entries go by a key, an ID or their place
+(`DataFile.positional`) follows from the file, also for one that `.posto/`
+describes: records in a list that don't all have an `id` or `slug` of their own go
+by place. An empty list goes by the fields it's to have. TOML has no lists at the
+top, so the only list in a file counts as well. A new entry gets an ID only where
+the others have one, under the same key. `posto::places` settles this when the
+schemas are read, and reports the places that aren't there.
+
+A place in a file isn't an entry: a pull, another
 editor or a delete can put another one there. Whoever holds on to an entry has a
 `DataEntryRef`, with its ID or, in a list without IDs, a fingerprint of its
 content. `project::entry_identity` finds it in the file as it is right before
@@ -188,7 +196,24 @@ unchanged.
 someone who sets it means it, and a site that mixes formats while it moves to one
 needs it. Without it, a new file follows its collection.
 
-Mistakes become diagnostics that name the file and key. The JSON Schemas in
+**Writing.** Posto only writes a file in `.posto/` that it can give back whole.
+One that isn't valid JSON, has a key twice, or has something else where the edit
+goes is left alone, and the user is told why. The writers in `posto::config` take
+a `PostoFile`, which has the index too, and refuse by themselves. Phones have
+`posto_engine::mobile` read, change and write the file.
+
+**Version.** `version` in the index goes for all of `.posto/`; a collection's file
+can have its own. `POSTO_CONFIG_VERSION` is the newest this Posto knows. A file
+with a higher one is read as well as possible and never written. One diagnostic
+says so, and nothing else in it counts as a mistake, as it may be right there. When
+the index is newer, or can't be read, no file in `.posto/` is written.
+
+Mistakes become diagnostics that name the file and key. `posto_engine::notices`
+lists them for every app, with a schema or setting that can't be read. The sidebar
+has one row that opens them, for everyone: who writes these files by hand needn't
+be in developer mode. Only what nothing in the site needs fixing for is
+`technical`, and left to that mode. Checks that look at the site's files are in
+`posto::places`, and list a folder only when two collections share it. The JSON Schemas in
 `crates/posto-core/schemas` are both what editors complete from and what
 `posto::check` walks, so a new key goes there first. A test checks that the
 parser reads every key they offer.

@@ -90,6 +90,41 @@ fn requested_id(draft: Option<&Map<String, Value>>) -> String {
     }
 }
 
+/// The key that a new entry gets its ID under: the one that the others have
+/// theirs under. An ID that none of them has would be made up, so a file whose
+/// entries can't be told apart takes no new ones.
+fn id_key(
+    collection: &Collection,
+    parsed: &ParsedDataDocument,
+    others: &[Map<String, Value>],
+) -> Result<&'static str, String> {
+    let entries = collection_entries(collection, parsed);
+    let is_list = entries.iter().any(|entry| {
+        let place = entry.path.last();
+        matches!(place, Some(PathSegment::Index(_)))
+    });
+    if is_list && others.iter().all(|other| !has_id(other, "id")) {
+        return Ok("slug");
+    }
+    let has_others = match parsed.current_value().unwrap_or_default() {
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => map.keys().any(|key| key != "$schema"),
+        _ => false,
+    };
+    if others.is_empty() && has_others {
+        let name = collection.label.as_ref().unwrap_or(&collection.name);
+        return Err(format!(
+            "Posto can't tell the entries of {name} apart, so it can't add one. Add it in a text \
+             editor."
+        ));
+    }
+    Ok("id")
+}
+
+fn has_id(entry: &Map<String, Value>, key: &str) -> bool {
+    entry.get(key).is_some_and(|id| !id.is_null())
+}
+
 /// The entries of a document, wherever it keeps them.
 fn siblings(parsed: &ParsedDataDocument, collection: &Collection) -> Vec<Map<String, Value>> {
     let entries = collection_entries(collection, parsed).into_iter();
@@ -160,10 +195,15 @@ pub fn add_data_entry(
     } else {
         requested.clone()
     };
-    let mut value = match positional {
-        true => Map::new(),
-        false => Map::from_iter([("id".to_string(), Value::String(id.clone()))]),
+    let id_key = if positional {
+        None
+    } else {
+        Some(id_key(collection, &parsed, &others_have)?)
     };
+    let mut value: Map<String, Value> = id_key
+        .map(|key| (key.to_string(), Value::String(id.clone())))
+        .into_iter()
+        .collect();
     let starting = || match collection.fields.is_empty() {
         true => values_like(&others_have),
         false => new_entry_values("", collection),
@@ -171,6 +211,9 @@ pub fn add_data_entry(
     let mut given = draft.cloned().unwrap_or_else(starting);
     if requested.is_empty() {
         given.shift_remove("id");
+        if let Some(key) = id_key {
+            given.shift_remove(key);
+        }
     }
     value.extend(given);
     let format = parsed.doc.format();

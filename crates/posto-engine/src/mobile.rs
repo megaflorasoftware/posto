@@ -16,8 +16,10 @@ pub use references::*;
 pub use sidebar::*;
 
 use crate::changes;
+use crate::field_templates::{update_settings_file, write_field_template};
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::EntryName;
+use crate::notices::{site_notices, Notice};
 use crate::schemas::Schemas;
 use crate::sidebar_tree::with_folder_entries;
 use crate::site_url::resolve_site_url;
@@ -28,7 +30,7 @@ use posto_core::frontmatter::FrontmatterFormat;
 use posto_core::mdx::import_bindings;
 use posto_core::posto::config::{
     expand_entry_name, parse_posto_collection, update_posto_collection_source,
-    update_posto_field_template_source, update_posto_index_source, PostoCollectionSettings,
+    update_posto_index_source, PostoCollectionSettings,
 };
 use posto_core::project::adapter::{
     ComponentFields, ComponentRef, ComponentSchemaSource, InvalidationScope, ProjectAdapter,
@@ -63,6 +65,8 @@ pub struct LoadedProject {
     pub new_entry_folders: BTreeMap<String, String>,
     /// What couldn't be read. The config lacks it then.
     pub error: Option<String>,
+    /// What to tell the user about the site.
+    pub notices: Vec<Notice>,
     /// Whether the framework's own schemas were found.
     pub has_derived: bool,
     pub capabilities: ProjectCapabilities,
@@ -147,6 +151,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
     let capabilities = adapter.capabilities();
     let ignore = watch_ignores(adapter, root, io).into_iter();
     Ok(LoadedProject {
+        notices: site_notices(&project, &schemas),
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
             derives_collections: capabilities.derives_collections,
@@ -499,11 +504,12 @@ pub fn collection_preferences(source: String) -> CollectionPreferences {
     }
 }
 
-/// A `.posto` collection file with other preferences. The rest of it stays.
-pub fn update_collection_preferences(
-    source: Option<String>,
+/// Gives a collection's `.posto` file other preferences. The rest of it stays.
+pub fn save_collection_preferences(
+    root: String,
+    collection: String,
     preferences: CollectionPreferences,
-) -> String {
+) -> Result<(), String> {
     let settings = PostoCollectionSettings {
         display_name: preferences.display_name,
         entry_name: preferences.entry_name,
@@ -511,20 +517,23 @@ pub fn update_collection_preferences(
         pinned: preferences.pinned,
         ..PostoCollectionSettings::default()
     };
-    update_posto_collection_source(source.as_deref(), &settings)
+    update_settings_file(&root, Some(&collection), |file| {
+        update_posto_collection_source(file, &settings)
+    })
 }
 
-/// A `.posto` collection file with another template for the field at `path`,
-/// or without one. The rest of the field's definition stays.
-pub fn update_field_template(
-    source: Option<String>,
+/// Gives the field at `path` another template in a collection's `.posto` file,
+/// or none. The rest of the field's definition stays.
+pub fn save_field_template(
+    root: String,
+    collection: String,
     path: String,
     schema: Option<FieldTemplateSchema>,
-) -> String {
-    update_posto_field_template_source(source.as_deref(), &path, schema.as_ref())
+) -> Result<(), String> {
+    write_field_template(&root, &collection, &path, schema.as_ref())
 }
 
-/// `.posto/index.json` with another order of collections.
-pub fn update_collection_order(source: Option<String>, order: Vec<String>) -> String {
-    update_posto_index_source(source.as_deref(), &order)
+/// Gives `.posto/index.json` another order of collections.
+pub fn save_collection_order(root: String, order: Vec<String>) -> Result<(), String> {
+    update_settings_file(&root, None, |file| update_posto_index_source(file, &order))
 }

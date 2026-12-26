@@ -5,7 +5,8 @@
 use crate::paths::capitalized;
 use crate::posto::definition::data_format;
 use crate::project::data_document::{
-    data_document_entries, data_document_format, parse_data_document, ParsedDataDocument,
+    data_document_entries, data_document_format, goes_by_place, parse_data_document,
+    ParsedDataDocument,
 };
 use crate::types::{Collection, DataFile, DirFile, EntryType, ProjectIo};
 use serde_json::{Map, Value};
@@ -86,9 +87,7 @@ fn data_collection(path: &str, source: &str) -> Option<Collection> {
                 return None;
             }
             // Those with an ID go by that, if they all have one of their own.
-            let entries = data_document_entries(&parsed);
-            let ids: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-            (EntryType::Collection, ids.len() < items.len())
+            (EntryType::Collection, goes_by_place(&parsed) == Some(true))
         }
         Value::Object(map) if map.is_empty() => return None,
         Value::Object(map) if are_similar(map) || holds_one_list(map, &parsed) => {

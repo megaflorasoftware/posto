@@ -101,7 +101,8 @@ export interface Collection {
     format: "json" | "yaml" | "toml";
     /** Repo-root-relative backing file. */
     path: string;
-    /** A list whose entries have no ID, only a place. */
+    /** A list whose entries have no ID, only a place, or a file with only such
+     * a list in it. */
     positional?: boolean;
   };
 }

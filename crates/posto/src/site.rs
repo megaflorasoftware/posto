@@ -17,10 +17,11 @@ use posto_core::project::workspace::{
     decide_workspace, scan_workspace, workspace_files, workspace_layout_changed, WorkspaceDecision,
     WorkspaceScan,
 };
-use posto_core::{BodySyntax, Diagnostic, FileGroup, ProjectIo as _};
+use posto_core::{BodySyntax, FileGroup, ProjectIo as _};
 use posto_engine::changes::affected_by;
 use posto_engine::file_groups::{load_data_groups, load_physical_groups};
 use posto_engine::form::ReferenceChoices;
+use posto_engine::notices::{site_notices, Notice};
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::{sidebar_display_tree, DisplayGroupNode};
 use std::collections::BTreeSet;
@@ -181,15 +182,8 @@ impl SiteData {
     }
 
     /// What to tell the user about the project and its schemas.
-    pub fn notices(&self) -> Vec<Diagnostic> {
-        let project = self.project.diagnostic.iter().map(|message| Diagnostic {
-            feature: "project".into(),
-            collection: None,
-            code: "project-type".into(),
-            message: message.clone(),
-        });
-        let schemas = self.schemas.config.diagnostics.iter().flatten().cloned();
-        project.chain(schemas).collect()
+    pub fn notices(&self) -> Vec<Notice> {
+        site_notices(&self.project, &self.schemas)
     }
 
     pub fn adapter(&self) -> &'static dyn ProjectAdapter {
