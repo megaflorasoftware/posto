@@ -8,8 +8,9 @@ use crate::project::content_source::{NewEntry, StartingContent};
 use crate::project::data_document::{
     collection_entries, data_document_format, is_positional, parse_data_document,
 };
+use crate::project::data_files::DATA_EXTENSIONS;
 use crate::schema::inherited::for_file;
-use crate::schema::matching::{belongs, collection_folder};
+use crate::schema::matching::{belongs, collection_folder, listed_types};
 use crate::schema::usage::{day_of, read_for_days, sample, FieldUsage};
 use crate::types::{
     Collection, Diagnostic, DirFile, EntryType, Field, FieldOptions, InheritedValues, ListOption,
@@ -250,7 +251,11 @@ fn entry_names(
             .iter()
             .filter(|path| belongs(collection, root, &format!("{root}/{path}")));
         let names = own.filter_map(|path| name_of(path).rsplit_once('.'));
-        return names.map(|(name, _)| name.to_string()).collect();
+        let names: HashSet<_> = names.map(|(name, _)| name.to_string()).collect();
+        return match names.is_empty() {
+            true => data_names(root, collection, io),
+            false => names,
+        };
     };
     let source = io.read_text_file_optional(&format!("{root}/{}", data_file.path));
     let (Ok(Some(source)), Some(format)) = (source, data_document_format(&data_file.path)) else {
@@ -258,6 +263,16 @@ fn entry_names(
     };
     let entries = collection_entries(collection, &parse_data_document(&source, format));
     entries.into_iter().map(|entry| entry.id).collect()
+}
+
+/// The names of a collection's data files, which aren't among a site's texts.
+fn data_names(root: &str, collection: &Collection, io: &dyn ProjectIo) -> HashSet<String> {
+    let folder = format!("{root}/{}", collection.path);
+    let listed = io.list_dir_files_optional(folder.trim_end_matches('/'), &DATA_EXTENSIONS);
+    let listed = listed.ok().flatten().unwrap_or_default().into_iter();
+    let own = listed.filter(|file| belongs(collection, root, &file.path));
+    let names = own.filter_map(|file| Some(file.name.rsplit_once('.')?.0.to_string()));
+    names.collect()
 }
 
 /// Turns `author` and `authors` into references where there's a collection of
@@ -322,8 +337,9 @@ pub(crate) fn like_siblings(
     };
     let folder = collection_folder(collection).unwrap_or_default();
     let folder = format!("{}/{folder}", entry.root);
-    let extensions = crate::schema::matching::CONTENT_EXTENSIONS;
-    let listed = io.list_dir_files_optional(folder.trim_end_matches('/'), &extensions)?;
+    let types = listed_types(collection);
+    let types: Vec<&str> = types.iter().map(String::as_str).collect();
+    let listed = io.list_dir_files_optional(folder.trim_end_matches('/'), &types)?;
     let siblings: Vec<_> = listed
         .into_iter()
         .flatten()
@@ -411,7 +427,7 @@ pub(crate) fn like_siblings(
 
 /// The start of a file with the entry's own values, then these.
 pub(crate) fn starting_with(entry: &NewEntry, more: &Map<String, Value>) -> StartingContent {
-    let mut file = ParsedFile::with_format(entry.format, "");
+    let mut file = ParsedFile::at(entry.path, entry.format);
     let more = more
         .iter()
         .filter(|(name, _)| !entry.values.contains_key(*name));

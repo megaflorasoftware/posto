@@ -26,7 +26,7 @@ use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::types::{ProjectIo, SiteConfig};
-use collections::{build_astro_config, report_unread, settle_references};
+use collections::{build_astro_config, find_images_elsewhere, report_unread, settle_references};
 pub use components::ASTRO_COMPONENT_BLOCKS;
 use config::{astro_config, astro_layout, astro_output, astro_server};
 use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_CONFIGS};
@@ -43,7 +43,8 @@ pub fn load_astro_derived_config(
 ) -> Result<Option<DerivedConfig>, String> {
     const SUFFIX: &str = ".schema.json";
     let listed = io.list_dir_files_optional(&format!("{root}/{GENERATED_SCHEMAS}"), &["json"])?;
-    let content_config = load_content_config(root, io)?;
+    let mut content_config = load_content_config(root, io)?;
+    find_images_elsewhere(root, &mut content_config, io);
     let mut schemas = BTreeMap::new();
     for file in listed.into_iter().flatten() {
         let Some(name) = file.name.strip_suffix(SUFFIX) else {

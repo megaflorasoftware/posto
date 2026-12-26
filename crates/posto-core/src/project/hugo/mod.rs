@@ -16,6 +16,7 @@ use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope
 use crate::project::content_source::{
     BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
+use crate::project::data_document::data_document_format;
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::entry_ids::{EntryFile, EntryIdSource};
@@ -251,6 +252,10 @@ impl ContentSource for HugoAdapter {
         entry: &NewEntry,
         io: &dyn ProjectIo,
     ) -> Result<Option<StartingContent>, String> {
+        // It isn't a page.
+        if data_document_format(entry.path).is_some() {
+            return Ok(None);
+        }
         let config = read_config(entry.root, io);
         let folders = config.content_folders();
         let found = folders.iter().find_map(|folder| {

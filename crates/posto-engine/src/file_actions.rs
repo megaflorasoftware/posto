@@ -25,7 +25,8 @@ use crate::new_file::{
     template_name, EntryName, NewFileSite,
 };
 use posto_backend::NativeIo;
-use posto_core::frontmatter::parse_file;
+use posto_core::frontmatter::parse_entry;
+use posto_core::project::data_document::data_document_format;
 use posto_core::project::layout::SiteLayout;
 use posto_core::project::Project;
 use posto_core::schema::matching::{match_entry, path_in_collection};
@@ -81,7 +82,8 @@ pub fn create_new_file(
     let created = build_new_file(site, &folder, format)?;
     created.create()?;
     let lower = created.path.to_ascii_lowercase();
-    let content_tab = (lower.ends_with(".md") || lower.ends_with(".mdx"))
+    let is_data = data_document_format(&lower).is_some();
+    let content_tab = (is_data || lower.ends_with(".md") || lower.ends_with(".mdx"))
         && match_entry(config, root, &created.path).is_some();
     Ok(Some(CreatedFile::File {
         path: created.path,
@@ -205,7 +207,7 @@ pub fn rename_for_template(
     let Some(target) = rename_target_for_content(root, saved_path, content, config) else {
         return TemplateRename::None;
     };
-    let values = parse_file(content).doc.plain_values();
+    let values = parse_entry(saved_path, content).doc.plain_values();
     let fields = named_scalars(&values);
     let paths = (saved_path, target.as_str());
     if let Some(message) = conflict(root, config, groups, project, paths, Some(&fields)) {
@@ -281,9 +283,12 @@ pub fn refresh_filename_template(
     entry: &Collection,
     template: &str,
 ) -> Result<Option<String>, String> {
-    let parsed = parse_file(content);
+    let parsed = parse_entry(open_path, content);
     let values = match parsed.doc.to_value() {
         Value::Object(values) if parsed.error.is_none() => values,
+        _ if parsed.is_data() => {
+            return Err("Fix the file before refreshing its filename.".to_string())
+        }
         _ => return Err("Fix the file's frontmatter before refreshing its filename.".to_string()),
     };
     Ok(template_name(root, open_path, entry, template, &values))

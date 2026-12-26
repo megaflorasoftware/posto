@@ -51,7 +51,8 @@ struct NestedFields: View {
 
     var body: some View {
         let record = state.values.value(at: base)
-        ForEach(fields.filter { $0.isShown(in: record) }) { field in
+        if let kept = record?.keptText { KeptValue(text: kept) }
+        ForEach(record?.keptText == nil ? fields.filter { $0.isShown(in: record) } : []) { field in
             let path = base + [.key(field.name)]
             if field.list {
                 NavigationLink {
@@ -62,7 +63,8 @@ struct NestedFields: View {
                     }
                     .navigationTitle(field.label)
                 } label: {
-                    LabeledContent(field.displayLabel, value: "\(state.values.value(at: path)?.arrayValue?.count ?? 0) items")
+                    let value = state.values.value(at: path)
+                    LabeledContent(field.displayLabel, value: value?.keptText == nil ? "\(value?.arrayValue?.count ?? 0) items" : "Kept as it is")
                 }
             } else if field.type == "object" {
                 DisclosureGroup(field.displayLabel) {
@@ -103,6 +105,19 @@ struct FieldFooter: View {
     }
 }
 
+/// A value that doesn't fit its field, as the file has it. Editing it would
+/// lose what's there, so only the raw file changes it.
+struct KeptValue: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("It's kept as it is. Edit it in the raw file.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// One scalar field.
 struct FieldRow: View {
     let sink: any FormSink
@@ -131,7 +146,11 @@ struct FieldRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            control
+            if let kept = value?.keptText {
+                LabeledField(label: label) { KeptValue(text: kept) }
+            } else {
+                control
+            }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -522,9 +541,10 @@ struct ListFieldSection: View {
     @State private var referenceLabels: [String: [String: String]] = [:]
 
     var body: some View {
+        let kept = state.values.value(at: path)?.keptText
         let items = state.values.value(at: path)?.arrayValue ?? []
         let canRemove = items.count > (field.listMin ?? 0)
-        let canAdd = field.listMax.map { items.count < $0 } ?? true
+        let canAdd = kept == nil && (field.listMax.map { items.count < $0 } ?? true)
         let item = FieldView(
             name: field.name, type: field.type, label: field.label, showLabel: false,
             description: nil, required: false, hidden: false, list: false, listMin: nil, listMax: nil,
@@ -535,6 +555,7 @@ struct ListFieldSection: View {
             imageLibrary: field.imageLibrary
         )
         Section {
+            if let kept { KeptValue(text: kept) }
             ForEach(Array(items.indices), id: \.self) { index in
                 let itemPath = path + [.index(index)]
                 Group {

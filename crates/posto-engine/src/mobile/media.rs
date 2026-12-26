@@ -154,7 +154,7 @@ fn deleted(outcome: DeleteOutcome, count: usize) -> MediaChanged {
 
 /// The site's content, which may be in folders that aren't searched otherwise.
 fn content(root: &str, config: &SiteConfig) -> Result<Vec<FileGroup>, String> {
-    let mut groups = load_physical_groups(root)?;
+    let mut groups = load_physical_groups(root, config)?;
     groups.extend(load_data_groups(root, Some(config)));
     Ok(groups)
 }

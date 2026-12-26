@@ -187,7 +187,7 @@ fn real_sites_have_collections() {
         let project = detect_project(root, &NativeIo).expect("detected");
         let adapter = &Project::from(project.kind);
         let schemas = Schemas::load(root, adapter, &NativeIo, None);
-        let mut groups = load_physical_groups(root).expect("listed");
+        let mut groups = load_physical_groups(root, &schemas.config).expect("listed");
         groups.extend(load_data_groups(root, Some(&schemas.config)));
         println!("== {root} ({})", project.kind.as_str());
         if let Ok(built) = std::env::var("POSTO_BUILT") {

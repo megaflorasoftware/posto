@@ -19,8 +19,8 @@ use gpui_kit::{prelude::*, *};
 use posto_core::media::paths::media_output_path;
 use posto_core::{CdnSource, MediaEntry, MediaLibrary, PathSegment, ValuePath};
 use posto_engine::form::{
-    first_unsaved, needs_raw, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange,
-    FormContext, ImageControl, Unsaved,
+    first_unsaved, Control, DateGranularity, FieldAction, FieldRow, Form, FormChange, FormContext,
+    ImageControl, Unsaved,
 };
 use posto_engine::media::files::page_media;
 use std::collections::HashMap;
@@ -192,7 +192,7 @@ impl FieldForm {
 
     /// Whether a value here can only be changed in the raw file.
     pub fn needs_raw(&self) -> bool {
-        needs_raw(&self.rows)
+        self.form.needs_raw()
     }
 
     /// Scrolls to the first field whose value isn't in the file.
@@ -608,7 +608,13 @@ impl FieldForm {
                                 .children(lines),
                         )
                     })
-                    .child("Posto has no control for this kind of value. Edit it in the raw file.")
+                    .child(match &row.error {
+                        // The error says what it isn't.
+                        Some(_) => "It's kept as it is. Edit it in the raw file.",
+                        None => {
+                            "Posto has no control for this kind of value. Edit it in the raw file."
+                        }
+                    })
                     .into_any_element()
             }
         }

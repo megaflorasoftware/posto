@@ -115,7 +115,7 @@ fn check(site: &Site) {
     let before = site.pages();
     let builds = site.build().is_ok();
     let config = site.config();
-    let groups = load_physical_groups(&site.root).expect("listed");
+    let groups = load_physical_groups(&site.root, &config).expect("listed");
     let owned: Vec<_> = files(&groups)
         .filter_map(|file| Some((file, match_entry(&config, &site.root, &file.path)?)))
         .collect();

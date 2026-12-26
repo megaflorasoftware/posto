@@ -331,7 +331,7 @@ fn entries_are_created_only_where_the_collection_takes_them() {
             )
         })
         .collect();
-    assert_eq!(offered, [true, false, false, true]);
+    assert_eq!(offered, [true, true, false, true]);
 }
 
 /// The first entry of a data file whose schema has nullable keys.

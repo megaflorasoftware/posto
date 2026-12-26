@@ -29,7 +29,7 @@ Links to a page [follow it](/features/editing-a-site/#renaming-a-page) when you 
 
 Hugo doesn't say which fields a page has, so Posto takes those of the section's archetype and those that its pages use. It knows what Hugo does with its own, such as `date`, `draft`, `weight`, and `aliases`. In `tags`, `categories`, and your other taxonomies, the terms in use are offered while you type, and any other text adds a new one.
 
-These are guesses, so nothing is required, and a page that differs from the others shows its own values. To set a label, a type, or a list of choices, [describe the collection](/frameworks/describing-collections/) under the name of its folder. Pages and section pages are called `_pages` and `_index` there, and a data file in a folder goes by both names, such as `people-ada` for `data/people/ada.yaml`. A data file with the name of a section starts with `data-`.
+These are guesses, so nothing is required, and a page that differs from the others shows its own values. To set a label, a type, or a list of choices, [describe the collection](/frameworks/describing-collections/) under the name of its folder. Pages and section pages are called `_pages` and `_index` there, and a data file in a folder goes by both names, such as `people-ada` for `data/people/ada.yaml`. Three or more files in a folder that have the same kind of fields are one collection instead, called `people`. A data file with the name of a section starts with `data-`.
 
 Values that a section page passes on with `cascade` are shown as coming from there. They're never copied into a page.
 

@@ -1,7 +1,7 @@
 //! What `.posto/` says of a site, held against the site itself: which of its
 //! output folders can be followed, and which page each entry makes.
 
-use crate::frontmatter::can_have_frontmatter;
+use crate::frontmatter::entry_can_have_fields;
 use crate::posto::config::{load_posto_config, merge_posto_config, POSTO_DIR};
 use crate::posto::site::SiteSettings;
 use crate::project::folders::is_within;
@@ -55,12 +55,9 @@ fn kept_in(folder: &str, layout: Option<&SiteLayout>, config: &SiteConfig) -> Op
             return of_collection(&collection.name);
         }
     }
-    let schemas = config.collection_schemas.iter().flatten();
-    let schemas = schemas.filter_map(|schema| Some((&schema.name, &schema.files.as_ref()?.path)));
-    let libraries = config.media_libraries.iter().flatten();
-    let libraries = libraries.map(|library| (&library.collection, &library.base));
-    if let Some((name, _)) = schemas.chain(libraries).find(|(_, path)| is_in(path)) {
-        return of_collection(name);
+    let mut libraries = config.media_libraries.iter().flatten();
+    if let Some(library) = libraries.find(|library| is_in(&library.base)) {
+        return of_collection(&library.collection);
     }
     let mut languages = config.languages.iter();
     let language = languages.find(|language| language.folder.as_deref().is_some_and(is_in));
@@ -160,7 +157,7 @@ impl Project {
         let reads_fields = route_fields(template).next().is_some() || has_token(template, "id");
         // What's in the file by now, which can be more recent than the listing.
         let mut fields: Option<BTreeMap<String, String>> = file.frontmatter.clone();
-        if reads_fields && is_file && can_have_frontmatter(path) {
+        if reads_fields && is_file && entry_can_have_fields(path) {
             let found = site.io.front_matter(&file.path);
             if found.as_ref().is_some_and(|found| found.unread) {
                 return None;

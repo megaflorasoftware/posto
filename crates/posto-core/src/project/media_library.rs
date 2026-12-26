@@ -6,7 +6,7 @@ use crate::media::sources::{is_remote_media_url, ImageDimensions};
 use crate::posto::annotations::{fields_with_default, image_fields, AnnotatedField, FieldDefault};
 use crate::project::entry_ids::path_entry_id;
 use crate::schema::validate::validate_form;
-use crate::types::{Field, MediaLibrary, MetadataExtension};
+use crate::types::{Field, MediaLibrary, MetadataExtension, ProjectIo};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -327,6 +327,47 @@ pub fn parse_image_library_metadata(
         Value::Object(metadata) => Some(metadata),
         _ => None,
     }
+}
+
+/// How many entries say enough about all of them.
+const ENTRIES_TO_ASK: usize = 24;
+
+/// Whether most data files in `folder` have no image of their own: one beside
+/// them by the same name, or one that was published to a CDN. Without any
+/// files, there's nothing that says so.
+pub fn has_images_elsewhere(
+    folder: &str,
+    image_field: &[String],
+    is_entry: impl Fn(&str) -> bool,
+    io: &dyn ProjectIo,
+) -> bool {
+    let listed = io.list_dir_files_optional(folder, &["yml", "yaml", "json"]);
+    let listed = listed.ok().flatten().unwrap_or_default().into_iter();
+    let paths = listed.map(|file| file.path).filter(|path| {
+        let inside = path.strip_prefix(folder);
+        inside.is_some_and(|inside| is_entry(inside.trim_start_matches('/')))
+    });
+    let paths: Vec<String> = paths.collect();
+    let step = paths.len().div_ceil(ENTRIES_TO_ASK).max(1);
+    let (mut entries, mut own) = (0, 0);
+    for path in paths.iter().step_by(step) {
+        let source = io.read_text_file_optional(path).ok().flatten();
+        let read = source.zip(metadata_format(path));
+        let Some(entry) =
+            read.and_then(|(source, format)| parse_image_library_metadata(&source, format))
+        else {
+            continue;
+        };
+        entries += 1;
+        let image = value_at(&entry, image_field).and_then(Value::as_str);
+        own += usize::from(image.is_some_and(|image| is_own_image(path, js_trim(image))));
+    }
+    own * 2 < entries
+}
+
+fn is_own_image(entry: &str, image: &str) -> bool {
+    let stem = |path: &str| path.rsplit_once('.').map(|(stem, _)| stem.to_string());
+    is_remote_media_url(image) || stem(&join(&[&dirname(entry), image])) == stem(&normalize(entry))
 }
 
 /// `JSON.stringify(metadata, null, 2)` or `YAML.stringify(metadata, { lineWidth: 0 })`.

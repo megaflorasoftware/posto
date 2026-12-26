@@ -6,7 +6,7 @@ use crate::entry_files::moves_with;
 use crate::file_groups::named_scalars;
 use crate::form_model::writable;
 use posto_core::frontmatter::{
-    can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
+    entry_can_have_fields, parse_entry, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
 use posto_core::project::content_source::NewEntry;
 use posto_core::project::Project;
@@ -17,8 +17,8 @@ use posto_core::schema::filename::{
 use posto_core::schema::frontmatter_fields;
 use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{
-    belongs, bundle_folder, collection_folder, match_collection_for_dir, match_entry,
-    new_entry_folder,
+    belongs, bundle_folder, collection_folder, is_content_file, listed_types,
+    match_collection_for_dir, match_entry, new_entry_folder,
 };
 use posto_core::schema::usage::fields_in;
 use posto_core::{
@@ -232,9 +232,9 @@ fn start_entry(
     let Some(starting) = starting else {
         return Ok(file);
     };
-    let mut parsed = parse_file(&starting.content);
+    let mut parsed = parse_entry(&file.path, &starting.content);
     // What `.posto` says of the format counts for templates too.
-    let set = site.config.frontmatter;
+    let set = site.config.frontmatter.filter(|_| !parsed.is_data());
     if let Some(format) = set.filter(|_| parsed.had_frontmatter && parsed.error.is_none()) {
         if parsed.doc.format() != ParsedFile::with_format(format, "").doc.format() {
             let mut written = ParsedFile::with_format(format, parsed.body.clone());
@@ -300,6 +300,11 @@ pub fn new_entry_file(
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
     let pattern = entry_filename_pattern(entry);
+    let usual = usual_type(site, entry, group).and_then(|usual| {
+        let (name, _) = pattern.rsplit_once('.')?;
+        Some(format!("{name}.{usual}"))
+    });
+    let pattern = usual.as_deref().unwrap_or(pattern);
     let dates = date_tokens(site.project.now(site.root, site.io));
     let generated = generate_filename(pattern, entry, values, Some(&dates));
     let generated = crate::date_values::js_trim(&generated);
@@ -351,13 +356,51 @@ pub fn new_entry_file(
     entry_at(entry, group, in_bundle(&name), values, format)
 }
 
+/// The type that most of a collection's entries have, for one that can have
+/// others than text and doesn't say itself what new ones are.
+fn usual_type(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Option<String> {
+    if entry.filename.is_some() || (entry.include.is_none() && entry.extension.is_none()) {
+        return None;
+    }
+    let type_of = |path: &str| {
+        let extension = path.rsplit_once('.').map(|(_, extension)| extension)?;
+        belongs(entry, site.root, path).then(|| extension.to_lowercase())
+    };
+    let near = group.files.iter().filter_map(|file| type_of(&file.path));
+    let mut types: Vec<String> = near.collect();
+    if types.is_empty() {
+        let folder = format!("{}/{}", site.root, collection_folder(entry)?);
+        let listed = listed_types(entry);
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let files = site
+            .io
+            .list_dir_files_optional(folder.trim_end_matches('/'), &listed);
+        let files = files.ok().flatten().unwrap_or_default();
+        types = files
+            .iter()
+            .filter_map(|file| type_of(&file.path))
+            .collect();
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for name in types {
+        *counts.entry(name).or_default() += 1;
+    }
+    // Among types of text, the usual one stays.
+    let is_text = |name: &str| is_content_file(&format!("a.{name}"));
+    let most = counts.into_iter().rev().max_by_key(|(_, count)| *count);
+    let most = most.map(|(name, _)| name)?;
+    let given = entry_filename_pattern(entry).rsplit_once('.');
+    let given = given.is_some_and(|(_, given)| is_text(given));
+    (!given || !is_text(&most)).then_some(most)
+}
+
 /// The entries in a folder, with what their IDs can depend on.
 fn with_fields(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<FileEntry> {
     let files = group.files.iter();
     let files = files.filter(|file| {
         site.project.names_entries(site.config, &entry.name)
             && belongs(entry, site.root, &file.path)
-            && can_have_frontmatter(&file.path)
+            && entry_can_have_fields(&file.path)
     });
     let with_fields = files.map(|file| {
         let read = site.io.front_matter(&file.path);
@@ -370,7 +413,7 @@ fn with_fields(site: NewFileSite, entry: &Collection, group: &FileGroup) -> Vec<
     let others = group
         .files
         .iter()
-        .filter(|file| !can_have_frontmatter(&file.path));
+        .filter(|file| !entry_can_have_fields(&file.path));
     with_fields.chain(others.cloned()).collect()
 }
 
@@ -387,13 +430,13 @@ fn entry_at(
     values: &Map<String, Value>,
     format: FrontmatterFormat,
 ) -> NewFile {
-    let mut file = ParsedFile::with_format(format, "");
+    let mut file = ParsedFile::at(&name, format);
     let mut fields: Vec<Field> = frontmatter_fields(entry).into_iter().cloned().collect();
     if fields.is_empty() {
         // Without a schema, whatever there is.
         fields = infer_fields(values);
     }
-    if can_have_frontmatter(&name) {
+    if entry_can_have_fields(&name) {
         set_fields(&mut file, &fields, values);
     }
     NewFile {
@@ -429,7 +472,7 @@ pub fn rename_target_for_content(
     if manual {
         return None;
     }
-    let parsed = parse_file(content);
+    let parsed = parse_entry(path, content);
     if parsed.error.is_some() || !parsed.had_frontmatter {
         return None;
     }

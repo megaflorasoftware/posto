@@ -7,7 +7,7 @@ use crate::js::modules::Modules;
 use crate::js::JsValue;
 use crate::project::astro::config::{astro_config, old_ids, OldIds};
 use crate::project::astro::config_source::{has_no_loader, source_folder};
-use crate::project::entry_ids::path_entry_id;
+use crate::project::entry_ids::{collection_entry_id, path_entry_id};
 use crate::project::js_config::{text, JsConfig};
 use crate::project::routes::{split_path, FileRoute, SiteFiles};
 use crate::schema::matching::{collection_files, path_in_collection};
@@ -122,6 +122,9 @@ fn collection_entries<'a>(site: &SiteFiles<'a>, source: &str) -> Vec<Entry<'a>> 
                     collection: &collection.name,
                     id: match old_ids {
                         Some(OldIds::Instead) if own_slug(file).is_none() => path.to_string(),
+                        _ if collection.plain_entry_ids == Some(true) => {
+                            collection_entry_id(collection, path, None)
+                        }
                         _ => id(file, path),
                     },
                     file_id: (old_ids == Some(OldIds::Beside)).then(|| path.to_string()),

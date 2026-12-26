@@ -20,6 +20,21 @@ export interface ParsedFile {
   source?: string;
 }
 
+/** A YAML document whose numbers are written back as they were read: `007` isn't
+ * `7` to whoever wrote it. */
+export function parseYaml(source: string): Document.Parsed {
+  const doc = parseDocument(source);
+  doc.schema.tags = doc.schema.tags.map((tag) => {
+    if (tag.collection || !/:(?:int|float)$/.test(tag.tag)) return tag;
+    const { stringify } = tag;
+    return {
+      ...tag,
+      stringify: (node, ...rest) => node.source ?? stringify?.(node, ...rest) ?? String(node.value),
+    };
+  });
+  return doc;
+}
+
 /** `doc` written the way `source` is, so an edit leaves the other lines as they
  * were: with its indentation, and with or without spaces inside brackets. */
 export function yamlText(doc: Document, source: string): string {
@@ -122,7 +137,7 @@ export function parseFile(content: string): ParsedFile {
   if (!match) {
     return parseKept(content) ?? { doc: new Document({}), body: content, hadFrontmatter: false };
   }
-  const doc = parseDocument(match[1]);
+  const doc = parseYaml(match[1]);
   const body = content.slice(match[0].length);
   const error = doc.errors.length > 0 ? doc.errors[0].message : undefined;
   return { doc, body, hadFrontmatter: true, error, source: match[0] };
@@ -206,6 +221,25 @@ function seqAt(doc: Document, path: ValuePath): YAMLSeq | null {
 /** Number of items in the list at `path` (0 when absent or not a list). */
 export function listLength(doc: Document, path: ValuePath): number {
   return seqAt(doc, path)?.items.length ?? 0;
+}
+
+/** Makes a list of a value that stands for these items. One by itself keeps how
+ * it's written. */
+export function makeList(doc: Document, path: ValuePath, items: unknown[]): void {
+  const previous = doc.getIn(path, true);
+  if (items.length !== 1 || !isScalar(previous) || previous.value !== items[0]) {
+    setValue(doc, path, items);
+    return;
+  }
+  const list = new YAMLSeq(doc.schema);
+  list.flow = true;
+  list.comment = previous.comment;
+  list.commentBefore = previous.commentBefore;
+  list.spaceBefore = previous.spaceBefore;
+  previous.comment = previous.commentBefore = undefined;
+  previous.spaceBefore = undefined;
+  list.items.push(previous);
+  doc.setIn(path, list);
 }
 
 export function appendListItem(doc: Document, path: ValuePath, value: unknown): void {

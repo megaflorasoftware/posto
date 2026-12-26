@@ -506,7 +506,10 @@ fn fits(field: &Field, value: &Value) -> bool {
             let mut items = items.iter();
             items.all(|item| !item.is_null() && fits_one(field, item) && fits_children(field, item))
         }
-        value => !field.is_list() && fits_one(field, value),
+        // One value is as good as a list of it, which an object isn't: see
+        // `list_items`.
+        value if field.is_list() => field.kind != "object" && fits_one(field, value),
+        value => fits_one(field, value),
     }
 }
 
@@ -674,7 +677,7 @@ mod tests {
             summary(&fields_in(&fields, &map(own))),
             [
                 "title:string[]",
-                "tags:string",
+                "tags:string[]",
                 "date:string",
                 "image:object(src:image)",
                 "seo:object(title:string index:boolean)",

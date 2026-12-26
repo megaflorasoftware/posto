@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Alert } from "@mantine/core";
 import type { Collection, SiteConfig } from "@posto/core/site/config";
+import type { DataDocumentFormat } from "@posto/core/project/dataDocument";
 import type { KnownEntry } from "@posto/core/project/project";
 import type { FileGroup } from "@posto/ipc";
 import { DataEntryForm } from "../forms";
@@ -8,13 +9,15 @@ import { useFileForm } from "../hooks/useFileForm";
 import type { LoadedProject } from "../project";
 import { FieldList, type FieldContext } from "./FieldEditor";
 
-/** The form of one entry in a data document. */
+/** The form of one entry in a data document, or of a data file that is one. */
 export function DataFormEditor(props: {
   content: string;
   /** Absolute path of the data file. */
   path: string;
   entry: Collection;
-  dataEntry: KnownEntry;
+  /** Null when the entry is all of the file. */
+  dataEntry: KnownEntry | null;
+  format: DataDocumentFormat;
   /** Why the entry can't be found any more. */
   missing: string | null;
   config: SiteConfig;
@@ -23,6 +26,7 @@ export function DataFormEditor(props: {
   project: LoadedProject;
   fieldsHeader?: ReactNode;
   onChange: (content: string, valid: boolean) => void;
+  onNeedsRaw?: (needs: boolean) => void;
   onPostoSaved?: () => void;
   onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
@@ -34,8 +38,9 @@ export function DataFormEditor(props: {
     content: props.content,
     entry: props.entry,
     create: (content, fields, currentEntry) =>
-      new DataEntryForm(content, fields, props.dataEntry.entry.format, currentEntry),
+      new DataEntryForm(content, fields, props.format, currentEntry),
     onChange: props.onChange,
+    onNeedsRaw: props.onNeedsRaw,
   });
   const ctx: FieldContext = {
     ...context,

@@ -59,7 +59,7 @@ impl Site {
         let info = detect_project(&root, &NativeIo).expect("project");
         let project = Project::from(&info);
         let schemas = Schemas::load(&root, &project, &NativeIo, None);
-        let mut groups = load_physical_groups(&root).expect("listed");
+        let mut groups = load_physical_groups(&root, &schemas.config).expect("listed");
         groups.extend(load_data_groups(&root, Some(&schemas.config)));
         Self {
             _dir: dir,

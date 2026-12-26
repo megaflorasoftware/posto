@@ -9,7 +9,7 @@ mod plain;
 mod toml;
 
 use crate::schema::names::texts_by_name;
-use crate::schema::{field_applies, plain_date_field};
+use crate::schema::{field_applies, is_nothing, plain_date_field};
 use crate::types::{Field, PathSegment};
 use crate::yaml::{EditError, StringStyle, YamlDoc};
 use json::JsonDoc;
@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use std::sync::LazyLock;
 use toml::TomlDoc;
 
-pub(crate) use plain::get as value_at;
+pub(crate) use plain::{get as value_at, wrap as wrap_value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +94,10 @@ enum Edit {
         path: Vec<PathSegment>,
         from: usize,
         to: usize,
+    },
+    /// Puts the value at `path` in a list, as it's written.
+    Wrap {
+        path: Vec<PathSegment>,
     },
 }
 
@@ -221,6 +225,16 @@ trait SpliceDoc: Clone {
             }),
             _ => self.set(path, &Value::Array(vec![value.clone()]), false),
         }
+    }
+
+    fn make_list(&mut self, path: &[PathSegment], items: &[Value]) -> Result<(), EditError> {
+        let wrapped = match (plain::get(&self.value(), path), items) {
+            (Some(value), [item]) if value == item => self.run(Edit::Wrap {
+                path: path.to_vec(),
+            }),
+            _ => Err(EditError::Unsupported),
+        };
+        wrapped.or_else(|_| self.set(path, &Value::Array(items.to_vec()), false))
     }
 
     fn move_item(&mut self, path: &[PathSegment], from: usize, to: usize) -> Result<(), EditError> {
@@ -520,8 +534,30 @@ impl EditableDoc {
         };
     }
 
-    /// Adds to the list at `path`, making it when it's missing.
+    /// Makes a list of a value that stands for these items. One by itself keeps
+    /// how it's written.
+    pub fn make_list(&mut self, path: &[PathSegment], items: &[Value]) {
+        let _ = match self {
+            Self::Yaml(doc) => edit_yaml(doc, path, |doc| {
+                let wrapped = match (doc.get(path), items) {
+                    (Some(value), [item]) if value == *item => doc.try_wrap(path),
+                    _ => Err(EditError::Unsupported),
+                };
+                let items = Value::Array(items.to_vec());
+                wrapped.or_else(|_| doc.try_set(path, &items, StringStyle::DoubleQuoted))
+            }),
+            Self::Toml(doc) => doc.make_list(path, items),
+            Self::Json(doc) => doc.make_list(path, items),
+        };
+    }
+
+    /// Adds to the list at `path`, making it when it's missing. A value that's
+    /// no list stays.
     pub fn push(&mut self, path: &[PathSegment], value: &Value) {
+        let current = self.get(path).unwrap_or_default();
+        if !current.is_array() && !is_nothing(&current) {
+            return;
+        }
         let _ = match self {
             Self::Yaml(doc) => edit_yaml(doc, &item_of(path), |doc| {
                 doc.try_push(path, value, StringStyle::DoubleQuoted)

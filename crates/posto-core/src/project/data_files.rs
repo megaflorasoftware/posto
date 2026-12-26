@@ -1,22 +1,29 @@
 //! A site's data files as collections: `_data/authors.yml` in Jekyll and
 //! Eleventy, `data/authors.toml` in Hugo. A list or a map of similar records
-//! has an entry for each of them, and any other record is one entry itself.
+//! has an entry for each of them, and any other record is one entry itself. A
+//! folder with a file for each of several records is one collection.
 
-use crate::paths::capitalized;
+use crate::frontmatter::FrontMatter;
+use crate::paths::{capitalized, extension, joined};
 use crate::posto::definition::data_format;
 use crate::project::data_document::{
     data_document_entries, data_document_format, goes_by_place, parse_data_document,
     ParsedDataDocument,
 };
+use crate::schema::usage::{sample, FieldUsage};
 use crate::types::{Collection, DataFile, DirFile, EntryType, ProjectIo};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const DATA_EXTENSIONS: [&str; 4] = ["yml", "yaml", "json", "toml"];
 
-/// A folder in the data folder with more files than this has a file per entry,
-/// such as one per language. A collection for each would say nothing.
+/// A folder in the data folder with more files than this has too many for a
+/// collection each to say anything.
 const FILES_TO_NAME: usize = 12;
+
+/// How many files alike a folder needs to be one collection. Two can be alike
+/// by chance, such as a header and a footer.
+const FILES_ALIKE: usize = 3;
 
 /// A collection for each data file in `folder`, which is relative to the site.
 /// Their fields are left to be inferred.
@@ -49,7 +56,34 @@ pub fn data_collections(
     }
     let mut names = HashSet::new();
     let mut collections = Vec::new();
+    let mut whole: Vec<&String> = in_folder.keys().collect();
+    whole.sort();
+    let mut folders = Vec::new();
+    for inside in whole {
+        let is_in = |file: &&(DirFile, String)| folder_of(&file.1).as_ref() == Some(inside);
+        let taken = files.iter().any(|(_, path)| {
+            let stem = path.rsplit_once('.').map(|(stem, _)| stem);
+            stem == Some(inside.as_str())
+        });
+        if inside.contains('/') || taken {
+            continue;
+        }
+        let own: Vec<_> = files.iter().filter(is_in).map(|(file, _)| file).collect();
+        let path = joined(folder, inside);
+        if let Some(collection) = folder_collection(&path, &own, io)? {
+            names.insert(inside.clone());
+            folders.push(inside.clone());
+            collections.push(Collection {
+                name: inside.clone(),
+                label: Some(capitalized(inside)),
+                ..collection
+            });
+        }
+    }
     for (file, inside) in &files {
+        if folder_of(inside).is_some_and(|folder| folders.contains(&folder)) {
+            continue;
+        }
         let siblings = folder_of(inside).map_or(0, |folder| in_folder[&folder]);
         // Deeper down are records that something else keeps, such as comments.
         if siblings > FILES_TO_NAME || inside.matches('/').count() > 1 {
@@ -73,7 +107,52 @@ pub fn data_collections(
         collection.label = Some(capitalized(stem));
         collections.push(collection);
     }
+    collections.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(collections)
+}
+
+/// The collection of a folder whose files are one record each, all of a kind.
+/// `None` when they aren't, or when that can't be told.
+fn folder_collection(
+    path: &str,
+    files: &[&DirFile],
+    io: &dyn ProjectIo,
+) -> Result<Option<Collection>, String> {
+    if files.len() < FILES_ALIKE {
+        return Ok(None);
+    }
+    let mut records = Vec::new();
+    for file in sample(files, |_| None) {
+        let Some(source) = io.read_text_file_optional(&file.path)? else {
+            return Ok(None);
+        };
+        let found = data_collection(&file.path, &source);
+        let is_record = found.is_some_and(|found| found.kind == EntryType::File);
+        let front = FrontMatter::read_entry(&file.path, &source).filter(|_| is_record);
+        let Some(front) = front else {
+            return Ok(None);
+        };
+        records.push(front.values);
+    }
+    if !are_alike(&records.iter().collect::<Vec<_>>()) {
+        return Ok(None);
+    }
+    let mut usage = FieldUsage::default();
+    records.iter().for_each(|record| usage.add(record));
+    let mut types: BTreeMap<&str, usize> = BTreeMap::new();
+    for file in files {
+        let extension = extension(&file.path).unwrap_or_default();
+        *types.entry(extension).or_default() += 1;
+    }
+    let most = types.iter().rev().max_by_key(|(_, count)| **count);
+    let most = most.map_or("yml", |(name, _)| *name);
+    Ok(Some(Collection {
+        path: path.to_string(),
+        include: Some(types.keys().map(|name| format!("*.{name}")).collect()),
+        filename_fallback: Some(format!("{{primary}}.{most}")),
+        fields: usage.fields(&|_| None),
+        ..Collection::default()
+    }))
 }
 
 /// `None` for a document that has no records, or can't be read.
@@ -113,9 +192,11 @@ fn data_collection(path: &str, source: &str) -> Option<Collection> {
 /// common.
 fn are_similar(map: &Map<String, Value>) -> bool {
     let records: Option<Vec<&Map<String, Value>>> = map.values().map(Value::as_object).collect();
-    let Some(records) = records.filter(|records| records.len() > 1) else {
-        return false;
-    };
+    records.is_some_and(|records| records.len() > 1 && are_alike(&records))
+}
+
+/// Whether records have a key in common, and most of the others with some.
+fn are_alike(records: &[&Map<String, Value>]) -> bool {
     let mut uses: HashMap<&str, usize> = HashMap::new();
     for key in records.iter().flat_map(|record| record.keys()) {
         *uses.entry(key).or_default() += 1;

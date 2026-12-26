@@ -22,25 +22,6 @@
       ],
       "content": [
         {
-          "name": "media",
-          "label": "Media",
-          "type": "collection",
-          "path": "media",
-          "include": ["**/*.{yaml,yml,json}"],
-          "fields": [
-            {
-              "name": "image",
-              "type": "image",
-              "required": true
-            },
-            {
-              "name": "alt",
-              "type": "string",
-              "required": true
-            }
-          ]
-        },
-        {
           "name": "posts",
           "label": "Posts",
           "type": "collection",

@@ -104,6 +104,8 @@ export interface Collection {
   /** The glob loader has a custom `generateId`; Posto cannot derive ids from
    * file paths and must not offer an id-valued reference picker. */
   opaqueEntryIds?: boolean;
+  /** An entry's ID is its path without the extension, just as it's written. */
+  plainEntryIds?: boolean;
   /** One physical data document stores many logical entries. */
   dataFile?: {
     format: "json" | "yaml" | "toml";
@@ -115,7 +117,7 @@ export interface Collection {
   };
 }
 
-/** A named derived schema, including collections whose source is read-only. */
+/** A named derived schema, also of a collection that is an image library. */
 export interface CollectionSchema {
   name: string;
   fields: Field[];

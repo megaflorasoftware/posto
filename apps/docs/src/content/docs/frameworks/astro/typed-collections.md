@@ -66,6 +66,12 @@ const blog = defineCollection({
 
 If a schema comes from a package or depends on running code, these fields fall back to plain string inputs. Validation is unaffected; only the specialized control is lost.
 
+### Data collections
+
+A `glob()` of JSON, YAML, or TOML files is a collection like any other, as is one with `type: "data"`. All of the file is the form, and there's no body. A `reference()` to it is a dropdown of its entries, and follows when you rename one.
+
+A collection of YAML or JSON with one `image()` field is an [image library](/frameworks/astro/media-libraries/) if most of its entries are about their image: the image is beside the entry's file and has the same name, as `beach.jpg` and `beach.yml` do, or it's on a CDN. You find it in the media library, and not among the collections. Others, such as authors with a portrait, are collections like any other.
+
 ### Before Astro has run
 
 A fresh clone has no generated schemas, unless you [commit them](/frameworks/astro/getting-started/#recommended-gitignore). Posto then works out the fields from the source of your schemas, in Zod 3 or 4, without running it. It follows constants, spreads, enums, your own functions, and schemas from other files of the site, and gives you the same form that the generated schema would.
@@ -86,7 +92,7 @@ Posto has no control for these values. It shows them read-only, keeps them as th
 
 Two further limits:
 
-- **Non-Markdown `glob()` collections** (pure data files, Markdoc, etc.) are not shown as editable collections, because the form pipeline reads Markdown frontmatter. A `reference()` to one is a text input for the entry's ID, unless the collection is an [image library](/frameworks/astro/media-libraries/).
+- **The body of Markdoc** and other text that isn't Markdown is edited as plain text, below the form.
 - **Zod carries no editor metadata.** Fields are labeled with their names, and dropdowns show the stored values, unless [`.posto`](/frameworks/describing-collections/#collections-that-the-framework-defines) gives them labels.
 
 :::note[Custom entry IDs] If a `glob()` loader uses a custom `generateId`, Posto cannot predict entry IDs. `reference()` fields to that collection become plain strings, and the collection cannot be managed as an image library. :::

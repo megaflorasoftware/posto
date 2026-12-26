@@ -11,7 +11,7 @@ use crate::project::described::shared_routes;
 use crate::project::folders::is_within;
 use crate::project::routes::FileRoute;
 use crate::project::Project;
-use crate::schema::matching::{contested, named_folders, CONTENT_EXTENSIONS};
+use crate::schema::matching::{contested, listed_types, named_folders};
 use crate::types::{
     Collection, DataFile, Diagnostic, EntryRoute, EntryType, PathKind, ProjectIo, SiteConfig,
 };
@@ -215,7 +215,7 @@ fn report_shared_files(
             Some((collection, settings.definition.place.as_ref()?))
         })
         .collect();
-    // Few collections share a folder, and only theirs is listed.
+    // Few collections share a folder, and only theirs is listed, by their names.
     let mut listed: HashMap<&str, Vec<String>> = HashMap::new();
     for (index, (second, place)) in placed.iter().enumerate() {
         for (first, _) in &placed[..index] {
@@ -275,9 +275,11 @@ fn shared_file<'a>(
     if contested(first, second, None).is_some() {
         return Some(String::new());
     }
-    let files = listed.entry(&first.path).or_insert_with(|| {
+    let files = listed.entry(&first.name).or_insert_with(|| {
         let base = format!("{root}/{}", first.path);
-        let files = io.list_dir_files_optional(base.trim_end_matches('/'), &CONTENT_EXTENSIONS);
+        let types = listed_types(first);
+        let types: Vec<&str> = types.iter().map(String::as_str).collect();
+        let files = io.list_dir_files_optional(base.trim_end_matches('/'), &types);
         let files = files.ok().flatten().unwrap_or_default().into_iter();
         let prefix = format!("{root}/");
         files

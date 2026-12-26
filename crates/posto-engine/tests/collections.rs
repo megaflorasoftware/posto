@@ -42,7 +42,7 @@ impl Site {
     }
 
     fn groups(&self) -> Vec<FileGroup> {
-        let mut groups = load_physical_groups(&self.root).expect("listed");
+        let mut groups = load_physical_groups(&self.root, &self.config).expect("listed");
         groups.extend(load_data_groups(&self.root, Some(&self.config)));
         groups
     }

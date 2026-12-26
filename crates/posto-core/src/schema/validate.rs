@@ -5,7 +5,7 @@
 //! Required means the key is there with a value of the right kind. Empty text
 //! and an empty list are values, unless the schema asks for more.
 
-use super::{field_applies, is_unlisted_block};
+use super::{field_applies, is_unlisted_block, list_items};
 use crate::jsext::js_trim;
 use crate::types::{Field, Label, ListOption, Pattern, Scalar, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
@@ -268,15 +268,15 @@ fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut 
         validate_one(field, value, key, errors);
         return;
     }
-    let items: Vec<&Value> = match value {
-        None | Some(Value::Null) => {
-            if field.required == Some(true) {
-                errors.set(key, required(field));
-            }
-            return;
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        if field.required == Some(true) {
+            errors.set(key, required(field));
         }
-        Some(Value::Array(items)) => items.iter().collect(),
-        Some(value) => vec![value],
+        return;
+    };
+    let Some(items) = list_items(field, value) else {
+        errors.set(key, "Must be a list".to_string());
+        return;
     };
     if let Some(ListOption::Limits { min, max }) = &field.list {
         let count = items.len() as f64;
@@ -293,7 +293,7 @@ fn validate_field(field: &Field, value: Option<&Value>, key: &str, errors: &mut 
             );
         }
     }
-    for (index, item) in items.into_iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         // Whether an item may be `null` isn't part of the schema.
         if !item.is_null() {
             validate_one(field, Some(item), &format!("{key}.{index}"), errors);

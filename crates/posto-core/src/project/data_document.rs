@@ -28,6 +28,18 @@ pub struct ParsedDataDocument {
 }
 
 impl ParsedDataDocument {
+    pub(crate) fn of(doc: EditableDoc, is_open: bool) -> Self {
+        Self {
+            error: doc.error().map(str::to_string),
+            doc,
+            is_open,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.is_open
+    }
+
     /// The document's value as it stands; `None` when parsing failed.
     pub fn current_value(&self) -> Option<Value> {
         self.error.is_none().then(|| self.doc.to_value())
@@ -63,14 +75,8 @@ pub fn data_document_format(path: &str) -> Option<DocumentFormat> {
 }
 
 pub fn parse_data_document(source: &str, format: DocumentFormat) -> ParsedDataDocument {
-    let doc = EditableDoc::parse(source, format);
-    let error = doc.error().map(str::to_string);
     let is_open = !source.is_empty() && !source.ends_with('\n');
-    ParsedDataDocument {
-        doc,
-        error,
-        is_open,
-    }
+    ParsedDataDocument::of(EditableDoc::parse(source, format), is_open)
 }
 
 /// Entry objects accepted by Astro's file loader: a root array with id/slug,

@@ -289,7 +289,7 @@ fn name_of(collection: Option<&Collection>) -> Option<String> {
 /// collection it belongs to. An entry that is a folder is listed as one file in
 /// the folder above, by the folder's name.
 pub fn list_site(root: String, config: SiteConfig) -> Result<SiteListing, String> {
-    let mut groups = load_physical_groups(&root)?;
+    let mut groups = load_physical_groups(&root, &config)?;
     groups.extend(load_data_groups(&root, Some(&config)));
     let sidebar = Sidebar::new(&root, &config, &groups);
     if let Some(shown) = with_folder_entries(&groups, &config, &root) {
@@ -362,7 +362,7 @@ fn pages_of_site(
     project: &Project,
     config: &SiteConfig,
 ) -> Result<Vec<FileRoute>, String> {
-    let mut groups = load_physical_groups(root)?;
+    let mut groups = load_physical_groups(root, config)?;
     groups.extend(load_data_groups(root, Some(config)));
     Ok(project.file_routes(&SiteFiles {
         root,
