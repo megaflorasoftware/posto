@@ -81,7 +81,7 @@ static/
 ```json
 {
   "$schema": "https://raw.githubusercontent.com/megaflorasoftware/posto/main/crates/posto-core/schemas/posto-index.schema.json",
-  "version": 0,
+  "version": 1,
   "collections": { "order": ["home", "posts", "authors"] },
   "frontmatter": "toml",
   "media": {
@@ -96,7 +96,7 @@ An Eleventy site is described the same way. Paths start at the root of the site,
 
 ## Where the entries are
 
-A collection is in one place, named by one of these keys. All paths are relative to the site.
+A collection is in one place, named by one of these keys. All paths are relative to the site. When a file has more than one, the first of them counts, in the order below, and Posto says that the others don't.
 
 | Key        | The collection is                                                                        |
 | ---------- | ---------------------------------------------------------------------------------------- |
@@ -111,10 +111,33 @@ These narrow down a `path`:
 - **`include`** — globs for the files that belong, relative to `path`. Without it, every text file in the folder and its subfolders does. Use `["*.md"]` to leave out subfolders.
 - **`exclude`** — globs for files that don't belong.
 - **`layout`** — `"bundle"` when an entry can be a folder with an `index.md` and its images. Other files in such a folder aren't entries. `"mixed"` is for a collection that has such folders beside single files. The default, `"file"`, makes each file an entry.
+- **`indexName`** — what the file of such a folder is called, without its extension, when that isn't `index`. See [pages of app frameworks](#pages-of-app-frameworks).
 
 Files in no collection stay in the sidebar, in their folder.
 
 When a file fits several collections, it belongs to the most specific one: a `file` or `dataFile` first, then a glob that names a folder or a file, such as `blog/**/*.md`, then the longest `path`. A glob like `**/*.md` only names a type, so it doesn't count.
+
+## Pages of app frameworks
+
+Frameworks that make a page of each folder have a name of their own for the file in it, such as `+page.md` in SvelteKit and `page.mdx` in Next.js. Set `indexName` to that name, without its extension:
+
+```json
+{
+  "path": "src/routes/blog",
+  "layout": "bundle",
+  "indexName": "+page",
+  "filename": "{fields.title|slug}/+page.md",
+  "fields": {
+    "title": { "type": "string", "required": true }
+  }
+}
+```
+
+An entry is then a folder such as `src/routes/blog/hello`, with a `+page.md` and its images. The sidebar shows it as `hello`, and renaming or deleting it takes the whole folder. A translation, `+page.fr.md`, belongs to it too. Other files, such as `+page.svelte` or `+layout.md`, stay as they are.
+
+Without a `filename`, a new entry in a `"bundle"` collection with an `indexName` gets a folder with that file. In a `"mixed"` one, it's a single file.
+
+`indexName` says nothing about IDs, which are the framework's. To Astro, for one, the entry in `hello/post.md` is `hello/post`.
 
 ## Data files
 
@@ -139,6 +162,7 @@ Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file
 | `image`     | Image picker                | `media`, a folder by name; `mediaSource`, a CDN source |
 | `reference` | Entry of another collection | `collection`; `value` and `label` templates            |
 | `object`    | Group of its own `fields`   |                                                        |
+| `block`     | One of several kinds        | See [blocks](#blocks)                                  |
 
 A reference stores the ID of an entry of a data file, and in a Hugo site the name of the entry, such as `ada` for `authors/ada/_index.md`. Otherwise it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
 
@@ -150,7 +174,77 @@ Any field also takes:
 - **`template`** and **`editBehavior`** — fill a string from other fields, such as `{fields.title|slug}`. `"controlled"` keeps it in step, and `"manual"` waits for the refresh button.
 - **`rows`** — lines the text box shows.
 
+The fields of an object are in its own `fields`. A dot in a key is part of the field's name, so `"seo.title"` is a field called that, and not the `title` in `seo`:
+
+```json
+{
+  "path": "content/pages",
+  "fields": {
+    "title": { "type": "string" },
+    "seo": {
+      "type": "object",
+      "fields": {
+        "title": { "type": "string", "template": "{fields.title}" }
+      }
+    }
+  }
+}
+```
+
+In templates and in `sort`, a dot does lead into an object: `{fields.seo.title}` is the `title` in `seo`, unless there's a field whose whole name is `seo.title`.
+
 `fields.filename` isn't a field in the file. Its `template`, such as `{fields.title|slug}.md`, names new entries and renames them as they change. `index` and `_index` files keep their names, and a translation such as `first.fr.md` keeps its language. The extension is only for new entries: renaming an `.mdx` file leaves it an `.mdx` file.
+
+## Blocks
+
+A page can be built from sections of different kinds, each with fields of its own. A field of type `block` describes them:
+
+```json
+{
+  "path": "content/pages",
+  "fields": {
+    "title": { "type": "string" },
+    "sections": {
+      "type": "block",
+      "list": true,
+      "blocks": {
+        "hero": {
+          "label": "Hero",
+          "fields": {
+            "title": { "type": "string", "required": true },
+            "image": { "type": "image" }
+          }
+        },
+        "quote": {
+          "fields": {
+            "body": { "type": "text" },
+            "author": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+In a file, the key `type` says which kind each one is:
+
+```yaml
+sections:
+  - type: hero
+    title: Welcome
+  - type: quote
+    body: It works.
+```
+
+- **`blocks`** — the kinds, by the name that files have for them. Each takes a `label` for the form and its `fields`. Two kinds can have a field of the same name with different types.
+- **`blockKey`** — the key that says which kind a block is, when that isn't `type`.
+
+Without `list`, the field holds one block.
+
+A new block starts as the first kind. When you choose another kind for a block, the values you gave it stay in the file, though the form no longer shows those that the new kind doesn't have. Choose the first kind again to get them back, or remove them in the raw view. Only a new block that you haven't filled in yet starts over.
+
+Posto shows a block of a kind that isn't in `blocks`, but doesn't change it. You can still move it, or remove it from its list. Fields in blocks can't have a `template`, `editBehavior`, or `rows`.
 
 ## Collections that the framework defines
 
@@ -193,4 +287,4 @@ Each of `media.folders` has a `name` for fields to use, the folder as `input`, a
 
 Collection settings and templates made in Posto's developer mode are saved to the same files. Posto keeps every key it doesn't change, and doesn't save to a file with a mistake that would make it lose something. It says what to fix first.
 
-`version` is the version of this format, which Posto writes itself. Settings of a newer version than your Posto knows still work as far as it can read them, but it doesn't change them until you update it.
+`version` is the version of this format, which Posto writes itself. It's 1, also for a file that has none or 0. Settings of a newer version than your Posto knows still work as far as it can read them, but it doesn't change them until you update it.

@@ -28,7 +28,7 @@
       "required": ["by"],
       "properties": {
         "by": {
-          "description": "`fields.<name>`, or `label` for the entry's label.",
+          "description": "`fields.<name>`, or `label` for the entry's label. A field in an object goes by its path, such as `fields.seo.order`.",
           "type": "string"
         },
         "direction": { "enum": ["asc", "desc"] }
@@ -40,7 +40,7 @@
       "items": { "type": "string" }
     },
     "path": {
-      "description": "Folder that holds one file per entry, relative to the site.",
+      "description": "Folder that holds one file per entry, relative to the site. A collection has one of `path`, `dataFile` and `file`.",
       "type": "string"
     },
     "dataFile": {
@@ -74,7 +74,7 @@
   },
   "$defs": {
     "fields": {
-      "description": "Fields by name.",
+      "description": "Fields by name. A dot is part of a name: the fields of an object are in its own `fields`.",
       "type": "object",
       "additionalProperties": {
         "anyOf": [{ "$ref": "#/$defs/field" }, { "type": "null" }]
@@ -148,7 +148,7 @@
           "type": "string"
         },
         "template": {
-          "description": "Builds the value from other fields, such as `{fields.title|slug}`.",
+          "description": "Builds the value from other fields, such as `{fields.title|slug}`, or `{fields.seo.title}` for one in an object.",
           "type": "string"
         },
         "editBehavior": {

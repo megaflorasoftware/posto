@@ -55,19 +55,8 @@ the whole file and which has no body.
 ## 3. `.posto/` version 1
 
 The aim: a site of any framework can be described completely, and what's written
-today still means the same later.
-
-**Versions.** Files without a version, or with 0, are read as version 1, which
-all existing ones are. The number only goes up when an older Posto would damage
-a file or misread it. New keys alone don't raise it. Posto doesn't write to files
-of a version it doesn't know.
-
-**Dots.** A key in `fields` is the field's own name, dots and all. Nested fields
-are only in `fields` of their parent. In templates (`{fields.seo.title}`) and
-`sort`, a dot goes into an object unless a field has that whole name.
-
-**One place.** `path`, `dataFile` and `file` exclude each other. More than one
-is a mistake that's reported, and the first of these counts.
+today still means the same later. Versions, dots in keys, `indexName` and
+`type: "block"` are built, and `schema-architecture.md` has them. What's left:
 
 ### `index.json`
 
@@ -105,26 +94,6 @@ is a mistake that's reported, and the first of these counts.
   - `|slug` as in filenames, and `|unnumbered`, which drops the `01-` or `2.`
     that files are ordered by from each part
   - An empty part leaves no double slash. A missing field means no route.
-- **`indexName`**: what the file of an entry that is a folder is called, without
-  its extension. `+page` for SvelteKit, `page` for Next.js. `index` without it.
-- **`type: "block"`** on a field: an object of one of several kinds, or with
-  `list` any number of them.
-
-  ```json
-  "sections": {
-    "type": "block",
-    "list": true,
-    "blockKey": "type",
-    "blocks": {
-      "hero": { "label": "Hero", "fields": { "title": { "type": "string" } } },
-      "quote": { "fields": { "text": { "type": "text" } } }
-    }
-  }
-  ```
-
-  It becomes what a discriminated union of the framework's becomes
-  (`options.when`), so the form has nothing new to learn. `blockKey` is `type`
-  without it. A value of a kind that isn't listed is shown read-only and kept.
 
 ## 4. Content libraries
 
