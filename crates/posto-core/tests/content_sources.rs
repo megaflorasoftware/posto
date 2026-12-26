@@ -5,10 +5,11 @@
 mod notes_source;
 mod project_support;
 
-use notes_source::{MDC, NOTES};
+use notes_source::NOTES;
 use posto_core::project::adapter::{invalidation_scopes_for_paths, InvalidationScope};
 use posto_core::project::detect::ProjectType;
 use posto_core::project::folders::watch_ignores;
+use posto_core::project::nuxt_content::MDC;
 use posto_core::project::registry::project_adapter;
 use posto_core::project::routes::SiteFiles;
 use posto_core::project::{Derived, Project, ProjectComponents, SiteView};
@@ -109,10 +110,11 @@ fn a_file_is_up_to_the_source_that_has_its_collection() {
         let own = syntax(&project, path);
         assert!(own.unknown.is_none() && own.templates.tags, "{path}");
     }
-    // Without a framework that has content, nobody knows.
+    // Without a framework that has content, nobody knows, and what the library
+    // has is kept as well.
     let next = with_notes(ProjectType::Next);
     let other = syntax(&next, "/site/README.md");
-    assert!(other.unknown.is_none() && other.templates.comments);
+    assert!(other.unknown == Some(&MDC) && other.templates.comments);
     let plain = MemoryIo::new([("/site/plain", "")]);
     let view = SiteView { io: &plain, ..view };
     let syntax = next.body_syntax(

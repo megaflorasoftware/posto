@@ -86,6 +86,8 @@ export interface Collection {
   filenameFallback?: string;
   /** Explicit file extension for the collection's entries (no leading dot). */
   extension?: string;
+  /** Where a content library puts the pages of entries. Only Rust reads it. */
+  pages?: Array<{ path: string; url: string }>;
   fields: Field[];
   // Settings from `.posto`.
   /** Sidebar position from `.posto` `collections.order` (lower first). */

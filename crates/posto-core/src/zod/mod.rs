@@ -49,6 +49,18 @@ pub trait Framework<'a> {
     /// The schema of a value that's the framework's own, such as a call of
     /// Astro's `reference()`.
     fn schema(&self, evaluator: &Evaluator<'_, 'a>, value: &Value<'a>) -> Option<Schema>;
+
+    /// Applies a method that the framework adds to schemas. `false` when it isn't
+    /// one.
+    fn method(
+        &self,
+        _evaluator: &Evaluator<'_, 'a>,
+        _schema: &mut Schema,
+        _name: &str,
+        _args: &[Node<'a>],
+    ) -> bool {
+        false
+    }
 }
 
 /// Where [`walk`] is in an entry.
@@ -375,7 +387,19 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
 
     /// The JSON schema of a value.
     pub fn schema(&self, value: &Value<'a>) -> Json {
-        let read = self.read(value);
+        self.written(self.read(value))
+    }
+
+    /// The JSON schema of an object with these fields, as `z.object()` is given
+    /// them.
+    pub fn object(&self, fields: &Value<'a>) -> Json {
+        self.written(Read {
+            shape: Some(self.shape(fields)),
+            ..Read::new(self.usual(), json!({}))
+        })
+    }
+
+    fn written(&self, read: Read) -> Json {
         let dialect = match read.version {
             Version::V3 => "http://json-schema.org/draft-07/schema#",
             Version::V4 => "https://json-schema.org/draft/2020-12/schema",
@@ -404,8 +428,9 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
         let version = self.framework.version(&external.package)?;
         let path: Vec<&str> = external.path.iter().map(String::as_str).collect();
         // `import { z }` or a default import, `import * as z`, `import { object }`.
+        // Velite's is `s`.
         let path = match path.as_slice() {
-            ["z" | "default", rest @ ..] => rest,
+            ["z" | "s" | "default", rest @ ..] => rest,
             path if !external.package.is_empty() => path,
             _ => return None,
         };
@@ -587,6 +612,7 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
     fn spread(&self, value: &Value<'a>, shape: &mut Shape) {
         let choices = match value {
             Value::Node(node) => self.evaluator.choices(node),
+            Value::Undefined => Some(Vec::new()),
             _ => None,
         };
         let Some(choices) = choices else {
@@ -903,6 +929,9 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
     /// A schema made by a method of another one.
     fn method(&self, mut read: Read, name: &str, args: &[Node<'a>]) -> Read {
         let version = read.version;
+        if (self.framework).method(self.evaluator, &mut read.schema, name, args) {
+            return read;
+        }
         let value = |index: usize| args.get(index).map(|arg| self.evaluator.value(arg));
         let other = || match value(0) {
             Some(value) => self.read(&value),

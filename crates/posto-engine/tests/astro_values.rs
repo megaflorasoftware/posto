@@ -4,8 +4,8 @@
 
 use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::astro::config_source::load_content_config;
-use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::project::detect::ProjectType;
+use posto_core::project::schemas::json_schema::schema_fields;
 use posto_core::{
     Collection, DataFile, DataFormat, DirFile, PathKind, PathSegment, ProjectIo, SiteConfig,
 };

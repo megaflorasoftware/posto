@@ -1,13 +1,13 @@
 //! Schemas read from the content config's source: what they leave open, and
 //! whether a generated schema still says the same.
 
-use crate::project::astro::json_schema::entry_fields;
+use crate::project::schemas::json_schema::entry_fields;
 use crate::types::{Field, UNSUPPORTED};
 use crate::zod;
 use serde_json::Value;
 
 /// A collection's schema as its source has it.
-pub(super) struct SourceSchema {
+pub(crate) struct SourceSchema {
     /// `None` when they aren't known at all.
     pub fields: Option<Vec<Field>>,
     /// The fields whose type can't be read.
@@ -123,7 +123,7 @@ fn is_within(path: &[String], places: &[Vec<String>]) -> bool {
 }
 
 /// The paths of the fields that are still read-only for want of a type.
-pub(super) fn unread_fields(fields: &[Field]) -> Vec<String> {
+pub(crate) fn unread_fields(fields: &[Field]) -> Vec<String> {
     let mut found = Vec::new();
     for field in fields {
         if field.kind == UNSUPPORTED && field.options.unread == Some(true) {
@@ -137,7 +137,7 @@ pub(super) fn unread_fields(fields: &[Field]) -> Vec<String> {
 }
 
 /// `a`, `a and b` or `a, b and c`, and how many more there are after five.
-pub(super) fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     const SHOWN: usize = 5;
     let more = names.len().saturating_sub(SHOWN);
     let mut names: Vec<String> = names.iter().take(SHOWN).cloned().collect();

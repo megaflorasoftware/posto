@@ -7,7 +7,7 @@ use crate::paths::{below, literal};
 use crate::posto::config::POSTO_INDEX_PATH;
 use crate::posto::site::SiteSettings;
 use crate::project::adapter::{
-    ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
+    BaseUse, ComponentFields, ComponentRef, ComponentSchemaSource, DerivedConfig, IgnoreRule,
     InvalidationRule, InvalidationScope, ProjectAdapter, SiteComponents,
 };
 use crate::project::content_source::{
@@ -233,12 +233,23 @@ impl Project {
             layout.files.clear();
             layout = layout.outside(&self.framework.output_paths(root, io));
         }
-        if let Some(base) = &settings.base {
-            if self.framework.base_use(root, io).in_text {
-                layout.base.clone_from(base);
-            }
+        match (&settings.base, self.base_use(root, io).in_text) {
+            (_, false) => layout.base.clear(),
+            (Some(base), true) => layout.base.clone_from(base),
+            (None, true) => {}
         }
         layout
+    }
+
+    /// Where the site's base path is needed: a library can add it to addresses in
+    /// its documents, whatever the framework does.
+    fn base_use(&self, root: &str, io: &dyn ProjectIo) -> BaseUse {
+        let use_of_framework = self.framework.base_use(root, io);
+        let is_added = self.sources.iter().any(|source| source.adds_base());
+        BaseUse {
+            in_text: use_of_framework.in_text && !is_added,
+            ..use_of_framework
+        }
     }
 
     /// What `.posto/` says the build writes, sorted by whether that can be.
@@ -270,7 +281,7 @@ impl Project {
     pub fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
         let mut server = self.framework.dev_server(root, io)?;
         if let Some(base) = SiteSettings::read(root, io).base {
-            if self.framework.base_use(root, io).in_preview {
+            if self.base_use(root, io).in_preview {
                 server.base_path = base;
             }
         }
@@ -377,7 +388,8 @@ impl Project {
         io: &dyn ProjectIo,
     ) -> Option<SiteConfig> {
         let mut joined: Option<SiteConfig> = None;
-        // Those of a part that names no folders for media are the site's.
+        // Those of a part that names no folders for media are the site's. Those that
+        // a library names come after them.
         let several = parts.iter().flatten().count() > 1;
         let settings = SiteSettings::read(root, io);
         let own_media =
@@ -388,8 +400,13 @@ impl Project {
             };
             // What a framework says of its static folders isn't so anymore.
             let is_replaced = own_media.as_ref() == Some(&part.media);
-            if is_replaced || (several && part.media.is_empty()) {
+            let of_library = match self.is_own(*source) {
+                true => Vec::new(),
+                false => std::mem::take(&mut part.media),
+            };
+            if is_replaced || (several && part.media.is_empty()) || !of_library.is_empty() {
                 part.media = self.described_layout(&settings, root, io).media();
+                add_new(&mut part.media, of_library);
             }
             let own = collection_names(&part);
             let taken = joined.as_ref().map(collection_names).unwrap_or_default();
@@ -592,16 +609,24 @@ impl Project {
         path: &str,
         components: &ProjectComponents,
     ) -> BodySyntax {
-        // Whatever the site is built with, templates are more than text.
-        let Some(source) = source else {
-            return BodySyntax::for_markdown(path, TemplateSyntax::ANY, None);
+        let syntax = |source: &dyn ContentSource| {
+            let own = components.0.get(source.name());
+            source.body_syntax(&BodyFile {
+                root: site.root,
+                path,
+                shortcodes: &own.map(|own| own.shortcodes.clone()).unwrap_or_default(),
+                io: site.io,
+            })
         };
-        let own = components.0.get(source.name());
-        source.body_syntax(&BodyFile {
-            root: site.root,
-            path,
-            shortcodes: &own.map(|own| own.shortcodes.clone()).unwrap_or_default(),
-            io: site.io,
+        source.map(syntax).unwrap_or_else(|| {
+            let mut libraries = self.sources.iter();
+            BodySyntax {
+                // A library can use the file all the same, where Posto couldn't
+                // tell that it does.
+                unknown: libraries.find_map(|source| syntax(*source).unknown),
+                // Whatever the site is built with, templates are more than text.
+                ..BodySyntax::for_markdown(path, TemplateSyntax::ANY, None)
+            }
         })
     }
 

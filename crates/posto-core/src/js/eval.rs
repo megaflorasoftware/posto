@@ -13,7 +13,7 @@ use super::ast::ast::{
 use super::ast::{
     binding_names, property_name, string_value, ExportName, Module, Parameter, Visit,
 };
-use super::modules::{join_path, Modules};
+use super::modules::{is_package, join_path, Modules};
 use super::JsValue;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -392,6 +392,24 @@ impl<'m, 'a> Evaluator<'m, 'a> {
             .collect()
     }
 
+    /// The names that a file declares at its top, with their values.
+    pub fn declarations(&self, path: &str) -> Vec<(String, Value<'a>)> {
+        let Some(module) = self.modules.module(path) else {
+            return Vec::new();
+        };
+        let scope = self.top_of(path, module);
+        let names = module.bindings().into_iter();
+        names
+            .filter_map(|name| Some((name.clone(), self.declared(&name, &scope)?)))
+            .collect()
+    }
+
+    /// An expression as it's written.
+    pub fn written(&self, node: &Node<'a>) -> &'a str {
+        let span = super::ast::GetSpan::span(node.expression);
+        node.scope.module.text(span)
+    }
+
     /// The value of a name declared at the top of a file.
     fn declared(&self, name: &str, scope: &Rc<Scope<'a>>) -> Option<Value<'a>> {
         if let Some(expression) = scope.module.constant(name) {
@@ -528,7 +546,11 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         };
         // A namespace of the site's own is only useful by its members, which
         // `value` looks up.
-        self.export(&path, &import.export).unwrap_or(Value::Unknown)
+        self.export(&path, &import.export)
+            .unwrap_or_else(|| match is_package(&path) {
+                true => Value::External(imported(&import.spec, &import.export)),
+                false => Value::Unknown,
+            })
     }
 
     /// Follows an expression as far as it goes.
@@ -1014,6 +1036,7 @@ impl<'m, 'a> Evaluator<'m, 'a> {
                 }
                 None => self.object_with(&node, spread),
             },
+            Value::Undefined => Some(Properties::default()),
             value => self.properties(&value),
         }
     }
@@ -1252,11 +1275,16 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         }
     }
 
-    /// The path of `new URL('./posts', import.meta.url)`.
+    /// The path of `new URL('./posts', import.meta.url)`, or of the file's own
+    /// folder, which is `import.meta.dirname`.
     pub fn file_url(&self, value: &Value<'a>) -> Option<String> {
         let Value::Node(node) = value else {
             return None;
         };
+        let span = super::ast::GetSpan::span(node.expression);
+        if node.scope.module.text(span) == "import.meta.dirname" {
+            return Some(node.scope.path.rsplit_once('/')?.0.to_string());
+        }
         let Expression::NewExpression(new) = node.expression else {
             return None;
         };

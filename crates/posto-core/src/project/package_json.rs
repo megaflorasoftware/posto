@@ -1,6 +1,7 @@
 //! What Posto needs to know from a `package.json`.
 
 use crate::jsext::parse_json;
+use crate::types::ProjectIo;
 use serde_json::Value;
 
 pub struct PackageJson(Value);
@@ -71,4 +72,16 @@ fn first_number(version: &str) -> Option<u32> {
     let version = version.trim_start_matches(|c: char| "^~>=<v ".contains(c));
     let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
     digits.parse().ok()
+}
+
+/// The major version of a package that the site has installed or, without it,
+/// that its `package.json` asks for.
+pub(crate) fn major_version(root: &str, io: &dyn ProjectIo, package: &str) -> Option<u32> {
+    let read = |path: String| {
+        let source = io.read_text_file_optional(&path).ok().flatten()?;
+        PackageJson::parse(&source).ok()
+    };
+    read(format!("{root}/node_modules/{package}/package.json"))
+        .and_then(|installed| installed.major())
+        .or_else(|| read(format!("{root}/package.json"))?.major_of(package))
 }

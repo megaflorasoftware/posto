@@ -209,7 +209,7 @@
           "type": "string"
         },
         "value": {
-          "description": "What a reference stores, such as `{filename}`. Its path without it.",
+          "description": "What a reference stores, such as `{filename}`, or `{id}` for the entry's ID in the site's framework or content library. Its path without it.",
           "type": "string"
         },
         "label": {

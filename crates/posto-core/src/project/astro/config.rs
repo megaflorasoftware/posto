@@ -5,7 +5,7 @@ use crate::project::astro::config_source::{source_folder, ASTRO_CONFIGS};
 use crate::project::dev_server::{FrameworkServer, SingleServer};
 use crate::project::js_config::JsConfig;
 use crate::project::layout::{SiteLayout, SourceFolder, StaticFolder};
-use crate::project::package_json::PackageJson;
+use crate::project::package_json::major_version;
 use crate::project::settings::{base_path, folder_or};
 use crate::types::ProjectIo;
 
@@ -21,18 +21,6 @@ static ASTRO: SingleServer = SingleServer {
 
 pub(crate) fn astro_config(root: &str, io: &dyn ProjectIo) -> JsConfig {
     JsConfig::read(root, ASTRO_CONFIGS, io)
-}
-
-/// The major version of a package that the site has installed or, without it,
-/// that its `package.json` asks for.
-pub(crate) fn major_version(root: &str, io: &dyn ProjectIo, package: &str) -> Option<u32> {
-    let read = |path: String| {
-        let source = io.read_text_file_optional(&path).ok().flatten()?;
-        PackageJson::parse(&source).ok()
-    };
-    read(format!("{root}/node_modules/{package}/package.json"))
-        .and_then(|installed| installed.major())
-        .or_else(|| read(format!("{root}/package.json"))?.major_of(package))
 }
 
 /// How Astro names the entries of a collection without a loader. With one, an

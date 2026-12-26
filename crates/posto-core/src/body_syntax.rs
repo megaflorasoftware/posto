@@ -105,8 +105,9 @@ pub enum ComponentSyntax {
 pub struct UnknownSyntax {
     /// Match the line that a block starts with. A block goes on to the line
     /// that is the pattern's first group and nothing else, or to the end of the
-    /// text without one: `^(::+)[a-z]` for `::card` up to `::`. A pattern
-    /// without a group is for a line by itself.
+    /// text without one: `^(::+)[a-z]` for `::card` up to `::`. Another in it
+    /// that ends the same has a line for itself. A pattern without a group is for
+    /// a line by itself.
     pub blocks: &'static [&'static str],
     /// Match one among text, from its start.
     pub inline: &'static [&'static str],

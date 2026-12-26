@@ -40,7 +40,8 @@ to ask:
   `SiteConfig.sources` says which that is, for collections of libraries. One that
   isn't in it, such as what `.posto/` defines, and a file in no collection, are
   the framework's own source's. If the framework has none, there's a plain default:
-  every template syntax is kept, and there are no IDs or names.
+  every template syntax is kept, with the component syntax of any library, and
+  there are no IDs or names.
 - What's about the site goes to the framework.
 - What a change affects, what tools write, and the pages of entries are added up.
 - What `.posto/` says of the site goes over all of that. `Project::layout`,
@@ -428,6 +429,7 @@ To add a **content library**:
 
 It uses its own names for collections and never looks at others'. Its config has no
 `media` unless it has folders of its own for that.
+`velite/` and `content_collections/` are small ones to start from, and
 `posto-core/tests/support/notes_source.rs` is one that only the tests have.
 
 What each has to say. Of a framework:
@@ -487,6 +489,8 @@ And of a content source:
   and can on the site's files. Syntax that Posto doesn't know at all, such as
   `::card` in MDC, is an `UnknownSyntax`: patterns for where it starts and ends, by
   which the desktop and the phones keep it byte for byte and show its source.
+- **Base path:** whether the source puts the site's base path before the images of a
+  document (`adds_base`), whatever the framework does (`base_use`).
 - **Components:** the ones a document can use, with their props as fields.
   Astro's come from component files, Hugo's from shortcode templates, and
   Eleventy's from the functions its config adds. `project::js_components` reads
@@ -503,7 +507,10 @@ And of a content source:
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.
 - **For a library**, also the pages that its conventions make (`entry_routes`) and
-  what it writes (`generated_paths`).
+  what it writes (`generated_paths`). What it needs to know again for the address
+  or ID of an entry is in `Collection.pages`: a folder of the site, and what the
+  addresses of its pages start with. A collection that `.posto/` moves isn't in that
+  folder any more, so nothing is claimed for it.
 
 `ProjectIo::front_matter` is how adapters read entries. The desktop remembers
 what it read until the file changes, so deriving fields, listing files and
@@ -514,13 +521,32 @@ skipped anywhere, and `build`, `dist` and the like only where a project has its
 own files, unless its framework has pages there (`has_pages_in`). Deeper down
 they're content.
 
+## Schemas in a config
+
+`project::schemas` has what Astro and the content libraries share: what a config
+says of a collection (`content_config`), the fields of a JSON Schema
+(`json_schema`), what the source leaves open (`source_schema`), and the notices
+about that (`fields`). `entries` tells which files make a collection, data files as
+well as text, and `library` builds a library's collections from all of it. Image
+libraries are Astro's idea: a collection of a content library never is one.
+
+Libraries have no references of their own. A field in `.posto/` whose `value` is
+`{id}` stores an entry's ID as its source has it (`IdScheme::Framework`), as Astro's
+references do.
+
+`posto_core::zod` reads the schemas. Through `zod::Framework` a library says which
+packages have zod, what its own functions stand for (`schema`), and which methods it
+adds (`method`). Functions of a package that only make or pass on zod's schemas are
+easier to write as that: a library gives `js::modules::Modules` a short source of
+its own for the package. A package's code is never read from the site.
+
 ## Astro
 
 Field shapes come from the JSON schemas Astro generates. Those drop folders,
 reference targets and image fields, which `posto_core::project::astro::config_source`
 reads from the content config's source. It follows names, imports and the
 site's own functions with `posto_core::js::eval`, and recognizes when it can't
-tell. The result is `posto_core::project::astro::content_config::ContentConfig`.
+tell. The result is `posto_core::project::schemas::content_config::ContentConfig`.
 
 A site that Astro hasn't run for has no generated schemas, as a fresh clone on a
 phone does. Then `posto_core::zod` reads them from the source too. It makes the
@@ -577,6 +603,47 @@ sections are folders, as Hugo's are, but it has no archetypes, cascades or
 mounts, so it doesn't share Hugo's code for content. Zola passes over pages that
 lack what their section sorts by, which `starting_content` and the routes know.
 
+## Nuxt Content
+
+`project::nuxt_content` reads `content.config.ts`, and those of the layers in the
+site. `paths` has the rules by which Nuxt Content makes a path of a file's name,
+npm `slugify` included. That path is an entry's ID, as `queryCollection().path()`
+asks for it, and the address of its page, which is never certain: a page is there if
+the site's components show it. Nuxt Content takes what's before the first `*` of a
+glob for a folder, and finds nothing where it isn't one.
+
+Nuxt Content doesn't check files, so a schema's `required` only says what the site
+counts on. It isn't for what Nuxt Content fills in itself, such as the title.
+`navigation` is a switch or an object. It's marked `inferred`, which fits it to each
+file.
+
+Its own docs, and those of Nuxt and Nuxt UI, were read and saved as a test: Posto's
+patterns for MDC take the same blocks as `remark-mdc`.
+
+## Content Collections and Velite
+
+`project::content_collections` and `project::velite` have a file each, as neither has
+conventions for pages. An entry's ID is what they call its path: without the
+extension, and without the `index` of a folder (`entry_ids::STEM_ENTRY_IDS`).
+
+Velite has a zod of its own, version 3 with more to it. What it fills in for a file
+isn't in a form (`x-computed`). It leaves out an entry whose `s.image()` has an
+address, so such a field has a media folder of the library's own, whose images are
+named by their path from the document. Media that a library names come after the
+site's.
+
+## Fumadocs
+
+`project::fumadocs` reads collections from `source.config.ts` and, as newer versions
+have them, from modules in `lib`. Files called `meta.json` order and name the pages
+of their folder. Nothing opens them, as a collection of entries that are all called
+the same would only be in the way. One of `type: 'meta'` with a folder of its own has
+the site's data, and is like any other.
+
+The addresses of pages follow from their files and from the `baseUrl` that a module
+gives to `loader()`. They're only claimed where nothing else has a say in them, such
+as languages, and never certain.
+
 ## Eleventy and Jekyll
 
 Neither has schemas. `project::conventions` has what their adapters share: a
@@ -599,3 +666,10 @@ collection of its records, or one entry. A folder with at least three files that
 are one record each, with keys in common, is a collection with an entry for each.
 Folders that aren't sure to be that stay as they were: a collection for each
 file, and none for more than twelve.
+
+## Not planned
+
+- Running a site's config.
+- Adapters outside of Posto's own code. `.posto/` is how a site describes a
+  framework that Posto doesn't know.
+- Editing Markdoc, MDC or Svelte components as blocks. They're kept verbatim.

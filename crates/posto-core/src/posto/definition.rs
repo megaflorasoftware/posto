@@ -10,7 +10,7 @@ use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type}
 use crate::schema::names::{field_path_named, splits};
 use crate::types::{
     Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldCondition, FieldOptions,
-    Label, MediaEntry, UNSUPPORTED,
+    IdScheme, Label, MediaEntry, UNSUPPORTED,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -210,6 +210,11 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
     }
     let mut options = FieldOptions::from(options);
     options.other.clear();
+    // What the site's framework or library calls the entry.
+    if options.value.as_deref() == Some("{id}") {
+        options.value = None;
+        options.id_scheme = Some(IdScheme::Framework);
+    }
     let kind: Option<String> = take(map, "type");
     let mut kind = kind
         .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))

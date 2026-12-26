@@ -228,7 +228,7 @@ Posto finds an entry by its `id`, `slug`, or key, also when it moved in the file
 | `object`    | Group of its own `fields`   |                                                        |
 | `block`     | One of several kinds        | See [blocks](#blocks)                                  |
 
-A reference stores the ID of an entry of a data file, and in a Hugo site the name of the entry, such as `ada` for `authors/ada/_index.md`. Otherwise it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path.
+A reference stores the ID of an entry of a data file, and in a Hugo site the name of the entry, such as `ada` for `authors/ada/_index.md`. Otherwise it stores the entry's path from the root of the site. Set `value` to store something else: `{filename}` is the name without its extension, `{name}` is the whole name, and `{path}` is the path. `{id}` is the entry's ID in an Astro site, or in one with a [content library](/frameworks/content-libraries/).
 
 Any field also takes:
 

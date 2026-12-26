@@ -40,7 +40,7 @@ For typed forms, new entries, and references, [describe the collections](/framew
 
 `route` is the page that each entry makes. See [complete examples](/frameworks/describing-a-site/) for SvelteKit and Next.js.
 
-The exception is a site with a content library that Posto can read, whose collections it finds by itself. There are none yet.
+The exception is a site with a content library that Posto can read, whose collections it finds by itself: [Nuxt Content](/frameworks/nuxt-content/), or [Content Collections, Velite, and Fumadocs](/frameworks/content-libraries/).
 
 ## Preview
 

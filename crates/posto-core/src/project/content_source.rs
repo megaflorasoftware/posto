@@ -112,6 +112,11 @@ pub trait ContentSource: Send + Sync {
     fn settle(&self, _root: &str, _config: &mut SiteConfig, _io: &dyn ProjectIo) {}
     /// What in a file's body isn't Markdown.
     fn body_syntax(&self, file: &BodyFile) -> BodySyntax;
+    /// Whether it puts the path that the site is under before the images in a
+    /// document, so that their addresses there don't have it.
+    fn adds_base(&self) -> bool {
+        false
+    }
     /// `None` when it has no schemas.
     fn schema_sources(&self, _root: &str, _io: &dyn ProjectIo) -> Option<SchemaSources> {
         None

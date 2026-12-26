@@ -12,12 +12,12 @@ use posto_core::posto::config::{
     merge_posto_config, parse_posto_index, update_posto_index_source, PostoConfig, PostoFile,
 };
 use posto_core::project::astro::collections::build_astro_config;
-use posto_core::project::astro::json_schema::schema_fields;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, image_srcset,
     with_image_details, DetailUpdate, ImageDetails, ImageDimensionFields, ImageLibraryHealth,
     ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::project::schemas::json_schema::schema_fields;
 use posto_core::{
     CdnSource, Field, FieldOptions, ImageFormat, MediaEntry, MediaLibrary, MetadataExtension,
     SiteConfig,

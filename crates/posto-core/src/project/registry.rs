@@ -6,11 +6,15 @@ use crate::project::app_frameworks::{
     NEXT, NUXT, REACT_ROUTER, SOLID_START, SVELTEKIT, TANSTACK_START, VITE,
 };
 use crate::project::astro::ASTRO_ADAPTER;
+use crate::project::content_collections::CONTENT_COLLECTIONS;
 use crate::project::content_source::ContentSource;
 use crate::project::eleventy::ELEVENTY_ADAPTER;
+use crate::project::fumadocs::FUMADOCS;
 use crate::project::generic::GENERIC_ADAPTER;
 use crate::project::hugo::HUGO_ADAPTER;
 use crate::project::jekyll::JEKYLL_ADAPTER;
+use crate::project::nuxt_content::NUXT_CONTENT;
+use crate::project::velite::VELITE;
 use crate::project::zola::ZOLA_ADAPTER;
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +69,8 @@ project_types! {
 
 /// Sources that any framework's site can have besides the framework's own. The
 /// first of two with a collection of the same name keeps the name.
-pub const CONTENT_LIBRARIES: &[&dyn ContentSource] = &[];
+pub const CONTENT_LIBRARIES: &[&dyn ContentSource] =
+    &[&NUXT_CONTENT, &CONTENT_COLLECTIONS, &VELITE, &FUMADOCS];
 
 impl ProjectType {
     /// The framework's name, if it is one.

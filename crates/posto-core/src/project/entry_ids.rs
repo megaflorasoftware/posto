@@ -1,5 +1,6 @@
 //! How a framework names entries, for reference pickers and image libraries.
 
+use crate::project::routes::split_path;
 use crate::schema::matching::path_in_collection;
 use crate::types::{Collection, SiteConfig};
 use regex::Regex;
@@ -133,3 +134,20 @@ impl EntryIdSource for PathEntryIds {
 }
 
 pub static PATH_ENTRY_IDS: PathEntryIds = PathEntryIds;
+
+/// An entry's path as it is, without its extension, and without the `index` of a
+/// folder: what content libraries call it, for want of an ID.
+#[derive(Debug)]
+pub struct StemEntryIds;
+
+impl EntryIdSource for StemEntryIds {
+    fn derive(&self, entry: &EntryFile) -> String {
+        let (folder, name, _) = split_path(entry.path);
+        match (folder.strip_suffix('/'), name) {
+            (Some(folder), "index") => folder.to_string(),
+            _ => format!("{folder}{name}"),
+        }
+    }
+}
+
+pub static STEM_ENTRY_IDS: StemEntryIds = StemEntryIds;

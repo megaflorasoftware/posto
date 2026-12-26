@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use posto_core::project::astro::config_source::load_content_config;
-use posto_core::project::astro::content_config::ContentConfig;
+use posto_core::project::schemas::content_config::ContentConfig;
 use posto_core::{DirFile, Field, PathKind, ProjectIo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
