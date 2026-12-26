@@ -261,6 +261,8 @@ pub(crate) fn load_eleventy_config(
         .filter(|path| site.is_page(path))
         .collect();
     files.sort();
+    let paths: Vec<_> = files.iter().map(|path| format!("{root}/{path}")).collect();
+    io.prepare_front_matter(&paths);
     let front = |path: &str| io.front_matter(&format!("{root}/{path}"));
     // It's for whoever works on the site.
     files.retain(|path| !name_of(path).eq_ignore_ascii_case("README.md") || front(path).is_some());

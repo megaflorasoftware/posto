@@ -698,3 +698,59 @@ fn an_eleventy_site_can_be_all_of_its_folder() {
     );
     assert_eq!(site.owner("index.md"), Some("pages"));
 }
+
+/// Of a site with more entries than are read for their fields, those that
+/// alternate all count, and so do the newest.
+#[test]
+fn fields_of_large_collections_are_what_new_entries_have() {
+    const COUNT: usize = 900;
+    let entries: Vec<(String, String)> = (0..COUNT)
+        .map(|at| {
+            let more = match at % 3 {
+                1 => "subtitle: S\n",
+                2 => "teaser: T\n",
+                _ => "",
+            };
+            let new = if at >= COUNT - 60 {
+                "cover: a.jpg\n"
+            } else {
+                ""
+            };
+            let day = format!(
+                "{}-{:02}-{:02}",
+                2000 + at / 336,
+                at / 28 % 12 + 1,
+                at % 28 + 1
+            );
+            // The names say nothing of when it was.
+            let path = format!("entry-{:03}.md", at * 7 % COUNT);
+            (
+                path,
+                format!("---\ntitle: A\ndate: {day}\n{more}{new}---\n"),
+            )
+        })
+        .collect();
+    let sites = [
+        (
+            ProjectType::Jekyll,
+            "_config.yml",
+            "collections: [notes]\n",
+            "_notes",
+        ),
+        (ProjectType::Eleventy, "eleventy.config.js", "", "notes"),
+        (ProjectType::Hugo, "hugo.toml", "", "content/notes"),
+    ];
+    for (kind, file, config, folder) in sites {
+        let entries = entries.iter();
+        let entries: Vec<_> = entries
+            .map(|(path, text)| (format!("{folder}/{path}"), text))
+            .collect();
+        let mut files = vec![(file, config)];
+        files.extend(entries.iter().map(|(path, text)| (&**path, text.as_str())));
+        let site = Site::new(kind, &files);
+        let fields = shown(&site.get("notes").fields).join(" ");
+        for name in ["subtitle:", "teaser:", "cover:"] {
+            assert!(fields.contains(name), "{kind:?}: {fields}");
+        }
+    }
+}

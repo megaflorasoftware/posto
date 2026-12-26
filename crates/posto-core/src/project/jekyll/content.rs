@@ -102,7 +102,7 @@ impl Derive<'_> {
         also: &[&str],
         more: Vec<InheritedValues>,
     ) -> (Collection, Entries) {
-        let mut entries = Entries::read(self.root, files, self.io);
+        let mut entries = Entries::read_first(self.root, files, self.io);
         let mut inherited = self.inherited(kind);
         inherited.extend(more);
         let used = entries.usage.used_values("layout");

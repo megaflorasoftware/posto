@@ -9,10 +9,10 @@ use crate::project::data_document::{
 };
 use crate::schema::inherited::for_file;
 use crate::schema::matching::{belongs, collection_folder};
-use crate::schema::usage::{sample, FieldUsage};
+use crate::schema::usage::{day_of, read_for_days, sample, FieldUsage};
 use crate::types::{
-    Collection, Diagnostic, EntryType, Field, FieldOptions, InheritedValues, ListOption, ProjectIo,
-    SiteConfig,
+    Collection, Diagnostic, DirFile, EntryType, Field, FieldOptions, InheritedValues, ListOption,
+    ProjectIo, SiteConfig,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -30,12 +30,21 @@ pub(crate) struct Entries {
 impl Entries {
     pub fn read(root: &str, paths: Vec<String>, io: &dyn ProjectIo) -> Self {
         let mut usage = FieldUsage::default();
-        for path in sample(&paths) {
-            if let Some(found) = io.front_matter(&format!("{root}/{path}")) {
+        let front = |path: &str| io.front_matter(&format!("{root}/{path}"));
+        for path in sample(&paths, |path| day_of(path, || front(path))) {
+            if let Some(found) = front(path) {
                 usage.add(&found.values);
             }
         }
         Self { paths, usage }
+    }
+
+    /// [`Entries::read`], where nothing has read all of the entries yet.
+    pub fn read_first(root: &str, paths: Vec<String>, io: &dyn ProjectIo) -> Self {
+        let unread = read_for_days(paths.iter().map(String::as_str)).into_iter();
+        let unread: Vec<_> = unread.map(|path| format!("{root}/{path}")).collect();
+        io.prepare_front_matter(&unread);
+        Self::read(root, paths, io)
     }
 
     /// The fields that entries are always offered, then those they have, then
@@ -324,7 +333,12 @@ pub(crate) fn like_siblings(
             !own.is_some_and(|own| own.starts_with("/index."))
         })
         .collect();
-    let siblings: Vec<_> = sample(&siblings)
+    let day = |file: &DirFile| {
+        let path = file.path.strip_prefix(entry.root).unwrap_or(&file.path);
+        day_of(path, || io.front_matter(&file.path))
+    };
+    let siblings: Vec<_> = sample(&siblings, day)
+        .into_iter()
         .filter_map(|file| io.front_matter(&file.path))
         .collect();
     let is_most = |count: usize| count > 0 && count * 5 >= siblings.len() * 4;

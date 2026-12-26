@@ -125,6 +125,9 @@ all of the guess.
 `schema::usage` makes those fields. `FieldUsage` counts what a sample of at most
 300 entries has under each key, and a key becomes a field if a template for new
 entries has it, the framework knows it, or more than one in ten entries use it.
+A third of the sample are the newest entries, by the day in their path or their
+front matter, as a new one will be like those. The others are from all over the
+collection, at uneven steps, so that no pattern in it is missed.
 `fields_in` then fits the fields to one file: a value of another kind gets a
 field of its own kind, or an `unsupported` one, and so does a key that only this
 file has.
