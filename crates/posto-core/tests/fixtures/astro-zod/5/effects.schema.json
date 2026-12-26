@@ -1,0 +1,81 @@
+{
+  "$ref": "#/definitions/effects",
+  "definitions": {
+    "effects": {
+      "type": "object",
+      "properties": {
+        "transformed": {
+          "type": "string"
+        },
+        "optionalTransformed": {
+          "type": "string"
+        },
+        "refined": {
+          "type": "string"
+        },
+        "strict": {
+          "type": "number"
+        },
+        "dated": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "integer",
+                  "format": "unix-time"
+                }
+              ]
+            }
+          ]
+        },
+        "listed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "preprocessed": {
+          "type": "string"
+        },
+        "merged": {
+          "type": "string",
+          "default": "a"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "split": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transformed",
+        "refined",
+        "strict",
+        "dated",
+        "listed",
+        "required"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

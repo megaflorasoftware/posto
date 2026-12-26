@@ -1,0 +1,474 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "cover": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string"
+        },
+        "alt": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "src"
+      ]
+    },
+    "published": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "seo": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "noindex": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "maybeSeo": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "noindex": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "order": {
+      "type": "number"
+    },
+    "merged": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "noindex": {
+          "default": false,
+          "type": "boolean"
+        },
+        "canonical": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "canonical"
+      ]
+    },
+    "picked": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "omitted": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "title",
+        "order"
+      ]
+    },
+    "partial": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      }
+    },
+    "partialSome": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "order"
+      ]
+    },
+    "required": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "draft",
+        "order",
+        "note"
+      ]
+    },
+    "requiredSome": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "draft",
+        "order"
+      ]
+    },
+    "strict": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "order"
+      ],
+      "additionalProperties": false
+    },
+    "passthrough": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "order"
+      ],
+      "additionalProperties": {}
+    },
+    "strip": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "order"
+      ]
+    },
+    "catchall": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "a"
+      ],
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "empty": {
+      "type": "object",
+      "properties": {}
+    },
+    "extended": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        },
+        "last": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "title",
+        "order",
+        "last"
+      ]
+    },
+    "spread": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "boolean"
+        },
+        "note": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "first",
+        "title",
+        "order"
+      ]
+    },
+    "member": {
+      "type": "string"
+    },
+    "record": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "recordOfObjects": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "a"
+        ]
+      }
+    },
+    "photos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image"
+        ]
+      }
+    },
+    "by": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "collection"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "slug": {
+              "type": "string"
+            },
+            "collection": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug",
+            "collection"
+          ]
+        }
+      ]
+    },
+    "either": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string",
+          "format": "uri"
+        }
+      ]
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "published",
+    "seo",
+    "order",
+    "merged",
+    "picked",
+    "omitted",
+    "partial",
+    "partialSome",
+    "required",
+    "requiredSome",
+    "strict",
+    "passthrough",
+    "strip",
+    "catchall",
+    "empty",
+    "extended",
+    "spread",
+    "member",
+    "record",
+    "recordOfObjects",
+    "photos",
+    "by",
+    "either"
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "transformed": {
+      "type": "string"
+    },
+    "optionalTransformed": {
+      "type": "string"
+    },
+    "refined": {
+      "type": "string"
+    },
+    "strict": {
+      "type": "number"
+    },
+    "dated": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string",
+          "format": "date-time"
+        }
+      ]
+    },
+    "listed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "preprocessed": {
+      "type": "string"
+    },
+    "merged": {
+      "default": "a",
+      "type": "string"
+    },
+    "required": {
+      "type": "boolean"
+    },
+    "chain": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "split": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "transformed",
+    "refined",
+    "strict",
+    "dated",
+    "listed",
+    "required"
+  ]
+}

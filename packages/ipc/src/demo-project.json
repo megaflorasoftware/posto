@@ -407,14 +407,6 @@
           ]
         }
       ],
-      "diagnostics": [
-        {
-          "feature": "derived-config",
-          "collection": "posts",
-          "code": "unresolved-reference",
-          "message": "Posto can't tell which collection relatedAuthor in posts refers to, so it's edited as text."
-        }
-      ],
       "layout": {
         "staticFolders": [
           {

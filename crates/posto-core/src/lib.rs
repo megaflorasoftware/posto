@@ -17,6 +17,7 @@ pub mod seo;
 pub mod shortcodes;
 pub mod types;
 pub mod yaml;
+pub mod zod;
 
 pub use body_syntax::{BodySyntax, ComponentSyntax, TemplateSyntax};
 pub use types::*;

@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "optional": {
+      "type": "string"
+    },
+    "nullable": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nullish": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "optionalNullable": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nullableOptional": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "optionalNullableObject": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "optionalNullableDate": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "optionalNullableList": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "optionalNullableEnum": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "around": {
+      "type": "string"
+    },
+    "aroundNull": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "initial": {
+      "default": "x",
+      "type": "string"
+    },
+    "made": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "optionalInitial": {
+      "default": "y",
+      "type": "string"
+    },
+    "initialNullable": {
+      "anyOf": [
+        {
+          "default": true,
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "now": {
+      "default": "2026-12-26T06:38:56.749Z",
+      "type": "string",
+      "format": "date-time"
+    },
+    "moment": {
+      "default": "2020-01-01T00:00:00.000Z",
+      "type": "string",
+      "format": "date-time"
+    },
+    "object": {
+      "default": {
+        "a": 2
+      },
+      "type": "object",
+      "properties": {
+        "a": {
+          "default": 1,
+          "type": "number"
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "readonly": {
+      "readOnly": true,
+      "type": "string"
+    },
+    "branded": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "nullable",
+    "aroundNull",
+    "items",
+    "readonly",
+    "branded"
+  ]
+}

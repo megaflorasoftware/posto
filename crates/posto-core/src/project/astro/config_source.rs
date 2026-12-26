@@ -3,22 +3,29 @@
 //! unresolved with the reason, never as a guess.
 
 use crate::js::ast::{Arena, ExportName};
-use crate::js::eval::{Evaluator, External, Node, Properties, Value};
+use crate::js::eval::{Evaluator, Properties, Value};
 use crate::js::modules::Modules;
 use crate::posto::annotations::media_source_from_description;
 use crate::project::astro::content_config::{
-    site_path, CollectionSource, ContentConfig, FieldPath, ImageField, Location, ReferenceField,
+    site_path, CollectionSource, ContentConfig, ImageField, Location, ReferenceField,
 };
 use crate::project::js_config::config_options;
+use crate::project::package_json::PackageJson;
 use crate::types::ProjectIo;
+use crate::zod::{self, Framework, Schema, Version, ZodReader};
+use serde_json::{json, Value as Json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 const CONTENT: &[&str] = &["astro:content", "astro/content/config"];
 const LOADERS: &[&str] = &["astro/loaders"];
 const STARLIGHT: &[&str] = &["@astrojs/starlight/loaders"];
-/// Where `z` comes from.
-const ZOD: &[&str] = &["astro/zod", "astro:schema", "zod", "zod/v3", "zod/v4"];
+/// Where Astro's own `z` comes from, besides [`CONTENT`].
+const ASTRO_ZOD: &[&str] = &["astro/zod", "astro:schema"];
+/// Keys of the schemas that `reference()` and `image()` make here. Those that
+/// Astro generates don't tell them from other schemas.
+const REFERENCE: &str = "x-reference";
+const IMAGE: &str = "x-image";
 
 /// Astro's own config, in the order Astro looks for it.
 pub const ASTRO_CONFIGS: [&str; 6] = [
@@ -65,16 +72,21 @@ pub fn load_content_config(root: &str, io: &dyn ProjectIo) -> Result<ContentConf
                 root,
                 src_dir: &src_dir,
                 modules: &modules,
+                zod: AstroZod::of(root, io),
                 regex_flags: RefCell::default(),
             };
             return Ok(reader.config(&path));
         }
     }
-    Ok(unread("the site has no content config".into()))
+    Ok(ContentConfig {
+        exists: false,
+        ..unread("the site has no content config".into())
+    })
 }
 
 fn unread(problem: String) -> ContentConfig {
     ContentConfig {
+        exists: true,
         problem: Some(problem),
         ..ContentConfig::default()
     }
@@ -117,6 +129,7 @@ struct Reader<'m, 'a> {
     root: &'m str,
     src_dir: &'m str,
     modules: &'m Modules<'a>,
+    zod: AstroZod,
     regex_flags: RefCell<BTreeMap<String, String>>,
 }
 
@@ -140,11 +153,10 @@ impl<'a> Reader<'_, 'a> {
             .entries
             .into_iter()
             .map(|entry| {
-                let collection = SchemaReader {
+                let collection = CollectionReader {
                     config: &self,
                     // Each has its own limits, so one can't use up another's.
                     evaluator: Evaluator::new(self.modules),
-                    within: RefCell::default(),
                 }
                 .collection(&entry.name, &entry.value);
                 (entry.name, collection)
@@ -152,6 +164,7 @@ impl<'a> Reader<'_, 'a> {
             .collect();
         let complete = valid && !exported.open;
         ContentConfig {
+            exists: true,
             collections,
             complete,
             problem: (!complete).then(|| {
@@ -162,39 +175,96 @@ impl<'a> Reader<'_, 'a> {
     }
 }
 
-/// Where a schema expression's values go.
-#[derive(Clone, Default)]
-struct Place {
-    path: FieldPath,
-    in_list: bool,
-    /// The CDN source a description around the expression names.
-    media_source: Option<String>,
+/// The zod that a site's schemas are made with.
+struct AstroZod {
+    /// Astro's own, which `z` is unless the site imports another.
+    astro: Version,
+    /// The site's `zod` package.
+    package: Version,
 }
 
-struct SchemaReader<'r, 'm, 'a> {
-    config: &'r Reader<'m, 'a>,
-    evaluator: Evaluator<'m, 'a>,
-    /// The expressions being read, to notice schemas that contain themselves.
-    within: RefCell<Vec<*const ()>>,
-}
-
-/// The function of zod's an external name is, such as `object`.
-fn zod_function(external: &External) -> Option<&str> {
-    let package = external.package.as_str();
-    match external.path.as_slice() {
-        [z, name] if z == "z" || z == "default" => {
-            let known = package.is_empty() || ZOD.contains(&package) || CONTENT.contains(&package);
-            known.then_some(name)
-        }
-        // `import * as z` and `import { object }`.
-        [name] => ZOD.contains(&package).then_some(name),
-        _ => None,
+impl AstroZod {
+    /// Astro 6 was the first with zod 4. A version that isn't known counts as
+    /// new, as most sites that Posto opens first are.
+    fn of(root: &str, io: &dyn ProjectIo) -> Self {
+        let major = |package: &str| {
+            let read = |path: String| {
+                let source = io.read_text_file_optional(&path).ok().flatten()?;
+                PackageJson::parse(&source).ok()
+            };
+            // What's installed, or else what may be.
+            read(format!("{root}/node_modules/{package}/package.json"))
+                .and_then(|installed| installed.major())
+                .or_else(|| read(format!("{root}/package.json"))?.major_of(package))
+        };
+        let astro = match major("astro") {
+            Some(..6) => Version::V3,
+            _ => Version::V4,
+        };
+        let package = match major("zod") {
+            Some(..4) => Version::V3,
+            Some(_) => Version::V4,
+            None => astro,
+        };
+        Self { astro, package }
     }
 }
 
-impl<'a> SchemaReader<'_, '_, 'a> {
+impl<'a> Framework<'a> for AstroZod {
+    fn version(&self, package: &str) -> Option<Version> {
+        match package {
+            "zod" => Some(self.package),
+            "zod/v3" => Some(Version::V3),
+            "zod/v4" => Some(Version::V4),
+            "" => Some(self.astro),
+            package => {
+                let known = CONTENT.contains(&package) || ASTRO_ZOD.contains(&package);
+                known.then_some(self.astro)
+            }
+        }
+    }
+
+    fn schema(&self, evaluator: &Evaluator<'_, 'a>, value: &Value<'a>) -> Option<Schema> {
+        let schema = match value {
+            // `image()`, which the schema's function is given.
+            Value::GivenCall => json!({ "type": "string", IMAGE: true }),
+            Value::Call(callee, args) if callee.is(CONTENT, "reference") => {
+                let target = args.first().map(|target| evaluator.value(target));
+                let target = target.and_then(|target| evaluator.text(&target));
+                let named = |key: &str| {
+                    json!({
+                        "type": "object",
+                        "properties": { key: { "type": "string" }, "collection": { "type": "string" } },
+                        "required": [key, "collection"],
+                    })
+                };
+                json!({
+                    "anyOf": [{ "type": "string" }, named("id"), named("slug")],
+                    REFERENCE: target,
+                })
+            }
+            _ => return None,
+        };
+        match schema {
+            Json::Object(schema) => Some(schema),
+            _ => None,
+        }
+    }
+}
+
+struct CollectionReader<'r, 'm, 'a> {
+    config: &'r Reader<'m, 'a>,
+    evaluator: Evaluator<'m, 'a>,
+}
+
+impl<'a> CollectionReader<'_, '_, 'a> {
     fn collection(&self, name: &str, value: &Value<'a>) -> CollectionSource {
         const OPTIONS: &str = "its options can't be read from the content config";
+        if let Some(helper) = packaged(value) {
+            return CollectionSource::unresolved(format!(
+                "it's made by {helper}, whose code Posto doesn't read"
+            ));
+        }
         let options = match value {
             Value::Call(callee, args) if callee.is(CONTENT, "defineCollection") => {
                 args.first().map(|options| self.evaluator.value(options))
@@ -217,12 +287,18 @@ impl<'a> SchemaReader<'_, '_, 'a> {
             None => self.without_loader(name, &options),
         };
         if let Some(schema) = options.get("schema") {
-            source.has_schema = true;
             let schema = match schema {
                 Value::Function(function) => self.evaluator.apply(function, vec![Value::Given]),
                 schema => schema.clone(),
             };
-            self.schema(&schema, Place::default(), &mut source);
+            let reader = ZodReader::new(&self.evaluator, &self.config.zod);
+            let schema = reader.schema(&schema);
+            let mut flags = self.config.regex_flags.borrow_mut();
+            flags.extend(reader.regex_flags());
+            add_places(&schema, &mut source);
+            source.schema = Some(schema);
+        } else if options.may_have("schema") {
+            source.schema = Some(json!({ zod::UNKNOWN: {} }));
         }
         source
     }
@@ -256,8 +332,14 @@ impl<'a> SchemaReader<'_, '_, 'a> {
     }
 
     fn loader(&self, loader: &Value<'a>) -> CollectionSource {
+        let unknown = || match packaged(loader) {
+            Some(loader) => CollectionSource::unresolved(format!(
+                "its loader is {loader}, which isn't one Posto knows"
+            )),
+            None => CollectionSource::unresolved("its loader isn't one Posto knows"),
+        };
         let Value::Call(callee, args) = loader else {
-            return CollectionSource::unresolved("its loader isn't one Posto knows");
+            return unknown();
         };
         let args: Vec<Value> = args.iter().map(|arg| self.evaluator.value(arg)).collect();
         // Starlight's loaders are globs over fixed folders.
@@ -278,23 +360,36 @@ impl<'a> SchemaReader<'_, '_, 'a> {
         } else if callee.is(STARLIGHT, "i18nLoader") {
             starlight("i18n", "json,yml,yaml")
         } else {
-            CollectionSource::unresolved("its loader isn't one Posto knows")
+            unknown()
         }
     }
 
     fn file(&self, args: &[Value<'a>]) -> CollectionSource {
-        if args.len() > 1 {
-            return CollectionSource::unresolved(
-                "its file is read with options of its own, such as a parser",
-            );
-        }
         let path = args.first().and_then(|path| self.evaluator.text(path));
-        match path.map(|path| site_path(&path)) {
+        let source = match path.map(|path| site_path(&path)) {
+            Some(Some(path)) if self.has_parser(args.get(1)) => {
+                CollectionSource::new(Location::Parsed { path })
+            }
             Some(Some(path)) => CollectionSource::new(Location::File { path }),
             Some(None) => CollectionSource::unresolved("its file is outside the site"),
             None => CollectionSource::unresolved(
                 "its file's path can't be read from the content config",
             ),
+        };
+        CollectionSource {
+            one_file: true,
+            ..source
+        }
+    }
+
+    /// Whether the options of `file()` have, or may have, a parser.
+    fn has_parser(&self, options: Option<&Value<'a>>) -> bool {
+        match options {
+            None | Some(Value::Undefined) => false,
+            Some(options) => match self.evaluator.properties(options) {
+                Some(options) => options.may_have("parser"),
+                None => true,
+            },
         }
     }
 
@@ -359,229 +454,49 @@ impl<'a> SchemaReader<'_, '_, 'a> {
         let items = self.evaluator.items(node)?;
         items.iter().map(|item| self.evaluator.text(item)).collect()
     }
+}
 
-    /// Records the references, images and patterns in a schema.
-    fn schema(&self, value: &Value<'a>, place: Place, out: &mut CollectionSource) {
-        // Where it's written tells an expression apart from every other.
-        let id: Option<*const ()> = match value {
-            Value::Node(node) => Some(std::ptr::from_ref(node.expression).cast()),
-            Value::Call(_, args) => args
-                .first()
-                .map(|arg| std::ptr::from_ref(arg.expression).cast()),
-            _ => None,
-        };
-        let repeats = |id| {
-            self.within
-                .borrow()
-                .iter()
-                .filter(|known| **known == id)
-                .count()
-        };
-        // A helper may wrap its own result, so once more is fine.
-        if id.is_some_and(|id| repeats(id) > 1) {
-            return;
-        }
-        self.within.borrow_mut().extend(id);
-        self.evaluator
-            .step((), || self.schema_value(value, place, out));
-        if id.is_some() {
-            self.within.borrow_mut().pop();
-        }
+/// How a user knows something that a package gives the config: its name there,
+/// and the package.
+fn packaged(value: &Value) -> Option<String> {
+    let (Value::Call(external, _) | Value::External(external)) = value else {
+        return None;
+    };
+    let package = external.package.as_str();
+    let own = [CONTENT, LOADERS, STARLIGHT]
+        .iter()
+        .any(|known| known.contains(&package));
+    if own || package.is_empty() {
+        return None;
     }
+    let path = external.path.iter().filter(|name| *name != "default");
+    let name = path.cloned().collect::<Vec<_>>().join(".");
+    let place = match package.starts_with(['.', '/']) {
+        true => package.to_string(),
+        false => format!("the package {package}"),
+    };
+    Some(match name.is_empty() {
+        true => place,
+        false => format!("{name} from {place}"),
+    })
+}
 
-    fn schema_value(&self, value: &Value<'a>, place: Place, out: &mut CollectionSource) {
-        match value {
-            Value::GivenCall if !place.path.is_empty() => out.images.push(ImageField {
-                path: place.path,
+/// Records where a schema has references and images.
+fn add_places(schema: &Json, source: &mut CollectionSource) {
+    zod::walk(schema, &mut |place, schema| {
+        if let Some(Json::String(collection)) = schema.get(REFERENCE) {
+            source.references.push(ReferenceField {
+                path: place.path.clone(),
+                collection: collection.clone(),
+            });
+        }
+        if schema.contains_key(IMAGE) && !place.path.is_empty() {
+            let mut descriptions = place.descriptions.iter();
+            source.images.push(ImageField {
+                path: place.path.clone(),
                 writable: !place.in_list,
-                media_source: place.media_source,
-            }),
-            Value::Call(callee, args) if callee.is(CONTENT, "reference") => {
-                let target = args.first().map(|target| self.evaluator.value(target));
-                if let Some(collection) = target.and_then(|target| self.evaluator.text(&target)) {
-                    out.references.push(ReferenceField {
-                        path: place.path,
-                        collection,
-                    });
-                }
-            }
-            Value::Call(callee, args) => {
-                if let Some(function) = zod_function(callee) {
-                    self.constructor(function, value, args, place, out);
-                }
-            }
-            Value::Node(node) => {
-                if let Some(alternatives) = self.evaluator.alternatives(node) {
-                    for alternative in &alternatives {
-                        self.schema(alternative, place.clone(), out);
-                    }
-                } else if let Some((receiver, method, args)) = self.evaluator.method(node) {
-                    self.method(value, &receiver, method, &args, place, out);
-                } else if let Some((object, name)) = self.evaluator.member(node) {
-                    // `post.shape.title`
-                    let field = self
-                        .shape_member(&object)
-                        .and_then(|shape| shape.get(name).cloned());
-                    if let Some(field) = field {
-                        self.schema(&field, place, out);
-                    }
-                }
-            }
-            _ => {}
+                media_source: descriptions.find_map(|text| media_source_from_description(text)),
+            });
         }
-    }
-
-    /// A schema made by a function of zod's.
-    fn constructor(
-        &self,
-        function: &str,
-        value: &Value<'a>,
-        args: &[Node<'a>],
-        mut place: Place,
-        out: &mut CollectionSource,
-    ) {
-        match function {
-            "object" | "strictObject" | "looseObject" => self.fields(value, &place, out),
-            "array" | "set" | "union" | "discriminatedUnion" | "xor" | "intersection"
-            | "optional" | "nullable" | "nullish" | "readonly" | "nonoptional" | "lazy"
-            | "preprocess" | "pipe" => {
-                place.in_list |= matches!(function, "array" | "set");
-                for arg in args {
-                    let arg = match self.evaluator.value(arg) {
-                        Value::Function(schema) if function == "lazy" => {
-                            self.evaluator.apply(&schema, Vec::new())
-                        }
-                        arg => arg,
-                    };
-                    let options = match &arg {
-                        Value::Node(options) => self.evaluator.items(options),
-                        _ => None,
-                    };
-                    for option in options.unwrap_or_else(|| vec![arg]) {
-                        self.schema(&option, place.clone(), out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// A schema made by a method of another one.
-    fn method(
-        &self,
-        value: &Value<'a>,
-        receiver: &Node<'a>,
-        method: &str,
-        args: &[Node<'a>],
-        mut place: Place,
-        out: &mut CollectionSource,
-    ) {
-        let argument = args.first().map(|arg| self.evaluator.value(arg));
-        match method {
-            "extend" | "safeExtend" | "merge" | "pick" | "omit" => {
-                return self.fields(value, &place, out)
-            }
-            "array" => place.in_list = true,
-            "and" | "or" => {
-                if let Some(other) = &argument {
-                    self.schema(other, place.clone(), out);
-                }
-            }
-            "regex" => {
-                let regex = argument.and_then(|argument| self.evaluator.regex(&argument));
-                if let Some((source, flags)) = regex.filter(|(_, flags)| !flags.is_empty()) {
-                    self.config.regex_flags.borrow_mut().insert(source, flags);
-                }
-            }
-            "describe" | "meta" => {
-                let text = match &argument {
-                    Some(Value::Node(options)) if method == "meta" => self
-                        .evaluator
-                        .object(options)
-                        .and_then(|options| options.get("description").cloned()),
-                    _ => argument,
-                };
-                let text = text.and_then(|text| self.evaluator.text(&text));
-                // The description added last is the schema's.
-                if place.media_source.is_none() {
-                    place.media_source = text.and_then(|text| media_source_from_description(&text));
-                }
-            }
-            _ => {}
-        }
-        self.schema(&self.evaluator.value(receiver), place, out);
-    }
-
-    fn fields(&self, object: &Value<'a>, place: &Place, out: &mut CollectionSource) {
-        for field in self.shape(object).unwrap_or_default().entries {
-            let place = Place {
-                path: [place.path.as_slice(), &[field.name]].concat(),
-                in_list: place.in_list,
-                media_source: None,
-            };
-            self.schema(&field.value, place, out);
-        }
-    }
-
-    /// The fields of an object schema.
-    fn shape(&self, schema: &Value<'a>) -> Option<Properties<'a>> {
-        self.evaluator.step(None, || match schema {
-            Value::Call(callee, args) => {
-                let function = zod_function(callee)?;
-                matches!(function, "object" | "strictObject" | "looseObject").then_some(())?;
-                self.shape_literal(args.first()?)
-            }
-            Value::Node(node) => {
-                let (receiver, method, args) = self.evaluator.method(node)?;
-                if matches!(method, "array" | "and" | "or") {
-                    return None;
-                }
-                let mut shape = self.shape(&self.evaluator.value(&receiver))?;
-                match method {
-                    "extend" | "safeExtend" => {
-                        shape.extend(self.shape_literal(args.first()?).unwrap_or_default())
-                    }
-                    "merge" => {
-                        let other = self.evaluator.value(args.first()?);
-                        shape.extend(self.shape(&other).unwrap_or_default());
-                    }
-                    "pick" | "omit" => {
-                        let Value::Node(names) = self.evaluator.value(args.first()?) else {
-                            return None;
-                        };
-                        let names = self.evaluator.object(&names)?;
-                        let named =
-                            |name: &str| names.entries.iter().any(|entry| entry.name == name);
-                        shape
-                            .entries
-                            .retain(|field| named(&field.name) == (method == "pick"));
-                    }
-                    _ => {}
-                }
-                Some(shape)
-            }
-            _ => None,
-        })
-    }
-
-    /// Fields written as an object, in which `...post.shape` adds another
-    /// schema's.
-    fn shape_literal(&self, fields: &Node<'a>) -> Option<Properties<'a>> {
-        let Value::Node(object) = self.evaluator.value(fields) else {
-            return None;
-        };
-        self.shape_member(&object).or_else(|| {
-            self.evaluator
-                .object_with(&object, &|spread| match self.evaluator.value(spread) {
-                    Value::Node(spread) => self.shape_member(&spread),
-                    _ => None,
-                })
-        })
-    }
-
-    /// The fields of the schema `node` takes the `.shape` of.
-    fn shape_member(&self, node: &Node<'a>) -> Option<Properties<'a>> {
-        let (schema, name) = self.evaluator.member(node)?;
-        (name == "shape").then(|| self.shape(&self.evaluator.value(&schema)))?
-    }
+    });
 }
