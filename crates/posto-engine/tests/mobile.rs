@@ -861,7 +861,7 @@ fn settings_are_saved_beside_what_a_file_has() {
     }))
     .expect("schema");
     let root = || site.root.clone();
-    mobile::save_field_template(root(), "posts".into(), "title".into(), Some(schema))
+    mobile::save_field_template(root(), "posts".into(), vec!["title".into()], Some(schema))
         .expect("saved");
     assert_eq!(
         read(posts)["fields"]["title"],
@@ -945,7 +945,7 @@ fn settings_that_cannot_be_read_are_not_saved_over() {
         [
             mobile::save_collection_order(root(), vec![name()]),
             mobile::save_collection_preferences(root(), name(), CollectionPreferences::default()),
-            mobile::save_field_template(root(), name(), "title".into(), None),
+            mobile::save_field_template(root(), name(), vec!["title".into()], None),
         ]
     };
     let malformed = r#"{"project": "hugo", "dev": {"command": "make"},}"#;

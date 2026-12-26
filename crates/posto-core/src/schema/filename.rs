@@ -1,6 +1,8 @@
 //! Filename templates: naming new files and renaming them as their
 //! frontmatter changes.
 
+use super::matching::is_named;
+use super::names::value_named;
 use super::validate::validate_value;
 use super::values::starting_value;
 use crate::jsext::js_trim;
@@ -125,26 +127,12 @@ static FIELD_TEMPLATE_TOKEN: LazyLock<Regex> =
 
 /// Expands field tokens shared by filename and media-folder templates.
 /// `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
+/// A dot leads into an object, unless a field has the whole name.
 /// Returns `None` while any referenced field is missing or empty.
 pub fn expand_field_template(template: &str, values: &Map<String, Value>) -> Option<String> {
     let mut missing = false;
     let expanded = FIELD_TEMPLATE_TOKEN.replace_all(template, |captures: &Captures| {
-        let name = &captures[1];
-        let mut value = values.get(name);
-        if value.is_none() && name.contains('.') {
-            let mut current: Option<&Value> = None;
-            let mut container = Some(values);
-            for part in name.split('.') {
-                let Some(object) = container else {
-                    current = None;
-                    break;
-                };
-                current = object.get(part);
-                container = current.and_then(Value::as_object);
-            }
-            value = current;
-        }
-        let text = scalar_string(value);
+        let text = scalar_string(value_named(values, &captures[1]));
         if js_trim(&text).is_empty() {
             missing = true;
             return String::new();
@@ -227,7 +215,7 @@ pub fn generate_filename(
                 return "untitled".to_string(); // `{primary}` with no primary field
             };
             let alias = !explicit_field && (token == "primary" || token == "slug");
-            let text = scalar_string(values.get(&name));
+            let text = scalar_string(value_named(values, &name));
             if text.is_empty() {
                 let missing = if alias { "untitled" } else { "" };
                 return missing.to_string();
@@ -349,25 +337,20 @@ fn language_suffix(name: &str) -> Option<&str> {
     (known && region.is_none_or(is_region)).then(|| &stem[dot..])
 }
 
-/// Whether a file is its folder's own page (`index.md`), in any language. Such
-/// a name says what the file is.
-fn is_index_file(name: &str) -> bool {
-    name.starts_with("index.")
-}
-
 /// A filename template as that for a name alone, and the index file it names
 /// in a folder of that name: `{primary}` and `index.md` for
-/// `{primary}/index.md`. Other templates name a file.
-pub fn bundle_pattern(pattern: &str) -> Option<(&str, &str)> {
+/// `{primary}/index.md`, where `index` is what the collection calls those.
+/// Other templates name a file.
+pub fn bundle_pattern<'a>(pattern: &'a str, index: &str) -> Option<(&'a str, &'a str)> {
     let (folder, file) = pattern.rsplit_once('/')?;
-    let is_bundle = is_index_file(file) && !folder.contains('/');
+    let is_bundle = is_named(file, index) && !folder.contains('/');
     is_bundle.then_some((folder, file))
 }
 
 /// What a filename template calls an entry, without the file's type.
-fn stem_pattern(pattern: &str) -> &str {
+fn stem_pattern<'a>(pattern: &'a str, entry: &Collection) -> &'a str {
     static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[A-Za-z0-9]+$").unwrap());
-    let stem = bundle_pattern(pattern).map(|(folder, _)| folder);
+    let stem = bundle_pattern(pattern, entry.index()).map(|(folder, _)| folder);
     stem.unwrap_or_else(|| {
         let end = EXTENSION.find(pattern).map(|found| found.start());
         &pattern[..end.unwrap_or(pattern.len())]
@@ -381,7 +364,13 @@ pub fn renamed_folder(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    renamed(stem_pattern(pattern), entry, values, current_name, None)
+    renamed(
+        stem_pattern(pattern, entry),
+        entry,
+        values,
+        current_name,
+        None,
+    )
 }
 
 /// Filename a file should have after its frontmatter changed, per the
@@ -398,13 +387,13 @@ pub fn renamed_filename(
     values: &Map<String, Value>,
     current_name: &str,
 ) -> Option<String> {
-    if is_index_file(current_name) {
+    if entry.is_index(current_name) {
         return None;
     }
     // Where new entries are folders, a file is still named like them.
     let extension = current_name.rfind('.').filter(|dot| *dot > 0);
     let extension = extension.map_or("", |dot| &current_name[dot..]);
-    let pattern = format!("{}{extension}", stem_pattern(pattern));
+    let pattern = format!("{}{extension}", stem_pattern(pattern, entry));
     let language = language_suffix(current_name);
     renamed(&pattern, entry, values, current_name, language)
 }
@@ -427,7 +416,7 @@ fn renamed(
         _ => current_name.to_string(),
     };
     for token in filename_field_tokens(pattern, entry) {
-        let text = scalar_string(values.get(&token.name));
+        let text = scalar_string(value_named(values, &token.name));
         if js_trim(&text).is_empty() || (token.slugged && slugify(&text).is_empty()) {
             return None;
         }

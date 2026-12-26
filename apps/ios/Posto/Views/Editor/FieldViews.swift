@@ -122,7 +122,8 @@ struct FieldRow: View {
     /// Developer mode: fields of collection entries (data collections' too,
     /// as on desktop) can carry `.posto` templates and row counts.
     private var templatable: Bool {
-        guard let document, sink.formTarget == "document", showLabel, document.repo.app.developerMode,
+        guard let document, sink.formTarget == "document", showLabel, field.inBlock != true,
+              document.repo.app.developerMode,
               document.view.collectionLabel != nil
         else { return false }
         return !path.contains { if case .index = $0 { return true } else { return false } }
@@ -774,7 +775,7 @@ struct ObjectItemSummary: View {
     var referenceLabels: [String: [String: String]] = [:]
 
     var body: some View {
-        let image = Self.imageDescendant(field.fields)
+        let image = Self.imageDescendant(fields)
         let stored = image.flatMap { Self.descendantString(value, $0) }
         HStack(spacing: 12) {
             if let image, sink.picksImages {
@@ -788,12 +789,28 @@ struct ObjectItemSummary: View {
                 .frame(width: 44, height: 44)
                 .clipShape(.rect(cornerRadius: 6))
             }
-            Text(stored?.lastPathComponent ?? summary).lineLimit(1)
+            Text(summary(stored?.lastPathComponent ?? firstText)).lineLimit(1)
         }
     }
 
-    private var summary: String {
-        for child in field.fields {
+    /// The fields the item has: a block's are those of its kind.
+    private var fields: [FieldView] {
+        guard let key = field.blockKey else { return field.fields }
+        return field.fields.filter { $0.name != key && $0.inBlock == true && $0.isShown(in: value) }
+    }
+
+    /// Which kind of block it is, and what its first value is.
+    private func summary(_ text: String?) -> String {
+        guard let key = field.blockKey, let kind = value[key]?.stringValue, !kind.isEmpty else {
+            return text ?? "Item \(index + 1)"
+        }
+        let kinds = field.fields.first { $0.name == key }?.selectValues ?? []
+        let label = kinds.first { $0.value == kind }?.label ?? kind
+        return text.map { "\(label): \($0)" } ?? label
+    }
+
+    private var firstText: String? {
+        for child in fields {
             switch value[child.name] {
             case .string(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 return child.type == "reference" ? referenceLabels[child.name]?[text] ?? text : text
@@ -803,7 +820,7 @@ struct ObjectItemSummary: View {
                 continue
             }
         }
-        return "Item \(index + 1)"
+        return nil
     }
 
     /// The field names down to the first visible image anywhere in an item

@@ -10,6 +10,7 @@ import { markdownMediaKind } from "../../../../packages/editor/src/markdownMedia
 import { listMediaObjects, saveMediaCredential } from "./ipc";
 import {
   expandFieldTemplate,
+  namesInKey,
   type Collection,
   type Field,
   type FieldTemplateSchema,
@@ -182,7 +183,7 @@ export async function saveFieldTemplate(
   if (!schema?.template || schema.editBehavior !== "controlled") return null;
   if (fieldName === "filename") return repo.refreshFilename();
   const value = expandFieldTemplate(schema.template, document.formValues);
-  if (value !== null) document.edit(fieldName.split("."), value);
+  if (value !== null) document.edit(namesInKey(fieldName), value);
   return null;
 }
 

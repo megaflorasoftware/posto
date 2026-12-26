@@ -24,13 +24,49 @@ pub fn is_content_file(path: &str) -> bool {
     extension(path).is_some_and(is_content_extension)
 }
 
+/// What a folder's own file is called where nothing says otherwise.
+pub const INDEX: &str = "index";
+
+/// Whether a file is called `index`, with whatever language and extension.
+pub(crate) fn is_named(name: &str, index: &str) -> bool {
+    name.strip_prefix(index)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+impl Collection {
+    /// What the file of an entry that is a folder is called, without what
+    /// follows the first dot.
+    pub fn index(&self) -> &str {
+        self.index_name.as_deref().unwrap_or(INDEX)
+    }
+
+    /// Whether a file with this name is all of its folder's entry, in any
+    /// language: `index.md`, `index.fr.md` or, in SvelteKit, `+page.md`.
+    pub fn is_index(&self, name: &str) -> bool {
+        is_named(name, self.index())
+    }
+}
+
+/// The names that the site's collections have for index files, besides the
+/// usual one.
+pub fn index_names(config: &SiteConfig) -> Vec<String> {
+    let names = config.content.iter().map(Collection::index);
+    let mut names: Vec<_> = names
+        .filter(|name| *name != INDEX)
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether a bundle collection has an entry at `inner`: a folder's index file,
 /// with a language or without (`hello/index.fr.md`), or a page without a
 /// folder of its own. Other files in a folder belong to its entry.
-fn is_bundle_entry(inner: &str) -> bool {
+fn is_bundle_entry(collection: &Collection, inner: &str) -> bool {
     match inner.rsplit_once('/') {
-        Some((_, name)) => name.starts_with("index."),
-        None => !inner.starts_with("index."),
+        Some((_, name)) => collection.is_index(name),
+        None => !collection.is_index(inner),
     }
 }
 
@@ -50,7 +86,7 @@ pub fn bundle_folder<'a>(collection: &Collection, path: &'a str) -> Option<&'a s
     );
     let (folder, name) = path.rsplit_once('/').filter(|_| bundles)?;
     let inside = below(&collection.path, folder).is_some_and(|inner| !inner.is_empty());
-    (inside && name.starts_with("index.") && claim(collection, path).is_some()).then_some(folder)
+    (inside && collection.is_index(name) && claim(collection, path).is_some()).then_some(folder)
 }
 
 /// Whether a glob says where or what its files are, as `blog/**/*.md` and
@@ -93,7 +129,7 @@ fn claim(collection: &Collection, path: &str) -> Option<Claim> {
         .as_ref()
         .is_none_or(|expected| expected.eq_ignore_ascii_case(extension))
         && (collection.subfolders != Some(false) || !inner.contains('/'))
-        && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(inner));
+        && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(collection, inner));
     if !fits {
         return None;
     }
@@ -217,7 +253,9 @@ pub fn collection_files<'a>(
 }
 
 /// A file's path relative to the collection's base folder, which is what entry
-/// IDs are made from.
+/// IDs are made from. Those are the framework's, which doesn't know what
+/// `.posto` says index files are called: to Astro, `trip/+page.md` is
+/// `trip/page`.
 pub fn path_in_collection<'a>(
     collection: &Collection,
     root: &str,
@@ -233,12 +271,29 @@ pub fn new_entry_extension(collection: &Collection, folder: &str) -> Option<Stri
     collection_extension(collection)
         .into_iter()
         .chain(CONTENT_EXTENSIONS.map(str::to_string))
-        .find(|extension| claim(collection, &new_entry(folder, extension)).is_some())
+        .find(|extension| takes_type(collection, folder, extension))
 }
 
 /// Whether the collection takes files of a type in `folder`.
 pub(crate) fn takes_type(collection: &Collection, folder: &str, extension: &str) -> bool {
-    claim(collection, &new_entry(folder, extension)).is_some()
+    claim_to_new(collection, folder, extension).is_some()
+}
+
+/// The collection's claim to a new entry in `folder`. One whose globs only take
+/// the files of folders (`**/+page.md`) has it in a folder of its own.
+fn claim_to_new(collection: &Collection, folder: &str, extension: &str) -> Option<Claim> {
+    let file = claim(collection, &new_entry(folder, extension));
+    file.or_else(|| {
+        let folder = folder.trim_end_matches('/');
+        // Elsewhere, the folder may be an entry itself.
+        let is_own = folder == collection.path.trim_end_matches('/')
+            || named_folders(collection).iter().any(|own| own == folder);
+        if collection.layout != Some(EntryLayout::Bundle) || !is_own {
+            return None;
+        }
+        let inner = format!("untitled/{}.{extension}", collection.index());
+        claim(collection, &joined(folder, &inner))
+    })
 }
 
 fn new_entry(folder: &str, extension: &str) -> String {
@@ -254,7 +309,7 @@ pub fn match_collection_for_dir<'a>(
     let folder = relative(root, dir_path)?;
     strongest(config.content.iter().map(|collection| {
         let extension = new_entry_extension(collection, folder);
-        let claim = extension.and_then(|ext| claim(collection, &new_entry(folder, &ext)));
+        let claim = extension.and_then(|ext| claim_to_new(collection, folder, &ext));
         (collection, claim)
     }))
 }
@@ -532,6 +587,69 @@ mod tests {
         assert_eq!(owner(&config, "content/posts/single.md"), Some("posts"));
         assert_eq!(owner(&config, "content/posts/hello/notes.md"), None);
         assert_eq!(owner(&config, "content/posts/index.md"), None);
+    }
+
+    #[test]
+    fn a_collection_can_call_its_index_files_something_else() {
+        let routes = |layout| Collection {
+            layout: Some(layout),
+            index_name: Some("+page".into()),
+            ..folder("blog", "src/routes/blog")
+        };
+        let bundles = routes(EntryLayout::Bundle);
+        let config = config(vec![bundles.clone()]);
+        for (path, own) in [
+            (
+                "src/routes/blog/trip/+page.md",
+                Some("src/routes/blog/trip"),
+            ),
+            (
+                "src/routes/blog/2024/trip/+page.fr.md",
+                Some("src/routes/blog/2024/trip"),
+            ),
+            ("src/routes/blog/single.md", None),
+        ] {
+            assert_eq!(owner(&config, path), Some("blog"), "{path}");
+            assert_eq!(bundle_folder(&bundles, path), own, "{path}");
+        }
+        for path in [
+            "src/routes/blog/+page.md",
+            "src/routes/blog/trip/index.md",
+            "src/routes/blog/trip/+pages.md",
+            "src/routes/blog/trip/+layout.md",
+        ] {
+            assert_eq!(owner(&config, path), None, "{path}");
+        }
+        // Beside single files, any other name is one of those.
+        let mixed = routes(EntryLayout::Mixed);
+        let path = "src/routes/blog/trip/index.md";
+        assert_eq!(bundle_folder(&mixed, path), None);
+        assert!(belongs(&mixed, "/site", &format!("/site/{path}")));
+
+        assert_eq!(index_names(&config), ["+page"]);
+    }
+
+    /// Where every entry is a folder, globs can say so.
+    #[test]
+    fn a_collection_of_index_files_takes_new_entries() {
+        for index_name in [None, Some("+page".to_string())] {
+            let glob = format!("**/{}.md", index_name.as_deref().unwrap_or(INDEX));
+            let mut posts = Collection {
+                layout: Some(EntryLayout::Bundle),
+                index_name,
+                ..including("posts", "posts", &[&glob])
+            };
+            assert_eq!(new_entry_extension(&posts, "posts").as_deref(), Some("md"));
+            assert!(takes_entries(&posts));
+            // That can be an entry's own folder.
+            assert_eq!(new_entry_extension(&posts, "posts/trip"), None);
+            assert_eq!(
+                folder_owner(&config(vec![posts.clone()]), "posts"),
+                Some("posts")
+            );
+            posts.layout = None;
+            assert!(!takes_entries(&posts));
+        }
     }
 
     #[test]

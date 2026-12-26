@@ -229,7 +229,7 @@ pub fn create_file(
     if let Some(collection) = &group.data_collection {
         return create_data_entry(&root, collection_named(&config, collection)?);
     }
-    let group = folder_on_disk(new_file_folder(&root, &group.path, &config));
+    let group = folder_on_disk(new_file_folder(&root, &group.path, &config), &config.layout);
     let format = new_file_format(&root, &group.path, &config);
     let site = NewFileSite {
         root: &root,

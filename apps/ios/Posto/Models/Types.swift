@@ -329,6 +329,11 @@ struct FieldView: Codable, Hashable, Identifiable, Sendable {
     /// The field belongs to one branch of a union: it's only there while the
     /// one beside it has one of these values.
     var when: FieldCondition? = nil
+    /// The field is for blocks of several kinds, and this key says which kind
+    /// one is.
+    var blockKey: String? = nil
+    /// It's in a block, whose fields have no templates.
+    var inBlock: Bool? = nil
     let list: Bool
     let listMin: Int?
     let listMax: Int?

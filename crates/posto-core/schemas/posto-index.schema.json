@@ -7,7 +7,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "version": {
-      "description": "Version of this format. Posto writes it.",
+      "description": "Version of this format, which is 1. Posto writes it. A file without it, or with 0, is of version 1.",
       "type": "number"
     },
     "project": {

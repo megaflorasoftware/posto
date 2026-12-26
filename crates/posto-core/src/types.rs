@@ -225,6 +225,12 @@ pub struct FieldOptions {
     /// The field belongs to one branch of a union.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<FieldCondition>,
+    /// The object is a block of one of several kinds, and this key in it says
+    /// which. The select for it lists the kinds that are known. One of another
+    /// kind is shown as it is and never written: see
+    /// [`crate::schema::is_unlisted_block`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_key: Option<String>,
     /// Values other entries have here, offered while typing. Any other is as
     /// good, unlike in a select.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,6 +308,7 @@ impl From<Map<String, Value>> for FieldOptions {
             build_default: take(&mut other, "buildDefault"),
             inherited: take(&mut other, "inherited"),
             when: take(&mut other, "when"),
+            block_key: take(&mut other, "blockKey"),
             suggestions: take(&mut other, "suggestions"),
             inferred: take(&mut other, "inferred"),
             unread: take(&mut other, "unread"),
@@ -451,7 +458,8 @@ pub const UNREAD_COLLECTIONS: &str = "unread-collections";
 pub enum EntryLayout {
     /// One file per entry.
     File,
-    /// A folder per entry, holding an index file and its images.
+    /// A folder per entry, holding an index file (see
+    /// [`Collection::index_name`]) and its images.
     Bundle,
     /// Either: a folder with an index file is one entry with all that's in it,
     /// and other files are an entry each.
@@ -480,6 +488,10 @@ pub struct Collection {
     pub exclude: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<EntryLayout>,
+    /// What the file of an entry that is a folder is called, without its
+    /// extension or language: `index` without it. See [`Collection::is_index`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_name: Option<String>,
     /// Where the entries are couldn't be determined. `path` is then empty, no
     /// file belongs to the collection, and a diagnostic says why.
     #[serde(skip_serializing_if = "Option::is_none")]

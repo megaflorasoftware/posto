@@ -271,6 +271,13 @@ fn a_page_with_a_folder_refers_to_what_is_beside_it() {
     );
     assert_eq!(folder(&hugo, "/site/content/posts/trip.md"), None);
     assert_eq!(folder(&hugo, "/site/index.md"), None);
+    let page = "/site/content/posts/trip/+page.md";
+    assert_eq!(folder(&hugo, page), None);
+    let routes = SiteLayout {
+        index_names: vec!["+page".into()],
+        ..hugo.clone()
+    };
+    assert_eq!(folder(&routes, page).as_deref(), Some("content/posts/trip"));
 
     // Eleventy only copies what it's told to, and Jekyll all that's served.
     let trip = "/site/trips/index.md";

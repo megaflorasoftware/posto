@@ -5,7 +5,7 @@
 //! Required means the key is there with a value of the right kind. Empty text
 //! and an empty list are values, unless the schema asks for more.
 
-use super::field_applies;
+use super::{field_applies, is_unlisted_block};
 use crate::jsext::js_trim;
 use crate::types::{Field, Label, ListOption, Pattern, Scalar, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
@@ -247,6 +247,10 @@ fn validate_one(field: &Field, value: Option<&Value>, key: &str, errors: &mut Er
         }
         return;
     };
+    // As for a value without a control: only the raw file can change it.
+    if is_unlisted_block(field, value) {
+        return;
+    }
     if let (Value::Object(record), "object") = (value, field.kind.as_str()) {
         validate_object(field, record, key, errors);
     } else if let Some(message) = validate_value(field, value) {

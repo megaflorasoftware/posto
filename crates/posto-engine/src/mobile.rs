@@ -522,12 +522,12 @@ pub fn save_collection_preferences(
     })
 }
 
-/// Gives the field at `path` another template in a collection's `.posto` file,
-/// or none. The rest of the field's definition stays.
+/// Gives the field at `path`, the names of the objects it's in and its own,
+/// another template in a collection's `.posto` file, or none. The rest of the field's definition stays.
 pub fn save_field_template(
     root: String,
     collection: String,
-    path: String,
+    path: Vec<String>,
     schema: Option<FieldTemplateSchema>,
 ) -> Result<(), String> {
     write_field_template(&root, &collection, &path, schema.as_ref())

@@ -10,6 +10,7 @@ use posto_core::posto::places::settle_places;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
+use posto_core::schema::matching::index_names;
 use posto_core::{ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -58,6 +59,7 @@ impl Schemas {
             }
         }
         adapter.settle(root, &mut config, io);
+        config.layout.index_names = index_names(&config);
         Schemas {
             root: root.to_string(),
             project: adapter.kind(),

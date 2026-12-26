@@ -11,6 +11,7 @@ import type { Collection, Field, MediaEntry, SiteConfig } from "@posto/core/site
 import {
   entryFilenamePattern,
   expandFieldTemplate,
+  fieldKey,
   fieldApplies,
   mediaInputPath,
   mediaOutputPath,
@@ -28,7 +29,7 @@ import {
   hasTimeOfDay,
 } from "../dateValues";
 import { serializeFile, type ValuePath } from "@posto/core/site/frontmatter";
-import type { Errors } from "@posto/core/site/validate";
+import { hasNoBlocks, type Errors } from "@posto/core/site/validate";
 import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm, type FormStore } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
@@ -49,6 +50,7 @@ import { useMediaDropZone, type PostoListDragData } from "./MediaDragDrop";
 import {
   asString,
   controlValue,
+  fieldOfBlock,
   inheritedNote,
   newItemValue,
   placeholderOf,
@@ -211,12 +213,20 @@ function CreateReferenceAction(props: { field: Field; path: ValuePath; ctx: Fiel
   );
 }
 
-export function FieldEditor(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
+export function FieldEditor(props: {
+  field: Field;
+  path: ValuePath;
+  ctx: FieldContext;
+  /** It's in a block, whose fields have no templates. */
+  inBlock?: boolean;
+}) {
   if (props.field.hidden) return null;
-  return props.field.list && props.field.type !== UNSUPPORTED ? (
+  const shown =
+    props.field.type === UNSUPPORTED || hasNoBlocks(props.field, props.ctx.value(props.path));
+  return props.field.list && !shown ? (
     <ListField field={props.field} path={props.path} ctx={props.ctx} />
   ) : (
-    <SingleField field={props.field} path={props.path} ctx={props.ctx} />
+    <SingleField field={props.field} path={props.path} ctx={props.ctx} inBlock={props.inBlock} />
   );
 }
 
@@ -312,19 +322,24 @@ function FieldShell(props: {
   );
 }
 
-function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
+function SingleField(props: {
+  field: Field;
+  path: ValuePath;
+  ctx: FieldContext;
+  inBlock?: boolean;
+}) {
   const own = props.ctx.value(props.path);
   const value = controlValue(props.field, own);
   const placeholder = placeholderOf(props.field, own);
   // Cleared text-like inputs delete the key so optional fields don't leave
   // `key: ""` litter behind in the frontmatter.
   const editText = (raw: string) => props.ctx.edit(props.path, raw === "" ? undefined : raw);
-  const schemaName = props.path
-    .filter((part): part is string => typeof part === "string")
-    .join(".");
+  const schemaName = fieldKey(
+    props.path.filter((part): part is string => typeof part === "string"),
+  );
   const templateSchema = props.ctx.entry?.fieldSchemas?.[schemaName];
   const fieldLabel = typeof props.field.label === "string" ? props.field.label : props.field.name;
-  const templatable = !props.path.some((part) => typeof part === "number");
+  const templatable = !props.inBlock && !props.path.some((part) => typeof part === "number");
   const generate = (template: string) => {
     const expanded = expandFieldTemplate(template, props.ctx.templateValues());
     if (expanded !== null) props.ctx.edit(props.path, expanded);
@@ -358,7 +373,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
   const locked = isLockedField(props.field);
   const control = () => {
     const field = props.field;
-    switch (field.type) {
+    switch (hasNoBlocks(field, value) ? UNSUPPORTED : field.type) {
       case "string": {
         const rows = templateSchema?.rows ?? 1;
         const regenerate =
@@ -488,6 +503,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
                 field={child}
                 path={[...props.path, child.name]}
                 ctx={props.ctx}
+                inBlock={props.inBlock || field.options?.blockKey !== undefined}
               />
             ))}
           </div>
@@ -710,28 +726,43 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
       : {};
   }
 
+  /** Which kind of block it is, and what its first value is. */
   function itemSummary(index: number): string {
+    const kinds = props.field.fields?.find(({ name }) => name === props.field.options?.blockKey);
+    const kind = kinds && asString(itemRecord(index)[kinds.name]);
+    const text = itemText(index);
+    if (!kinds || !kind) return text ?? `Item ${index + 1}`;
+    const label = selectValues(kinds).find(({ value }) => value === kind)?.label ?? kind;
+    return text === null ? label : `${label}: ${text}`;
+  }
+
+  function itemText(index: number): string | null {
     const record = itemRecord(index);
-    if (previewImage) {
-      const value = descendantString(record, previewImage.path);
+    const field = fieldOfBlock(props.field, record);
+    const image = imageDescendant(field);
+    if (image) {
+      const value = descendantString(record, image.path);
       if (value) return value.split("/").pop() ?? value;
     }
-    for (const child of props.field.fields ?? []) {
+    for (const child of field.fields ?? []) {
+      if (child.name === props.field.options?.blockKey) continue;
       const value = record[child.name];
       if (typeof value === "string" && value.trim() !== "") {
         return child.type === "reference" ? referenceLabel(props.ctx, value) : value;
       }
       if (typeof value === "number") return String(value);
     }
-    return `Item ${index + 1}`;
+    return null;
   }
 
   function thumbPath(index: number): string | null {
-    if (!previewImage) return null;
-    const value = descendantString(itemRecord(index), previewImage.path);
+    const record = itemRecord(index);
+    const image = imageDescendant(fieldOfBlock(props.field, record));
+    if (!image) return null;
+    const value = descendantString(record, image.path);
     if (!value) return null;
     if (isRemoteMediaUrl(value)) return value;
-    const media = resolveMedia(props.ctx.config, previewImage.field, props.ctx.templateValues());
+    const media = resolveMedia(props.ctx.config, image.field, props.ctx.templateValues());
     if (!media) return null;
     const absolute = mediaInputPath(props.ctx.root, media, value, props.ctx.documentPath);
     return absolute;

@@ -7,14 +7,20 @@ use crate::jsext::js_trim;
 use crate::paths::capitalized;
 use crate::schema::filename::bundle_pattern;
 use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type};
+use crate::schema::names::{field_path_named, splits};
 use crate::types::{
-    Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
-    MediaEntry, UNSUPPORTED,
+    Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldCondition, FieldOptions,
+    Label, MediaEntry, UNSUPPORTED,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-const FIELD_TYPES: [&str; 9] = [
+/// The type of a field for blocks: objects of one of several kinds.
+pub(super) const BLOCK: &str = "block";
+/// The key that says which kind a block is, unless `blockKey` does.
+pub(super) const BLOCK_KEY: &str = "type";
+
+const FIELD_TYPES: [&str; 10] = [
     "string",
     "text",
     "number",
@@ -24,7 +30,12 @@ const FIELD_TYPES: [&str; 9] = [
     "image",
     "reference",
     "object",
+    BLOCK,
 ];
+
+/// The keys that say where a collection is. It's in one place, so the first of
+/// these that a file has counts.
+pub(super) const PLACES: [&str; 3] = ["path", "dataFile", "file"];
 
 /// Where a collection's entries are, relative to the site.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +54,8 @@ pub struct Definition {
     pub include: Option<Vec<String>>,
     pub exclude: Option<Vec<String>>,
     pub layout: Option<EntryLayout>,
+    /// What the file of an entry that is a folder is called.
+    pub index_name: Option<String>,
     /// Without a type, a field only says how the framework's own looks.
     pub fields: Vec<Field>,
 }
@@ -59,6 +72,12 @@ pub(super) fn site_path(text: &str) -> Option<String> {
         .filter(|segment| !matches!(*segment, "" | "."))
         .collect();
     (!segments.contains(&"..")).then(|| segments.join("/"))
+}
+
+/// Whether this can be what index files are called. What follows a dot is their
+/// language or extension.
+pub(super) fn is_index_name(name: &str) -> bool {
+    !js_trim(name).is_empty() && !name.contains(['.', '/', '\\'])
 }
 
 pub(crate) fn data_format(path: &str) -> Option<DataFormat> {
@@ -142,17 +161,17 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
         (!globs.is_empty()).then_some(globs)
     };
     Definition {
-        place: path("path")
-            .map(Place::Folder)
-            .or_else(|| path("dataFile").and_then(data_file))
-            .or_else(|| {
-                path("file")
-                    .filter(|path| !path.is_empty())
-                    .map(Place::File)
-            }),
+        place: match PLACES.into_iter().find(|key| doc.contains_key(*key)) {
+            Some("path") => path("path").map(Place::Folder),
+            Some("dataFile") => path("dataFile").and_then(data_file),
+            _ => path("file")
+                .filter(|path| !path.is_empty())
+                .map(Place::File),
+        },
         include: globs("include"),
         exclude: globs("exclude"),
         layout: take(doc, "layout"),
+        index_name: take(doc, "indexName").filter(|name: &String| is_index_name(name)),
         fields: doc
             .get("fields")
             .and_then(Value::as_object)
@@ -163,7 +182,8 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
 
 /// The fields that say more than how a template fills them.
 fn parse_fields(fields: &Map<String, Value>, top: bool) -> Vec<Field> {
-    let reserved = |name: &str| name == "body" || (top && name == "filename");
+    // Only the entry itself has a body, but any object can have a field for one.
+    let reserved = |name: &str| top && matches!(name, "body" | "filename");
     fields
         .iter()
         .filter(|(name, _)| !reserved(name))
@@ -191,12 +211,26 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
     let mut options = FieldOptions::from(options);
     options.other.clear();
     let kind: Option<String> = take(map, "type");
+    let mut kind = kind
+        .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
+        .unwrap_or_default();
     let children = map.get("fields").and_then(Value::as_object);
+    let mut children = children.map(|children| parse_fields(children, false));
+    if kind == BLOCK {
+        let key = block_key(map);
+        children = map
+            .get("blocks")
+            .and_then(Value::as_object)
+            .and_then(|blocks| block_fields(blocks, key));
+        // Without any kinds, nothing is known of the value.
+        kind = match children {
+            Some(_) => "object".to_string(),
+            None => UNSUPPORTED.to_string(),
+        };
+        options.block_key = children.is_some().then(|| key.to_string());
+    }
     Field {
         name: name.to_string(),
-        kind: kind
-            .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
-            .unwrap_or_default(),
         label: take(map, "label").filter(|label| *label != Label::Hidden(true)),
         description: take(map, "description"),
         required: take(map, "required"),
@@ -205,7 +239,73 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
         list: take(map, "list"),
         pattern: take(map, "pattern"),
         options,
-        fields: children.map(|children| parse_fields(children, false)),
+        // Templates in there say nothing of the object itself.
+        fields: children.filter(|children| !kind.is_empty() || !children.is_empty()),
+        kind,
+    }
+}
+
+/// The key that says which kind a block is.
+pub(super) fn block_key(field: &Map<String, Value>) -> &str {
+    let key = field.get("blockKey").and_then(Value::as_str);
+    key.filter(|key| !key.is_empty()).unwrap_or(BLOCK_KEY)
+}
+
+/// One list of fields for blocks of several kinds, as for a union: a select for
+/// the kind, and the fields of each kind for as long as it's that. They stay
+/// apart, also where two kinds have the same one, for each to have its own
+/// order.
+fn block_fields(blocks: &Map<String, Value>, key: &str) -> Option<Vec<Field>> {
+    let blocks: Vec<_> = blocks
+        .iter()
+        .filter_map(|(name, block)| Some((name, block.as_object()?)))
+        .collect();
+    let (first, _) = blocks.first()?;
+    let choices = blocks.iter().map(|(name, block)| {
+        let label = take::<String>(block, "label").filter(|label| !label.is_empty());
+        match label {
+            Some(label) => serde_json::json!({ "value": name, "label": label }),
+            None => Value::from(name.as_str()),
+        }
+    });
+    let kind = Field {
+        name: key.to_string(),
+        kind: "select".into(),
+        required: Some(true),
+        // What a new block starts as.
+        default: Some(Value::from(first.as_str())),
+        options: FieldOptions {
+            values: Some(choices.collect()),
+            ..FieldOptions::default()
+        },
+        ..Field::default()
+    };
+    let mut fields = vec![kind];
+    for (name, block) in blocks {
+        let own = block.get("fields").and_then(Value::as_object);
+        let own = own.map(|own| parse_fields(own, false)).unwrap_or_default();
+        fields.extend(
+            own.into_iter()
+                .filter(|field| field.name != key)
+                .map(|mut field| {
+                    field.options.when = Some(FieldCondition {
+                        field: key.to_string(),
+                        values: vec![Value::from(name.as_str())],
+                    });
+                    field
+                }),
+        );
+    }
+    Some(fields)
+}
+
+/// The key of a field in one that has the key `parent`. Only blocks give fields
+/// of `.posto` a condition.
+pub(super) fn key_of_field(parent: &str, field: &Field) -> String {
+    let kind = field.options.when.as_ref();
+    match kind.and_then(|kind| kind.values.first()?.as_str()) {
+        Some(kind) => child(&child(&child(parent, "blocks"), kind), &field.name),
+        None => child(parent, &field.name),
     }
 }
 
@@ -238,6 +338,7 @@ impl Definition {
             ..Collection::default()
         };
         self.locate(&mut collection, derived);
+        self.report_unused_index_name(&collection, report);
         report_untyped(&self.fields, "fields", report);
         Some(collection)
     }
@@ -257,6 +358,7 @@ impl Definition {
                 ("include", self.include.is_some()),
                 ("exclude", self.exclude.is_some()),
                 ("layout", self.layout.is_some()),
+                ("indexName", self.index_name.is_some()),
             ] {
                 if given {
                     report.add(
@@ -267,7 +369,18 @@ impl Definition {
                 }
             }
         }
+        self.report_unused_index_name(collection, report);
         adjust_fields(&mut collection.fields, &self.fields, "fields", report);
+    }
+
+    fn report_unused_index_name(&self, collection: &Collection, report: &mut Report) {
+        let is_folder = collection.kind == EntryType::Collection && collection.data_file.is_none();
+        let files = matches!(collection.layout, None | Some(EntryLayout::File));
+        if self.index_name.is_some() && is_folder && files {
+            let reason = "is for entries that are folders, and here each is a file. Set \
+                          \"layout\" to \"bundle\" or \"mixed\"";
+            report.add("unused-key", "indexName", reason);
+        }
     }
 
     /// What's said here about the location replaces what was known of it.
@@ -277,6 +390,7 @@ impl Definition {
             collection.include = None;
             collection.exclude = None;
             collection.layout = None;
+            collection.index_name = None;
             collection.kind = EntryType::Collection;
             collection.data_file = None;
             match place {
@@ -308,6 +422,11 @@ impl Definition {
         if self.include.is_some() {
             collection.include.clone_from(&self.include);
         }
+        // What the name of new entries is written with.
+        let mut index = collection.index().to_string();
+        if self.index_name.is_some() {
+            collection.index_name.clone_from(&self.index_name);
+        }
         if self.place.is_some() || self.include.is_some() {
             // These said the same of the location that was replaced.
             collection.subfolders = None;
@@ -321,9 +440,16 @@ impl Definition {
             if self.layout.is_none() && self.place.is_some() {
                 collection.layout = known.and_then(|known| known.layout);
             }
+            if self.index_name.is_none() && self.place.is_some() {
+                collection.index_name = known.and_then(|known| known.index_name.clone());
+            }
+            if let Some(known) = known {
+                index = known.index().to_string();
+            }
             let known = known.and_then(|known| known.filename_fallback.as_deref());
             let known = known.filter(|name| {
-                bundle_pattern(name).is_none() || collection.layout != Some(EntryLayout::File)
+                bundle_pattern(name, &index).is_none()
+                    || collection.layout != Some(EntryLayout::File)
             });
             let known = known.and_then(|name| name.rsplit_once('.'));
             let (name, usual) = known.unwrap_or(("{primary}", "md"));
@@ -338,71 +464,115 @@ impl Definition {
             let extension = extension.as_deref().unwrap_or(usual);
             collection.filename_fallback = Some(format!("{name}.{extension}"));
         }
+        self.name_new_folders(collection, &index);
+    }
+
+    /// Has new entries get the index name that's given, where the template for
+    /// them had `index`. A framework that has another name for those files makes
+    /// no pages of others, so without a template each entry gets a folder.
+    fn name_new_folders(&self, collection: &mut Collection, index: &str) {
+        if self.index_name.is_none() {
+            return;
+        }
+        let own = collection.index().to_string();
+        let Some(pattern) = &mut collection.filename_fallback else {
+            return;
+        };
+        let renamed = match bundle_pattern(pattern, index) {
+            Some((folder, file)) => format!("{folder}/{own}{}", &file[index.len()..]),
+            None if collection.layout == Some(EntryLayout::Bundle) && !pattern.contains('/') => {
+                let (name, extension) = pattern.rsplit_once('.').unwrap_or((pattern, "md"));
+                format!("{name}/{own}.{extension}")
+            }
+            None => return,
+        };
+        *pattern = renamed;
     }
 }
 
 fn report_untyped(fields: &[Field], key: &str, report: &mut Report) {
     for field in fields {
-        let key = child(key, &field.name);
+        let key = key_of_field(key, field);
         if field.kind.is_empty() {
-            report.add("missing-key", &key, "needs a \"type\" to be a field");
+            match dotted_key(fields, &field.name) {
+                Some(reason) => report.add(DOTTED_KEY, &key, reason),
+                None => report.add("missing-key", &key, "needs a \"type\" to be a field"),
+            }
         }
         report_untyped(field.fields.as_deref().unwrap_or_default(), &key, report);
     }
 }
 
-/// The field a name or a dotted path leads to.
-pub(super) fn field_mut<'a>(fields: &'a mut [Field], path: &str) -> Option<&'a mut Field> {
-    if let Some(index) = fields.iter().position(|field| field.name == path) {
-        return fields.get_mut(index);
-    }
-    let (parent, rest) = path.split_once('.')?;
-    let parent = fields.iter_mut().find(|field| field.name == parent)?;
-    field_mut(parent.fields.as_mut()?, rest)
+/// Code of the diagnostic for a key with a dot in it that looks like a path.
+const DOTTED_KEY: &str = "dotted-key";
+
+/// The names of the object and the field in it that a dotted key could be meant
+/// for: one that's there, or a new one.
+fn nested_names<'a>(fields: &'a [Field], key: &'a str) -> Option<Vec<&'a str>> {
+    splits(key).find_map(|(parent, rest)| {
+        let parent = fields.iter().find(|field| field.name == parent)?;
+        let children = parent.fields.as_deref()?;
+        let mut names = match field_path_named(children, rest) {
+            Some(path) => path.iter().map(|field| field.name.as_str()).collect(),
+            None if rest.contains('.') => nested_names(children, rest)?,
+            None => vec![rest],
+        };
+        names.insert(0, &parent.name);
+        Some(names)
+    })
 }
 
-/// The same, only to look at it.
-pub(super) fn field_at<'a>(fields: &'a [Field], path: &str) -> Option<&'a Field> {
-    if let Some(field) = fields.iter().find(|field| field.name == path) {
-        return Some(field);
+/// What to say of a dotted key where a path would lead into an object, which
+/// keys once were: how to write that.
+fn dotted_key(fields: &[Field], key: &str) -> Option<String> {
+    let names = nested_names(fields, key)?;
+    let (field, objects) = names.split_last()?;
+    let nested = format!("\"{field}\": {{ … }}");
+    let nested = objects.iter().rev().fold(nested, |nested, object| {
+        format!("\"{object}\": {{ \"fields\": {{ {nested} }} }}")
+    });
+    Some(format!(
+        "is a field with a dot in its name, not \"{field}\" in \"{}\". For that, write {nested}",
+        objects.join(".")
+    ))
+}
+
+/// Says why settings for a field do nothing.
+pub(super) fn report_unknown_field(fields: &[Field], name: &str, key: &str, report: &mut Report) {
+    match dotted_key(fields, name) {
+        Some(reason) => report.add(DOTTED_KEY, key, reason),
+        None => report.add("unknown-field", key, NO_SUCH_FIELD),
     }
-    let (parent, rest) = path.split_once('.')?;
-    let parent = fields.iter().find(|field| field.name == parent)?;
-    field_at(parent.fields.as_ref()?, rest)
 }
 
 /// What to say of settings for a field that isn't there.
-pub(super) const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
+const NO_SUCH_FIELD: &str = "isn't a field of this collection. Give it a type to add it";
 
 fn adjust_fields(fields: &mut Vec<Field>, changes: &[Field], key: &str, report: &mut Report) {
     for change in changes {
         let key = child(key, &change.name);
-        if let Some(field) = field_mut(fields, &change.name) {
+        let known = fields.iter_mut().find(|field| field.name == change.name);
+        if let Some(field) = known {
             adjust_field(field, change, &key, report);
-        } else if change.kind.is_empty() {
-            report.add("unknown-field", &key, NO_SUCH_FIELD);
-        } else {
-            report_untyped(change.fields.as_deref().unwrap_or_default(), &key, report);
-            let added = typed(std::slice::from_ref(change));
-            let nested = change.name.rsplit_once('.').and_then(|(parent, name)| {
-                let parent = field_mut(fields, parent)?.fields.as_mut()?;
-                Some((parent, name))
-            });
-            match nested {
-                Some((parent, name)) => parent.extend(added.into_iter().map(|field| Field {
-                    name: name.to_string(),
-                    ..field
-                })),
-                None => fields.extend(added),
-            }
+            continue;
         }
+        if change.kind.is_empty() {
+            report_unknown_field(fields, &change.name, &key, report);
+            continue;
+        }
+        if let Some(reason) = dotted_key(fields, &change.name) {
+            report.add(DOTTED_KEY, &key, reason);
+        }
+        report_untyped(change.fields.as_deref().unwrap_or_default(), &key, report);
+        fields.extend(typed(std::slice::from_ref(change)));
     }
 }
 
 /// A guess gives way to all that's said of the field.
 fn refine_field(field: &mut Field, change: &Field, key: &str, report: &mut Report) {
     if !change.kind.is_empty() {
-        let same = change.kind == field.kind;
+        // The kinds of blocks are nothing to add to an object's fields.
+        let same = change.kind == field.kind && change.options.block_key.is_none();
         field.kind.clone_from(&change.kind);
         // Whoever says the type means it.
         field.options.inferred = None;
@@ -481,7 +651,8 @@ fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Repor
         }
     };
     let differs = |given: &str, known: &str| !given.is_empty() && given != known;
-    fixed("type", differs(&change.kind, &field.kind));
+    let is_block = change.options.block_key.is_some();
+    fixed("type", is_block || differs(&change.kind, &field.kind));
     fixed(
         "required",
         change.required.is_some() && change.required != field.required,
@@ -503,6 +674,9 @@ fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Repor
     }
     if change.hidden.is_some() {
         field.hidden = change.hidden;
+    }
+    if is_block {
+        return;
     }
     adjust_options(field, &change.options, key, report);
     if let Some(changes) = &change.fields {

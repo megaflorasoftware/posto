@@ -4,6 +4,7 @@ use crate::form_model::as_string;
 use posto_core::posto::config::{
     compare_sort_values, expand_entry_name, sort_comparison_mode, sort_value, LABEL_SORT,
 };
+use posto_core::schema::names::field_named;
 use posto_core::{Collection, FileEntry};
 
 /// Templated entry labels, then the frontmatter sort, then pinned entries on
@@ -63,10 +64,10 @@ pub fn apply_collection_prefs(files: &[FileEntry], collection: &Collection) -> V
     files
 }
 
-/// The default the build gives a top-level field, named as a sort names it.
+/// The default the build gives a field, named as a sort names it.
 fn build_default(collection: &Collection, by: &str) -> String {
     let name = by.strip_prefix("fields.").unwrap_or(by);
-    let field = collection.fields.iter().find(|field| field.name == name);
+    let field = field_named(&collection.fields, name);
     as_string(field.and_then(|field| field.options.build_default.as_ref()))
 }
 
@@ -77,7 +78,43 @@ fn file_title(file: &FileEntry) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use posto_core::schema::filename::{expand_field_template, generate_filename};
     use serde_json::json;
+
+    /// Labels, sorting and filenames find a field by the same names.
+    #[test]
+    fn a_dot_leads_into_an_object_unless_a_field_has_the_whole_name() {
+        let named = |source: &str, name: &str| {
+            let read = posto_core::frontmatter::FrontMatter::read(source).expect("frontmatter");
+            let file = FileEntry {
+                name: "a.md".into(),
+                frontmatter: Some(read.scalars.into_iter().collect()),
+                ..FileEntry::default()
+            };
+            let collection: Collection = serde_json::from_value(json!({
+                "name": "posts", "path": "posts", "entryName": format!("{{fields.{name}}}"),
+                "sort": {"by": format!("fields.{name}"), "direction": "asc"}, "fields": []
+            }))
+            .expect("collection");
+            let sorted = sort_value(file.frontmatter.as_ref(), collection.sort.as_ref().unwrap());
+            let label = apply_collection_prefs(&[file], &collection).remove(0).title;
+            assert_eq!(label.unwrap_or_default(), sorted);
+            let template = format!("{{fields.{name}}}");
+            let expanded = expand_field_template(&template, &read.values).unwrap_or_default();
+            assert_eq!(expanded, sorted);
+            let filename = generate_filename(&template, &collection, &read.values, None);
+            assert_eq!(filename, sorted);
+            sorted
+        };
+        let nested = "---\nseo:\n  title: Nested\n  deep: { order: 7 }\n---\n";
+        assert_eq!(named(nested, "seo.title"), "Nested");
+        assert_eq!(named(nested, "seo.deep.order"), "7");
+        assert_eq!(named(nested, "seo"), "");
+        let both = "---\nseo:\n  title: Nested\nseo.title: Whole\n---\n";
+        assert_eq!(named(both, "seo.title"), "Whole");
+        let empty = "---\nseo.title:\nseo:\n  title: Nested\n---\n";
+        assert_eq!(named(empty, "seo.title"), "");
+    }
 
     #[test]
     fn an_entry_without_a_value_sorts_by_the_builds_default() {

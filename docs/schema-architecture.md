@@ -41,9 +41,13 @@ to change in `packages/core/src/site/config.ts` too.
   content file belongs. Matching a file, listing the sidebar, media references
   and publishing all use one membership function.
 - `layout`: `file` (one file per entry), `bundle` (`<entry>/index.md` with its
-  images beside it) or `mixed` (either, as in Hugo). An entry that is a folder
-  is one row in the sidebar, and is renamed and deleted as one
-  (`matching::bundle_folder`, `posto_engine::entry_files`). `dataFile` remains for many entries in one file.
+  images beside it) or `mixed` (either, as in Hugo). `indexName` is what that
+  file is called where it isn't `index`, such as `+page` in SvelteKit
+  (`Collection::is_index`, and `SiteLayout.index_names` for whoever only has a
+  file's name). Entry IDs don't go by it: those are the framework's. An entry
+  that is a folder is one row in the sidebar, and is renamed and deleted as one
+  (`matching::bundle_folder`, `posto_engine::entry_files`). `dataFile` remains
+  for many entries in one file.
 - When two collections could hold a file, the more specific one wins: a single
   file, then explicit globs over a whole folder, then the longer base. A glob is
   explicit when it names a folder or a file (`blog/**/*.md`, `**/_index.md`).
@@ -116,7 +120,17 @@ changes gets its old value written out.
 
 **Unions.** The fields of one branch carry `options.when`, a sibling field and
 the values that pick the branch. Two branches may have a field of the same name,
-so look fields up with the record they're in (`field_applies`).
+so look fields up with the record they're in (`field_applies`). Another branch
+that's picked leaves the values of the one before in the file, where the form
+doesn't show them.
+
+**Blocks** (`type: "block"` in `.posto/`) are a union whose object has
+`options.blockKey`, the field that picks the branch. Each field belongs to one
+kind, for every kind to keep its own order. Unlike in other unions, a value of a
+kind that isn't listed is only shown, and never written or checked
+(`schema::is_unlisted_block`), as nobody knows what it holds. A new block starts
+as the first kind. It starts over as another for as long as it has nothing but
+what the kind before started with (`Form::restart_block`).
 
 **Defaults.** `default` is Posto's own, for new entries. One the framework's
 build applies is `options.buildDefault`: the form shows it and never writes it.
@@ -154,13 +168,15 @@ folder if it has one. Translations stay together in the sidebar and on renames.
 
 ## `.posto/`
 
-JSON, tolerant of mistakes, unknown keys preserved on write.
+JSON, tolerant of mistakes, unknown keys preserved on write. Its aim is that a
+site of any framework can be described completely, and that what's written today
+still means the same later.
 
 `.posto/index.json`:
 
 ```json
 {
-  "version": 0,
+  "version": 1,
   "project": "hugo",
   "collections": { "order": ["posts", "authors"] },
   "frontmatter": "toml",
@@ -175,7 +191,9 @@ JSON, tolerant of mistakes, unknown keys preserved on write.
 `.posto/collections/<name>.json`. Every key is optional. `path` makes the file
 define a collection when the framework has none of that name, as do `dataFile`
 (many entries in one JSON, YAML or TOML file) and `file` (one file that is all
-there is). On a derived collection they replace the location:
+there is). On a derived collection they replace the location. They exclude each
+other: more than one is reported, and the first of these counts, also when it has
+a mistake in it.
 
 ```json
 {
@@ -188,6 +206,15 @@ there is). On a derived collection they replace the location:
     "title": { "type": "string", "label": "Title", "required": true },
     "status": { "type": "select", "options": { "values": ["draft", "live"] } },
     "seo": { "type": "object", "fields": { "title": { "type": "string" } } },
+    "sections": {
+      "type": "block",
+      "list": true,
+      "blockKey": "type",
+      "blocks": {
+        "hero": { "label": "Hero", "fields": { "title": { "type": "string" } } },
+        "quote": { "fields": { "text": { "type": "text" } } }
+      }
+    },
     "slug": { "template": "{fields.title|slug}", "editBehavior": "manual" }
   }
 }
@@ -201,6 +228,14 @@ added only when it has a `type`. In a collection `.posto/` defines, `fields` is
 the whole schema; without any, fields are inferred. Existing files keep working
 unchanged.
 
+**Dots.** A key in `fields` is the field's own name, dots and all, and the fields
+of an object are only in its `fields`. A dotted key that could be meant as a path
+is reported, with how to write that. In templates and `sort`, a dot leads into an
+object unless a field has that whole name. `schema::names` has both: `value_named`
+and `field_named` for templates, which all expanders use, and `field_key`, which
+is what `Collection.field_schemas` goes by. A caller that changes a field passes
+the names of the objects it's in and its own, never a dotted path.
+
 `frontmatter` decides for new files, whatever format the ones beside them have:
 someone who sets it means it, and a site that mixes formats while it moves to one
 needs it. Without it, a new file follows its collection.
@@ -212,10 +247,14 @@ a `PostoFile`, which has the index too, and refuse by themselves. Phones have
 `posto_engine::mobile` read, change and write the file.
 
 **Version.** `version` in the index goes for all of `.posto/`; a collection's file
-can have its own. `POSTO_CONFIG_VERSION` is the newest this Posto knows. A file
-with a higher one is read as well as possible and never written. One diagnostic
-says so, and nothing else in it counts as a mistake, as it may be right there. When
-the index is newer, or can't be read, no file in `.posto/` is written.
+can have its own. `POSTO_CONFIG_VERSION`, now 1, is the newest this Posto knows. A
+file without a version or with a lower one is of version 1, and gets the number
+when Posto changes the index for another reason. The number only goes up when an
+older Posto would damage a file or misread it. New keys alone don't raise it.
+
+A file with a higher one is read as well as possible and never written. One
+diagnostic says so, and nothing else in it counts as a mistake, as it may be right
+there. When the index is newer, or can't be read, no file in `.posto/` is written.
 
 Mistakes become diagnostics that name the file and key. `posto_engine::notices`
 lists them for every app, with a schema or setting that can't be read. The sidebar

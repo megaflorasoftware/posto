@@ -75,6 +75,9 @@ export interface Collection {
   include?: string[];
   exclude?: string[];
   layout?: "file" | "bundle" | "mixed";
+  /** What the file of an entry that is a folder is called, without its
+   * extension: `index` without it. */
+  indexName?: string;
   /** Where the entries are couldn't be determined. */
   unresolved?: boolean;
   /** Filename template for new entries (e.g. `{year}-{month}-{day}-{primary}.md`). */
@@ -93,8 +96,8 @@ export interface Collection {
   sort?: { by: string; direction: "asc" | "desc" };
   /** Entry filenames pinned to the top of the collection, in order. */
   pinned?: string[];
-  /** Item-level template controls, keyed by field path. `filename` is the
-   * synthetic file-name field; frontmatter fields use their schema path. */
+  /** Item-level template controls, by {@link fieldKey}. `filename` is the
+   * synthetic file-name field. */
   fieldSchemas?: Record<string, FieldTemplateSchema>;
   /** The glob loader has a custom `generateId`; Posto cannot derive ids from
    * file paths and must not offer an id-valued reference picker. */
@@ -226,8 +229,38 @@ function filenameFieldName(entry: Collection, token: string, explicitField = fal
 
 const FIELD_TEMPLATE_TOKEN = /\{(?:fields\.)?([^}|]+)(\|slug)?\}/g;
 
+/** One key for a field and those it's in, as Rust's `field_key`: `seo.title` for
+ * `title` in `seo`, and `seo\\.title` for a field with that whole name. */
+export function fieldKey(names: string[]): string {
+  return names.map((name) => name.replace(/[\\.]/g, "\\$&")).join(".");
+}
+
+/** The names that {@link fieldKey} made a key of. */
+export function namesInKey(key: string): string[] {
+  const names = [""];
+  for (const [part] of key.matchAll(/\\.|[^]/gs)) {
+    if (part === ".") names.push("");
+    else names[names.length - 1] += part.length > 1 ? part.slice(1) : part;
+  }
+  return names;
+}
+
+/** The value that a template or `sort` names: that of the field with the whole
+ * name, or else the one a dot leads to. As Rust's `value_named`. */
+export function valueNamed(values: Record<string, unknown>, name: string): unknown {
+  if (name in values) return values[name];
+  for (let dot = name.indexOf("."); dot >= 0; dot = name.indexOf(".", dot + 1)) {
+    const parent = values[name.slice(0, dot)];
+    if (!parent || typeof parent !== "object" || Array.isArray(parent)) continue;
+    const found = valueNamed(parent as Record<string, unknown>, name.slice(dot + 1));
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** Expands field tokens shared by filename and media-folder templates.
  * `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
+ * A dot leads into an object, unless a field has the whole name.
  * Returns null while any referenced field is missing or empty. */
 export function expandFieldTemplate(
   template: string,
@@ -235,18 +268,7 @@ export function expandFieldTemplate(
 ): string | null {
   let missing = false;
   const expanded = template.replace(FIELD_TEMPLATE_TOKEN, (_, name: string, filter?: string) => {
-    let value = values[name];
-    if (value === undefined && name.includes(".")) {
-      value = values;
-      for (const part of name.split(".")) {
-        if (!value || typeof value !== "object" || Array.isArray(value)) {
-          value = undefined;
-          break;
-        }
-        value = (value as Record<string, unknown>)[part];
-      }
-    }
-    const text = scalarString(value);
+    const text = scalarString(valueNamed(values, name));
     if (text.trim() === "") {
       missing = true;
       return "";
@@ -298,7 +320,7 @@ export function generateFilename(
       const explicitField = match.startsWith("{fields.");
       const name = filenameFieldName(entry, token, explicitField);
       if (name === null) return "untitled"; // `{primary}` with no primary field
-      const text = scalarString(values[name]);
+      const text = scalarString(valueNamed(values, name));
       if (text === "") return "";
       const slugged =
         Boolean(filter) || (!explicitField && (token === "primary" || token === "slug"));
@@ -376,7 +398,7 @@ export function renamedFilename(
   const fields = patternFields(pattern, entry);
   if (fields.length === 0) return null;
   for (const token of filenameFieldTokens(pattern, entry)) {
-    const text = scalarString(values[token.name]);
+    const text = scalarString(valueNamed(values, token.name));
     if (text.trim() === "") return null;
     if (token.slugged && slugify(text) === "") return null;
   }

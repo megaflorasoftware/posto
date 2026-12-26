@@ -23,6 +23,7 @@ use crate::date_values::{
     date_control_value, date_time_control_value, date_time_value_from_control,
     date_value_from_control, has_time_of_day,
 };
+use crate::field_templates::field_schema;
 use crate::form_model::{
     apply_controlled_templates, as_string, field_for, new_item_value, select_value, select_values,
     write_nulls, SelectValue,
@@ -48,7 +49,9 @@ use posto_core::schema::matching::{new_entry_extension, new_entry_folder, takes_
 use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::values::{number_value, value_of_text};
-use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
+use posto_core::schema::{
+    field_applies, frontmatter_fields, has_no_blocks, is_unlisted_block, plain_date_field,
+};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
     CdnSource, Collection, DataEntryRef, DataFormat, Field, FileGroup, IdScheme, Inherited, Label,
@@ -257,14 +260,15 @@ pub enum FieldAction {
         media: MediaEntry,
         cdn_source: Option<CdnSource>,
     },
-    /// The collection template for this field (developer mode).
+    /// The collection template for this field (developer mode), which is known
+    /// by the names of the objects it's in and its own.
     Template {
-        field_name: String,
+        names: Vec<String>,
         has_template: bool,
     },
     /// Rows for this string input (developer mode).
     Rows {
-        field_name: String,
+        names: Vec<String>,
         customized: bool,
     },
     /// Creates an entry in the referenced collection. `None` when the
@@ -581,17 +585,25 @@ fn field_cdn_source(config: &SiteConfig, field: &Field, media: &MediaEntry) -> O
         .cloned()
 }
 
-/// The first visible image anywhere in an object item. Astro schemas often
-/// wrap the preview image in a nested object.
-fn image_descendant(field: &Field) -> Option<(&Field, Vec<String>)> {
+/// The first visible image anywhere in an object item, or in the kind of block
+/// that `item` is. Astro schemas often wrap the preview image in a nested object.
+fn image_descendant<'a>(
+    field: &'a Field,
+    item: Option<&Value>,
+) -> Option<(&'a Field, Vec<String>)> {
+    let block = item.filter(|_| field.options.block_key.is_some());
+    let block = block.map(|item| item.as_object().cloned().unwrap_or_default());
     for child in field.fields.iter().flatten() {
-        if child.hidden == Some(true) {
+        let applies = block
+            .as_ref()
+            .is_none_or(|block| field_applies(child, block));
+        if child.hidden == Some(true) || !applies {
             continue;
         }
         if child.kind == "image" {
             return Some((child, vec![child.name.clone()]));
         }
-        if let Some((found, mut path)) = image_descendant(child) {
+        if let Some((found, mut path)) = image_descendant(child, None) {
             path.insert(0, child.name.clone());
             return Some((found, path));
         }
@@ -1277,7 +1289,7 @@ impl Form {
         }
         let field = self.field(path);
         let kind = field.as_ref().map(|field| field.kind.as_str());
-        if kind == Some(UNSUPPORTED) {
+        if kind == Some(UNSUPPORTED) || self.is_in_unlisted_block(path) {
             return None;
         }
         let props = matches!(self.document, Document::Props { .. });
@@ -1288,6 +1300,7 @@ impl Form {
                 None => return Some(self.emit()),
             },
         };
+        self.restart_block(path, value.as_ref());
         self.before_edit(&path[..path.len().saturating_sub(1)]);
         let date_field = plain_date_field(field.as_ref());
         let (shown, given) = (path, value.clone());
@@ -1346,6 +1359,22 @@ impl Form {
             self.confirm(shown, given.as_ref());
         }
         Some(self.emit())
+    }
+
+    /// Whether the value at `path` is a block of a kind the field doesn't list,
+    /// or in one. The form only shows those.
+    fn is_in_unlisted_block(&self, path: &[PathSegment]) -> bool {
+        let fields = self.fields();
+        (1..=path.len()).any(|end| {
+            let path = &path[..end];
+            let is_item = matches!(path.last(), Some(PathSegment::Index(_)));
+            let field = field_for(&fields, &self.values, path);
+            let found = field.zip(value_in(&self.values, path));
+            found.is_some_and(|(field, value)| match is_item {
+                true => is_unlisted_block(field, value),
+                false => has_no_blocks(field, value),
+            })
+        })
     }
 
     /// Text-like input (string, text, a date the picker can't read).
@@ -1418,6 +1447,9 @@ impl Form {
     /// user has to give a value first. A new object item starts expanded.
     pub fn list_append(&mut self, path: &[PathSegment]) -> Option<FormChange> {
         let field = self.field(path)?;
+        if self.is_in_unlisted_block(path) {
+            return None;
+        }
         let objects = field.kind == "object";
         let len = self.list_len(path);
         let value = match new_item_value(&field) {
@@ -1439,7 +1471,7 @@ impl Form {
     /// Adds a given item, such as a created reference.
     pub fn list_append_value(&mut self, path: &[PathSegment], value: Value) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() {
+        if !self.editable() || self.is_in_unlisted_block(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1474,7 +1506,7 @@ impl Form {
 
     pub fn list_remove(&mut self, path: &[PathSegment], index: usize) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() {
+        if !self.editable() || self.is_in_unlisted_block(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1538,7 +1570,7 @@ impl Form {
         to: usize,
     ) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() {
+        if !self.editable() || self.is_in_unlisted_block(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1793,20 +1825,15 @@ impl Form {
         } else {
             self.effective_value(&path)
         };
-        let schema_name = path
+        let names: Vec<String> = path
             .iter()
             .filter_map(|segment| match segment {
-                PathSegment::Key(key) => Some(key.as_str()),
+                PathSegment::Key(key) => Some(key.clone()),
                 PathSegment::Index(_) => None,
             })
-            .collect::<Vec<_>>()
-            .join(".");
-        let template_schema = self
-            .entry
-            .as_ref()
-            .and_then(|entry| entry.field_schemas.as_ref())
-            .and_then(|schemas| schemas.iter().find(|(name, _)| *name == schema_name))
-            .map(|(_, schema)| schema);
+            .collect();
+        let entry = self.entry.as_ref();
+        let template_schema = entry.and_then(|entry| field_schema(entry, &names));
         let templatable = !path
             .iter()
             .any(|segment| matches!(segment, PathSegment::Index(_)));
@@ -1815,13 +1842,13 @@ impl Form {
         let props = matches!(self.document, Document::Props { .. });
         if templatable && self.entry.is_some() && context.developer_mode && !props {
             actions.push(FieldAction::Template {
-                field_name: schema_name.clone(),
+                names: names.clone(),
                 has_template: template_schema
                     .and_then(|schema| schema.template.as_deref())
                     .is_some_and(|template| !template.is_empty()),
             });
             actions.push(FieldAction::Rows {
-                field_name: schema_name.clone(),
+                names,
                 customized: template_schema.and_then(|schema| schema.rows).unwrap_or(1) > 1,
             });
         }
@@ -1881,18 +1908,25 @@ impl Form {
             UNSUPPORTED => Control::Unsupported {
                 value: yaml_text(value.as_ref()),
             },
-            "object" => Control::Object {
-                children: field
-                    .fields
-                    .iter()
-                    .flatten()
+            "object" if value.as_ref().is_some_and(|v| is_unlisted_block(field, v)) => {
+                Control::Unsupported {
+                    value: yaml_text(value.as_ref()),
+                }
+            }
+            "object" => {
+                let children = field.fields.iter().flatten();
+                let mut children: Vec<_> = children
                     .filter(|child| {
                         let record = value.as_ref().and_then(Value::as_object);
                         field_applies(child, record.unwrap_or(&Map::new()))
                     })
                     .filter_map(|child| self.row(child, joined(&path, child.name.clone()), context))
-                    .collect(),
-            },
+                    .collect();
+                if field.options.block_key.is_some() {
+                    children.iter_mut().for_each(without_templates);
+                }
+                Control::Object { children }
+            }
             // `text`, and anything the form doesn't know how to show.
             _ => Control::LongText { value: text },
         };
@@ -1970,6 +2004,11 @@ impl Form {
     fn list_row(&self, field: &Field, path: Vec<PathSegment>, context: &FormContext) -> FieldRow {
         let items = match self.effective_value(&path) {
             Some(Value::Array(items)) => items,
+            Some(value) if has_no_blocks(field, &value) => {
+                let value = yaml_text(Some(&value));
+                let control = Control::Unsupported { value };
+                return self.shell(field, path, control, Vec::new(), context);
+            }
             _ => Vec::new(),
         };
         let (min, max) = list_limits(field);
@@ -1980,7 +2019,7 @@ impl Form {
             ..field.clone()
         };
         let objects = field.kind == "object";
-        let preview = image_descendant(field);
+        let thumbnails = image_descendant(field, None).is_some();
         let state = self.lists.get(&key_of(&path));
         let list_items = items
             .iter()
@@ -1991,6 +2030,7 @@ impl Form {
                     .unwrap_or(index as u64);
                 let expanded = state.is_some_and(|state| state.expanded.contains(&index));
                 let item_path = joined(&path, index);
+                let preview = image_descendant(field, Some(item));
                 let show = !objects || expanded;
                 ListItem {
                     id,
@@ -2015,13 +2055,15 @@ impl Form {
         let control = Control::List(ListControl {
             items: list_items,
             objects,
-            thumbnails: preview.is_some(),
+            thumbnails,
             can_add: !max.is_some_and(|max| items.len() as f64 >= max),
             can_remove: items.len() as f64 > min.unwrap_or(0.0),
         });
         self.shell(field, path, control, actions, context)
     }
 
+    /// A line for a collapsed item: which kind of block it is, and what its
+    /// first value is.
     fn item_summary(
         &self,
         field: &Field,
@@ -2030,27 +2072,56 @@ impl Form {
         index: usize,
         context: &FormContext,
     ) -> String {
+        let Some(key) = &field.options.block_key else {
+            let text = self.item_text(field, preview, item, context);
+            return text.unwrap_or_else(|| format!("Item {}", index + 1));
+        };
+        let mut fields = field.fields.iter().flatten();
+        let choices = fields.find(|field| field.name == *key).map(select_values);
+        let kind = as_string(item.get(key));
+        let choice = choices
+            .into_iter()
+            .flatten()
+            .find(|choice| choice.value == kind);
+        let kind = choice.map_or(kind, |choice| choice.label);
+        let text = self.item_text(field, preview, item, context);
+        match (kind.is_empty(), text) {
+            (true, text) => text.unwrap_or_else(|| format!("Item {}", index + 1)),
+            (false, Some(text)) => format!("{kind}: {text}"),
+            (false, None) => kind,
+        }
+    }
+
+    fn item_text(
+        &self,
+        field: &Field,
+        preview: Option<&(&Field, Vec<String>)>,
+        item: &Value,
+        context: &FormContext,
+    ) -> Option<String> {
         let empty = Map::new();
         let record = item.as_object().unwrap_or(&empty);
         if let Some((_, image_path)) = preview {
             if let Some(value) = descendant_string(&Value::Object(record.clone()), image_path) {
-                return value.rsplit('/').next().unwrap_or(&value).to_string();
+                return Some(value.rsplit('/').next().unwrap_or(&value).to_string());
             }
         }
-        for child in field.fields.iter().flatten() {
+        let is_kind = |child: &&Field| field.options.block_key.as_ref() == Some(&child.name);
+        let children = field.fields.iter().flatten();
+        for child in children.filter(|child| !is_kind(child) && field_applies(child, record)) {
             match record.get(&child.name) {
                 Some(Value::String(text)) if !crate::date_values::js_trim(text).is_empty() => {
-                    return if child.kind == "reference" {
+                    return Some(if child.kind == "reference" {
                         reference_label(context, child, text)
                     } else {
                         text.clone()
-                    };
+                    });
                 }
-                Some(number @ Value::Number(_)) => return as_string(Some(number)),
+                Some(number @ Value::Number(_)) => return Some(as_string(Some(number))),
                 _ => {}
             }
         }
-        format!("Item {}", index + 1)
+        None
     }
 
     fn thumbnail(
@@ -2074,6 +2145,19 @@ impl Form {
             value: &value,
         }
         .file()
+    }
+}
+
+/// Templates are for a field that every entry has, which one in a block isn't.
+fn without_templates(row: &mut FieldRow) {
+    row.actions.retain(|action| {
+        !matches!(
+            action,
+            FieldAction::Template { .. } | FieldAction::Rows { .. }
+        )
+    });
+    if let Control::Object { children } = &mut row.control {
+        children.iter_mut().for_each(without_templates);
     }
 }
 

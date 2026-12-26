@@ -263,7 +263,7 @@ pub async fn save_collection_preferences(
 pub async fn save_field_template(
     root: String,
     collection: String,
-    path: String,
+    path: Vec<String>,
     schema: Option<FieldTemplateSchema>,
 ) -> Result<(), String> {
     blocking(move || mobile::save_field_template(root, collection, path, schema)).await

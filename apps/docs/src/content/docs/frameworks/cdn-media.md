@@ -17,7 +17,7 @@ Describe each storage location in `.posto/index.json`. Commit this file so every
 
 ```json
 {
-  "version": 0,
+  "version": 1,
   "media": {
     "sources": [
       {

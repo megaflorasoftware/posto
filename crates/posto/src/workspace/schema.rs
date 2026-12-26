@@ -10,7 +10,7 @@ use crate::schema::{
 use gpui_kit::{prelude::*, *};
 use posto_core::{Collection, FileEntry, Label, PathSegment};
 use posto_engine::editor_pane::filename_schema;
-use posto_engine::field_templates::field_schema;
+use posto_engine::field_templates::{field_schema, FILENAME};
 use posto_engine::form_model::field_at;
 use posto_engine::sidebar_tree::orderable_collections;
 use std::rc::Rc;
@@ -40,7 +40,7 @@ impl Workspace {
 
     pub(super) fn edit_template(
         &mut self,
-        field_name: &str,
+        names: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -48,11 +48,11 @@ impl Workspace {
             return;
         };
         let this = cx.weak_entity();
-        if field_name == "filename" {
+        if names == [FILENAME] {
             let target = FieldTarget {
                 root,
                 collection: collection.name.clone(),
-                field_name: field_name.to_string(),
+                names: names.to_vec(),
                 label: "Filename".to_string(),
             };
             let schema = filename_schema(Some(&collection));
@@ -65,8 +65,8 @@ impl Workspace {
             let saved = self.on_schemas_saved(cx);
             return TemplateDialog::open(target, schema.as_ref(), saved, generate, window, cx);
         }
-        let path = field_path(field_name);
-        let target = field_target(root, &collection, field_name);
+        let path = field_path(names);
+        let target = field_target(root, &collection, names);
         let editor = self.editor.downgrade();
         let generate = move |template: String, _: &mut Window, cx: &mut App| {
             editor
@@ -75,22 +75,22 @@ impl Workspace {
                 })
                 .ok();
         };
-        let schema = field_schema(&collection, field_name);
+        let schema = field_schema(&collection, names);
         let saved = self.on_schemas_saved(cx);
         TemplateDialog::open(target, schema, saved, generate, window, cx);
     }
 
     pub(super) fn edit_rows(
         &mut self,
-        field_name: &str,
+        names: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((root, collection)) = self.open_collection(cx) else {
             return;
         };
-        let target = field_target(root, &collection, field_name);
-        let schema = field_schema(&collection, field_name);
+        let target = field_target(root, &collection, names);
+        let schema = field_schema(&collection, names);
         RowsDialog::open(target, schema, self.on_schemas_saved(cx), window, cx);
     }
 
@@ -124,28 +124,23 @@ impl Workspace {
     }
 }
 
-/// A field's place in the form, from its dotted schema name. Templates are
-/// only offered outside lists, so every part is a key.
-fn field_path(field_name: &str) -> Vec<PathSegment> {
-    field_name
-        .split('.')
-        .map(|key| PathSegment::Key(key.to_string()))
-        .collect()
+/// A field's place in the form. Templates are only offered outside lists, so
+/// every part is a key.
+fn field_path(names: &[String]) -> Vec<PathSegment> {
+    names.iter().cloned().map(PathSegment::Key).collect()
 }
 
 /// The dialogs name a field by its label, or by its name when it has none.
-fn field_target(root: String, collection: &Collection, field_name: &str) -> FieldTarget {
-    let field = field_at(&collection.fields, &field_path(field_name));
+fn field_target(root: String, collection: &Collection, names: &[String]) -> FieldTarget {
+    let field = field_at(&collection.fields, &field_path(names));
     let label = match field.and_then(|field| field.label.as_ref()) {
         Some(Label::Text(label)) => label.clone(),
-        _ => field
-            .map_or(field_name, |field| field.name.as_str())
-            .to_string(),
+        _ => names.last().cloned().unwrap_or_default(),
     };
     FieldTarget {
         root,
         collection: collection.name.clone(),
-        field_name: field_name.to_string(),
+        names: names.to_vec(),
         label,
     }
 }
@@ -178,12 +173,15 @@ mod tests {
             ],
             ..Collection::default()
         };
-        let label = |name| field_target("/site".into(), &collection, name).label;
-        assert_eq!(label("title"), "Post title");
-        assert_eq!(label("seo.description"), "description");
-        assert_eq!(label("missing"), "missing");
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+        let label = |path: &[&str]| field_target("/site".into(), &collection, &names(path)).label;
+        assert_eq!(label(&["title"]), "Post title");
+        assert_eq!(label(&["seo", "description"]), "description");
+        assert_eq!(label(&["seo.description"]), "seo.description");
+        assert_eq!(label(&["missing"]), "missing");
         assert_eq!(
-            field_path("seo.description"),
+            field_path(&names(&["seo", "description"])),
             vec![
                 PathSegment::Key("seo".into()),
                 PathSegment::Key("description".into())

@@ -95,8 +95,21 @@ pub fn starting_value(field: &Field, record: &Map<String, Value>) -> Option<Valu
 
 /// The keys a new object for `field` starts with.
 pub fn new_object(field: &Field) -> Map<String, Value> {
-    let mut object = Map::new();
+    filled(field, Map::new())
+}
+
+/// The keys a new block of one kind starts with.
+pub fn new_block(field: &Field, kind: &Value) -> Map<String, Value> {
+    let key = field.options.block_key.iter();
+    let kind = key.map(|key| (key.clone(), kind.clone()));
+    filled(field, kind.collect())
+}
+
+fn filled(field: &Field, mut object: Map<String, Value>) -> Map<String, Value> {
     for child in field.fields.iter().flatten() {
+        if object.contains_key(&child.name) {
+            continue;
+        }
         if let Some(value) = starting_value(child, &object) {
             object.insert(child.name.clone(), value);
         }

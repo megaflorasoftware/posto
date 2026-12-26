@@ -327,8 +327,8 @@ impl Workspace {
             EditorEvent::RegenerateFilename(template) => {
                 self.regenerate_filename(template, window, cx)
             }
-            EditorEvent::EditTemplate(field) => self.edit_template(field, window, cx),
-            EditorEvent::EditRows(field) => self.edit_rows(field, window, cx),
+            EditorEvent::EditTemplate(names) => self.edit_template(names, window, cx),
+            EditorEvent::EditRows(names) => self.edit_rows(names, window, cx),
             EditorEvent::HoverChooser(view, on) => self.hover_chooser(*view, *on, cx),
             EditorEvent::PressChooser(view) => self.press_chooser(*view, cx),
             EditorEvent::Library(event) => self.on_library_event(event, window, cx),

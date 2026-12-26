@@ -13,7 +13,7 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::file_actions::{find_data_entry, folder_on_disk};
-use crate::file_groups::data_group;
+use crate::file_groups::{data_group, named_scalars};
 use crate::form::FormContext;
 use crate::form_model::{can_name_positional, reference_template, root_relative};
 use crate::new_file::{build_filled_file, collection_format, NewFileSite};
@@ -24,7 +24,6 @@ use posto_core::schema::matching::{new_entry_folder, path_in_collection};
 use posto_core::{Collection, Field, FileEntry, IdScheme};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 
 /// An entry made for a reference field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +75,7 @@ pub fn create_reference_entry(
         .ok_or("Posto doesn't know where this collection's files are.")?;
     let dir = format!("{}/{folder}", context.root);
     let dir = dir.trim_end_matches('/').to_string();
-    let group = folder_on_disk(dir);
+    let group = folder_on_disk(dir, &context.config.layout);
     let format = collection_format(context.root, collection, context.config);
     let site = NewFileSite {
         root: context.root,
@@ -101,15 +100,6 @@ pub fn reference_value(
     values: &Map<String, Value>,
     context: &FormContext,
 ) -> String {
-    let frontmatter: BTreeMap<String, String> = values
-        .iter()
-        .filter_map(|(key, value)| match value {
-            Value::String(_) | Value::Number(_) | Value::Bool(_) => {
-                Some((key.clone(), posto_core::js::scalar_string(value)))
-            }
-            _ => None,
-        })
-        .collect();
     let title = ["title", "name"]
         .iter()
         .find_map(|key| values.get(*key).and_then(Value::as_str).map(str::to_string));
@@ -117,7 +107,7 @@ pub fn reference_value(
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
         title,
-        frontmatter: Some(frontmatter),
+        frontmatter: Some(named_scalars(values)),
         ..FileEntry::default()
     };
     value_of_file(collection, field, &created, context)

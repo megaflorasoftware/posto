@@ -26,6 +26,7 @@ use crate::new_file::{
 use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
 use posto_core::project::adapter::ProjectAdapter;
+use posto_core::project::layout::SiteLayout;
 use posto_core::schema::matching::{match_entry, path_in_collection};
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::Value;
@@ -67,7 +68,7 @@ pub fn create_new_file(
         return Ok(Some(CreatedFile::DataEntry(created)));
     }
     let path = new_file_folder(root, &group.path, config);
-    let folder = folder_on_disk(path);
+    let folder = folder_on_disk(path, &config.layout);
     let format = new_file_format(root, &folder.path, config);
     let site = NewFileSite {
         root,
@@ -90,13 +91,13 @@ pub fn create_new_file(
 /// A folder with the names taken in it, by files, folders and the index files
 /// of those. The sidebar
 /// shows a folder's files by collection, so this asks the disk. Blocks.
-pub(crate) fn folder_on_disk(path: String) -> FileGroup {
+pub(crate) fn folder_on_disk(path: String, layout: &SiteLayout) -> FileGroup {
     let names = posto_backend::fs::names_in(&path);
     // An entry can be a folder with an index.
     let pages = names.iter().filter(|name| !name.contains('.'));
     let pages = pages.flat_map(|folder| {
         let mut inside = posto_backend::fs::names_in(&format!("{path}/{folder}"));
-        inside.retain(|name| name.starts_with("index."));
+        inside.retain(|name| layout.is_index(name));
         inside
             .into_iter()
             .map(move |name| format!("{folder}/{name}"))

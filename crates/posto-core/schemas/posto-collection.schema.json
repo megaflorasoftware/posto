@@ -28,7 +28,7 @@
       "required": ["by"],
       "properties": {
         "by": {
-          "description": "`fields.<name>`, or `label` for the entry's label.",
+          "description": "`fields.<name>`, or `label` for the entry's label. A field in an object goes by its path, such as `fields.seo.order`.",
           "type": "string"
         },
         "direction": { "enum": ["asc", "desc"] }
@@ -40,7 +40,7 @@
       "items": { "type": "string" }
     },
     "path": {
-      "description": "Folder that holds one file per entry, relative to the site.",
+      "description": "Folder that holds one file per entry, relative to the site. A collection has one of `path`, `dataFile` and `file`.",
       "type": "string"
     },
     "dataFile": {
@@ -66,11 +66,15 @@
       "description": "`file` for a file per entry, `bundle` for a folder per entry with an index file, `mixed` for both.",
       "enum": ["file", "bundle", "mixed"]
     },
+    "indexName": {
+      "description": "What the file of an entry that is a folder is called, without its extension: `+page` for SvelteKit's `+page.md`, `page` for Next.js's `page.mdx`. `index` without it. For a `layout` of `bundle` or `mixed`.",
+      "type": "string"
+    },
     "fields": { "$ref": "#/$defs/fields" }
   },
   "$defs": {
     "fields": {
-      "description": "Fields by name.",
+      "description": "Fields by name. A dot is part of a name: the fields of an object are in its own `fields`.",
       "type": "object",
       "additionalProperties": {
         "anyOf": [{ "$ref": "#/$defs/field" }, { "type": "null" }]
@@ -81,7 +85,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "description": "Needed for a field the framework doesn't define.",
+          "description": "Needed for a field the framework doesn't define. `object` groups `fields`. `block` is an object of one of the kinds in `blocks`, or with `list` any number of them.",
           "enum": [
             "string",
             "text",
@@ -91,7 +95,8 @@
             "select",
             "image",
             "reference",
-            "object"
+            "object",
+            "block"
           ]
         },
         "label": {
@@ -133,8 +138,17 @@
         },
         "options": { "$ref": "#/$defs/options" },
         "fields": { "$ref": "#/$defs/fields" },
+        "blocks": {
+          "description": "The kinds of block that a field of type `block` takes, by the name that files have for each. A new block starts as the first. A block of any other kind is shown and kept as it is.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/block" }
+        },
+        "blockKey": {
+          "description": "The key in a block that has the name of its kind. `type` without it.",
+          "type": "string"
+        },
         "template": {
-          "description": "Builds the value from other fields, such as `{fields.title|slug}`.",
+          "description": "Builds the value from other fields, such as `{fields.title|slug}`, or `{fields.seo.title}` for one in an object.",
           "type": "string"
         },
         "editBehavior": {
@@ -145,6 +159,21 @@
           "description": "Lines the text box shows.",
           "type": "number",
           "minimum": 1
+        }
+      }
+    },
+    "block": {
+      "description": "One kind of block.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "What the form calls this kind. Its name in files without it.",
+          "type": "string"
+        },
+        "fields": {
+          "description": "What a block of this kind has besides its name, in the form's order. Two kinds can have a field of the same name with different types.",
+          "$ref": "#/$defs/fields"
         }
       }
     },

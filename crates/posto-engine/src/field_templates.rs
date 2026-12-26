@@ -4,11 +4,12 @@
 //! `FieldTemplateActions.tsx`.
 //!
 //! ```ignore
-//! let mut draft = TemplateDraft::new("title", field_schema(&collection, "title"));
+//! let names = ["title".to_string()];
+//! let mut draft = TemplateDraft::new(&names, field_schema(&collection, &names));
 //! draft.template = "{fields.name}".into();
 //! if draft.can_save() {
 //!     let schema = draft.saved_schema();
-//!     write_field_template(root, &collection.name, "title", Some(&schema))?; // blocks
+//!     write_field_template(root, &collection.name, &names, Some(&schema))?; // blocks
 //!     // Reload the schemas; then, for a controlled template, fill the field:
 //!     if let Some(template) = draft.generate_after_save() { form.regenerate(&path, &template); }
 //! }
@@ -19,6 +20,7 @@ use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::posto::config::{
     posto_collection_path, update_posto_field_template_source, PostoFile, POSTO_INDEX_PATH,
 };
+use posto_core::schema::names::field_key;
 use posto_core::{Collection, FieldTemplateSchema, TemplateEditBehavior};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -37,16 +39,23 @@ pub const BEHAVIORS: [(TemplateEditBehavior, &str, &str); 2] = [
     ),
 ];
 
-/// A field's template schema in a collection, by dotted field name.
+/// What the dialogs call the name of an entry's file, which isn't a field.
+pub const FILENAME: &str = "filename";
+
+fn is_filename(names: &[String]) -> bool {
+    matches!(names, [name] if name == FILENAME)
+}
+
+/// A field's template schema in a collection. A field is known by the names of
+/// the objects it's in and its own.
 pub fn field_schema<'a>(
     collection: &'a Collection,
-    field_name: &str,
+    names: &[String],
 ) -> Option<&'a FieldTemplateSchema> {
-    collection
-        .field_schemas
-        .iter()
-        .flatten()
-        .find(|(name, _)| name == field_name)
+    let key = field_key(names);
+    let mut schemas = collection.field_schemas.iter().flatten();
+    schemas
+        .find(|(known, _)| *known == key)
         .map(|(_, schema)| schema)
 }
 
@@ -58,7 +67,7 @@ pub fn collection_settings_path(root: &str, collection: &str) -> String {
 /// The template dialog's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemplateDraft {
-    pub field_name: String,
+    pub names: Vec<String>,
     pub template: String,
     pub edit_behavior: TemplateEditBehavior,
     existing: Option<FieldTemplateSchema>,
@@ -67,14 +76,14 @@ pub struct TemplateDraft {
 impl TemplateDraft {
     /// Starts from the field's schema. A new filename template is
     /// controlled; other new templates are manual.
-    pub fn new(field_name: &str, existing: Option<&FieldTemplateSchema>) -> Self {
-        let default = if field_name == "filename" {
+    pub fn new(names: &[String], existing: Option<&FieldTemplateSchema>) -> Self {
+        let default = if is_filename(names) {
             TemplateEditBehavior::Controlled
         } else {
             TemplateEditBehavior::Manual
         };
         Self {
-            field_name: field_name.to_string(),
+            names: names.to_vec(),
             template: existing
                 .and_then(|schema| schema.template.clone())
                 .unwrap_or_default(),
@@ -93,7 +102,7 @@ impl TemplateDraft {
         static EXTENSION: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]+$").expect("extension"));
         let trimmed = js_trim(&self.template);
-        self.field_name == "filename" && !trimmed.is_empty() && !EXTENSION.is_match(trimmed)
+        is_filename(&self.names) && !trimmed.is_empty() && !EXTENSION.is_match(trimmed)
     }
 
     /// The template field's error, if any.
@@ -127,7 +136,7 @@ impl TemplateDraft {
     /// filename and for fields with custom rows; otherwise the entry goes.
     pub fn removed_schema(&self) -> Option<FieldTemplateSchema> {
         let rows = self.existing.as_ref().and_then(|schema| schema.rows);
-        (self.field_name == "filename" || rows.is_some()).then_some(FieldTemplateSchema {
+        (is_filename(&self.names) || rows.is_some()).then_some(FieldTemplateSchema {
             template: None,
             edit_behavior: self.edit_behavior,
             rows,
@@ -201,11 +210,11 @@ pub(crate) fn update_settings_file(
 pub fn write_field_template(
     root: &str,
     collection: &str,
-    field_name: &str,
+    names: &[String],
     schema: Option<&FieldTemplateSchema>,
 ) -> Result<(), String> {
     update_settings_file(root, Some(collection), |file| {
-        update_posto_field_template_source(file, field_name, schema)
+        update_posto_field_template_source(file, names, schema)
     })
 }
 
@@ -214,6 +223,10 @@ mod tests {
     use super::*;
     use posto_backend::paths::PathExt as _;
     use posto_core::posto::config::POSTO_COLLECTIONS_DIR;
+
+    fn named(name: &str) -> [String; 1] {
+        [name.to_string()]
+    }
 
     fn schema(
         template: Option<&str>,
@@ -238,7 +251,7 @@ mod tests {
             b"{\"a\": \"Caf\xe9\"}",
         ] {
             std::fs::write(&path, broken).expect("settings");
-            let written = write_field_template(&root, "posts", "title", None);
+            let written = write_field_template(&root, "posts", &named("title"), None);
             assert!(written.is_err());
             assert_eq!(std::fs::read(&path).expect("settings"), broken);
         }
@@ -255,7 +268,7 @@ mod tests {
         let posts = collection_settings_path(&root, "posts");
         std::fs::write(&posts, "{}").expect("settings");
         for name in ["posts", "fresh"] {
-            let written = write_field_template(&root, name, "title", None);
+            let written = write_field_template(&root, name, &named("title"), None);
             assert!(written.expect_err("refused").contains("Update Posto"));
         }
         assert_eq!(std::fs::read_to_string(&posts).expect("settings"), "{}");
@@ -266,18 +279,18 @@ mod tests {
     #[test]
     fn new_templates_default_by_field() {
         assert_eq!(
-            TemplateDraft::new("filename", None).edit_behavior,
+            TemplateDraft::new(&named("filename"), None).edit_behavior,
             TemplateEditBehavior::Controlled
         );
         assert_eq!(
-            TemplateDraft::new("title", None).edit_behavior,
+            TemplateDraft::new(&named("title"), None).edit_behavior,
             TemplateEditBehavior::Manual
         );
     }
 
     #[test]
     fn filename_templates_need_an_extension() {
-        let mut draft = TemplateDraft::new("filename", None);
+        let mut draft = TemplateDraft::new(&named("filename"), None);
         draft.template = " {fields.title|slug} ".into();
         assert!(draft.missing_filename_extension());
         assert!(!draft.can_save());
@@ -292,19 +305,19 @@ mod tests {
     #[test]
     fn removing_keeps_rows_and_filename_behavior() {
         let existing = schema(Some("{x}"), TemplateEditBehavior::Manual, Some(3));
-        let draft = TemplateDraft::new("summary", Some(&existing));
+        let draft = TemplateDraft::new(&named("summary"), Some(&existing));
         assert!(draft.can_remove());
         assert_eq!(
             draft.removed_schema(),
             Some(schema(None, TemplateEditBehavior::Manual, Some(3)))
         );
         let plain = TemplateDraft::new(
-            "summary",
+            &named("summary"),
             Some(&schema(Some("{x}"), TemplateEditBehavior::Manual, None)),
         );
         assert_eq!(plain.removed_schema(), None);
         let filename = TemplateDraft::new(
-            "filename",
+            &named("filename"),
             Some(&schema(
                 Some("{x}.md"),
                 TemplateEditBehavior::Controlled,
@@ -344,14 +357,14 @@ mod tests {
             TemplateEditBehavior::Controlled,
             None,
         );
-        write_field_template(&root, "posts", "summary", Some(&saved)).expect("written");
+        write_field_template(&root, "posts", &named("summary"), Some(&saved)).expect("written");
         let written = std::fs::read_to_string(&path).expect("settings");
         assert!(
             written.contains("\"displayName\": \"Writing\""),
             "{written}"
         );
         assert!(written.contains("\"summary\""), "{written}");
-        write_field_template(&root, "fresh", "filename", None).expect("created");
+        write_field_template(&root, "fresh", &named("filename"), None).expect("created");
         assert!(std::path::Path::new(&collection_settings_path(&root, "fresh")).exists());
     }
 }

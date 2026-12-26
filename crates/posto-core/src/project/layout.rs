@@ -6,6 +6,7 @@ use crate::js::decode_uri_component;
 use crate::media::paths::{normalize_path, relative_media_path};
 use crate::paths::below;
 use crate::project::folders::is_within;
+use crate::schema::matching::{is_named, INDEX};
 use crate::types::{MediaEntry, PathKind, ProjectIo};
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,9 @@ pub struct SiteLayout {
     /// is. Elsewhere it's a name like any other.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub section_pages: bool,
+    /// What the site's collections call the files of folders, besides `index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index_names: Vec<String>,
 }
 
 impl Default for SiteLayout {
@@ -164,6 +168,7 @@ impl SiteLayout {
             base: String::new(),
             page_files: false,
             section_pages: false,
+            index_names: Vec::new(),
         }
     }
 
@@ -208,7 +213,14 @@ impl SiteLayout {
     /// Whether a file with this name is the page of its folder, in any
     /// language.
     pub fn is_folder_page(&self, name: &str) -> bool {
-        name.starts_with("index.") || self.is_section_page(name)
+        self.is_index(name) || self.is_section_page(name)
+    }
+
+    /// Whether some collection has such a file for an entry that is a folder.
+    /// [`Collection::is_index`](crate::types::Collection::is_index) knows which.
+    pub fn is_index(&self, name: &str) -> bool {
+        let mut others = self.index_names.iter();
+        is_named(name, INDEX) || others.any(|index| is_named(name, index))
     }
 
     /// The folder of the page at `document`, relative to the site, when the

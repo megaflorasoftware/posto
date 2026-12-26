@@ -19,7 +19,7 @@
 
 use super::check::{child, Report};
 use super::definition::{
-    field_at, field_mut, media_folder, parse_definition, Definition, NO_SUCH_FIELD,
+    key_of_field, media_folder, parse_definition, report_unknown_field, Definition, BLOCK,
 };
 use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{
@@ -29,6 +29,7 @@ use crate::media::sources::parse_cdn_sources;
 use crate::project::folders::is_within;
 use crate::schema::filename::{pattern_fields, template_fields};
 use crate::schema::matching::named_folders;
+use crate::schema::names::{field_key, field_named, names_in_key};
 use crate::schema::validate::{is_choice, wrong_kind};
 use crate::types::{
     CdnSource, Collection, CollectionSort, Diagnostic, EntryType, Field, FieldTemplateSchema,
@@ -46,8 +47,9 @@ pub const POSTO_INDEX_PATH: &str = ".posto/index.json";
 pub const POSTO_COLLECTIONS_DIR: &str = ".posto/collections";
 
 /// Version of the format in `.posto/`, written to `index.json`. A file with a
-/// higher one is read as well as possible and never written.
-pub const POSTO_CONFIG_VERSION: u32 = 0;
+/// higher one is read as well as possible and never written. One with a lower
+/// one or none is of version 1, which all files were before it had a number.
+pub const POSTO_CONFIG_VERSION: u32 = 1;
 
 /// The version a file says it has, if that's higher than this Posto knows.
 pub(super) fn newer_version(doc: &Map<String, Value>) -> Option<String> {
@@ -71,7 +73,7 @@ pub struct PostoCollectionSettings {
     /// Entry filenames pinned to the top of the collection, in order.
     pub pinned: Option<Vec<String>>,
     /// Templates shown beside item fields, but shared by the collection.
-    /// `None` values are explicit removals. In file order.
+    /// `None` values are explicit removals. In file order, by [`field_key`].
     pub fields: Option<Vec<(String, Option<FieldTemplateSchema>)>>,
     /// Where the entries are and which fields they have.
     pub definition: Definition,
@@ -202,26 +204,25 @@ type FieldSchemas = Vec<(String, Option<FieldTemplateSchema>)>;
 
 fn parse_fields(value: Option<&Value>) -> Option<FieldSchemas> {
     let mut parsed: FieldSchemas = Vec::new();
-    collect_field_schemas(value?.as_object()?, "", &mut parsed);
+    collect_field_schemas(value?.as_object()?, &[], &mut parsed);
     (!parsed.is_empty()).then_some(parsed)
 }
 
-/// Fields in fields are named by their path (`seo.title`), as a file can also
-/// name them itself.
-fn collect_field_schemas(fields: &Map<String, Value>, parent: &str, parsed: &mut FieldSchemas) {
-    let mut set = |name: String, schema| match parsed.iter_mut().find(|(known, _)| *known == name) {
-        Some(known) => known.1 = schema,
-        None => parsed.push((name, schema)),
-    };
+/// A field in an object is known by its path, and comes after those outside.
+fn collect_field_schemas(fields: &Map<String, Value>, parents: &[&str], parsed: &mut FieldSchemas) {
     let mut nested = Vec::new();
     for (name, value) in fields {
-        let name = &child(parent, name);
+        let path = [parents, &[name.as_str()]].concat();
+        let key = field_key(&path);
         if value.is_null() {
-            set(name.clone(), None);
+            parsed.push((key, None));
             continue;
         }
-        if let Some(children) = value.get("fields").and_then(Value::as_object) {
-            nested.push((children, name.clone()));
+        // A block has none. Its kinds have their own, without templates.
+        let is_block = value.get("type").and_then(Value::as_str) == Some(BLOCK);
+        let children = value.get("fields").and_then(Value::as_object);
+        if let Some(children) = children.filter(|_| !is_block) {
+            nested.push((children, path));
         }
         let field = value.as_object();
         let template = field.and_then(|field| optional_string(field.get("template")));
@@ -232,27 +233,19 @@ fn collect_field_schemas(fields: &Map<String, Value>, parent: &str, parsed: &mut
             .map(|rows| rows.floor().min(f64::from(u32::MAX)) as u32);
         // An empty filename object is an explicit override that removes a
         // filename template inherited from the framework.
-        if template.is_none() && rows.is_none() && name != "filename" {
+        if template.is_none() && rows.is_none() && key != "filename" {
             continue;
         }
-        set(
-            name.clone(),
-            Some(FieldTemplateSchema {
-                template,
-                edit_behavior: template_behavior(
-                    field.and_then(|field| field.get("editBehavior")),
-                    name,
-                ),
-                rows,
-            }),
-        );
+        let behavior = field.and_then(|field| field.get("editBehavior"));
+        let schema = FieldTemplateSchema {
+            template,
+            edit_behavior: template_behavior(behavior, &key),
+            rows,
+        };
+        parsed.push((key, Some(schema)));
     }
-    for (children, name) in nested {
-        let mut inner = FieldSchemas::new();
-        collect_field_schemas(children, &name, &mut inner);
-        // What the file says of the path itself comes first.
-        inner.retain(|(name, _)| !parsed.iter().any(|(known, _)| known == name));
-        parsed.extend(inner);
+    for (children, path) in nested {
+        collect_field_schemas(children, &path, parsed);
     }
 }
 
@@ -388,8 +381,8 @@ fn merge_collection_settings(config: &SiteConfig, posto: Option<&PostoConfig>) -
                 });
             }
             report_unknown_templates(entry, settings, &mut report);
-        } else if let Some(mut defined) = definition.define(name, derived, &mut report) {
-            report_unknown_templates(&mut defined, settings, &mut report);
+        } else if let Some(defined) = definition.define(name, derived, &mut report) {
+            report_unknown_templates(&defined, settings, &mut report);
             config.content.push(defined);
         }
         if posto.knows_format_of(settings) {
@@ -484,17 +477,24 @@ fn holds(described: &Collection, guessed: &Collection) -> bool {
 /// Templates for fields the collection doesn't have. Without a schema, any
 /// field may be there.
 fn report_unknown_templates(
-    entry: &mut Collection,
+    entry: &Collection,
     settings: &PostoCollectionSettings,
     report: &mut Report,
 ) {
     if entry.fields.is_empty() || entry.guessed == Some(true) {
         return;
     }
-    for (name, schema) in settings.fields.iter().flatten() {
-        let known = name == "filename" || field_mut(&mut entry.fields, name).is_some();
-        if schema.is_some() && !known {
-            report.add("unknown-field", &child("fields", name), NO_SUCH_FIELD);
+    let given = settings.fields.iter().flatten();
+    for (key, _) in given.filter(|(key, schema)| key != "filename" && schema.is_some()) {
+        let names = names_in_key(key);
+        let mut fields = entry.fields.as_slice();
+        for name in &names {
+            let Some(field) = fields.iter().find(|field| field.name == *name) else {
+                let key = child("fields", &names.join("."));
+                report_unknown_field(fields, name, &key, report);
+                break;
+            };
+            fields = field.fields.as_deref().unwrap_or_default();
         }
     }
 }
@@ -543,7 +543,7 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
 
 fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &mut Report) {
     for field in fields {
-        let key = child(key, &field.name);
+        let key = key_of_field(key, field);
         if let Some(name) = &field.options.collection {
             if !config.content.iter().any(|entry| entry.name == *name) {
                 let reason = format!("names \"{name}\", which isn't a collection of this site");
@@ -574,8 +574,11 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
 /// decides was reported already.
 fn check_defaults(fields: &[Field], given: &[Field], key: &str, report: &mut Report) {
     for given in given {
-        let key = child(key, &given.name);
-        let Some(field) = field_at(fields, &given.name) else {
+        let key = key_of_field(key, given);
+        let when = &given.options.when;
+        let mut known = fields.iter().filter(|field| field.name == given.name);
+        let known = known.find(|field| when.is_none() || field.options.when == *when);
+        let Some(field) = known else {
             continue;
         };
         let used = given.default.as_ref();
@@ -634,7 +637,7 @@ fn check_templates(entry: &Collection, settings: &PostoCollectionSettings, repor
     let mut check = |key: &str, names: Vec<String>| {
         for name in names {
             let is_id = name == "id" || name == "slug";
-            if !is_id && field_at(&entry.fields, &name).is_none() {
+            if !is_id && field_named(&entry.fields, &name).is_none() {
                 let reason = format!("names \"{name}\", which isn't a field of this collection");
                 report.add("unknown-field", key, reason);
             }
@@ -654,7 +657,8 @@ fn check_templates(entry: &Collection, settings: &PostoCollectionSettings, repor
             "filename" => pattern_fields(template, entry),
             _ => template_fields(template).collect(),
         };
-        check(&child(&child("fields", name), "template"), names);
+        let key = child("fields", &names_in_key(name).join("."));
+        check(&child(&key, "template"), names);
     }
 }
 
@@ -830,82 +834,107 @@ pub fn update_posto_collection_source(
     Ok(serialize(doc))
 }
 
-/// Where the file defines the field a path names: `seo.title` in the fields of
-/// `seo`, if that has them, else under the path itself.
-fn fields_holding<'a, 'b>(
-    fields: &'a mut Map<String, Value>,
-    path: &'b str,
-) -> (&'a mut Map<String, Value>, &'b str) {
-    let nested = path.split_once('.').filter(|(parent, _)| {
-        let children = fields.get(*parent).and_then(|parent| parent.get("fields"));
-        !fields.contains_key(path) && children.is_some_and(Value::is_object)
-    });
-    let Some((parent, rest)) = nested else {
-        return (fields, path);
+/// Changes the field that `names` lead to, from the outermost object to its own
+/// name, and makes the objects around it where the file has none.
+fn change_field(
+    fields: &mut Map<String, Value>,
+    names: &[&str],
+    key: &str,
+    change: impl FnOnce(Map<String, Value>) -> Value,
+) -> Result<(), String> {
+    let Some((name, inner)) = names.split_first() else {
+        return Ok(());
     };
-    match &mut fields[parent]["fields"] {
-        Value::Object(children) => fields_holding(children, rest),
-        _ => unreachable!("checked above"),
+    let key = child(key, name);
+    let mut field = object_in(fields, name, &key)?;
+    let changed = if inner.is_empty() {
+        change(field)
+    } else {
+        let mut children = object_in(&field, "fields", &child(&key, "fields"))?;
+        change_field(&mut children, inner, &key, change)?;
+        field.insert("fields".into(), Value::Object(children));
+        Value::Object(field)
+    };
+    fields.insert(name.to_string(), changed);
+    Ok(())
+}
+
+/// The field for blocks that another one is in, by its path.
+fn block_around(doc: &Map<String, Value>, names: &[&str]) -> Option<String> {
+    let mut fields = doc.get("fields")?;
+    let parents = names.iter().enumerate().take(names.len().saturating_sub(1));
+    for (depth, name) in parents {
+        let field = fields.get(*name)?;
+        if field.get("type").and_then(Value::as_str) == Some(BLOCK) {
+            return Some(names[..=depth].join("."));
+        }
+        fields = field.get("fields")?;
     }
+    None
 }
 
 /// Updates one item-visible field template without disturbing collection
-/// settings or templates owned by other fields. Passing `None` removes it.
-pub fn update_posto_field_template_source(
+/// settings or templates owned by other fields. `names` are those of the objects
+/// the field is in, and its own. Passing `None` removes the template.
+pub fn update_posto_field_template_source<S: AsRef<str>>(
     file: &PostoFile,
-    path: &str,
+    names: &[S],
     schema: Option<&FieldTemplateSchema>,
 ) -> Result<String, String> {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
     let mut doc = file.to_change()?;
-    let mut fields = object_in(&doc, "fields", "fields").map_err(|error| file.mistake(error))?;
-    let (fields_of_field, field_name) = fields_holding(&mut fields, path);
-    // The rest of the field's definition stays.
-    let mut object = object_in(fields_of_field, field_name, &format!("fields.{path}"))
-        .map_err(|error| file.mistake(error))?;
-    for key in ["template", "editBehavior", "rows"] {
-        set_or_remove(&mut object, key, None);
+    if let Some(block) = block_around(&doc, &names) {
+        return Err(format!(
+            "fields.{block} in {} is for blocks, and what's in those can't have a template. \
+             Nothing was changed.",
+            file.path
+        ));
     }
-    let value = match schema {
-        Some(schema) => {
-            if let Some(template) = schema
-                .template
-                .as_ref()
-                .filter(|template| !template.is_empty())
-            {
-                object.insert("template".into(), Value::String(template.clone()));
-            }
-            object.insert(
-                "editBehavior".into(),
-                serde_json::to_value(schema.edit_behavior).unwrap_or(Value::Null),
-            );
-            if let Some(rows) = schema.rows {
-                object.insert("rows".into(), Value::from(rows));
-            }
-            Value::Object(object)
+    let mut fields = object_in(&doc, "fields", "fields").map_err(|error| file.mistake(error))?;
+    let change = |mut object: Map<String, Value>| {
+        // The rest of the field's definition stays.
+        for key in ["template", "editBehavior", "rows"] {
+            set_or_remove(&mut object, key, None);
         }
-        None if object.is_empty() => Value::Null,
-        None => Value::Object(object),
+        let Some(schema) = schema else {
+            return match object.is_empty() {
+                true => Value::Null,
+                false => Value::Object(object),
+            };
+        };
+        let template = schema.template.as_ref();
+        if let Some(template) = template.filter(|template| !template.is_empty()) {
+            object.insert("template".into(), Value::String(template.clone()));
+        }
+        object.insert(
+            "editBehavior".into(),
+            serde_json::to_value(schema.edit_behavior).unwrap_or(Value::Null),
+        );
+        if let Some(rows) = schema.rows {
+            object.insert("rows".into(), Value::from(rows));
+        }
+        Value::Object(object)
     };
-    fields_of_field.insert(field_name.to_string(), value);
-    let is_filename = field_name == "filename" && !path.contains('.');
+    change_field(&mut fields, &names, "fields", change).map_err(|error| file.mistake(error))?;
     doc.insert("fields".into(), Value::Object(fields));
     // Migrate the old filename-template location when the new filename schema
     // is touched. Entry-name remains readable for older hand-authored config,
     // but is no longer exposed by the collection dialog.
-    if is_filename {
+    if names == ["filename"] {
         doc.shift_remove("filename");
     }
     Ok(serialize(doc))
 }
 
 /// Rewrites `.posto/index.json` with the collection order, stamping the config
-/// version on files that don't have one.
+/// version on files that have none or a lower one.
 pub fn update_posto_index_source(
     file: &PostoFile,
     collection_order: &[String],
 ) -> Result<String, String> {
     let mut doc = file.to_change()?;
-    if doc.get("version").is_none_or(Value::is_null) {
+    let version = doc.get("version").and_then(Value::as_f64);
+    if version.is_none_or(|version| version < f64::from(POSTO_CONFIG_VERSION)) {
         doc.insert("version".into(), Value::from(POSTO_CONFIG_VERSION));
     }
     let mut collections =

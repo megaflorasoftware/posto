@@ -45,9 +45,9 @@ pub enum FormEvent {
     /// Show an image where it is in its library.
     OpenMedia(MediaReference),
     /// Developer mode: edit the template that fills this field.
-    EditTemplate(String),
+    EditTemplate(Vec<String>),
     /// Developer mode: set how many rows this field has.
-    EditRows(String),
+    EditRows(Vec<String>),
 }
 
 /// An image of a library, as fields refer to it.
@@ -398,28 +398,25 @@ impl FieldForm {
                     }))
             }
             FieldAction::Template {
-                field_name,
+                names,
                 has_template,
             } => {
                 let verb = if *has_template { "Edit" } else { "Add" };
                 let title = format!("{verb} {} template", field_label(row));
-                let field = field_name.clone();
+                let names = names.clone();
                 button("template", IconName::Braces, title)
                     .selected(*has_template)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::EditTemplate(field.clone()));
+                        cx.emit(FormEvent::EditTemplate(names.clone()));
                     }))
             }
-            FieldAction::Rows {
-                field_name,
-                customized,
-            } => {
-                let field = field_name.clone();
+            FieldAction::Rows { names, customized } => {
+                let names = names.clone();
                 let title = format!("Configure {} rows", field_label(row));
                 button("rows", IconName::Rows3, title)
                     .selected(*customized)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(FormEvent::EditRows(field.clone()));
+                        cx.emit(FormEvent::EditRows(names.clone()));
                     }))
             }
             FieldAction::CreateReference { collection, title } => {

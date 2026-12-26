@@ -8,6 +8,7 @@ use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::schema::field_applies;
 use posto_core::schema::filename::expand_field_template;
 use posto_core::schema::matching::path_in_collection;
+use posto_core::schema::names::names_in_key;
 use posto_core::schema::values::{empty_value, new_object};
 use posto_core::yaml::js_value;
 use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
@@ -106,7 +107,7 @@ pub(crate) fn write_nulls(doc: &mut EditableDoc, fields: &[Field], base: &[PathS
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
-pub(crate) fn controlled_templates(entry: Option<&Collection>) -> Vec<(&str, &str)> {
+fn controlled_templates(entry: Option<&Collection>) -> Vec<(Vec<PathSegment>, &str)> {
     entry
         .and_then(|entry| entry.field_schemas.as_ref())
         .into_iter()
@@ -119,15 +120,19 @@ pub(crate) fn controlled_templates(entry: Option<&Collection>) -> Vec<(&str, &st
                 .template
                 .as_deref()
                 .filter(|template| !template.is_empty())?;
-            Some((name.as_str(), template))
+            let names = names_in_key(name).into_iter();
+            Some((names.map(PathSegment::Key).collect(), template))
         })
         .collect()
 }
 
-pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
-    name.split('.')
-        .map(|part| PathSegment::Key(part.to_string()))
-        .collect()
+/// Whether everything around the value at `path` is an object, or isn't there
+/// yet. A template in a list has no item to fill.
+fn is_in_objects(doc: &EditableDoc, base: &[PathSegment], path: &[PathSegment]) -> bool {
+    (1..path.len()).all(|end| {
+        let parent = doc.get(&[base, &path[..end]].concat());
+        matches!(parent, None | Some(Value::Null | Value::Object(_)))
+    })
 }
 
 /// Recomputes every controlled field of the entry at `base` after an edit.
@@ -144,7 +149,10 @@ pub fn apply_controlled_templates(
             let Some(expanded) = expand_field_template(template, &values_at(doc, base)) else {
                 continue;
             };
-            let path = [base, &dotted_path(name)].concat();
+            if !is_in_objects(doc, base, name) {
+                continue;
+            }
+            let path = [base, name].concat();
             let expanded = Value::String(expanded);
             if doc.get(&path).as_ref() == Some(&expanded) {
                 continue;
@@ -539,5 +547,37 @@ mod tests {
                 .as_object()
                 .expect("object")
         );
+    }
+
+    /// The key of a schema says whether a dot is part of a name.
+    #[test]
+    fn controlled_templates_fill_the_field_they_are_for() {
+        let filled = |key: &str, source: &str| {
+            let mut doc = EditableDoc::parse(source, DocumentFormat::Yaml);
+            let schema = FieldTemplateSchema {
+                template: Some("{fields.title}".into()),
+                edit_behavior: TemplateEditBehavior::Controlled,
+                rows: None,
+            };
+            let entry = Collection {
+                field_schemas: Some(vec![(key.into(), schema)]),
+                ..Collection::default()
+            };
+            apply_controlled_templates(&mut doc, &[], Some(&entry));
+            doc.source().to_string()
+        };
+        let title = "title: Hi\n";
+        assert_eq!(
+            filled(r"seo\.title", title),
+            "title: Hi\nseo.title: \"Hi\"\n"
+        );
+        assert_eq!(
+            filled("seo.title", title),
+            "title: Hi\nseo:\n  title: \"Hi\"\n"
+        );
+        // There's no one item for it in a list, nor a place in text.
+        for kept in ["title: Hi\nseo:\n  - title: x\n", "title: Hi\nseo: text\n"] {
+            assert_eq!(filled("seo.title", kept), kept);
+        }
     }
 }

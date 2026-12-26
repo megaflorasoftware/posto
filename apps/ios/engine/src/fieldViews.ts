@@ -4,8 +4,16 @@
  * "choose image" affordance) so SwiftUI can render without re-deriving them.
  */
 import { stringify } from "yaml";
-import { UNSUPPORTED, type Collection, type Field, type SiteConfig } from "@posto/core/site/config";
+import {
+  fieldApplies,
+  fieldKey,
+  UNSUPPORTED,
+  type Collection,
+  type Field,
+  type SiteConfig,
+} from "@posto/core/site/config";
 import { isLockedField } from "@posto/core/posto/annotations";
+import { isUnlistedBlock } from "@posto/core/site/validate";
 import {
   controlValue,
   inheritedNote,
@@ -28,10 +36,15 @@ export interface FieldView {
   /** Only shown while the field beside it has one of these values: it belongs
    * to one branch of a union. */
   when: { field: string; values: unknown[] } | null;
+  /** For blocks of several kinds: the key that says which kind one is. */
+  blockKey: string | null;
+  /** It's in a block, whose fields have no templates. The text of a block that's
+   * kept as it is isn't a field of it. */
+  inBlock: boolean;
   list: boolean;
   listMin: number | null;
   listMax: number | null;
-  /** Dotted schema path without list indices, e.g. `images.alt`. */
+  /** Its key among the schema's fields (`fieldKey`), e.g. `images.alt`. */
   schemaPath: string;
   fields: FieldView[];
   locked: boolean;
@@ -63,6 +76,24 @@ function numberOption(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** Keys that only shown values have, for blocks (`options.blockKey`). The first
+ * says whether the field lists that kind, for what's shown to go by. One of
+ * another kind has its YAML text under the second, instead of what's in it. */
+const LISTED = "#listed";
+const RAW = "#raw";
+
+function shownBlock(field: Field, value: unknown): unknown {
+  if (Array.isArray(value) && field.list) return value.map((item) => shownBlock(field, item));
+  if (!isUnlistedBlock(field, value)) {
+    const block = shownValues(field.fields ?? [], value ?? {}) as Record<string, unknown>;
+    return { ...block, [LISTED]: true };
+  }
+  const key = field.options?.blockKey as string;
+  const kind = (value as Record<string, unknown>)[key];
+  const text = stringify(value).trimEnd();
+  return { ...(kind === undefined ? {} : { [key]: kind }), [LISTED]: false, [RAW]: text };
+}
+
 /** Values as the fields show them: one the form can't edit as its YAML text, and
  * a control without one as the site has it. Edits never write these. */
 export function shownValues(fields: Field[], values: unknown): unknown {
@@ -71,7 +102,12 @@ export function shownValues(fields: Field[], values: unknown): unknown {
   const shown: Record<string, unknown> = { ...values };
   for (const field of fields) {
     const value = shown[field.name];
-    if (field.type === UNSUPPORTED) {
+    // Another branch's field of the same name says nothing of this value.
+    if (!fieldApplies(field, shown)) continue;
+    if (field.options?.blockKey !== undefined) {
+      // A list that isn't there stays so.
+      if (value !== undefined || !field.list) shown[field.name] = shownBlock(field, value);
+    } else if (field.type === UNSUPPORTED) {
       if (value !== undefined && value !== null) shown[field.name] = stringify(value).trimEnd();
     } else if (field.fields) {
       if (value !== undefined) shown[field.name] = shownValues(field.fields, value);
@@ -107,18 +143,30 @@ function selectCount(field: Field): number {
     : 0;
 }
 
+/** Shows a block of a kind that isn't listed, instead of any field. */
+const RAW_BLOCK: Field = {
+  name: RAW,
+  type: UNSUPPORTED,
+  label: "Kept as it is",
+  options: { when: { field: LISTED, values: [false] } },
+};
+
 export function fieldViews(
   fields: Field[],
   entry: Collection | null,
   config: SiteConfig,
   hasEntryIds: boolean,
   base: string[] = [],
+  /** The key that says which kind of block these are the fields of. */
+  kindKey?: string,
+  inBlock = false,
 ): FieldView[] {
-  return fields
+  const known = kindKey === undefined ? fields : [...fields, RAW_BLOCK];
+  return known
     .filter((field) => field.name !== "body" || base.length > 0)
     .map((field) => {
       const path = [...base, field.name];
-      const schemaPath = path.join(".");
+      const schemaPath = fieldKey(path);
       const schema = entry?.fieldSchemas?.[schemaPath];
       const limits = typeof field.list === "object" ? field.list : null;
       const referenceCollection =
@@ -142,12 +190,26 @@ export function fieldViews(
         placeholder: placeholderOf(field, undefined) ?? null,
         required: field.required === true,
         hidden: field.hidden === true,
-        when: (field.options?.when as FieldView["when"] | undefined) ?? null,
+        when:
+          (field.options?.when as FieldView["when"] | undefined) ??
+          (field.name === kindKey ? { field: LISTED, values: [true] } : null),
+        blockKey: (field.options?.blockKey as string | undefined) ?? null,
+        inBlock: (inBlock || kindKey !== undefined) && field !== RAW_BLOCK,
         list: Boolean(field.list) && !unsupported,
         listMin: numberOption(limits?.min),
         listMax: numberOption(limits?.max),
         schemaPath,
-        fields: field.fields ? fieldViews(field.fields, entry, config, hasEntryIds, path) : [],
+        fields: field.fields
+          ? fieldViews(
+              field.fields,
+              entry,
+              config,
+              hasEntryIds,
+              path,
+              field.options?.blockKey as string | undefined,
+              inBlock || kindKey !== undefined,
+            )
+          : [],
         locked: unsupported || isLockedField(field),
         template: schema
           ? {
