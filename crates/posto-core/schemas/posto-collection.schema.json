@@ -85,7 +85,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "description": "Needed for a field the framework doesn't define.",
+          "description": "Needed for a field the framework doesn't define. `object` groups `fields`. `block` is an object of one of the kinds in `blocks`, or with `list` any number of them.",
           "enum": [
             "string",
             "text",
@@ -95,7 +95,8 @@
             "select",
             "image",
             "reference",
-            "object"
+            "object",
+            "block"
           ]
         },
         "label": {
@@ -137,6 +138,15 @@
         },
         "options": { "$ref": "#/$defs/options" },
         "fields": { "$ref": "#/$defs/fields" },
+        "blocks": {
+          "description": "The kinds of block that a field of type `block` takes, by the name that files have for each. A new block starts as the first. A block of any other kind is shown and kept as it is.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/block" }
+        },
+        "blockKey": {
+          "description": "The key in a block that has the name of its kind. `type` without it.",
+          "type": "string"
+        },
         "template": {
           "description": "Builds the value from other fields, such as `{fields.title|slug}`.",
           "type": "string"
@@ -149,6 +159,21 @@
           "description": "Lines the text box shows.",
           "type": "number",
           "minimum": 1
+        }
+      }
+    },
+    "block": {
+      "description": "One kind of block.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "What the form calls this kind. Its name in files without it.",
+          "type": "string"
+        },
+        "fields": {
+          "description": "What a block of this kind has besides its name, in the form's order. Two kinds can have a field of the same name with different types.",
+          "$ref": "#/$defs/fields"
         }
       }
     },

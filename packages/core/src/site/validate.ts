@@ -76,6 +76,24 @@ function isChoice(options: unknown[], value: unknown): boolean {
   });
 }
 
+/** Whether a value of a field for blocks is of a kind that the field doesn't
+ * list, or no block at all: Rust's `is_unlisted_block`. It's shown as it is and
+ * never written. */
+export function isUnlistedBlock(field: Field, value: unknown): boolean {
+  const key = field.options?.blockKey;
+  if (typeof key !== "string" || isNothing(value)) return false;
+  if (!isRecord(value)) return true;
+  const known = field.fields?.find(({ name }) => name === key)?.options?.values;
+  return !isNothing(value[key]) && !isChoice(Array.isArray(known) ? known : [], value[key]);
+}
+
+/** The same for all that a field has, which is a list for one that repeats:
+ * Rust's `has_no_blocks`. */
+export function hasNoBlocks(field: Field, value: unknown): boolean {
+  if (!field.list) return isUnlistedBlock(field, value);
+  return field.options?.blockKey !== undefined && !isNothing(value) && !Array.isArray(value);
+}
+
 const plural = (count: number) => (count === 1 ? "" : "s");
 
 /** What's wrong with a value that isn't a list or an object, by itself. */
@@ -141,6 +159,8 @@ function validateOne(field: Field, value: unknown, key: string, errors: Errors):
     if (errors.size === found) errors.set(key, requiredError(field));
     return;
   }
+  // As for a value without a control: only the raw file can change it.
+  if (isUnlistedBlock(field, value)) return;
   if (field.type === "object" && isRecord(value)) {
     validateObject(field, value, key, errors);
     return;

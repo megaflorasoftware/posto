@@ -373,3 +373,72 @@ describe("what a file inherits", () => {
     expect(post.edit(["title"], "Hello").content).toBe('---\ntitle: "Hello"\n---\n');
   });
 });
+
+describe("blocks", () => {
+  const when = (kind: string) => ({ when: { field: "type", values: [kind] } });
+  const blocks = (list: boolean): Field => ({
+    name: list ? "sections" : "banner",
+    type: "object",
+    list,
+    options: { blockKey: "type" },
+    fields: [
+      {
+        name: "type",
+        type: "select",
+        required: true,
+        default: "hero",
+        options: { values: [{ value: "hero", label: "Hero" }, "quote"] },
+      },
+      { name: "title", type: "string", required: true, options: when("hero") },
+      { name: "body", type: "text", required: true, options: when("quote") },
+      { name: "title", type: "number", options: when("quote") },
+    ],
+  });
+  const fields = [title, blocks(true), blocks(false)];
+
+  test("start as the first kind, and over as another while they're new", () => {
+    const post = form("---\ntitle: A\n---\n", fields);
+    post.listAppend(["sections"], newItemValue(blocks(true)));
+    expect(post.values().sections).toEqual([{ type: "hero", title: "" }]);
+    post.edit(["sections", 0, "type"], "quote");
+    expect(post.values().sections).toEqual([{ type: "quote", body: "" }]);
+    post.edit(["banner", "type"], "quote");
+    expect(post.values().banner).toEqual({ type: "quote", body: "" });
+    post.edit(["sections", 0, "body"], "Said");
+    const { content } = post.edit(["sections", 0, "type"], "hero");
+    // What was typed stays in the file.
+    expect(content).toContain('body: "Said"');
+    expect(post.errors().get("sections.0.title")).toBe("title is required");
+  });
+
+  test("aren't added to what is no list", () => {
+    const content = "---\ntitle: A\nsections: text\n---\n";
+    const post = form(content, fields);
+    expect(post.listAppend(["sections"], newItemValue(blocks(true))).content).toBe(content);
+  });
+
+  test("of other kinds are kept as they are", () => {
+    const video =
+      "  - type: video   # not known\n    url:   'https://a.com/x'\n    title: [1,   2]\n";
+    const content = `---\ntitle: A\nsections:\n${video}  - type: hero\n    title: A\n  - just text\n---\n`;
+    const post = form(content, fields);
+    expect(Object.fromEntries(post.errors())).toEqual({});
+    for (const at of [
+      ["sections", 0, "type"],
+      ["sections", 0, "url"],
+      ["sections", 2],
+    ]) {
+      expect(post.edit(at, "hero").content).toBe(content);
+      expect(post.edit(at, undefined).content).toBe(content);
+      expect(post.listAppend(at, "x").content).toBe(content);
+      expect(post.listRemove(at, 0).content).toBe(content);
+    }
+    post.edit(["sections", 1, "title"], "B");
+    // The YAML library has its own spacing for a file that changes.
+    const moved = post.listMove(["sections"], 0, 1);
+    expect(moved.content).toContain("# not known");
+    const kept = { type: "video", url: "https://a.com/x", title: [1, 2] };
+    expect((post.values().sections as unknown[])[1]).toEqual(kept);
+    expect(post.listRemove(["sections"], 1).content).not.toContain("video");
+  });
+});

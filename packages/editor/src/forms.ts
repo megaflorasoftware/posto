@@ -11,6 +11,7 @@
  */
 import {
   expandFieldTemplate,
+  fieldApplies,
   frontmatterFields,
   namesInKey,
   plainDateField,
@@ -32,7 +33,14 @@ import {
   type ParsedFile,
   type ValuePath,
 } from "@posto/core/site/frontmatter";
-import { fieldLabel, validateForm, valueError, type Errors } from "@posto/core/site/validate";
+import {
+  fieldLabel,
+  hasNoBlocks,
+  isUnlistedBlock,
+  validateForm,
+  valueError,
+  type Errors,
+} from "@posto/core/site/validate";
 import {
   appendDataListItem,
   dataEntryValues,
@@ -52,6 +60,7 @@ import {
   emptyValue,
   fieldFor,
   isExpected,
+  newBlock,
   newItemValue,
   plainValues,
 } from "./formModel";
@@ -243,6 +252,8 @@ abstract class DocumentForm implements FormStore {
       const object = valueAt(this.fileValues(), parent);
       const inList = typeof leaf === "number" || typeof parent[end - 1] === "number";
       if (!field || inList || isExpected(field) || field.options?.buildDefault != null) break;
+      // Which kind of block it is was a choice.
+      if (field.options?.blockKey !== undefined) break;
       if (!object || typeof object !== "object" || Array.isArray(object)) break;
       const start = newItemValue(field) as Record<string, unknown>;
       const same = ([key, value]: [string, unknown]) =>
@@ -254,6 +265,48 @@ abstract class DocumentForm implements FormStore {
       found = parent;
     }
     return found;
+  }
+
+  /** Whether the value at `path` is a block of a kind the field doesn't list, or
+   * in one. The form only shows those. */
+  private inUnlistedBlock(path: ValuePath): boolean {
+    const values = this.values();
+    return path.some((part, index) => {
+      const inside = path.slice(0, index + 1);
+      const field = fieldFor(this.fields, values, inside);
+      const value = valueAt(values, inside);
+      if (!field) return false;
+      return typeof part === "number" ? isUnlistedBlock(field, value) : hasNoBlocks(field, value);
+    });
+  }
+
+  /** Gives a block that gets another kind what one of that kind starts with, for
+   * as long as it has nothing else than what the kind before started with: see
+   * Rust's `Form::restart_block`. After that, all of it stays. */
+  private restartBlock(path: ValuePath, kind: unknown) {
+    const block = path.slice(0, -1);
+    const key = path[path.length - 1];
+    const field = fieldFor(this.fields, this.values(), block);
+    if (!field || typeof key !== "string" || field.options?.blockKey !== key) return;
+    const before = valueAt(this.fileValues(), block) ?? null;
+    if (before !== null && (typeof before !== "object" || Array.isArray(before))) return;
+    const known = Object.entries(before ?? {});
+    const started = before && key in before ? newBlock(field, valueAt(before, [key])) : {};
+    const isNew =
+      known.length === Object.keys(started).length &&
+      known.every(([name, value]) => JSON.stringify(started[name]) === JSON.stringify(value));
+    const holds = this.held.some(
+      (held) => startsWith(held.path, block) && keyOf(held.path) !== keyOf(path),
+    );
+    if (kind === undefined || !isNew || holds) return;
+    const next = newBlock(field, kind);
+    this.openContainers(block.slice(0, -1));
+    if (before === null) return this.write(block, next, false);
+    for (const [name] of known) if (!(name in next)) this.erase([...block, name]);
+    for (const [name, value] of Object.entries(next)) {
+      const child = field.fields?.find((child) => child.name === name && fieldApplies(child, next));
+      this.write([...block, name], value, plainDateField(child));
+    }
   }
 
   private applyControlledTemplates() {
@@ -346,10 +399,12 @@ abstract class DocumentForm implements FormStore {
   edit(path: ValuePath, given: unknown): FormEmit {
     const field = fieldFor(this.fields, this.values(), path);
     if (this.readOnly || this.parseError || field?.type === UNSUPPORTED) return this.emit();
+    if (this.inUnlistedBlock(path)) return this.emit();
     const item = this.heldAt(path)?.item ?? false;
     const accepted = this.accept(path, field, this.typed(path, field, choice(field, given)));
     if (accepted) {
       this.release(path);
+      this.restartBlock(path, accepted.value);
       this.openContainers(path.slice(0, -1));
       if (accepted.value === undefined) this.erase(path);
       else if (item) this.append(path.slice(0, -1), accepted.value);
@@ -360,6 +415,7 @@ abstract class DocumentForm implements FormStore {
   }
 
   private listField(path: ValuePath): Field | null | false {
+    if (this.inUnlistedBlock(path)) return false;
     const field = fieldFor(this.fields, this.values(), path);
     return !this.readOnly && !this.parseError && field?.type !== UNSUPPORTED && field;
   }

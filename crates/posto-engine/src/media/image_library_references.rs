@@ -25,6 +25,7 @@ use posto_core::project::data_document::{
 use posto_core::project::entry_ids::EntryIdSource;
 use posto_core::project::layout::encode_path;
 use posto_core::schema::matching::match_entry;
+use posto_core::schema::{field_applies, is_unlisted_block};
 use posto_core::{DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -217,6 +218,8 @@ pub(crate) fn visit_string_values(
                 }
             }
             _ if field.is_list() && !list_item => {}
+            // Whatever is in there, it isn't known to be these fields.
+            _ if is_unlisted_block(field, value) => {}
             (Value::Object(values), Some(children)) => {
                 visit_all(&children.iter().collect::<Vec<_>>(), values, path, visitor);
             }
@@ -230,7 +233,12 @@ pub(crate) fn visit_string_values(
         base_path: &[PathSegment],
         visitor: &mut dyn FnMut(&Field, &[PathSegment], &str),
     ) {
-        for field in fields {
+        // Of a name that branches of a union share, the one that's meant.
+        let is_other = |field: &Field| {
+            let mut same = fields.iter().filter(|other| other.name == field.name);
+            !field_applies(field, values) && same.any(|other| field_applies(other, values))
+        };
+        for field in fields.iter().filter(|field| !is_other(field)) {
             if let Some(value) = values.get(&field.name) {
                 let path = with(base_path, key(&field.name));
                 visit(field, value, &path, false, visitor);
@@ -1083,6 +1091,40 @@ mod tests {
             .iter()
             .map(|(old, new)| (old.to_string(), new.to_string()))
             .collect()
+    }
+
+    /// A block's image is one in its own kind, and nobody knows what's in a block
+    /// of a kind that isn't listed.
+    #[test]
+    fn the_values_of_a_block_are_those_of_its_kind() {
+        let when =
+            |kind: &str| serde_json::json!({ "when": { "field": "type", "values": [kind] } });
+        let fields: Vec<Field> = serde_json::from_value(serde_json::json!([{
+            "name": "sections", "type": "object", "list": true, "options": { "blockKey": "type" },
+            "fields": [
+                { "name": "type", "type": "select", "options": { "values": ["photo", "note"] } },
+                { "name": "cover", "type": "image", "options": when("photo") },
+                { "name": "cover", "type": "string", "options": when("note") }
+            ]
+        }]))
+        .expect("fields");
+        let values = serde_json::json!({ "sections": [
+            { "type": "photo", "cover": "/a.png" },
+            { "type": "note", "cover": "/b.png" },
+            { "type": "video", "cover": "/c.png" }
+        ] });
+        let mut found = Vec::new();
+        let values = values.as_object().expect("values");
+        visit_string_values(&fields, values, &[], &mut |field, _, value| {
+            if field.name == "cover" {
+                found.push((field.kind.clone(), value.to_string()));
+            }
+        });
+        let found: Vec<_> = found
+            .iter()
+            .map(|(kind, value)| (&**kind, &**value))
+            .collect();
+        assert_eq!(found, [("image", "/a.png"), ("string", "/b.png")]);
     }
 
     /// Planned for one entry, the text could end up in another.

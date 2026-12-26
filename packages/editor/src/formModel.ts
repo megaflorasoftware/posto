@@ -80,14 +80,25 @@ export function emptyValue(field: Field): unknown {
 
 /** An object with its fields' defaults and an empty value where one is required.
  * The rest isn't written until it's filled in. */
-function newObject(field: Field): Record<string, unknown> {
-  const object: Record<string, unknown> = {};
+function newObject(field: Field, object: Record<string, unknown> = {}): Record<string, unknown> {
   for (const child of field.fields ?? []) {
-    if (!fieldApplies(child, object)) continue;
+    if (child.name in object || !fieldApplies(child, object)) continue;
     const value = child.default ?? (isExpected(child) ? emptyValue(child) : undefined);
     if (value !== undefined) object[child.name] = value;
   }
   return object;
+}
+
+/** What a new block of one kind starts with. */
+export function newBlock(field: Field, kind: unknown): Record<string, unknown> {
+  return newObject(field, { [field.options?.blockKey as string]: kind });
+}
+
+/** A field for blocks as it is for one of them: with the fields of its kind. */
+export function fieldOfBlock(field: Field, value: unknown): Field {
+  if (field.options?.blockKey === undefined) return field;
+  const block = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  return { ...field, fields: field.fields?.filter((child) => fieldApplies(child, block)) };
 }
 
 /** What a new list item starts with. Undefined when it has to come from the

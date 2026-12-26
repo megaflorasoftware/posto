@@ -6,8 +6,8 @@
 
 use super::config::{newer_version, posto_collection_path, POSTO_CONFIG_VERSION, POSTO_INDEX_PATH};
 use super::definition::{
-    data_format, field_option_applies, is_index_name, is_negated, media_folder, site_path,
-    takes_children, PLACES,
+    block_key, data_format, field_option_applies, is_index_name, is_negated, media_folder,
+    site_path, takes_children, BLOCK, PLACES,
 };
 use crate::jsext::{parse_json, parse_json_whole};
 use crate::media::sources::parse_cdn_sources;
@@ -147,7 +147,7 @@ pub fn check_posto_collection(name: &str, source: &str) -> Vec<Diagnostic> {
     };
     check_place(&doc, &mut report);
     if let Some(fields) = doc.get("fields").and_then(Value::as_object) {
-        check_fields(fields, "fields", &mut report);
+        check_fields(fields, "fields", false, &mut report);
     }
     report.found
 }
@@ -218,14 +218,15 @@ fn check_place(doc: &Map<String, Value>, report: &mut Report) {
     }
 }
 
-fn check_fields(fields: &Map<String, Value>, key: &str, report: &mut Report) {
+/// `in_block` is for fields of a block, however deep.
+fn check_fields(fields: &Map<String, Value>, key: &str, in_block: bool, report: &mut Report) {
     for (name, field) in fields {
         let key = child(key, name);
         let Some(field) = field.as_object() else {
             continue;
         };
         let kind = field.get("type").and_then(Value::as_str);
-        if name == "body" && kind.is_some() {
+        if key == "fields.body" && kind.is_some() {
             let reason = "isn't used: the body is what follows the frontmatter";
             report.add("reserved-field", &key, reason);
         }
@@ -245,6 +246,7 @@ fn check_fields(fields: &Map<String, Value>, key: &str, report: &mut Report) {
             if takes_children(kind) != field.contains_key("fields") {
                 let reason = match takes_children(kind) {
                     true => "needs fields of its own, being an object",
+                    false if kind == BLOCK => "has fields, which each of its blocks has instead",
                     false => "has fields, which only an object can",
                 };
                 report.add("bad-fields", &key, reason);
@@ -268,9 +270,48 @@ fn check_fields(fields: &Map<String, Value>, key: &str, report: &mut Report) {
                 report.add("bad-pattern", &key, reason);
             }
         }
-        if let Some(children) = field.get("fields").and_then(Value::as_object) {
-            check_fields(children, &key, report);
+        check_blocks(field, kind, &key, report);
+        for setting in ["template", "editBehavior", "rows"] {
+            if in_block && field.contains_key(setting) {
+                let reason = "isn't used: fields of blocks have no templates or rows";
+                report.add("unused-key", &child(&key, setting), reason);
+            }
         }
+        if let Some(children) = field.get("fields").and_then(Value::as_object) {
+            check_fields(children, &key, in_block, report);
+        }
+    }
+}
+
+/// The kinds of blocks a field takes, and what's in each.
+fn check_blocks(field: &Map<String, Value>, kind: Option<&str>, key: &str, report: &mut Report) {
+    if kind != Some(BLOCK) {
+        for setting in ["blocks", "blockKey"] {
+            if field.contains_key(setting) {
+                let reason = "isn't used: it's for a \"type\" of \"block\"";
+                report.add("unused-key", &child(key, setting), reason);
+            }
+        }
+        return;
+    }
+    let blocks = field.get("blocks").and_then(Value::as_object);
+    if field.get("blocks").is_none() || blocks.is_some_and(Map::is_empty) {
+        report.add("missing-key", key, "needs \"blocks\" to choose from");
+    }
+    if field.get("blockKey").and_then(Value::as_str) == Some("") {
+        report.add("bad-value", &child(key, "blockKey"), "is empty");
+    }
+    let own_key = block_key(field);
+    for (name, block) in blocks.into_iter().flatten() {
+        let key = child(&child(key, "blocks"), name);
+        let Some(fields) = block.get("fields").and_then(Value::as_object) else {
+            continue;
+        };
+        if fields.contains_key(own_key) {
+            let reason = "isn't used: that key says which block it is";
+            report.add("reserved-field", &child(&key, own_key), reason);
+        }
+        check_fields(fields, &key, true, report);
     }
 }
 

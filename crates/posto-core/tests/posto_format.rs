@@ -295,6 +295,8 @@ fn only_message(found: &[Diagnostic], context: &Value) -> String {
 #[test]
 fn mistakes_name_the_file_and_the_key() {
     let field = |field: Value| json!({ "path": "posts", "fields": { "x": field } });
+    let block =
+        |fields: Value| field(json!({ "type": "block", "blocks": { "a": { "fields": fields } } }));
     let cases = [
         (json!({ "dispayName": "Posts" }), "dispayName isn't a setting Posto knows"),
         (json!({ "displayName": 5 }), "displayName must be text"),
@@ -316,7 +318,7 @@ fn mistakes_name_the_file_and_the_key() {
         (json!({ "path": "posts", "include": ["**/*.json"] }), "include[0] matches nothing: an entry is a Markdown or other text file. For a file that holds many, use \"dataFile\""),
         (json!({ "path": "posts", "fields": [] }), "fields must be an object"),
         (field(json!("string")), "fields.x must be an object or null"),
-        (field(json!({ "type": "strnig" })), "fields.x.type must be one of string, text, number, boolean, date, select, image, reference, object"),
+        (field(json!({ "type": "strnig" })), "fields.x.type must be one of string, text, number, boolean, date, select, image, reference, object, block"),
         (field(json!({ "type": "string", "lable": "X" })), "fields.x.lable isn't a setting Posto knows"),
         (field(json!({ "type": "string", "label": true })), "fields.x.label must be text or false"),
         (field(json!({ "type": "string", "rows": 0 })), "fields.x.rows must be at least 1"),
@@ -325,7 +327,17 @@ fn mistakes_name_the_file_and_the_key() {
         (field(json!({ "type": "reference" })), "fields.x needs options.collection to pick from"),
         (field(json!({ "type": "object" })), "fields.x needs fields of its own, being an object"),
         (field(json!({ "type": "number", "options": { "time": true } })), "fields.x.options.time has no effect on a number field"),
-        (field(json!({ "type": "object", "fields": { "y": { "type": "nope" } } })), "fields.x.fields.y.type must be one of string, text, number, boolean, date, select, image, reference, object"),
+        (field(json!({ "type": "object", "fields": { "y": { "type": "nope" } } })), "fields.x.fields.y.type must be one of string, text, number, boolean, date, select, image, reference, object, block"),
+        (field(json!({ "type": "block" })), "fields.x needs \"blocks\" to choose from"),
+        (field(json!({ "type": "block", "blocks": {} })), "fields.x needs \"blocks\" to choose from"),
+        (field(json!({ "type": "block", "blocks": [] })), "fields.x.blocks must be an object"),
+        (field(json!({ "type": "block", "blocks": { "a": {} }, "blockKey": "" })), "fields.x.blockKey is empty"),
+        (field(json!({ "type": "block", "blocks": { "a": {} }, "fields": {} })), "fields.x has fields, which each of its blocks has instead"),
+        (field(json!({ "type": "block", "blocks": { "a": { "name": "A" } } })), "fields.x.blocks.a.name isn't a setting Posto knows"),
+        (block(json!({ "type": { "type": "string" } })), "fields.x.blocks.a.type isn't used: that key says which block it is"),
+        (block(json!({ "y": { "type": "select" } })), "fields.x.blocks.a.y needs options.values to choose from"),
+        (block(json!({ "y": { "type": "string", "rows": 2 } })), "fields.x.blocks.a.y.rows isn't used: fields of blocks have no templates or rows"),
+        (field(json!({ "type": "object", "fields": {}, "blockKey": "kind" })), "fields.x.blockKey isn't used: it's for a \"type\" of \"block\""),
         (json!({ "path": "posts", "fields": { "body": { "type": "text" } } }), "fields.body isn't used: the body is what follows the frontmatter"),
         (json!([]), "the file must be an object"),
     ];
@@ -982,7 +994,26 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         if key == "fields" {
             changed = json!({ "type": "object", "fields": { "b": { "type": "string" } } });
         }
+        if key == "blocks" || key == "blockKey" {
+            let blocks = json!({ "a": {} });
+            let base = json!({ "type": "block", "blocks": blocks });
+            changed = base.clone();
+            changed[key] = match key {
+                "blocks" => json!({ "b": {} }),
+                _ => json!("kind"),
+            };
+            assert_ne!(field(base), field(changed), "{key}");
+            continue;
+        }
         assert_ne!(field(base), field(changed), "{key}");
+    }
+    for key in keys(&collection, "/$defs/block/properties") {
+        let sample = match key {
+            "label" => json!("A"),
+            _ => json!({ "b": { "type": "string" } }),
+        };
+        let block = |block: Value| field(json!({ "type": "block", "blocks": { "a": block } }));
+        assert_ne!(block(json!({})), block(json!({ key: sample })), "{key}");
     }
     for option in keys(&collection, "/$defs/options/properties") {
         let (kind, value) = match option {
@@ -1015,7 +1046,13 @@ fn the_parser_reads_every_key_the_schemas_offer() {
         if kind == "object" {
             doc["fields"] = json!({});
         }
-        assert_eq!(field(doc).definition.fields[0].kind, kind.as_str().unwrap());
+        let mut read = kind.as_str().unwrap();
+        if read == "block" {
+            // The form has it as an object, whose kinds are those of a union.
+            doc["blocks"] = json!({ "a": {} });
+            read = "object";
+        }
+        assert_eq!(field(doc).definition.fields[0].kind, read);
     }
 
     let samples = json!({ "dev": { "command": "make serve" },
@@ -1085,4 +1122,122 @@ fn the_documented_examples_are_right() {
         };
         assert_eq!(found, [], "{example}");
     }
+}
+
+/// A page's sections, whose kinds share a name for different things.
+fn sections() -> Value {
+    json!({
+        "type": "block", "list": true, "label": "Sections",
+        "blocks": {
+            "hero": { "label": "Hero", "fields": {
+                "title": { "type": "string", "required": true },
+                "image": { "type": "image" } } },
+            "quote": { "fields": {
+                "body": { "type": "text" },
+                "title": { "type": "number" },
+                "style": { "label": "No type" } } }
+        }
+    })
+}
+
+#[test]
+fn blocks_are_what_a_union_is() {
+    let doc = json!({ "path": "pages", "fields": { "sections": sections() } });
+    let (config, found) = merged(json!({}), &[("posts", doc)]);
+    let untyped = "fields.sections.blocks.quote.style needs a \"type\" to be a field";
+    assert!(found.len() == 1 && found[0].ends_with(untyped), "{found:?}");
+    let when = |kind: &str| json!({ "when": { "field": "type", "values": [kind] } });
+    assert_eq!(
+        serde_json::to_value(&config.content[0].fields).unwrap(),
+        json!([{
+            "name": "sections", "type": "object", "list": true, "label": "Sections",
+            "options": { "blockKey": "type" },
+            "fields": [
+                { "name": "type", "type": "select", "required": true, "default": "hero",
+                  "options": { "values": [{ "value": "hero", "label": "Hero" }, "quote"] } },
+                { "name": "title", "type": "string", "required": true, "options": when("hero") },
+                { "name": "image", "type": "image", "options": when("hero") },
+                { "name": "body", "type": "text", "options": when("quote") },
+                { "name": "title", "type": "number", "options": when("quote") }
+            ]
+        }])
+    );
+
+    // One without a list, and a key of its own.
+    let banner = json!({ "type": "block", "blockKey": "_type", "blocks": { "note": {} } });
+    let banner = defined(json!({ "path": "pages", "fields": { "banner": banner } }));
+    let banner = &banner.fields[0];
+    assert_eq!(
+        (banner.is_list(), banner.options.block_key.as_deref()),
+        (false, Some("_type"))
+    );
+    assert_eq!(banner.fields.as_ref().unwrap()[0].name, "_type");
+
+    // Without kinds, nothing is known of what's there, so it's only shown.
+    let doc = json!({ "path": "pages", "fields": { "a": { "type": "block", "blocks": {} } } });
+    let (config, _) = merged(json!({}), &[("posts", doc)]);
+    assert_eq!(config.content[0].fields[0].kind, "unsupported");
+}
+
+#[test]
+fn problems_in_blocks_name_the_block() {
+    let doc = json!({ "path": "pages", "fields": { "sections": {
+        "type": "block", "list": true, "default": [{ "type": "a" }], "blocks": {
+            "a": { "fields": { "x": { "type": "number", "default": "1" } } },
+            "b": { "fields": {
+                "x": { "type": "string", "default": "1" },
+                "to": { "type": "reference", "options": { "collection": "gone" } } } }
+        } } } });
+    assert_eq!(
+        problems(json!({}), doc),
+        [
+            "fields.sections.blocks.b.to.options.collection names \"gone\", which isn't a collection of this site",
+            "fields.sections.blocks.a.x.default must be a number",
+        ]
+    );
+}
+
+/// A field that the framework types can't become one for blocks, and any other
+/// can.
+#[test]
+fn blocks_replace_only_what_nothing_is_known_of() {
+    let derived = |field: Value| json!({ "content": [{ "name": "posts", "path": "posts", "fields": [field] }] });
+    let of = |field: Value| {
+        let doc = json!({ "fields": { "sections": sections() } });
+        let (config, found) = merged(derived(field), &[("posts", doc)]);
+        let fields = &config.content[0].fields;
+        assert_eq!(fields.len(), 1);
+        (fields[0].clone(), found.len())
+    };
+    let union = json!({ "name": "sections", "type": "object", "list": true, "fields": [
+        { "name": "type", "type": "select", "options": { "values": ["hero"] } }] });
+    let (field, found) = of(union.clone());
+    assert_eq!(found, 1, "the type is the framework's");
+    assert_eq!(field.label, Some(Label::Text("Sections".into())));
+    assert_eq!(field.options.block_key, None);
+    assert_eq!(field.fields.unwrap().len(), 1);
+
+    let mut guessed = union;
+    guessed["options"] = json!({ "inferred": true });
+    guessed["fields"][0]["options"]["inferred"] = json!(true);
+    let unsupported = json!({ "name": "sections", "type": "unsupported" });
+    for known in [guessed, unsupported] {
+        let (field, _) = of(known);
+        assert_eq!(field.options.block_key.as_deref(), Some("type"));
+        assert!(field.is_list() && field.options.inferred.is_none());
+        assert_eq!(field.fields.unwrap().len(), 5);
+    }
+}
+
+#[test]
+fn a_field_in_a_block_gets_no_template() {
+    let doc = json!({ "path": "pages", "fields": { "sections": sections() } }).to_string();
+    let file = PostoFile::collection("posts", Some(&doc), None);
+    let names = ["sections", "title"];
+    let error = update_posto_field_template_source(&file, &names, Some(&template()));
+    assert!(error.unwrap_err().contains("fields.sections"));
+    // The field itself is one like others, and writers keep all that it says.
+    let written = update_posto_field_template_source(&file, &["slug"], Some(&template())).unwrap();
+    let written: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(written["fields"]["sections"], sections());
 }

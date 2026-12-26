@@ -18,7 +18,9 @@
 //! through `JSON.stringify(doc, null, 2)` rules (see `crate::jsext`).
 
 use super::check::{child, Report};
-use super::definition::{media_folder, parse_definition, report_unknown_field, Definition};
+use super::definition::{
+    key_of_field, media_folder, parse_definition, report_unknown_field, Definition, BLOCK,
+};
 use crate::frontmatter::FrontmatterFormat;
 use crate::jsext::{
     js_key_order, js_number, js_trim, parse_json, parse_json_whole, stringify_pretty,
@@ -216,7 +218,10 @@ fn collect_field_schemas(fields: &Map<String, Value>, parents: &[&str], parsed: 
             parsed.push((key, None));
             continue;
         }
-        if let Some(children) = value.get("fields").and_then(Value::as_object) {
+        // A block has none. Its kinds have their own, without templates.
+        let is_block = value.get("type").and_then(Value::as_str) == Some(BLOCK);
+        let children = value.get("fields").and_then(Value::as_object);
+        if let Some(children) = children.filter(|_| !is_block) {
             nested.push((children, path));
         }
         let field = value.as_object();
@@ -538,7 +543,7 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
 
 fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &mut Report) {
     for field in fields {
-        let key = child(key, &field.name);
+        let key = key_of_field(key, field);
         if let Some(name) = &field.options.collection {
             if !config.content.iter().any(|entry| entry.name == *name) {
                 let reason = format!("names \"{name}\", which isn't a collection of this site");
@@ -569,8 +574,11 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
 /// decides was reported already.
 fn check_defaults(fields: &[Field], given: &[Field], key: &str, report: &mut Report) {
     for given in given {
-        let key = child(key, &given.name);
-        let Some(field) = fields.iter().find(|field| field.name == given.name) else {
+        let key = key_of_field(key, given);
+        let when = &given.options.when;
+        let mut known = fields.iter().filter(|field| field.name == given.name);
+        let known = known.find(|field| when.is_none() || field.options.when == *when);
+        let Some(field) = known else {
             continue;
         };
         let used = given.default.as_ref();
@@ -851,6 +859,20 @@ fn change_field(
     Ok(())
 }
 
+/// The field for blocks that another one is in, by its path.
+fn block_around(doc: &Map<String, Value>, names: &[&str]) -> Option<String> {
+    let mut fields = doc.get("fields")?;
+    let parents = names.iter().enumerate().take(names.len().saturating_sub(1));
+    for (depth, name) in parents {
+        let field = fields.get(*name)?;
+        if field.get("type").and_then(Value::as_str) == Some(BLOCK) {
+            return Some(names[..=depth].join("."));
+        }
+        fields = field.get("fields")?;
+    }
+    None
+}
+
 /// Updates one item-visible field template without disturbing collection
 /// settings or templates owned by other fields. `names` are those of the objects
 /// the field is in, and its own. Passing `None` removes the template.
@@ -861,6 +883,13 @@ pub fn update_posto_field_template_source<S: AsRef<str>>(
 ) -> Result<String, String> {
     let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
     let mut doc = file.to_change()?;
+    if let Some(block) = block_around(&doc, &names) {
+        return Err(format!(
+            "fields.{block} in {} is for blocks, and what's in those can't have a template. \
+             Nothing was changed.",
+            file.path
+        ));
+    }
     let mut fields = object_in(&doc, "fields", "fields").map_err(|error| file.mistake(error))?;
     let change = |mut object: Map<String, Value>| {
         // The rest of the field's definition stays.

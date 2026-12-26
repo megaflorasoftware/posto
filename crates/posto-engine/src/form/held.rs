@@ -10,8 +10,9 @@
 use super::{key_of, update_prop, value_in, Document, Form, FormChange};
 use crate::form_model::{field_for, values_at};
 use posto_core::document::EditableDoc;
+use posto_core::schema::field_applies;
 use posto_core::schema::validate::{field_label, validate_form, validate_value, Errors};
-use posto_core::schema::values::{empty_value, new_object};
+use posto_core::schema::values::{empty_value, new_block, new_object};
 use posto_core::{Field, PathSegment};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
@@ -366,13 +367,65 @@ impl Form {
             let blank = object
                 .iter()
                 .all(|(key, value)| key == leaf || new.get(key) == Some(value));
-            if is_index(parent.last()) || !blank || self.held.iter().any(holds) {
+            // Which kind of block it is was a choice.
+            let is_block = field.options.block_key.is_some();
+            if is_index(parent.last()) || is_block || !blank || self.held.iter().any(holds) {
                 break;
             }
             found = Some(parent.to_vec());
             path = parent;
         }
         found
+    }
+
+    /// Gives a block that gets another kind what one of that kind starts with,
+    /// for as long as it has nothing else than what the kind before started
+    /// with. After that, all of it stays: what the user gave is in the file, and
+    /// in the form again with the kind it was for.
+    pub(super) fn restart_block(&mut self, path: &[PathSegment], kind: Option<&Value>) {
+        let (Some(kind), Some((PathSegment::Key(key), block))) = (kind, path.split_last()) else {
+            return;
+        };
+        let is_block = |field: &Field| field.options.block_key.as_ref() == Some(key);
+        let Some(field) = self.field(block).filter(is_block) else {
+            return;
+        };
+        let before = match self.file_value(block) {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(before)) => Some(before),
+            Some(_) => return,
+        };
+        let is_new = |before: &Map<String, Value>| match before.get(key) {
+            Some(kind) => *before == new_block(&field, kind),
+            None => before.is_empty(),
+        };
+        let holds = |held: &Held| held.path != path && held.path.starts_with(block);
+        if !before.as_ref().is_none_or(is_new) || self.held.iter().any(holds) {
+            return;
+        }
+        let next = new_block(&field, kind);
+        self.before_edit(&block[..block.len() - 1]);
+        let at = self.file_path(block);
+        let Some((doc, base)) = self.doc_mut() else {
+            return;
+        };
+        let at = [base, &at].concat();
+        let Some(before) = before else {
+            return doc.set_field(&at, &field, &Value::Object(next));
+        };
+        let inside = |name: &str| super::joined(&at, name);
+        for name in before.keys().filter(|name| !next.contains_key(*name)) {
+            doc.delete(&inside(name));
+        }
+        for (name, value) in &next {
+            let mut children = field.fields.iter().flatten();
+            let child = children.find(|child| child.name == *name && field_applies(child, &next));
+            // Also one that was there: this kind can have a date where the one
+            // before had text.
+            if let Some(child) = child {
+                doc.set_field(&inside(name), child, value);
+            }
+        }
     }
 
     /// Makes the lists and objects `inside` that aren't in the document yet.

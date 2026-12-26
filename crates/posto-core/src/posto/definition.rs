@@ -9,13 +9,18 @@ use crate::schema::filename::bundle_pattern;
 use crate::schema::matching::{new_entry_extension, new_entry_folder, takes_type};
 use crate::schema::names::{field_path_named, splits};
 use crate::types::{
-    Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldOptions, Label,
-    MediaEntry, UNSUPPORTED,
+    Collection, DataFile, DataFormat, EntryLayout, EntryType, Field, FieldCondition, FieldOptions,
+    Label, MediaEntry, UNSUPPORTED,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-const FIELD_TYPES: [&str; 9] = [
+/// The type of a field for blocks: objects of one of several kinds.
+pub(super) const BLOCK: &str = "block";
+/// The key that says which kind a block is, unless `blockKey` does.
+pub(super) const BLOCK_KEY: &str = "type";
+
+const FIELD_TYPES: [&str; 10] = [
     "string",
     "text",
     "number",
@@ -25,6 +30,7 @@ const FIELD_TYPES: [&str; 9] = [
     "image",
     "reference",
     "object",
+    BLOCK,
 ];
 
 /// The keys that say where a collection is. It's in one place, so the first of
@@ -176,7 +182,8 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
 
 /// The fields that say more than how a template fills them.
 fn parse_fields(fields: &Map<String, Value>, top: bool) -> Vec<Field> {
-    let reserved = |name: &str| name == "body" || (top && name == "filename");
+    // Only the entry itself has a body, but any object can have a field for one.
+    let reserved = |name: &str| top && matches!(name, "body" | "filename");
     fields
         .iter()
         .filter(|(name, _)| !reserved(name))
@@ -204,11 +211,24 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
     let mut options = FieldOptions::from(options);
     options.other.clear();
     let kind: Option<String> = take(map, "type");
-    let kind = kind
+    let mut kind = kind
         .filter(|kind| FIELD_TYPES.contains(&kind.as_str()))
         .unwrap_or_default();
     let children = map.get("fields").and_then(Value::as_object);
-    let children = children.map(|children| parse_fields(children, false));
+    let mut children = children.map(|children| parse_fields(children, false));
+    if kind == BLOCK {
+        let key = block_key(map);
+        children = map
+            .get("blocks")
+            .and_then(Value::as_object)
+            .and_then(|blocks| block_fields(blocks, key));
+        // Without any kinds, nothing is known of the value.
+        kind = match children {
+            Some(_) => "object".to_string(),
+            None => UNSUPPORTED.to_string(),
+        };
+        options.block_key = children.is_some().then(|| key.to_string());
+    }
     Field {
         name: name.to_string(),
         label: take(map, "label").filter(|label| *label != Label::Hidden(true)),
@@ -222,6 +242,70 @@ fn parse_field(name: &str, map: &Map<String, Value>) -> Field {
         // Templates in there say nothing of the object itself.
         fields: children.filter(|children| !kind.is_empty() || !children.is_empty()),
         kind,
+    }
+}
+
+/// The key that says which kind a block is.
+pub(super) fn block_key(field: &Map<String, Value>) -> &str {
+    let key = field.get("blockKey").and_then(Value::as_str);
+    key.filter(|key| !key.is_empty()).unwrap_or(BLOCK_KEY)
+}
+
+/// One list of fields for blocks of several kinds, as for a union: a select for
+/// the kind, and the fields of each kind for as long as it's that. They stay
+/// apart, also where two kinds have the same one, for each to have its own
+/// order.
+fn block_fields(blocks: &Map<String, Value>, key: &str) -> Option<Vec<Field>> {
+    let blocks: Vec<_> = blocks
+        .iter()
+        .filter_map(|(name, block)| Some((name, block.as_object()?)))
+        .collect();
+    let (first, _) = blocks.first()?;
+    let choices = blocks.iter().map(|(name, block)| {
+        let label = take::<String>(block, "label").filter(|label| !label.is_empty());
+        match label {
+            Some(label) => serde_json::json!({ "value": name, "label": label }),
+            None => Value::from(name.as_str()),
+        }
+    });
+    let kind = Field {
+        name: key.to_string(),
+        kind: "select".into(),
+        required: Some(true),
+        // What a new block starts as.
+        default: Some(Value::from(first.as_str())),
+        options: FieldOptions {
+            values: Some(choices.collect()),
+            ..FieldOptions::default()
+        },
+        ..Field::default()
+    };
+    let mut fields = vec![kind];
+    for (name, block) in blocks {
+        let own = block.get("fields").and_then(Value::as_object);
+        let own = own.map(|own| parse_fields(own, false)).unwrap_or_default();
+        fields.extend(
+            own.into_iter()
+                .filter(|field| field.name != key)
+                .map(|mut field| {
+                    field.options.when = Some(FieldCondition {
+                        field: key.to_string(),
+                        values: vec![Value::from(name.as_str())],
+                    });
+                    field
+                }),
+        );
+    }
+    Some(fields)
+}
+
+/// The key of a field in one that has the key `parent`. Only blocks give fields
+/// of `.posto` a condition.
+pub(super) fn key_of_field(parent: &str, field: &Field) -> String {
+    let kind = field.options.when.as_ref();
+    match kind.and_then(|kind| kind.values.first()?.as_str()) {
+        Some(kind) => child(&child(&child(parent, "blocks"), kind), &field.name),
+        None => child(parent, &field.name),
     }
 }
 
@@ -408,7 +492,7 @@ impl Definition {
 
 fn report_untyped(fields: &[Field], key: &str, report: &mut Report) {
     for field in fields {
-        let key = child(key, &field.name);
+        let key = key_of_field(key, field);
         if field.kind.is_empty() {
             match dotted_key(fields, &field.name) {
                 Some(reason) => report.add(DOTTED_KEY, &key, reason),
@@ -487,7 +571,8 @@ fn adjust_fields(fields: &mut Vec<Field>, changes: &[Field], key: &str, report: 
 /// A guess gives way to all that's said of the field.
 fn refine_field(field: &mut Field, change: &Field, key: &str, report: &mut Report) {
     if !change.kind.is_empty() {
-        let same = change.kind == field.kind;
+        // The kinds of blocks are nothing to add to an object's fields.
+        let same = change.kind == field.kind && change.options.block_key.is_none();
         field.kind.clone_from(&change.kind);
         // Whoever says the type means it.
         field.options.inferred = None;
@@ -566,7 +651,8 @@ fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Repor
         }
     };
     let differs = |given: &str, known: &str| !given.is_empty() && given != known;
-    fixed("type", differs(&change.kind, &field.kind));
+    let is_block = change.options.block_key.is_some();
+    fixed("type", is_block || differs(&change.kind, &field.kind));
     fixed(
         "required",
         change.required.is_some() && change.required != field.required,
@@ -588,6 +674,9 @@ fn adjust_field(field: &mut Field, change: &Field, key: &str, report: &mut Repor
     }
     if change.hidden.is_some() {
         field.hidden = change.hidden;
+    }
+    if is_block {
+        return;
     }
     adjust_options(field, &change.options, key, report);
     if let Some(changes) = &change.fields {

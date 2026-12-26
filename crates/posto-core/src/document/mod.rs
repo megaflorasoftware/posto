@@ -9,7 +9,7 @@ mod plain;
 mod toml;
 
 use crate::schema::names::texts_by_name;
-use crate::schema::plain_date_field;
+use crate::schema::{field_applies, plain_date_field};
 use crate::types::{Field, PathSegment};
 use crate::yaml::{EditError, StringStyle, YamlDoc};
 use json::JsonDoc;
@@ -428,7 +428,8 @@ impl EditableDoc {
                 }
             }
             Value::Object(map) => {
-                for field in field.fields.iter().flatten() {
+                let fields = field.fields.iter().flatten();
+                for field in fields.filter(|field| field_applies(field, map)) {
                     if let Some(item) = map.get(&field.name) {
                         self.set_nested_dates(&child(field.name.as_str().into()), field, item);
                     }
