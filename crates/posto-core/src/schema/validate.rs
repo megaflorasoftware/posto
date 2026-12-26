@@ -7,7 +7,7 @@
 
 use super::field_applies;
 use crate::jsext::js_trim;
-use crate::types::{Field, Label, ListOption, Pattern, UNSUPPORTED};
+use crate::types::{Field, Label, ListOption, Pattern, Scalar, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
 
 /// Errors by dotted path, in the order they were found. A JavaScript `Map`
@@ -83,9 +83,27 @@ fn limit(option: &Option<Number>) -> Option<f64> {
     option.as_ref().and_then(Number::as_f64)
 }
 
+/// What values of these kinds have to be, such as `a number or true or false`.
+pub fn kinds_text(kinds: &[Scalar]) -> String {
+    let names = kinds.iter().map(|kind| match kind {
+        Scalar::String => "text",
+        Scalar::Number => "a number",
+        Scalar::Boolean => "true or false",
+    });
+    names.collect::<Vec<_>>().join(" or ")
+}
+
 /// What's wrong with a value of another kind than the field's. Text that holds
-/// a number isn't listed: a schema that takes either is a text field too.
-fn wrong_kind(field: &Field, value: &Value) -> Option<&'static str> {
+/// a number isn't listed, unless the field says what it takes.
+fn wrong_kind(field: &Field, value: &Value) -> Option<String> {
+    if let Some(kinds) = field.options.types.as_ref() {
+        let fits = Scalar::of(value).is_some_and(|kind| kinds.contains(&kind));
+        return (!fits).then(|| format!("Must be {}", kinds_text(kinds)));
+    }
+    wrong_shape(field, value).map(str::to_string)
+}
+
+fn wrong_shape(field: &Field, value: &Value) -> Option<&'static str> {
     let nested = value.is_array() || value.is_object();
     match field.kind.as_str() {
         "number" if !value.is_number() => Some("Must be a number"),
@@ -117,7 +135,7 @@ fn is_choice(options: &[Value], value: &Value) -> bool {
 /// What's wrong with a value that isn't a list or an object, by itself.
 pub fn validate_value(field: &Field, value: &Value) -> Option<String> {
     if let Some(message) = wrong_kind(field, value) {
-        return Some(message.to_string());
+        return Some(message);
     }
     let options = &field.options;
     if let (Value::String(text), Some(pattern)) = (value, &field.pattern) {
@@ -167,7 +185,8 @@ pub fn validate_value(field: &Field, value: &Value) -> Option<String> {
             ));
         }
     }
-    if let ("number", Some(number)) = (field.kind.as_str(), value.as_f64()) {
+    let numeric = field.kind == "number" || options.types.is_some();
+    if let Some(number) = value.as_f64().filter(|_| numeric) {
         let above = options.exclusive_min == Some(true);
         let below = options.exclusive_max == Some(true);
         let min = limit(&options.min).filter(|min| number < *min || (above && number == *min));

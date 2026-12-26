@@ -14,6 +14,9 @@ export interface Field {
   default?: unknown;
   list?: boolean | { min?: number; max?: number };
   pattern?: string | { regex: string; message?: string };
+  /** Among them `types`, for text that can also be a number or a boolean, and
+   * `unread`, for an unsupported field whose type the site's source doesn't tell
+   * Posto. */
   options?: Record<string, unknown>;
   fields?: Field[];
 }
@@ -139,6 +142,14 @@ function scalarString(value: unknown): string {
 /** The type of a value whose shape the form can't edit. It's shown as it is and
  * never written. */
 export const UNSUPPORTED = "unsupported";
+
+/** What a `string` field takes when that isn't only text: `options.types`. */
+export type Scalar = "string" | "number" | "boolean";
+
+export function scalarTypes(field: Field): Scalar[] | null {
+  const types = field.options?.types;
+  return Array.isArray(types) ? (types as Scalar[]) : null;
+}
 
 /** Whether a field is part of `record`, the object it would be in. Fields of
  * another branch of a union aren't. */
