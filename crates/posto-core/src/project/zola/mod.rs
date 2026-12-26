@@ -7,7 +7,9 @@ mod routes;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::paths::folder_of;
-use crate::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::adapter::{
+    BaseUse, DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter,
+};
 use crate::project::content_source::{
     BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
@@ -73,6 +75,14 @@ impl ProjectAdapter for ZolaAdapter {
             ..SiteLayout::of(vec![StaticFolder::at_top("static")])
         }
         .outside(&self.output_paths(root, io))
+    }
+
+    /// It serves the site at the top, wherever `base_url` has it.
+    fn base_use(&self, _root: &str, _io: &dyn ProjectIo) -> BaseUse {
+        BaseUse {
+            in_text: true,
+            in_preview: false,
+        }
     }
 
     fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {

@@ -3,6 +3,7 @@
 
 use super::matching::is_named;
 use super::names::value_named;
+use super::template::{expand, filtered, tokens, Filter, Token};
 use super::validate::validate_value;
 use super::values::starting_value;
 use crate::jsext::js_trim;
@@ -122,69 +123,56 @@ fn filename_field_name(entry: &Collection, token: &str, explicit_field: bool) ->
     Some(token.to_string())
 }
 
-static FIELD_TEMPLATE_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{(?:fields\.)?([^}|]+)(\|slug)?\}").unwrap());
-
 /// Expands field tokens shared by filename and media-folder templates.
-/// `{fields.x}` (or `{x}`) inserts the trimmed scalar; `|slug` slugifies it.
-/// A dot leads into an object, unless a field has the whole name.
-/// Returns `None` while any referenced field is missing or empty.
+/// `{fields.x}` (or `{x}`) inserts the trimmed scalar, as its filters have it:
+/// `|slug` slugifies it. A dot leads into an object, unless a field has the
+/// whole name. Returns `None` while any referenced field is missing or empty.
 pub fn expand_field_template(template: &str, values: &Map<String, Value>) -> Option<String> {
-    let mut missing = false;
-    let expanded = FIELD_TEMPLATE_TOKEN.replace_all(template, |captures: &Captures| {
-        let text = scalar_string(value_named(values, &captures[1]));
-        if js_trim(&text).is_empty() {
-            missing = true;
-            return String::new();
-        }
-        if captures.get(2).is_some() {
-            slugify(&text)
-        } else {
-            js_trim(&text).to_string()
-        }
-    });
-    (!missing).then(|| expanded.into_owned())
+    expand(template, |token| {
+        let text = scalar_string(value_named(values, token.name));
+        let is_given = !js_trim(&text).is_empty();
+        is_given.then(|| filtered(&token.filters, &text))?
+    })
 }
 
 /// The names of the fields in a template that [`expand_field_template`] takes.
 pub(crate) fn template_fields(template: &str) -> impl Iterator<Item = String> + '_ {
-    let tokens = FIELD_TEMPLATE_TOKEN.captures_iter(template);
-    tokens.map(|captures| captures[1].to_string())
+    tokens(template).map(|token| token.name.to_string())
 }
 
 struct FilenameFieldToken {
     name: String,
-    slugged: bool,
+    /// What has to leave something of the value for a file to follow it.
+    filters: Vec<Filter>,
+}
+
+/// The filters of a token, and `|slug` for one that always has it.
+fn with_slug(token: &Token, slugged: bool) -> Vec<Filter> {
+    let slug = slugged.then_some(Filter::Slug);
+    token.filters.iter().copied().chain(slug).collect()
 }
 
 /// Field dependencies in a filename pattern. Primary/slug aliases retain
-/// their legacy slugified behavior; explicit fields are raw unless `|slug`
-/// is present.
+/// their legacy slugified behavior, and a file only follows a field called
+/// `slug` that has letters in it.
 fn filename_field_tokens(pattern: &str, entry: &Collection) -> Vec<FilenameFieldToken> {
-    let mut tokens = Vec::new();
-    for captures in FIELD_TEMPLATE_TOKEN.captures_iter(pattern) {
-        let token = &captures[1];
-        let explicit_field = captures[0].starts_with("{fields.");
-        if !explicit_field && DATE_TOKENS.contains(&token) {
-            continue;
-        }
-        let Some(name) = filename_field_name(entry, token, explicit_field) else {
-            continue;
-        };
-        tokens.push(FilenameFieldToken {
-            name,
-            slugged: captures.get(2).is_some() || token == "primary" || token == "slug",
-        });
-    }
-    tokens
+    tokens(pattern)
+        .filter(|token| token.is_field || !DATE_TOKENS.contains(&token.name))
+        .filter_map(|token| {
+            Some(FilenameFieldToken {
+                name: filename_field_name(entry, token.name, token.is_field)?,
+                filters: with_slug(&token, matches!(token.name, "primary" | "slug")),
+            })
+        })
+        .collect()
 }
 
 /// Expands a filename pattern: `{year}`/`{month}`/`{day}`/`{hour}`/
 /// `{minute}`/`{second}` from the current time (or `dates` overrides), and
 /// `{primary}`/`{slug}`/`{fields.x}`/`{x}` from `values` (resolved via
-/// `filename_field_name`). Explicit fields are inserted raw; adding
-/// `|slug` slugifies them. The primary/slug aliases remain slugified for
-/// backwards compatibility.
+/// `filename_field_name`). Explicit fields are inserted raw, unless a filter
+/// such as `|slug` or `|year` makes something else of them. The primary/slug
+/// aliases remain slugified for backwards compatibility.
 pub fn generate_filename(
     pattern: &str,
     entry: &Collection,
@@ -207,27 +195,17 @@ pub fn generate_filename(
             .cloned()
             .unwrap_or_else(|| "undefined".to_string())
     });
-    FIELD_TEMPLATE_TOKEN
-        .replace_all(&dated, |captures: &Captures| {
-            let token = &captures[1];
-            let explicit_field = captures[0].starts_with("{fields.");
-            let Some(name) = filename_field_name(entry, token, explicit_field) else {
-                return "untitled".to_string(); // `{primary}` with no primary field
-            };
-            let alias = !explicit_field && (token == "primary" || token == "slug");
-            let text = scalar_string(value_named(values, &name));
-            if text.is_empty() {
-                let missing = if alias { "untitled" } else { "" };
-                return missing.to_string();
-            }
-            let slugged = captures.get(2).is_some() || alias;
-            if slugged {
-                slugify(&text)
-            } else {
-                js_trim(&text).to_string()
-            }
-        })
-        .into_owned()
+    let filled = expand(&dated, |token| {
+        let alias = !token.is_field && matches!(token.name, "primary" | "slug");
+        let missing = if alias { "untitled" } else { "" };
+        let Some(name) = filename_field_name(entry, token.name, token.is_field) else {
+            return Some("untitled".to_string()); // `{primary}` with no primary field
+        };
+        let text = scalar_string(value_named(values, &name));
+        let filled = (!text.is_empty()).then(|| filtered(&with_slug(token, alias), &text));
+        Some(filled.flatten().unwrap_or_else(|| missing.to_string()))
+    });
+    filled.unwrap_or_default()
 }
 
 /// Frontmatter field names a filename pattern derives from (resolved via
@@ -417,7 +395,7 @@ fn renamed(
     };
     for token in filename_field_tokens(pattern, entry) {
         let text = scalar_string(value_named(values, &token.name));
-        if js_trim(&text).is_empty() || (token.slugged && slugify(&text).is_empty()) {
+        if filtered(&token.filters, &text).is_none_or(|text| text.is_empty()) {
             return None;
         }
     }

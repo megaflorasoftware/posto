@@ -5,3 +5,4 @@ pub mod check;
 pub mod config;
 pub mod definition;
 pub mod places;
+pub mod site;
