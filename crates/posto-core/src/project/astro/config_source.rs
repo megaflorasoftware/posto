@@ -342,6 +342,9 @@ impl<'a> CollectionReader<'_, '_, 'a> {
             Some(loader) => CollectionSource::unresolved(format!(
                 "its loader is {loader}, which isn't one Posto knows"
             )),
+            None if matches!(loader, Value::Function(_)) => {
+                CollectionSource::unresolved("its entries come from the site's own code")
+            }
             None => CollectionSource::unresolved("its loader isn't one Posto knows"),
         };
         let Value::Call(callee, args) = loader else {

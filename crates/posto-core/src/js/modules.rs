@@ -256,6 +256,14 @@ impl<'a> Modules<'a> {
         self.export_at(path, export, 0)
     }
 
+    /// What a JSON file that a module imports has in it.
+    pub fn data(&self, path: &str) -> Option<JsValue> {
+        path.ends_with(".json").then_some(())?;
+        let source = self.io.read_text_file_optional(path).ok().flatten()?;
+        let data = crate::jsext::parse_json(&source).ok()?;
+        Some(JsValue::from_json(&data))
+    }
+
     /// The package that an export comes from, and its name there, when it's
     /// passed on from one: `export { z } from 'zod'`.
     pub fn external_export(&self, path: &str, export: &ExportName) -> Option<(String, ExportName)> {

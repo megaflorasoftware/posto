@@ -449,6 +449,40 @@ export const collections = {
 }
 
 #[test]
+fn choices_can_come_from_a_json_file() {
+    let config = site(
+        "import authors from './authors.json' with { type: 'json' };
+import tags from './tags.json';
+export const collections = {
+  posts: defineCollection({
+    loader: md('posts'),
+    schema: z.object({
+      by: z.enum(Object.keys(authors)),
+      tag: z.enum(tags.map((tag) => tag.id)),
+      kind: z.enum(tags),
+    }),
+  }),
+  live: defineCollection({ loader: async () => fetch('https://example.com') }),
+};",
+        &[
+            ("/site/src/authors.json", r#"{ "ada": {}, "bob": {} }"#),
+            ("/site/src/tags.json", r#"[{ "id": "a" }, { "id": "b" }]"#),
+        ],
+    )
+    .unwrap();
+    let posts = fields(&config, "posts");
+    let values = |index: usize| serde_json::to_string(&posts[index].options.values).unwrap();
+    assert_eq!(values(0), r#"["ada","bob"]"#);
+    assert_eq!(values(1), r#"["a","b"]"#);
+    assert_eq!(posts[2].kind, "unsupported");
+    let (_, message) = notices(&config)[0];
+    assert!(
+        message.contains("come from the site's own code"),
+        "{message}"
+    );
+}
+
+#[test]
 fn the_version_of_zod_comes_from_the_packages() {
     let needs = |package: &str, installed: Option<&str>, import: &str| {
         let source = format!(

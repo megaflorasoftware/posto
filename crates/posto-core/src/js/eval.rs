@@ -295,6 +295,11 @@ impl<'m, 'a> Evaluator<'m, 'a> {
 
     /// What the file at `path` exports under a name.
     pub fn export(&self, path: &str, name: &ExportName) -> Option<Value<'a>> {
+        if *name == ExportName::Default {
+            if let Some(data) = self.modules.data(path) {
+                return Some(Value::Data(data));
+            }
+        }
         let Some(located) = self.modules.export(path, name) else {
             let external = self.modules.external_export(path, name);
             return external
