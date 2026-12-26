@@ -455,6 +455,23 @@ impl YamlDoc {
         Ok(())
     }
 
+    /// Puts the scalar at `path` in a list, as it's written.
+    pub(crate) fn try_wrap(&mut self, path: &[PathSegment]) -> Result<(), EditError> {
+        let (node, _) = locate(&self.tree, path).ok_or(EditError::NotACollection)?;
+        if !matches!(node.kind, Kind::Scalar { .. }) {
+            return Err(EditError::Unsupported);
+        }
+        let mut expected = self.to_value();
+        crate::document::wrap_value(&mut expected, path)?;
+        let (before, rest) = self.text.split_at(node.entry_start());
+        let (scalar, after) = rest.split_at(node.end - node.entry_start());
+        let text = format!("{before}[{scalar}]{after}");
+        match self.accept(text, false, &expected) {
+            true => Ok(()),
+            false => Err(EditError::Unverified),
+        }
+    }
+
     pub fn try_remove_item(&mut self, path: &[PathSegment], index: usize) -> Result<(), EditError> {
         if self.error.is_some() {
             return Err(EditError::Invalid);

@@ -24,6 +24,7 @@ import {
 import {
   appendListItem,
   deleteValue,
+  makeList,
   moveListItem,
   parseFile,
   removeListItem,
@@ -35,16 +36,19 @@ import {
 } from "@posto/core/site/frontmatter";
 import {
   fieldLabel,
-  hasNoBlocks,
-  isUnlistedBlock,
+  misfits,
+  misfitsOne,
+  onlyShows,
   validateForm,
   valueError,
+  withLists,
   type Errors,
 } from "@posto/core/site/validate";
 import {
   appendDataListItem,
   dataEntryValues,
   deleteDataValue,
+  makeDataList,
   moveDataListItem,
   parseDataDocument,
   removeDataListItem,
@@ -173,15 +177,28 @@ abstract class DocumentForm implements FormStore {
     this.shown = null;
   }
 
-  protected abstract fileValues(): Record<string, unknown>;
+  protected abstract docValues(): Record<string, unknown>;
   protected abstract serialize(): string;
   protected abstract write(path: ValuePath, value: unknown, dateField: boolean): void;
   protected abstract erase(path: ValuePath): void;
+  /** Has the document say as a list what stands for these items. */
+  protected abstract list(path: ValuePath, items: unknown[]): void;
   protected abstract append(path: ValuePath, value: unknown): void;
   protected abstract remove(path: ValuePath, index: number): void;
   protected abstract move(path: ValuePath, from: number, to: number): void;
   /** Whether the document can say `null`. */
   protected abstract readonly hasNull: boolean;
+
+  /** The document's values as the form has them. */
+  private fileValues(): Record<string, unknown> {
+    return withLists(this.fields, this.docValues());
+  }
+
+  /** Whether some value can only be changed in the raw file, wherever in the form
+   * it is. */
+  get needsRaw(): boolean {
+    return onlyShows(this.fields, this.values());
+  }
 
   /** The document's values with what's held in place, and what's wrong. */
   private show() {
@@ -231,14 +248,31 @@ abstract class DocumentForm implements FormStore {
     this.held = [...this.held, held].sort((a, b) => Number(a.item) - Number(b.item));
   }
 
-  /** Makes the lists and objects `inside` that aren't in the file yet. */
-  private openContainers(inside: ValuePath) {
-    if (!this.hasSchema) return;
+  /** Makes a list of a single value that stands for one, now that an edit is
+   * `inside` of it. */
+  private makeLists(inside: ValuePath) {
     for (let end = 1; end <= inside.length; end += 1) {
       const path = inside.slice(0, end);
-      if ((valueAt(this.fileValues(), path) ?? null) !== null) continue;
-      const value = containerValue(this.fields, this.values(), path);
+      const items = valueAt(this.fileValues(), path);
+      if (Array.isArray(items) && !Array.isArray(valueAt(this.docValues(), path))) {
+        this.list(path, items);
+      }
+    }
+  }
+
+  /** Makes the lists and objects `inside` that aren't in the file yet. */
+  private openContainers(inside: ValuePath) {
+    this.makeLists(inside);
+    for (let end = 1; end <= inside.length; end += 1) {
+      const path = inside.slice(0, end);
+      const before = valueAt(this.docValues(), path);
+      if ((before ?? "") !== "") continue;
+      const value = this.hasSchema ? containerValue(this.fields, this.values(), path) : undefined;
+      const field = fieldFor(this.fields, this.values(), path);
+      // Nothing can be put in a key that says `null` or `""`.
+      const isObject = field?.type === "object" && !field.list;
       if (value !== undefined) this.write(path, value, false);
+      else if (before !== undefined && isObject) this.write(path, {}, false);
     }
   }
 
@@ -267,16 +301,16 @@ abstract class DocumentForm implements FormStore {
     return found;
   }
 
-  /** Whether the value at `path` is a block of a kind the field doesn't list, or
-   * in one. The form only shows those. */
-  private inUnlistedBlock(path: ValuePath): boolean {
+  /** Whether the value at `path` doesn't fit its field, or is in one that doesn't.
+   * The form only shows those. */
+  private inMisfit(path: ValuePath): boolean {
     const values = this.values();
     return path.some((part, index) => {
       const inside = path.slice(0, index + 1);
       const field = fieldFor(this.fields, values, inside);
       const value = valueAt(values, inside);
       if (!field) return false;
-      return typeof part === "number" ? isUnlistedBlock(field, value) : hasNoBlocks(field, value);
+      return typeof part === "number" ? misfitsOne(field, value) : misfits(field, value);
     });
   }
 
@@ -320,7 +354,7 @@ abstract class DocumentForm implements FormStore {
     for (let pass = 0; pass <= controlled.length; pass += 1) {
       let changed = false;
       for (const { path, template } of controlled) {
-        const values = this.fileValues();
+        const values = this.docValues();
         const expanded = expandFieldTemplate(template, values);
         if (expanded === null || valueAt(values, path) === expanded) continue;
         // A template in a list has no item to fill.
@@ -345,7 +379,10 @@ abstract class DocumentForm implements FormStore {
       const last = (valueAt(this.fileValues(), list) as unknown[] | undefined)?.length ?? 0;
       const index = path[path.length - 1] as number;
       if (!item && index < last - 1) return { value: undefined };
-      if (!item) this.remove(list, index);
+      if (!item) {
+        this.makeLists(list);
+        this.remove(list, index);
+      }
       this.hold({ path, value: undefined, error: null, item: true });
       return null;
     }
@@ -399,7 +436,7 @@ abstract class DocumentForm implements FormStore {
   edit(path: ValuePath, given: unknown): FormEmit {
     const field = fieldFor(this.fields, this.values(), path);
     if (this.readOnly || this.parseError || field?.type === UNSUPPORTED) return this.emit();
-    if (this.inUnlistedBlock(path)) return this.emit();
+    if (this.inMisfit(path)) return this.emit();
     const item = this.heldAt(path)?.item ?? false;
     const accepted = this.accept(path, field, this.typed(path, field, choice(field, given)));
     if (accepted) {
@@ -415,15 +452,17 @@ abstract class DocumentForm implements FormStore {
   }
 
   private listField(path: ValuePath): Field | null | false {
-    if (this.inUnlistedBlock(path)) return false;
+    if (this.inMisfit(path)) return false;
     const field = fieldFor(this.fields, this.values(), path);
     return !this.readOnly && !this.parseError && field?.type !== UNSUPPORTED && field;
   }
 
   listAppend(path: ValuePath, value: unknown): FormEmit {
     if (this.listField(path) === false) return this.emit();
-    this.openContainers(path);
-    if (value !== undefined && value !== "") {
+    const stays = value === undefined || value === "";
+    // An empty item leaves a single value as it is.
+    if (!stays || valueAt(this.docValues(), path) === undefined) this.openContainers(path);
+    if (!stays) {
       this.held = this.held.filter(({ path: held, item }) => !(item && startsWith(held, path)));
       this.append(path, value);
       return this.emit();
@@ -464,6 +503,7 @@ abstract class DocumentForm implements FormStore {
     // The empty item stays last.
     const target = Math.min(to, length - 1);
     if (this.listField(path) === false || from >= length || target < 0) return this.emit();
+    this.makeLists(path);
     this.move(path, from, target);
     this.remap(path, (at) => {
       if (at === from) return target;
@@ -552,7 +592,7 @@ export class FrontmatterForm extends DocumentForm {
     return this.emit();
   }
 
-  protected fileValues() {
+  protected docValues() {
     return plainValues(this.parsed);
   }
   protected serialize() {
@@ -565,6 +605,10 @@ export class FrontmatterForm extends DocumentForm {
   protected erase(path: ValuePath) {
     this.block = null;
     deleteValue(this.parsed.doc, path);
+  }
+  protected list(path: ValuePath, items: unknown[]) {
+    this.block = null;
+    makeList(this.parsed.doc, path, items);
   }
   protected append(path: ValuePath, value: unknown) {
     this.block = null;
@@ -590,6 +634,8 @@ export class DataEntryForm extends DocumentForm {
   private lost: string | null;
   readonly hasNull: boolean;
 
+  /** Without a `given.dataEntry` or a reason that it's missing, the entry is all
+   * of the file. */
   constructor(
     content: string,
     given: FormFields,
@@ -600,7 +646,7 @@ export class DataEntryForm extends DocumentForm {
     this.parsed = parseDataDocument(content, format);
     this.source = content;
     this.hasNull = format !== "toml";
-    this.entryPath = given.dataEntry?.path ?? null;
+    this.entryPath = given.dataEntry?.path ?? (given.missing ? null : []);
     this.lost = given.missing ?? null;
   }
 
@@ -623,7 +669,7 @@ export class DataEntryForm extends DocumentForm {
     return [...(this.entryPath ?? []), ...path];
   }
 
-  protected fileValues() {
+  protected docValues() {
     const path = this.entryPath;
     return (path && dataEntryValues(this.parsed, { id: "", path })) ?? {};
   }
@@ -637,6 +683,10 @@ export class DataEntryForm extends DocumentForm {
   protected erase(path: ValuePath) {
     this.source = null;
     deleteDataValue(this.parsed, this.full(path));
+  }
+  protected list(path: ValuePath, items: unknown[]) {
+    this.source = null;
+    makeDataList(this.parsed, this.full(path), items);
   }
   protected append(path: ValuePath, value: unknown) {
     this.source = null;

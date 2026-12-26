@@ -5,6 +5,7 @@
  * `view()` and sends edits; every edit runs through the shared form model.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
+import { dataDocumentFormat } from "@posto/core/project/dataDocument";
 import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl, type CdnSource } from "@posto/core/media/sources";
 import {
@@ -37,6 +38,7 @@ import {
   type MarkdownMediaKind,
 } from "../../../../packages/editor/src/markdownMedia";
 import {
+  defaultEditorTabForFile,
   editorTabsForFile,
   resolveEditorTab,
   type EditorTab,
@@ -191,7 +193,7 @@ export class DocumentSession {
     this.collection = file.dataEntry?.collection ?? file.collection ?? null;
     this.folder = file.folder ?? null;
     this.content = this.saved = content;
-    this.tab = file.dataEntry || MARKDOWN.test(this.path) ? "content" : "raw";
+    this.tab = defaultEditorTabForFile(this.path, file.dataEntry);
   }
 
   static async open(host: DocumentHost, file: FileEntry): Promise<DocumentSession> {
@@ -254,6 +256,8 @@ export class DocumentSession {
       entry: this.entry,
       dataEntry: this.dataEntry,
       developerMode: this.host.developerMode(),
+      // Or there would be no way back from it.
+      needsRaw: this.tab === "raw" || this.form?.needsRaw,
     });
   }
 
@@ -315,6 +319,12 @@ export class DocumentSession {
     const entry = this.entry;
     if (this.dataEntry && entry) {
       const { format } = this.dataEntry;
+      this.form = new DataEntryForm(this.content, fields, format, () => this.entry);
+      this.bodyText = "";
+      return;
+    }
+    const format = entry && dataDocumentFormat(this.path);
+    if (format) {
       this.form = new DataEntryForm(this.content, fields, format, () => this.entry);
       this.bodyText = "";
       return;

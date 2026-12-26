@@ -755,3 +755,55 @@ fn fields_of_large_collections_are_what_new_entries_have() {
         }
     }
 }
+
+/// Jekyll takes text for these two as a list of words, whoever says that the
+/// collection has them.
+#[test]
+fn jekyll_tags_can_be_words() {
+    let site = Site::new(
+        ProjectType::Jekyll,
+        &[
+            ("_config.yml", "title: A\n"),
+            (
+                "_posts/2024-01-01-a.md",
+                "---\ntags: a b\nauthors: c d\n---\n",
+            ),
+        ],
+    );
+    let mut config = site.config().clone();
+    let own = json!({ "name": "notes", "type": "collection", "path": "notes", "fields": [
+        { "name": "tags", "type": "string", "list": true },
+        { "name": "categories", "type": "string" }
+    ] });
+    config.content.push(serde_json::from_value(own).unwrap());
+    site.source.settle("/site", &mut config, &site.io);
+    let words = |collection: &str| -> Vec<&str> {
+        let mut content = config.content.iter();
+        let found = content.find(|entry| entry.name == collection).unwrap();
+        let words = |field: &&Field| field.options.words == Some(true);
+        let fields = found.fields.iter().filter(words);
+        fields.map(|field| field.name.as_str()).collect()
+    };
+    assert_eq!(words("posts"), ["categories", "tags"]);
+    assert_eq!(words("notes"), ["tags"]);
+}
+
+#[test]
+fn an_eleventy_folders_own_data_is_no_entry() {
+    let site = Site::new(
+        ProjectType::Eleventy,
+        &[("posts/a.md", "---\ntitle: A\n---\n")],
+    );
+    let mut config = site.config().clone();
+    let own = json!({ "name": "people", "type": "collection", "path": "people",
+                      "include": ["**/*.json"], "fields": [] });
+    config.content.push(serde_json::from_value(own).unwrap());
+    site.source.settle("/site", &mut config, &site.io);
+    let owner = |path: &str| {
+        let entry = match_entry(&config, "/site", &format!("/site/{path}"));
+        entry.map(|entry| entry.name.as_str())
+    };
+    assert_eq!(owner("people/ada.json"), Some("people"));
+    assert_eq!(owner("people/people.json"), None);
+    assert_eq!(owner("people/ada.11tydata.json"), None);
+}

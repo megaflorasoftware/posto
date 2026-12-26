@@ -115,13 +115,12 @@ fn content_collections_have_a_folder_and_a_schema() {
     let settings = site.collection("settings");
     assert_eq!(settings.kind, EntryType::File);
     assert_eq!(settings.path, "content/settings.json");
-    // Those of data files have a schema.
-    let schemas = site.config.collection_schemas.as_ref().unwrap();
-    let authors = schemas.iter().find(|schema| schema.name == "authors");
+    // An entry can be a data file.
     assert_eq!(
-        authors.unwrap().files.as_ref().unwrap().path,
-        "content/authors"
+        kinds(&site.collection("authors").fields),
+        [("name", "string")]
     );
+    assert_eq!(site.id("content/authors/jane.yml"), "jane");
     let output = site.project.output_paths("/site", &site.io);
     assert!(output.contains(&".content-collections".to_string()));
 }
@@ -226,13 +225,9 @@ fn velite_has_patterns_from_its_root() {
     assert!(tags.kind == EntryType::Collection && tags.data_file.is_some());
     let options = site.collection("options");
     assert!(options.kind == EntryType::File && options.data_file.is_some());
-    let schemas = site.config.collection_schemas.as_ref().unwrap();
-    let people = schemas.iter().find(|schema| schema.name == "people");
-    let people = people.unwrap();
-    assert_eq!(
-        people.files.as_ref().unwrap().exclude,
-        ["people/x.yml", "**/_*"]
-    );
+    let people = site.collection("people");
+    assert!(site.has("people", "content/people/jane.yml"));
+    assert!(!site.has("people", "content/people/x.yml"));
     // Without a body, it's a field like others.
     assert_eq!(kinds(&people.fields), [("bio", "text")]);
 }

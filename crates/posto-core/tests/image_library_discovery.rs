@@ -4,8 +4,9 @@ mod project_support;
 
 use posto_core::project::astro::collections::build_astro_config;
 use posto_core::project::astro::content_config::ContentConfig;
+use posto_core::project::astro::load_astro_derived_config;
 use posto_core::{Field, IdScheme, ListOption, SiteConfig};
-use project_support::{content_config, field, schemas};
+use project_support::{content_config, field, schemas, MemoryIo};
 
 fn site() -> ContentConfig {
     content_config(
@@ -150,4 +151,47 @@ fn discovers_image_libraries_and_their_diagnostics() {
         Some(IdScheme::Framework),
         "nested reference keeps Astro ID semantics"
     );
+}
+
+/// Both have a file each with an image, and only the files say which of them
+/// are photos.
+#[test]
+fn authors_with_a_portrait_are_no_image_library() {
+    let config = r#"import { defineCollection, z } from 'astro:content';
+import { glob } from 'astro/loaders';
+const people = defineCollection({
+  loader: glob({ pattern: '**/*.{yml,json}', base: './src/people' }),
+  schema: ({ image }) => z.object({ name: z.string(), avatar: image().optional() }),
+});
+export const collections = { people };"#;
+    let is_library = |entries: &[(&str, &str)]| {
+        let site = [
+            ("/site/astro.config.mjs", "export default {}"),
+            ("/site/src/content.config.ts", config),
+        ];
+        let io = MemoryIo::new(site.into_iter().chain(entries.iter().copied()));
+        let derived = load_astro_derived_config("/site", &io).unwrap().unwrap();
+        let listed = derived.config.content.iter().any(|it| it.name == "people");
+        let library = derived.config.media_libraries.iter().flatten().count() == 1;
+        // It's one or the other, and nothing to complain about.
+        assert!(listed != library && derived.diagnostics.is_empty());
+        library
+    };
+    let ada = |avatar: &'static str| ("/site/src/people/ada.yml", avatar);
+    let bob = |avatar: &'static str| ("/site/src/people/more/bob.json", avatar);
+    // Photos: beside their file, or published to a CDN.
+    assert!(is_library(&[ada("name: A\navatar: ./ada.jpg\n")]));
+    assert!(is_library(&[
+        ada("name: A\navatar: https://cdn.example.com/x.jpg\n"),
+        bob(r#"{"name": "B", "avatar": "bob.png"}"#),
+    ]));
+    // Portraits: elsewhere, by another name, or not even there.
+    assert!(!is_library(&[ada("name: A\navatar: ../assets/ada.jpg\n")]));
+    assert!(!is_library(&[ada("name: A\navatar: ./portrait.jpg\n")]));
+    assert!(!is_library(&[ada("name: A\n"), bob(r#"{"name": "B"}"#)]));
+    // Most of them decide, and a new collection has nothing to go by.
+    let photo = bob(r#"{"name": "B", "avatar": "./bob.png"}"#);
+    let third = ("/site/src/people/c.yml", "name: C\navatar: ./c.webp\n");
+    assert!(is_library(&[ada("name: A\n"), photo, third]));
+    assert!(is_library(&[]));
 }

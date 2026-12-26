@@ -419,7 +419,14 @@ mod tests {
 
     #[test]
     fn data_entries_show_their_id_and_the_data_form() {
-        let authors = entry(None, None);
+        let authors = Collection {
+            data_file: Some(posto_core::DataFile {
+                format: DataFormat::Json,
+                path: "authors.json".into(),
+                positional: None,
+            }),
+            ..entry(None, None)
+        };
         let data = DataEntryRef {
             collection: "authors".into(),
             id: "ada".into(),

@@ -320,7 +320,8 @@ impl<'a> CollectionReader<'_, '_, 'a> {
             Vec::new()
         };
         CollectionSource {
-            custom_ids: data || self.config.old_ids == Some(OldIds::Instead),
+            custom_ids: !data && self.config.old_ids == Some(OldIds::Instead),
+            plain_ids: data,
             ..CollectionSource::new(Location::Folder {
                 base: self.content_folder(name),
                 include,

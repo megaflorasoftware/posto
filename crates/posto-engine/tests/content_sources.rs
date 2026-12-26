@@ -146,7 +146,7 @@ fn entries_are_made_named_and_referred_to_by_their_source() {
     let text = site.read("_notes/posts/two.note.md");
     assert!(text.contains("kind: note"), "{text}");
 
-    let groups = load_physical_groups(&site.root).expect("groups");
+    let groups = load_physical_groups(&site.root, &config).expect("groups");
     let from = site.at("_notes/posts/1.md");
     let rename = rename_open_filename(&site.root, Some(&from), "9.md", &config, &groups, &project);
     let to = site.at("_notes/posts/1.9.md");

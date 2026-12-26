@@ -4,6 +4,7 @@
 //! [`crate::zod`] makes. [`json_schema`] turns those into fields.
 
 pub mod content_config;
+pub(crate) mod entries;
 pub(crate) mod fields;
 pub mod json_schema;
 pub(crate) mod library;

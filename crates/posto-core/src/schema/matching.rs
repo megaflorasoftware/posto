@@ -2,12 +2,19 @@
 //! [`claim`], so forms, the sidebar, references, media and publishing agree.
 
 use super::filename::collection_extension;
+use crate::frontmatter::{can_have_frontmatter, entry_can_have_fields};
 use crate::js::glob_match;
-use crate::paths::{below, extension, joined};
-use crate::types::{Collection, EntryLayout, EntryType, FileEntry, FileGroup, SiteConfig};
+use crate::paths::{below, extension, joined, name_of};
+use crate::project::data_files::DATA_EXTENSIONS;
+use crate::project::media_library::matches_image_library_path;
+use crate::types::{
+    Collection, EntryLayout, EntryType, FileEntry, FileGroup, MediaLibrary, SiteConfig,
+};
+use regex::Regex;
+use std::sync::LazyLock;
 
-/// File types that can hold an entry, which are also the ones the sidebar
-/// lists. Images and code beside them never belong to a collection.
+/// File types that hold an entry in any collection, and that the sidebar lists.
+/// Others only do where a collection names their type (`*.yml`, `*.svx`).
 pub const CONTENT_EXTENSIONS: [&str; 15] = [
     "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "webc", "hbs", "mustache",
     "ejs", "pug", "rst", "csv",
@@ -22,6 +29,97 @@ pub(crate) fn is_content_extension(extension: &str) -> bool {
 /// Whether a file is of a type that can hold an entry.
 pub fn is_content_file(path: &str) -> bool {
     extension(path).is_some_and(is_content_extension)
+}
+
+/// Files that are no text, whatever a glob says of them.
+pub(crate) fn is_binary(extension: &str) -> bool {
+    const BINARY: [&str; 54] = [
+        "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "heic", "heif", "bmp", "ico", "tif",
+        "tiff", "svg", "psd", "ai", "mp4", "m4v", "mov", "webm", "avi", "mkv", "ogv", "mp3", "m4a",
+        "aac", "wav", "ogg", "oga", "flac", "opus", "woff", "woff2", "ttf", "otf", "eot", "pdf",
+        "zip", "gz", "tgz", "tar", "bz2", "xz", "7z", "rar", "doc", "docx", "xls", "xlsx", "ppt",
+        "pptx", "wasm", "glb", "bin",
+    ];
+    BINARY
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
+/// Data files that tools have a meaning for, wherever they are. A wide glob
+/// doesn't mean them.
+fn is_tool_file(name: &str) -> bool {
+    const TOOLS: [&str; 27] = [
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "composer.json",
+        "tsconfig.json",
+        "jsconfig.json",
+        "deno.json",
+        "bunfig.toml",
+        "biome.json",
+        "turbo.json",
+        "nx.json",
+        "lerna.json",
+        "renovate.json",
+        "components.json",
+        "netlify.toml",
+        "vercel.json",
+        "wrangler.toml",
+        "wrangler.json",
+        "firebase.json",
+        "fly.toml",
+        "render.yaml",
+        "Cargo.toml",
+        "pyproject.toml",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+    ];
+    // Such as tsconfig.node.json and posts.11tydata.json.
+    let of_tool = name.starts_with("tsconfig.") || name.ends_with(".11tydata.json");
+    of_tool || TOOLS.contains(&name)
+}
+
+/// The types that a glob says its files have: that after its last dot, or those
+/// in braces there. None when it takes any.
+pub(crate) fn glob_types(glob: &str) -> Vec<String> {
+    static TYPES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)*)\})$").unwrap()
+    });
+    let Some(captures) = TYPES.captures(glob) else {
+        return Vec::new();
+    };
+    let names = captures.get(1).or_else(|| captures.get(2));
+    let names = names.map_or("", |names| names.as_str()).split(',');
+    names.map(str::to_lowercase).collect()
+}
+
+/// Whether a glob that takes a file does so for its type. One that would take a
+/// file of any other type just as well, as `authors/**` does, doesn't mean the
+/// data and code that's there.
+fn names_type(glob: &str, inner: &str) -> bool {
+    let other = inner.rsplit_once('.').map_or(inner, |(stem, _)| stem);
+    !glob_match(glob, &format!("{other}.\u{1}"))
+}
+
+/// Every type that a new entry could have, the likeliest first.
+fn entry_types(collection: &Collection) -> impl Iterator<Item = String> + '_ {
+    let named = collection.include.iter().flatten();
+    collection_extension(collection)
+        .into_iter()
+        .chain(CONTENT_EXTENSIONS.map(str::to_string))
+        .chain(DATA_EXTENSIONS.map(str::to_string))
+        .chain(named.flat_map(|glob| glob_types(glob)))
+}
+
+/// The types of the files that a collection can have, to list those of one.
+pub fn listed_types(collection: &Collection) -> Vec<String> {
+    let mut types: Vec<String> = entry_types(collection).collect();
+    types.sort();
+    types.dedup();
+    types
 }
 
 /// What a folder's own file is called where nothing says otherwise.
@@ -122,12 +220,26 @@ fn claim(collection: &Collection, path: &str) -> Option<Claim> {
         });
     }
     let inner = below(&collection.path, path)?;
-    let extension = extension(inner).filter(|extension| is_content_extension(extension))?;
+    let extension = extension(inner)?;
+    let own_type = collection.extension.as_ref();
+    let is_own_type = own_type.is_some_and(|own| own.eq_ignore_ascii_case(extension));
+    let is_usual = is_content_extension(extension);
+    if !is_usual {
+        let is_hidden = inner.split('/').any(|segment| segment.starts_with('.'));
+        if is_hidden || is_binary(extension) || (collection.include.is_none() && !is_own_type) {
+            return None;
+        }
+    }
     let matches = |glob: &&String| matches_glob(glob, inner);
-    let fits = collection
-        .extension
-        .as_ref()
-        .is_none_or(|expected| expected.eq_ignore_ascii_case(extension))
+    let takes = |glob: &&String| {
+        let name = glob.rsplit('/').next().unwrap_or(glob);
+        let is_meant = || {
+            (is_own_type || names_type(glob, inner))
+                && (!is_tool_file(name_of(inner)) || is_literal(name))
+        };
+        matches(glob) && (is_usual || is_meant())
+    };
+    let fits = own_type.is_none_or(|_| is_own_type)
         && (collection.subfolders != Some(false) || !inner.contains('/'))
         && (collection.layout != Some(EntryLayout::Bundle) || is_bundle_entry(collection, inner));
     if !fits {
@@ -136,7 +248,7 @@ fn claim(collection: &Collection, path: &str) -> Option<Claim> {
     let explicit = match &collection.include {
         Some(include) => include
             .iter()
-            .filter(matches)
+            .filter(takes)
             .map(|glob| is_explicit(glob))
             .max()?,
         None => false,
@@ -190,19 +302,56 @@ fn strongest<'a>(
 
 /// The collection the file at an absolute path belongs to. When several could
 /// hold it, the more specific one does: a single file, then globs that name a
-/// place, then the longer base folder, then any globs over none.
+/// place, then the longer base folder, then any globs over none. The metadata of
+/// an image library is edited with its images, and in no collection.
 pub fn match_entry<'a>(
     config: &'a SiteConfig,
     root: &str,
     file_path: &str,
 ) -> Option<&'a Collection> {
     let path = relative(root, file_path)?;
+    if image_library_of(config, path).is_some() {
+        return None;
+    }
     strongest(
         config
             .content
             .iter()
             .map(|collection| (collection, claim(collection, path))),
     )
+}
+
+/// The library that has the image which the file at `path`, relative to the
+/// site, is the metadata of.
+pub fn image_library_of<'a>(config: &'a SiteConfig, path: &str) -> Option<&'a MediaLibrary> {
+    let mut libraries = config.media_libraries.iter().flatten();
+    libraries.find(|library| {
+        let inner = below(&library.base, path).filter(|_| !is_content_file(path));
+        inner.is_some_and(|inner| matches_image_library_path(library, inner))
+    })
+}
+
+/// Whether the site has collections with files of other types than those that
+/// any collection can have.
+pub fn has_other_types(config: &SiteConfig) -> bool {
+    config.content.iter().any(|collection| {
+        let named = collection.include.iter().flatten();
+        let mut types = named.flat_map(|glob| glob_types(glob));
+        // Of a glob that says it otherwise, the type isn't known.
+        let is_vague = |glob: &String| glob_types(glob).is_empty() && names_type(glob, "a.a");
+        let mut own_type = collection.extension.iter();
+        single_file(collection).is_none()
+            && (own_type.any(|own| !is_content_extension(own))
+                || types.any(|named| !is_content_extension(&named))
+                || collection.include.iter().flatten().any(is_vague))
+    })
+}
+
+/// Whether a file can have the fields of an entry: text of a type that has
+/// frontmatter, and one of any type that a collection has.
+pub fn can_have_fields(config: &SiteConfig, root: &str, file_path: &str) -> bool {
+    can_have_frontmatter(file_path)
+        || (entry_can_have_fields(file_path) && match_entry(config, root, file_path).is_some())
 }
 
 /// Whether a file is one of the collection's, even if [`match_entry`] gives it
@@ -226,9 +375,11 @@ pub(crate) fn contested(
         Some(files) => files.iter().find(|path| both(path)).cloned(),
         None => {
             let folders = [first, second].map(new_entry_folder);
-            let mut new = folders.iter().flatten().flat_map(|folder| {
-                CONTENT_EXTENSIONS.map(|extension| new_entry(folder, extension))
-            });
+            let types = || entry_types(first).chain(entry_types(second));
+            let mut new = folders
+                .iter()
+                .flatten()
+                .flat_map(|folder| types().map(move |extension| new_entry(folder, &extension)));
             new.find(both)
         }
     }
@@ -268,14 +419,11 @@ pub fn path_in_collection<'a>(
 /// collection takes new entries there.
 pub fn new_entry_extension(collection: &Collection, folder: &str) -> Option<String> {
     single_file(collection).is_none().then_some(())?;
-    collection_extension(collection)
-        .into_iter()
-        .chain(CONTENT_EXTENSIONS.map(str::to_string))
-        .find(|extension| takes_type(collection, folder, extension))
+    entry_types(collection).find(|extension| takes_type(collection, folder, extension))
 }
 
 /// Whether the collection takes files of a type in `folder`.
-pub(crate) fn takes_type(collection: &Collection, folder: &str, extension: &str) -> bool {
+pub fn takes_type(collection: &Collection, folder: &str, extension: &str) -> bool {
     claim_to_new(collection, folder, extension).is_some()
 }
 
@@ -379,7 +527,7 @@ pub fn new_entry_folder(collection: &Collection) -> Option<String> {
 }
 
 /// Whether the collection has entries Posto can list and add to. One whose
-/// folder isn't known has none, nor has one with a data file per entry.
+/// folder isn't known has none.
 pub fn takes_entries(collection: &Collection) -> bool {
     collection.data_file.is_some()
         || new_entry_folder(collection)

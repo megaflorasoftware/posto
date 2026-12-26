@@ -32,6 +32,7 @@ export function FormEditor(props: {
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   /** `valid` is false while the form shows values that aren't in `content`. */
   onChange: (content: string, valid: boolean) => void;
+  onNeedsRaw?: (needs: boolean) => void;
   onPostoSaved?: () => void;
   onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
@@ -42,6 +43,7 @@ export function FormEditor(props: {
     entry: props.entry,
     create: (content, fields, currentEntry) => new FrontmatterForm(content, fields, currentEntry),
     onChange: props.onChange,
+    onNeedsRaw: props.onNeedsRaw,
   });
   const ctx: FieldContext = {
     ...context,

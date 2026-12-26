@@ -8,6 +8,7 @@ mod shortcodes;
 mod site;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
+use crate::paths::{literal, name_of};
 use crate::project::adapter::{
     BaseUse, DerivedConfig, InvalidationRule, InvalidationScope, ProjectAdapter,
 };
@@ -19,6 +20,7 @@ use crate::project::detect::{Marker, ProjectType};
 use crate::project::dev_server::FrameworkServer;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::schema::matching::belongs;
 use crate::types::{ProjectIo, SiteConfig};
 use config::{eleventy_output, eleventy_server, CONFIGS, TYPESCRIPT_CONFIGS};
 use content::load_eleventy_config;
@@ -120,6 +122,20 @@ impl ContentSource for EleventyAdapter {
 
     fn body_syntax(&self, file: &BodyFile) -> BodySyntax {
         BodySyntax::for_markdown(file.path, TemplateSyntax::ELEVENTY, Some(file.shortcodes))
+    }
+
+    /// `posts/posts.json` has values for all that's in the folder, and is no
+    /// entry of it.
+    fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
+        for collection in &mut config.content {
+            let own = format!("{}.json", name_of(&collection.path));
+            let path = format!("/{}/{own}", collection.path);
+            let named = collection.include.iter().flatten().any(|glob| *glob == own);
+            if !named && collection.data_file.is_none() && belongs(collection, "", &path) {
+                let exclude = collection.exclude.get_or_insert_default();
+                exclude.push(literal(&own));
+            }
+        }
     }
 
     /// The layout and tags that the others have themselves. Without its tag, a

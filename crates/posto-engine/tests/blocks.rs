@@ -221,13 +221,13 @@ fn blocks_of_other_kinds_are_kept_byte_for_byte() {
     assert!(matches!(shown(2).control, Control::Unsupported { .. }));
     // One that doesn't say its kind can still get one.
     assert_eq!(names(shown(3)), ["type"]);
-    // It's nothing that the form could have the user fix.
+    // What a block of another kind holds is nothing to have the user fix.
     let errors: Vec<_> = form
         .errors()
         .iter()
         .map(|(key, _)| key.to_string())
         .collect();
-    assert_eq!(errors, ["sections.3.type"]);
+    assert_eq!(errors, ["sections.2", "sections.3.type"]);
 
     for at in [
         &["sections", "0", "type"][..],

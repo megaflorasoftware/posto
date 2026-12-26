@@ -591,7 +591,8 @@ pub fn check_posto_names(config: &SiteConfig, posto: &PostoConfig) -> Vec<Diagno
         }
         if !has_entries(name) {
             let reason = if is_read(name) {
-                "has no effect: this collection's entries can't be edited in Posto"
+                "has no effect: this collection has images with metadata, which the media \
+                 library is for"
             } else {
                 "has no effect: the site has no collection of that name. Give it a \"path\" to \
                  define one"
@@ -614,7 +615,9 @@ fn check_field_names(config: &SiteConfig, fields: &[Field], key: &str, report: &
     for field in fields {
         let key = key_of_field(key, field);
         if let Some(name) = &field.options.collection {
-            if !config.content.iter().any(|entry| entry.name == *name) {
+            let mut libraries = config.media_libraries.iter().flatten();
+            let is_library = libraries.any(|library| library.collection == *name);
+            if !is_library && !config.content.iter().any(|entry| entry.name == *name) {
                 let reason = format!("names \"{name}\", which isn't a collection of this site");
                 report.add(
                     "unknown-collection",

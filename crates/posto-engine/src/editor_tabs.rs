@@ -1,7 +1,10 @@
 //! Which views of the open file the editor offers: the form and body
 //! ("content") or the file's raw text.
 
-use posto_core::frontmatter::{can_have_frontmatter, parse_file, FrontmatterError};
+use posto_core::frontmatter::{
+    can_have_frontmatter, entry_can_have_fields, parse_entry, FrontmatterError,
+};
+use posto_core::project::data_document::data_document_format;
 use posto_core::{Collection, DataEntryRef};
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +27,9 @@ pub fn default_editor_tab_for_file(
     file_path: &str,
     data_entry: Option<&DataEntryRef>,
 ) -> EditorTab {
-    if data_entry.is_some() || is_markdown(file_path) {
+    // One that isn't an entry has no other tab.
+    let is_data = data_entry.is_some() || data_document_format(file_path).is_some();
+    if is_data || is_markdown(file_path) {
         EditorTab::Content
     } else {
         EditorTab::Raw
@@ -38,10 +43,24 @@ pub fn frontmatter_error(
     entry: Option<&Collection>,
 ) -> Option<FrontmatterError> {
     let data_file = entry.is_some_and(|entry| entry.data_file.is_some());
-    if data_file || !can_have_frontmatter(file_path) {
+    let whole = entry.is_some() && data_document_format(file_path).is_some();
+    if data_file || !(whole || can_have_frontmatter(file_path)) {
         return None;
     }
-    parse_file(file_content).error
+    parse_entry(file_path, file_content).error
+}
+
+/// Whether a file of a type that Posto doesn't know has nothing for a form: it
+/// doesn't start with frontmatter.
+fn is_plain_text(file_path: &str, file_content: &str) -> bool {
+    let unknown = entry_can_have_fields(file_path)
+        && !can_have_frontmatter(file_path)
+        && data_document_format(file_path).is_none();
+    let has_fields = || {
+        let parsed = parse_entry(file_path, file_content);
+        parsed.had_frontmatter && parsed.error.is_none()
+    };
+    unknown && !has_fields()
 }
 
 /// Tabs for the open file, in display order. Raw is normally a
@@ -60,7 +79,9 @@ pub fn editor_tabs_for_file(
     if entry.is_none() && !markdown {
         return vec![EditorTab::Raw];
     }
-    if frontmatter_error(file_path, file_content, entry).is_some() {
+    if frontmatter_error(file_path, file_content, entry).is_some()
+        || is_plain_text(file_path, file_content)
+    {
         return vec![EditorTab::Raw];
     }
     if developer_mode {

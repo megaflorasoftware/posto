@@ -51,6 +51,13 @@ pub(super) fn nest(path: &[PathSegment], value: &Value) -> Result<Value, EditErr
         })
 }
 
+/// Puts the value at `path` in a list.
+pub(crate) fn wrap(root: &mut Value, path: &[PathSegment]) -> Result<(), EditError> {
+    let value = get_mut(root, path).ok_or(EditError::NotACollection)?;
+    *value = Value::Array(vec![value.take()]);
+    Ok(())
+}
+
 pub(super) fn apply(root: &mut Value, edit: &Edit) -> Result<(), EditError> {
     match edit {
         Edit::Set { path, value, .. } => {
@@ -88,6 +95,7 @@ pub(super) fn apply(root: &mut Value, edit: &Edit) -> Result<(), EditError> {
             }
             _ => return Err(EditError::OutOfRange),
         },
+        Edit::Wrap { path } => wrap(root, path)?,
     }
     Ok(())
 }

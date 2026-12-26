@@ -17,7 +17,7 @@ use crate::media::paths::normalize_file_path;
 use crate::media::site_text::is_site_text;
 use posto_backend::NativeIo;
 use posto_core::frontmatter::{
-    can_have_frontmatter, parse_file, serialize_file, ParsedFile, SetOptions,
+    entry_can_have_fields, parse_entry, serialize_file, ParsedFile, SetOptions,
 };
 use posto_core::js::{encode_uri_component, locale_compare};
 use posto_core::media::paths::{expand_media_entry, media_output_path, resolve_media};
@@ -382,7 +382,7 @@ fn read_documents(
         let Some(entry) = match_entry(context.config, context.root, &path) else {
             continue;
         };
-        if entry.data_file.is_none() && !can_have_frontmatter(&path) {
+        if entry.data_file.is_none() && !entry_can_have_fields(&path) {
             continue;
         }
         documents.push(ContentDocument {
@@ -419,7 +419,7 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
             records,
         });
     }
-    let parsed = parse_file(previous);
+    let parsed = parse_entry(path, previous);
     if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
         return Err(format!("{path}: {error}"));
     }

@@ -228,13 +228,17 @@ pub struct FieldOptions {
     /// The object is a block of one of several kinds, and this key in it says
     /// which. The select for it lists the kinds that are known. One of another
     /// kind is shown as it is and never written: see
-    /// [`crate::schema::is_unlisted_block`].
+    /// [`crate::schema::misfits_one`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_key: Option<String>,
     /// Values other entries have here, offered while typing. Any other is as
     /// good, unlike in a select.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestions: Option<Vec<String>>,
+    /// Text in place of the list has an item in each of its words, as Jekyll
+    /// reads `tags: a b`. Otherwise it's one item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<bool>,
     /// The field is a guess from what the site's entries have, for want of a
     /// schema. `.posto` can change all of it, and an entry whose value is
     /// another kind isn't wrong: see `schema::usage::fields_in`.
@@ -310,6 +314,7 @@ impl From<Map<String, Value>> for FieldOptions {
             when: take(&mut other, "when"),
             block_key: take(&mut other, "blockKey"),
             suggestions: take(&mut other, "suggestions"),
+            words: take(&mut other, "words"),
             inferred: take(&mut other, "inferred"),
             unread: take(&mut other, "unread"),
             media: take(&mut other, "media"),
@@ -543,6 +548,10 @@ pub struct Collection {
     /// The glob loader has a custom `generateId`, so ids can't be derived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opaque_entry_ids: Option<bool>,
+    /// An entry's ID is its path without the extension, just as it's written: no
+    /// slug of it, nor a `slug` in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_entry_ids: Option<bool>,
     /// One physical data document stores many logical entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_file: Option<DataFile>,
@@ -595,37 +604,11 @@ mod ordered_map {
     }
 }
 
-/// A named derived schema, including collections whose source is read-only.
+/// A named derived schema, also of a collection that is an image library.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CollectionSchema {
     pub name: String,
     pub fields: Vec<Field>,
-    /// Where its entries are, for one that isn't in [`SiteConfig::content`]
-    /// because they're all data, with a file for each.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<EntryFiles>,
-}
-
-/// The files in a folder that match any of some globs.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntryFiles {
-    /// Relative to the site.
-    pub path: String,
-    /// Relative to `path`, as is `exclude`.
-    pub include: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude: Vec<String>,
-}
-
-impl EntryFiles {
-    /// Whether a file, relative to the site, is one of them.
-    pub fn have(&self, path: &str) -> bool {
-        let Some(inside) = crate::paths::below(&self.path, path) else {
-            return false;
-        };
-        let any = |globs: &[String]| globs.iter().any(|glob| crate::js::glob_match(glob, inside));
-        any(&self.include) && !any(&self.exclude)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -869,7 +852,7 @@ pub trait ProjectIo: Send + Sync {
     /// had better remember it.
     fn front_matter(&self, path: &str) -> Option<Arc<FrontMatter>> {
         let source = self.read_text_file_optional(path).ok()??;
-        FrontMatter::read(&source).map(Arc::new)
+        FrontMatter::read_entry(path, &source).map(Arc::new)
     }
     /// The frontmatter of all these files is going to be asked for, so it can
     /// be read at once.

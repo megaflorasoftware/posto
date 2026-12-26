@@ -1,7 +1,8 @@
 //! The frontmatter of a site's files, remembered. The sidebar, the site's
 //! schemas and its routes all read that of every entry, again after each save.
 
-use posto_core::frontmatter::{can_have_frontmatter, opens_frontmatter, FrontMatter};
+use posto_core::frontmatter::{entry_can_have_fields, opens_frontmatter, FrontMatter};
+use posto_core::project::data_document::data_document_format;
 use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
@@ -21,14 +22,21 @@ fn version(path: &str) -> Option<Version> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-/// A file's frontmatter, read again only if the file has changed. `None` when
-/// it can't be read or has none. Blocks.
+/// The largest data file to read for its fields. An entry of a collection is
+/// far smaller.
+const LARGEST_DATA: u64 = 2_000_000;
+
+/// A file's frontmatter, or all of a data file, read again only if the file has
+/// changed. `None` when it can't be read or has none. Blocks.
 pub fn front_matter(path: &str) -> Option<Arc<FrontMatter>> {
-    if !can_have_frontmatter(path) {
+    if !entry_can_have_fields(path) {
         return None;
     }
     // From before reading, so that a write in between is noticed next time.
     let version = version(path)?;
+    if data_document_format(path).is_some() && version.1 > LARGEST_DATA {
+        return None;
+    }
     let known = || KNOWN.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((_, found)) = known().get(path).filter(|(known, _)| *known == version) {
         return found.clone();
@@ -60,8 +68,13 @@ pub fn prepare(paths: &[String]) {
     });
 }
 
-/// Only files that start like frontmatter are read whole.
+/// Of text, only files that start like frontmatter are read whole.
 fn read(path: &Path) -> Option<FrontMatter> {
+    let name = path.to_string_lossy();
+    if data_document_format(&name).is_some() {
+        let source = std::fs::read_to_string(path).ok()?;
+        return FrontMatter::read_entry(&name, &source);
+    }
     let mut file = std::fs::File::open(path).ok()?;
     let mut opening = Vec::new();
     file.by_ref().take(256).read_to_end(&mut opening).ok()?;

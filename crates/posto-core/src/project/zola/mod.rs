@@ -14,6 +14,7 @@ use crate::project::content_source::{
     BodyFile, Capabilities, ContentSource, NewEntry, StartingContent,
 };
 use crate::project::conventions::{keeping_date, like_siblings, starting_with};
+use crate::project::data_document::data_document_format;
 use crate::project::detect::{FoundConfig, Marker, ProjectType};
 use crate::project::dev_server::{FrameworkServer, Tool};
 use crate::project::layout::{SiteLayout, StaticFolder};
@@ -145,6 +146,10 @@ impl ContentSource for ZolaAdapter {
         entry: &NewEntry,
         io: &dyn ProjectIo,
     ) -> Result<Option<StartingContent>, String> {
+        // It isn't a page.
+        if data_document_format(entry.path).is_some() {
+            return Ok(None);
+        }
         let mut more = like_siblings(entry, &["template"], io)?;
         let section = content::section_of(entry.path);
         match content::sorted_by(entry.root, section, io) {

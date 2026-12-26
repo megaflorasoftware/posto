@@ -727,6 +727,15 @@ impl SpliceDoc for TomlDoc {
                 })?],
                 None => return Err(EditError::NotACollection),
             },
+            Edit::Wrap { path } => match self.locate(path) {
+                Some(Node::Value(value)) => {
+                    let span = span(value.span())?;
+                    let mut text = self.text.clone();
+                    text.replace_range(span.clone(), &format!("[{}]", &self.text[span]));
+                    vec![text]
+                }
+                _ => return Err(EditError::NotACollection),
+            },
         })
     }
 }

@@ -3,9 +3,9 @@
 
 use crate::posto::definition::data_format;
 use crate::project::adapter::DerivedConfig;
-use crate::project::astro::collections::{collection_entry, data_files};
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::project::schemas::content_config::{CollectionSource, ContentConfig, Location};
+use crate::project::schemas::entries::collection_entry;
 use crate::project::schemas::fields::{
     derived_diagnostic, unread_schema, unresolved_location, FieldResolver,
 };
@@ -108,8 +108,8 @@ fn only_file(location: &Location) -> Option<String> {
     }
 }
 
-/// A collection's entry in the config. `None` when its files are data with an
-/// entry each, which only its schema is kept of.
+/// A collection's entry in the config. `None` when its files hold neither text nor
+/// data.
 fn entry_of(declared: &Declared, fields: Vec<Field>) -> Option<Collection> {
     let Declared { name, source, .. } = declared;
     let Some(path) = only_file(&source.location) else {
@@ -224,21 +224,16 @@ impl Library {
                 schemas.push(CollectionSchema {
                     name: name.clone(),
                     fields,
-                    files: match entry {
-                        Some(_) => None,
-                        None => data_files(name, source),
-                    },
                 });
             }
             content.extend(entry.map(|entry| {
-                let name = declared.extension.filter(|_| entry.extension.is_none());
-                let name = name.map(|extension| format!("{{primary}}.{extension}"));
+                let usual = declared.extension.filter(|_| entry.extension.is_none());
+                let name = usual.map(|extension| format!("{{primary}}.{extension}"));
                 Collection {
                     pages: declared.pages.clone(),
-                    filename_fallback: match entry.filename_fallback {
-                        Some(usual) => name.or(Some(usual)),
-                        None => None,
-                    },
+                    filename_fallback: name
+                        .filter(|_| entry.filename_fallback.is_some())
+                        .or(entry.filename_fallback),
                     ..entry
                 }
             }));

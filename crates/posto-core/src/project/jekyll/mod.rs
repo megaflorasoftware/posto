@@ -17,7 +17,7 @@ use crate::project::layout::SiteLayout;
 use crate::project::page_names::PageNames;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
-use crate::types::{ProjectIo, SiteConfig};
+use crate::types::{Field, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset, Utc};
 use config::{
     jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part, CONFIGS,
@@ -167,6 +167,12 @@ impl ContentSource for JekyllAdapter {
                 if !name.starts_with(DATED) {
                     name.insert_str(0, DATED);
                 }
+            }
+            let has_words = |field: &&mut Field| {
+                matches!(field.name.as_str(), "categories" | "tags") && field.is_list()
+            };
+            for field in collection.fields.iter_mut().filter(has_words) {
+                field.options.words = Some(true);
             }
         }
     }

@@ -40,7 +40,7 @@
 
 use crate::data_entries::{
     delete_data_document_entry, gone_message, merge_data_documents, save_data_document,
-    save_data_document_over, MergedDocument,
+    save_data_document_over, whole_entry, MergedDocument,
 };
 use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
@@ -220,7 +220,8 @@ pub fn save(
     content: &str,
     entry: Option<&DataEntryRef>,
 ) -> Result<SaveOutcome, String> {
-    match entry {
+    let whole = whole_entry(path, [base, content]);
+    match entry.or(whole.as_ref()) {
         Some(entry) => save_data_document(path, base, content, entry),
         None => save_text_file(path, base, content),
     }
@@ -234,7 +235,8 @@ pub fn save_over(
     content: &str,
     entry: Option<&DataEntryRef>,
 ) -> Result<(), String> {
-    match entry {
+    let whole = whole_entry(path, [base, content]);
+    match entry.or(whole.as_ref()) {
         Some(entry) => match save_data_document_over(path, base, content, entry)? {
             Some(merged) if merged.gone => Err(gone_message(path)),
             _ => Ok(()),
@@ -695,7 +697,8 @@ impl CurrentFile {
                 };
                 let base = self.bases.insert(path.to_string(), disk.clone());
                 let base = base.unwrap_or_default();
-                let merged = match &entry {
+                let whole = whole_entry(path, [&base, &ours]);
+                let merged = match entry.as_ref().or(whole.as_ref()) {
                     Some(entry) => {
                         let both = Both::KeepOurs;
                         merge_data_documents(&base, &ours, &disk, entry, both)

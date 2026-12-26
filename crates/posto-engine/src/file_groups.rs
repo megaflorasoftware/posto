@@ -7,14 +7,24 @@ use posto_core::project::data_document::{
     collection_entries, data_entry_values, is_positional, parse_data_document,
 };
 use posto_core::project::entry_identity::identify;
+use posto_core::schema::matching::{has_other_types, match_entry};
 use posto_core::schema::names::texts_by_name;
 use posto_core::{Collection, DataEntryRef, FileEntry, FileGroup, SiteConfig};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-/// The backend's folder listing for `root`. Blocks.
-pub fn load_physical_groups(root: &str) -> Result<Vec<FileGroup>, String> {
-    posto_backend::fs::list_files(root.to_string())
+/// The backend's folder listing for `root`, with the files that the site's
+/// collections have. Blocks.
+pub fn load_physical_groups(root: &str, config: &SiteConfig) -> Result<Vec<FileGroup>, String> {
+    let has_others = has_other_types(config);
+    let is_entry = |path: &str| {
+        let entry = has_others
+            .then(|| match_entry(config, root, path))
+            .flatten();
+        // The entries of a data file, or the one that it is, have a group.
+        entry.is_some_and(|entry| entry.data_file.is_none())
+    };
+    posto_backend::fs::list_entry_files(root.to_string(), &is_entry)
 }
 
 /// One group per data-document collection, each entry a sidebar file.

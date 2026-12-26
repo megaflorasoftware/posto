@@ -4,7 +4,7 @@
 use super::EntryPlace;
 use crate::data_entries::{
     create_data_document_entry, delete_data_document_entry, document_format, gone_message,
-    save_data_document_over, MergedDocument,
+    save_data_document_over, whole_entry, MergedDocument,
 };
 use crate::entry_files::{self, deletion, rename_entries, translation_renames};
 use crate::file_actions::{
@@ -115,6 +115,10 @@ pub fn form_fields(
 /// page, but the user's edit wins in the lines that both changed. Returns what
 /// the file has now.
 pub fn save_file(path: String, base: String, content: String) -> Result<String, String> {
+    if let Some(whole) = whole_entry(&path, [&base, &content]) {
+        let merged = save_data_document_over(&path, &base, &content, &whole)?;
+        return Ok(merged.map_or(content, |merged| merged.text));
+    }
     match save_text_file(&path, &base, &content)? {
         SaveOutcome::Saved => Ok(content),
         SaveOutcome::Merged(merged) => Ok(merged),
@@ -331,7 +335,7 @@ pub fn follow_filename_template(
         return Ok(rename(&root, &config, project, path, Ok(None), &[]));
     }
     let project = &Project::from(detect_project(&root, &NativeIo)?);
-    let groups = load_physical_groups(&root)?;
+    let groups = load_physical_groups(&root, &config)?;
     let open = Some(path.as_str());
     let to = match rename_for_template(&root, open, &path, &content, &config, &groups, project) {
         TemplateRename::None => Ok(None),
@@ -349,7 +353,7 @@ pub fn rename_entry(
     path: String,
     filename: String,
 ) -> Result<RenamedEntry, String> {
-    let groups = load_physical_groups(&root)?;
+    let groups = load_physical_groups(&root, &config)?;
     let project = &project;
     let to = match rename_open_filename(&root, Some(&path), &filename, &config, &groups, project) {
         FilenameRename::Unchanged => Ok(None),
@@ -397,7 +401,7 @@ pub struct DeletionQuestion {
 
 pub fn entry_deletion(root: String, config: SiteConfig, file: FileEntry) -> EntryDeletion {
     let mut found = deletion(&root, &config, &file);
-    let groups = load_physical_groups(&root).unwrap_or_default();
+    let groups = load_physical_groups(&root, &config).unwrap_or_default();
     let links = |site: &LinkedSite| linked_from(site, &found.file);
     found.linked_from = with_links(&root, &config, &groups, links).unwrap_or_default();
     let question = found.question();

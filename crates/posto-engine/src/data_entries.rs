@@ -11,9 +11,9 @@ use posto_backend::save::{merge, merge_over, save_text_file, SaveOutcome};
 use posto_core::document::EditableDoc;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
-    append_data_entry, append_positional_entry, collection_entries, data_entry_values,
-    is_positional, parse_data_document, remove_data_entry, serialize_data_document,
-    DataEntryLocator, DocumentFormat, ParsedDataDocument,
+    append_data_entry, append_positional_entry, collection_entries, data_document_format,
+    data_entry_values, is_positional, parse_data_document, remove_data_entry,
+    serialize_data_document, DataEntryLocator, DocumentFormat, ParsedDataDocument,
 };
 use posto_core::project::entry_identity::{find_entry, identify, NAMES};
 use posto_core::project::entry_merge::{entry_edits, Both};
@@ -412,6 +412,30 @@ pub fn merge_data_documents(
     })
 }
 
+/// The entry that a data file is as a whole, for its versions to be merged by
+/// what they say: two that are merged by line can say something else, or
+/// nothing. `None` for any other file, and for one that isn't an object.
+pub(crate) fn whole_entry(path: &str, versions: [&str; 2]) -> Option<DataEntryRef> {
+    let format = match data_document_format(path)? {
+        DocumentFormat::Json => DataFormat::Json,
+        DocumentFormat::Yaml => DataFormat::Yaml,
+        DocumentFormat::Toml => DataFormat::Toml,
+    };
+    let is_object = |text: &str| {
+        let parsed = parse_data_document(text, document_format(format));
+        parsed
+            .current_value()
+            .is_some_and(|value| value.is_object())
+    };
+    versions.into_iter().all(is_object).then(|| DataEntryRef {
+        collection: String::new(),
+        id: String::new(),
+        path: Vec::new(),
+        format,
+        identity: Default::default(),
+    })
+}
+
 /// Saves a data document edited from `base`, as [`save_text_file`] does. Blocks.
 pub fn save_data_document(
     path: &str,
@@ -531,7 +555,13 @@ mod tests {
     #[test]
     fn a_folder_of_many_data_files_has_no_collection_for_each() {
         let names: Vec<String> = (0..20).map(|n| format!("locales/{n}.yml")).collect();
-        let files: Vec<_> = names.iter().map(|name| (name.as_str(), "a: b\n")).collect();
+        let alike: Vec<_> = names.iter().map(|name| (name.as_str(), "a: b\n")).collect();
+        let found = collections(&alike);
+        assert_eq!(found.len(), 1);
+        assert_eq!((&*found[0].name, &found[0].data_file), ("locales", &None));
+        let texts: Vec<String> = (0..20).map(|n| format!("a{n}: b\n")).collect();
+        let files = names.iter().zip(&texts);
+        let files: Vec<_> = files.map(|(name, text)| (&**name, &**text)).collect();
         assert_eq!(collections(&files), []);
         // Nor has a folder of them for each page.
         assert_eq!(collections(&[("comments/hello/1.yml", "by: Ada\n")]), []);
