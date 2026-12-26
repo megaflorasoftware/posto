@@ -60,11 +60,14 @@ pub struct SiteLayout {
     pub files: Vec<StaticFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_folders: Vec<SourceFolder>,
-    /// What the text of a page has to put before the address of a static file:
-    /// `/docs` for a site that isn't at the top of its domain, unless its
-    /// framework adds that.
+    /// What the address of a static file starts with: `/docs` for a site that
+    /// isn't at the top of its domain, unless its framework adds that.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base: String,
+    /// Whether what shows the site's documents puts `base` there itself. Then
+    /// it's understood in an address, and not written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adds_base: bool,
     /// Whether a page that is a folder's `index` has the images in it, and
     /// refers to them by their path from there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -166,6 +169,7 @@ impl SiteLayout {
             files: Vec::new(),
             source_folders: Vec::new(),
             base: String::new(),
+            adds_base: false,
             page_files: false,
             section_pages: false,
             index_names: Vec::new(),
@@ -186,8 +190,9 @@ impl SiteLayout {
     pub fn url_of(&self, root: &str, file: &str) -> Option<String> {
         let (root, file) = (root.replace('\\', "/"), file.replace('\\', "/"));
         let path = relative_to_site(root.trim_end_matches('/'), &file)?;
+        let base = if self.adds_base { "" } else { &self.base };
         if let Some(file) = self.files.iter().find(|file| file.path == path) {
-            return Some(format!("{}{}", self.base, encode_path(&file.url)));
+            return Some(format!("{base}{}", encode_path(&file.url)));
         }
         // Windows also finds the folder in another case.
         let in_other_case = |folder: &&StaticFolder| {
@@ -202,7 +207,7 @@ impl SiteLayout {
         })?;
         let inner = path[folder.path.len()..].trim_start_matches('/');
         let address = format!("{}/{inner}", folder.url);
-        Some(format!("{}{}", self.base, encode_path(&address)))
+        Some(format!("{base}{}", encode_path(&address)))
     }
 
     /// Whether a file with this name is the page of its section.

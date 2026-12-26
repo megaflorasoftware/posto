@@ -1252,11 +1252,16 @@ impl<'m, 'a> Evaluator<'m, 'a> {
         }
     }
 
-    /// The path of `new URL('./posts', import.meta.url)`.
+    /// The path of `new URL('./posts', import.meta.url)`, or of the file's own
+    /// folder, which is `import.meta.dirname`.
     pub fn file_url(&self, value: &Value<'a>) -> Option<String> {
         let Value::Node(node) = value else {
             return None;
         };
+        let span = super::ast::GetSpan::span(node.expression);
+        if node.scope.module.text(span) == "import.meta.dirname" {
+            return Some(node.scope.path.rsplit_once('/')?.0.to_string());
+        }
         let Expression::NewExpression(new) = node.expression else {
             return None;
         };

@@ -533,6 +533,21 @@ pub struct Collection {
     /// One physical data document stores many logical entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_file: Option<DataFile>,
+    /// Where a content library's conventions put the pages of entries, for its
+    /// own [`EntryIdSource`](crate::project::entry_ids::EntryIdSource) and
+    /// routes. Empty when it has none for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PageFolder>,
+}
+
+/// A folder of entries, and what the addresses of their pages start with
+/// instead of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageFolder {
+    /// Relative to the site, with the slash after it. What `.posto/` moves a
+    /// collection to isn't in it any more.
+    pub path: String,
+    pub url: String,
 }
 
 /// A JSON object kept in source order.

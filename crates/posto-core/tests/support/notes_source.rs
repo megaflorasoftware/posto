@@ -2,13 +2,14 @@
 //! a line for each collection: its name and folder, and the collection that
 //! `related` refers to.
 
-use posto_core::body_syntax::{TemplateSyntax, UnknownSyntax};
+use posto_core::body_syntax::TemplateSyntax;
 use posto_core::project::adapter::{DerivedConfig, InvalidationRule, InvalidationScope};
 use posto_core::project::content_source::{
     BodyFile, Capabilities, ContentSource, NewEntry, SchemaSources, StartingContent,
 };
 use posto_core::project::detect::Marker;
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
+use posto_core::project::nuxt_content::MDC;
 use posto_core::project::routes::{FileRoute, SiteFiles};
 use posto_core::schema::matching::match_entry;
 use posto_core::{
@@ -22,12 +23,6 @@ const CONFIG: &str = "notes.config";
 pub struct Notes;
 
 pub static NOTES: Notes = Notes;
-
-/// The syntax of MDC, which Vue's components have in Markdown.
-pub static MDC: UnknownSyntax = UnknownSyntax {
-    blocks: &[r"(:{2,})[a-zA-Z][\w-]*(?:\{.*\})?\s*$"],
-    inline: &[r":[a-zA-Z][\w-]*(?:\[[^\]\n]*\](?:\{[^}\n]*\})?|\{[^}\n]*\})"],
-};
 
 /// `notes:` and the number that a file starts with, or its `key`.
 #[derive(Debug)]

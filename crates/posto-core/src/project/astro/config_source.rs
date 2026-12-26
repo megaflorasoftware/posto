@@ -5,12 +5,13 @@
 use crate::js::ast::{Arena, ExportName};
 use crate::js::eval::{Evaluator, Properties, Value};
 use crate::js::modules::Modules;
-use crate::posto::annotations::media_source_from_description;
-use crate::project::astro::config::{major_version, old_ids, OldIds};
-use crate::project::astro::content_config::{
-    site_path, CollectionSource, ContentConfig, ImageField, Location, ReferenceField,
-};
+use crate::project::astro::config::{old_ids, OldIds};
 use crate::project::js_config::config_options;
+use crate::project::package_json::major_version;
+use crate::project::schemas::content_config::{
+    site_path, CollectionSource, ContentConfig, Location,
+};
+use crate::project::schemas::{IMAGE, REFERENCE};
 use crate::types::{Collection, ProjectIo};
 use crate::zod::{self, Framework, Schema, Version, ZodReader};
 use serde_json::{json, Value as Json};
@@ -22,10 +23,6 @@ const LOADERS: &[&str] = &["astro/loaders"];
 const STARLIGHT: &[&str] = &["@astrojs/starlight/loaders"];
 /// Where Astro's own `z` comes from, besides [`CONTENT`].
 const ASTRO_ZOD: &[&str] = &["astro/zod", "astro:schema"];
-/// Keys of the schemas that `reference()` and `image()` make here. Those that
-/// Astro generates don't tell them from other schemas.
-const REFERENCE: &str = "x-reference";
-const IMAGE: &str = "x-image";
 
 /// Astro's own config, in the order Astro looks for it.
 pub const ASTRO_CONFIGS: [&str; 6] = [
@@ -304,8 +301,7 @@ impl<'a> CollectionReader<'_, '_, 'a> {
             let schema = reader.schema(&schema);
             let mut flags = self.config.regex_flags.borrow_mut();
             flags.extend(reader.regex_flags());
-            add_places(&schema, &mut source);
-            source.schema = Some(schema);
+            source.set_schema(schema);
         } else if options.may_have("schema") {
             source.schema = Some(json!({ zod::UNKNOWN: {} }));
         }
@@ -488,24 +484,4 @@ fn packaged(value: &Value) -> Option<String> {
         true => place,
         false => format!("{name} from {place}"),
     })
-}
-
-/// Records where a schema has references and images.
-fn add_places(schema: &Json, source: &mut CollectionSource) {
-    zod::walk(schema, &mut |place, schema| {
-        if let Some(Json::String(collection)) = schema.get(REFERENCE) {
-            source.references.push(ReferenceField {
-                path: place.path.clone(),
-                collection: collection.clone(),
-            });
-        }
-        if schema.contains_key(IMAGE) && !place.path.is_empty() {
-            let mut descriptions = place.descriptions.iter();
-            source.images.push(ImageField {
-                path: place.path.clone(),
-                writable: !place.in_list,
-                media_source: descriptions.find_map(|text| media_source_from_description(text)),
-            });
-        }
-    });
 }

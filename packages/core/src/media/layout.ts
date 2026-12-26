@@ -24,6 +24,9 @@ export interface SiteLayout {
   sourceFolders?: Array<{ path: string; url?: string }>;
   /** What a page puts before the address of a static file: `/docs`. */
   base?: string;
+  /** What shows the documents puts `base` there itself, so it's understood in
+   * an address and not written. */
+  addsBase?: boolean;
   /** A page that is a folder's `index` has the images in it, and refers to them
    * by their path from there. */
   pageFiles?: boolean;
@@ -81,7 +84,7 @@ function encodePath(path: string): string {
 /** The address a page uses for the file at `path`, relative to the site,
  * escaped. Null when the site doesn't serve it as it is. */
 export function staticAddress(layout: SiteLayout, path: string): string | null {
-  const base = layout.base ?? "";
+  const base = layout.addsBase ? "" : (layout.base ?? "");
   const single = layout.files?.find((file) => file.path === path);
   if (single) return base + encodePath(single.url);
   const [folder] = layout.staticFolders

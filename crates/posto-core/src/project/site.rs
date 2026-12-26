@@ -205,7 +205,8 @@ impl Project {
     }
 
     pub fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
-        let layout = self.framework.layout(root, io);
+        let mut layout = self.framework.layout(root, io);
+        layout.adds_base |= self.sources.iter().any(|source| source.adds_base());
         match self.generated_paths(root, io) {
             paths if paths.is_empty() => layout,
             paths => layout.outside(&paths),
@@ -493,16 +494,24 @@ impl Project {
         path: &str,
         components: &ProjectComponents,
     ) -> BodySyntax {
-        // Whatever the site is built with, templates are more than text.
-        let Some(source) = source else {
-            return BodySyntax::for_markdown(path, TemplateSyntax::ANY, None);
+        let syntax = |source: &dyn ContentSource| {
+            let own = components.0.get(source.name());
+            source.body_syntax(&BodyFile {
+                root: site.root,
+                path,
+                shortcodes: &own.map(|own| own.shortcodes.clone()).unwrap_or_default(),
+                io: site.io,
+            })
         };
-        let own = components.0.get(source.name());
-        source.body_syntax(&BodyFile {
-            root: site.root,
-            path,
-            shortcodes: &own.map(|own| own.shortcodes.clone()).unwrap_or_default(),
-            io: site.io,
+        source.map(syntax).unwrap_or_else(|| {
+            let mut libraries = self.sources.iter();
+            BodySyntax {
+                // A library can use the file all the same, where Posto couldn't
+                // tell that it does.
+                unknown: libraries.find_map(|source| syntax(*source).unknown),
+                // Whatever the site is built with, templates are more than text.
+                ..BodySyntax::for_markdown(path, TemplateSyntax::ANY, None)
+            }
         })
     }
 

@@ -56,9 +56,18 @@ export function scanUnknownBlock(source: string, tags: TemplateTags): string | n
   if (!match) return null;
   if (match[1] === undefined) return lines[0];
   let isCode = false;
+  // Blocks in it that the same line ends.
+  let inside = 0;
   for (let at = 1; at < lines.length; at += 1) {
-    if (/^\s*(```|~~~)/.test(lines[at])) isCode = !isCode;
-    if (!isCode && lines[at].trimEnd() === match[1]) return lines.slice(0, at + 1).join("\n");
+    const line = lines[at].trim();
+    if (/^(```|~~~)/.test(line)) isCode = !isCode;
+    if (isCode) continue;
+    if (line === match[1]) {
+      if (inside === 0) return lines.slice(0, at + 1).join("\n");
+      inside -= 1;
+    } else if (matchAny(tags.unknown?.blocks, line)?.[1] === match[1]) {
+      inside += 1;
+    }
   }
   return source;
 }

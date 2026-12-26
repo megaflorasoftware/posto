@@ -10,10 +10,7 @@ pub mod collections;
 mod components;
 mod config;
 pub mod config_source;
-pub mod content_config;
-pub mod json_schema;
 mod routes;
-mod source_schema;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
@@ -25,8 +22,10 @@ use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, SiteFiles};
+pub use crate::project::schemas::{content_config, json_schema};
+use crate::project::schemas::{fields::report_unread, SCRIPTS};
 use crate::types::{ProjectIo, SiteConfig};
-use collections::{build_astro_config, report_unread, settle_references};
+use collections::{build_astro_config, settle_references, RUN_ASTRO};
 pub use components::ASTRO_COMPONENT_BLOCKS;
 use config::{astro_config, astro_layout, astro_output, astro_server};
 use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_CONFIGS};
@@ -74,22 +73,6 @@ pub fn load_astro_derived_config(
 }
 
 const GENERATED_SCHEMAS: &str = ".astro/collections";
-
-/// The site's scripts, and the settings that say what an import means. The
-/// configs, the components' props and the pages' paths can take something from
-/// any of them, wherever the site's source folder is.
-const SCRIPTS: [&str; 10] = [
-    "**.ts",
-    "**.tsx",
-    "**.mts",
-    "**.cts",
-    "**.js",
-    "**.jsx",
-    "**.mjs",
-    "**.cjs",
-    "tsconfig.json",
-    "jsconfig.json",
-];
 
 pub struct AstroAdapter;
 
@@ -207,7 +190,7 @@ impl ContentSource for AstroAdapter {
 
     fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
         settle_references(config);
-        report_unread(config);
+        report_unread(config, Some(RUN_ASTRO));
     }
 
     fn capabilities(&self) -> Capabilities {

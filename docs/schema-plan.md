@@ -70,14 +70,10 @@ today still means the same later. Versions, dots in keys, `indexName` and
 In this order, each read from its config without running it, with the reader for
 Zod schemas that Astro's fallback uses:
 
-1. **Nuxt Content 3** (`content.config.ts`). It has conventions for routes, so
-   it answers for those of its collections (`ContentSource::entry_routes`).
+1. **Nuxt Content 3** is built: see `schema-architecture.md`.
 2. **Content Collections** and **Velite**: Zod-like schemas, used with Next.js,
    SvelteKit and others.
 3. **Fumadocs** (`source.config.ts`).
-
-Component syntax that Posto doesn't know, such as Vue components in Markdown, is
-kept as it is and shown as such (`UnknownSyntax`).
 
 ## Not planned
 

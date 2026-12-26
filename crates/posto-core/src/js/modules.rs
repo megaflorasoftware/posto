@@ -59,19 +59,34 @@ pub struct Located {
     pub local: Option<String>,
 }
 
+/// What packages export, in Posto's words: their names and the source of a
+/// module each.
+pub type Packages = &'static [(&'static str, &'static str)];
+
+/// What the path of such a package's module starts with.
+const PACKAGE: &str = "package:";
+
 /// The modules of a project, each read and parsed once.
 pub struct Modules<'a> {
     arena: &'a Arena,
     io: &'a dyn ProjectIo,
+    packages: Packages,
     files: RefCell<HashMap<String, Option<Module<'a>>>>,
     aliases: RefCell<HashMap<String, Rc<Aliases>>>,
 }
 
 impl<'a> Modules<'a> {
     pub fn new(arena: &'a Arena, io: &'a dyn ProjectIo) -> Self {
+        Self::with_packages(arena, io, &[])
+    }
+
+    /// Those of a project where the source of these packages is known. Of any
+    /// other package, only its name is.
+    pub fn with_packages(arena: &'a Arena, io: &'a dyn ProjectIo, packages: Packages) -> Self {
         Modules {
             arena,
             io,
+            packages,
             files: RefCell::default(),
             aliases: RefCell::default(),
         }
@@ -81,11 +96,24 @@ impl<'a> Modules<'a> {
         self.arena
     }
 
+    fn package(&self, path: &str) -> Option<&'static str> {
+        let name = path.strip_prefix(PACKAGE)?;
+        let mut packages = self.packages.iter();
+        packages
+            .find(|(known, _)| *known == name)
+            .map(|(_, source)| *source)
+    }
+
     /// A script file, or the frontmatter of an `.astro` component. `None` when
     /// it can't be read or isn't either.
     pub fn module(&self, path: &str) -> Option<Module<'a>> {
         if let Some(module) = self.files.borrow().get(path) {
             return *module;
+        }
+        if let Some(source) = self.package(path) {
+            let module = Some(Module::parse(self.arena, "package.ts", source));
+            self.files.borrow_mut().insert(path.to_string(), module);
+            return module;
         }
         let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
         let is_astro = extension == "astro";
@@ -145,6 +173,10 @@ impl<'a> Modules<'a> {
     pub fn resolve(&self, from: &str, spec: &str) -> Option<String> {
         // Bundler queries: `./icon.svg?raw`.
         let spec = spec.split('?').next().unwrap_or(spec);
+        let package = format!("{PACKAGE}{spec}");
+        if self.package(&package).is_some() {
+            return Some(package);
+        }
         let dir = parent(from);
         if is_relative(spec) {
             return self.file_at(&join_path(dir, spec));

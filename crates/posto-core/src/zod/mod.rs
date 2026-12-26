@@ -49,6 +49,24 @@ pub trait Framework<'a> {
     /// The schema of a value that's the framework's own, such as a call of
     /// Astro's `reference()`.
     fn schema(&self, evaluator: &Evaluator<'_, 'a>, value: &Value<'a>) -> Option<Schema>;
+
+    /// The schema that a function of the framework's is given and gives back,
+    /// maybe with more to it, such as Nuxt Content's `property()`.
+    fn passes_on(&self, _value: &Value<'a>) -> Option<Node<'a>> {
+        None
+    }
+
+    /// Applies a method that the framework adds to schemas. `false` when it isn't
+    /// one.
+    fn method(
+        &self,
+        _evaluator: &Evaluator<'_, 'a>,
+        _schema: &mut Schema,
+        _name: &str,
+        _args: &[Node<'a>],
+    ) -> bool {
+        false
+    }
 }
 
 /// Where [`walk`] is in an entry.
@@ -488,6 +506,9 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
             read.transforms = matches!(value, Value::Call(..));
             return read;
         }
+        if let Some(schema) = self.framework.passes_on(value) {
+            return self.read(&self.evaluator.value(&schema));
+        }
         match value {
             Value::Call(callee, args) => match self.function(callee) {
                 Some(function) => self.constructor(&function, args),
@@ -903,6 +924,9 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
     /// A schema made by a method of another one.
     fn method(&self, mut read: Read, name: &str, args: &[Node<'a>]) -> Read {
         let version = read.version;
+        if (self.framework).method(self.evaluator, &mut read.schema, name, args) {
+            return read;
+        }
         let value = |index: usize| args.get(index).map(|arg| self.evaluator.value(arg));
         let other = || match value(0) {
             Some(value) => self.read(&value),

@@ -1,11 +1,14 @@
-//! What a site's content config says that Astro's generated schemas don't:
-//! where each collection's files are, what its references point at, and which
-//! of its strings are images.
+//! What a site's content config says of its collections: where the files of each
+//! are, what they have in them, what references point at, and which strings are
+//! images. Astro's generated schemas have only the second.
 //!
-//! [`crate::project::astro::config_source`] fills it from the config's source. It serializes, so
-//! something that runs the config can fill it instead, and save the result for
-//! a device that can't.
+//! [`crate::project::astro::config_source`] and the content libraries fill it from
+//! the config's source. It serializes, so something that runs the config can fill
+//! it instead, and save the result for a device that can't.
 
+use crate::posto::annotations::media_source_from_description;
+use crate::project::schemas::{IMAGE, REFERENCE};
+use crate::zod;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -70,6 +73,27 @@ impl CollectionSource {
         Self::new(Location::Unresolved {
             reason: reason.into(),
         })
+    }
+
+    /// Sets what an entry has, with where that has references and images.
+    pub(crate) fn set_schema(&mut self, schema: Value) {
+        zod::walk(&schema, &mut |place, schema| {
+            if let Some(Value::String(collection)) = schema.get(REFERENCE) {
+                self.references.push(ReferenceField {
+                    path: place.path.clone(),
+                    collection: collection.clone(),
+                });
+            }
+            if schema.contains_key(IMAGE) && !place.path.is_empty() {
+                let mut descriptions = place.descriptions.iter();
+                self.images.push(ImageField {
+                    path: place.path.clone(),
+                    writable: !place.in_list,
+                    media_source: descriptions.find_map(|text| media_source_from_description(text)),
+                });
+            }
+        });
+        self.schema = Some(schema);
     }
 }
 

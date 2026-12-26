@@ -40,7 +40,8 @@ to ask:
   `SiteConfig.sources` says which that is, for collections of libraries. One that
   isn't in it, such as what `.posto/` defines, and a file in no collection, are
   the framework's own source's. If the framework has none, there's a plain default:
-  every template syntax is kept, and there are no IDs or names.
+  every template syntax is kept, with the component syntax of any library, and
+  there are no IDs or names.
 - What's about the site goes to the framework.
 - What a change affects, what tools write, and the pages of entries are added up.
 
@@ -359,7 +360,8 @@ What each has to say. Of a framework:
   and phones alike.
 - **Layout** (`SiteLayout`): the static folders and the public URL of each
   (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
-  source media folders, the base path that references need, whether a page
+  source media folders, the base path that references need, unless a source adds
+  that to documents itself (`adds_base`), whether a page
   has the files beside its `index`, and whether an `_index` file is the page of
   its section. `reference` turns a file into what a
   document writes for it, and `files_at` turns an address into the files it can
@@ -402,6 +404,8 @@ And of a content source:
   and can on the site's files. Syntax that Posto doesn't know at all, such as
   `::card` in MDC, is an `UnknownSyntax`: patterns for where it starts and ends, by
   which the desktop and the phones keep it byte for byte and show its source.
+- **Base path:** whether the source puts the site's base path before the images of a
+  document (`adds_base`). Then it's understood in an address, and never written.
 - **Components:** the ones a document can use, with their props as fields.
   Astro's come from component files, Hugo's from shortcode templates, and
   Eleventy's from the functions its config adds. `project::js_components` reads
@@ -418,7 +422,10 @@ And of a content source:
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.
 - **For a library**, also the pages that its conventions make (`entry_routes`) and
-  what it writes (`generated_paths`).
+  what it writes (`generated_paths`). What it needs to know again for the address
+  or ID of an entry is in `Collection.pages`: a folder of the site, and what the
+  addresses of its pages start with. A collection that `.posto/` moves isn't in that
+  folder any more, so nothing is claimed for it.
 
 `ProjectIo::front_matter` is how adapters read entries. The desktop remembers
 what it read until the file changes, so deriving fields, listing files and
@@ -428,6 +435,22 @@ Skipped folders have one definition too, `project::folders`. `node_modules` is
 skipped anywhere, and `build`, `dist` and the like only where a project has its
 own files, unless its framework has pages there (`has_pages_in`). Deeper down
 they're content.
+
+## Schemas in a config
+
+`project::schemas` has what Astro and the content libraries share: what a config
+says of a collection (`content_config`), the fields of a JSON Schema
+(`json_schema`), what the source leaves open (`source_schema`), and the notices
+about that (`fields`). `library` builds a library's collections from it. Only that
+one asks `astro::collections` which files make a collection that's listed, so that
+data files are treated the same everywhere.
+
+`posto_core::zod` reads the schemas. Through `zod::Framework` a library says which
+packages have zod, what its own functions stand for (`schema`), which of them give
+back the schema they're given (`passes_on`), and which methods it adds (`method`).
+Functions of a package that are zod themselves are easier to write as that: a
+library gives `js::modules::Modules` its own short source for the package. A
+package's code is never read from the site.
 
 ## Astro
 
@@ -489,6 +512,23 @@ placeholder in the content folder when it does. Its tests compare with what Hugo
 sections are folders, as Hugo's are, but it has no archetypes, cascades or
 mounts, so it doesn't share Hugo's code for content. Zola passes over pages that
 lack what their section sorts by, which `starting_content` and the routes know.
+
+## Nuxt Content
+
+`project::nuxt_content` reads `content.config.ts`, and those of the layers in the
+site. `paths` has the rules by which Nuxt Content makes a path of a file's name,
+npm `slugify` included. That path is an entry's ID, as `queryCollection().path()`
+asks for it, and the address of its page, which is never certain: a page is there if
+the site's components show it. Nuxt Content takes what's before the first `*` of a
+glob for a folder, and finds nothing where it isn't one.
+
+Nuxt Content doesn't check files, so a schema's `required` only says what the site
+counts on. It isn't for what Nuxt Content fills in itself, such as the title.
+`navigation` is a switch or an object. It's marked `inferred`, which fits it to each
+file.
+
+Its own docs, and those of Nuxt and Nuxt UI, were read and saved as a test: Posto's
+patterns for MDC take the same blocks as `remark-mdc`.
 
 ## Eleventy and Jekyll
 

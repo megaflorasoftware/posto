@@ -121,19 +121,32 @@ impl UnknownBlock {
     /// How long the block at the start of `src` is.
     fn length(&self, src: &str) -> Option<usize> {
         let first = src.split('\n').next()?;
-        let mut patterns = self.0.iter();
-        let found = patterns.find_map(|pattern| pattern.captures(first))?;
+        let starts = |line: &str| {
+            let mut patterns = self.0.iter();
+            let found = patterns.find_map(|pattern| pattern.captures(line))?;
+            Some(found.get(1).map(|close| close.as_str().to_string()))
+        };
         let mut end = first.len();
-        let Some(close) = found.get(1) else {
+        let Some(close) = starts(first)? else {
             return Some(end);
         };
         let mut is_code = false;
+        // Blocks in it that the same line ends.
+        let mut inside = 0;
         for line in src[end..].split('\n').skip(1) {
             end += 1 + line.len();
             let text = line.trim_start();
             is_code ^= text.starts_with("```") || text.starts_with("~~~");
-            if !is_code && line.trim_end() == close.as_str() {
-                return Some(end);
+            if is_code {
+                continue;
+            }
+            if line.trim() == close {
+                if inside == 0 {
+                    return Some(end);
+                }
+                inside -= 1;
+            } else if text.starts_with(&close) && starts(text) == Some(Some(close.clone())) {
+                inside += 1;
             }
         }
         // Nobody knows where it ends, so nothing after it is touched.

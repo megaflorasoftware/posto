@@ -37,7 +37,7 @@ For typed forms, new entries, and references, [describe the collections](/framew
 }
 ```
 
-The exception is a site with a content library that Posto can read, whose collections it finds by itself. There are none yet.
+The exception is a site with a content library that Posto can read, whose collections it finds by itself: [Nuxt Content](/frameworks/nuxt-content/).
 
 ## Preview
 

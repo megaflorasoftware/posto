@@ -102,6 +102,10 @@ export default defineConfig({
             { label: "Zola sites", slug: "frameworks/zola" },
             { label: "Next.js, Nuxt, and other apps", slug: "frameworks/app-frameworks" },
             {
+              label: "Content libraries",
+              items: [{ label: "Nuxt Content", slug: "frameworks/nuxt-content" }],
+            },
+            {
               label: "Describing collections",
               slug: "frameworks/describing-collections",
             },

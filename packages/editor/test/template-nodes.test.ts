@@ -76,14 +76,23 @@ describe("template tags", () => {
       openings: [],
       verbatim: [],
       unknown: {
-        blocks: [String.raw`(:{2,})[a-zA-Z][\w-]*(?:\{.*\})?\s*$`],
-        inline: [String.raw`:[a-zA-Z][\w-]*(?:\[[^\]\n]*\](?:\{[^}\n]*\})?|\{[^}\n]*\})`],
+        blocks: [
+          String.raw` {0,3}(:{2,})[a-zA-Z][\w-]*(?:\[[^\]\n]*\])?(?:\{(?:"[^"\n]*"|'[^'\n]*'|[^}"'\n])*\})?[ \t]*$`,
+        ],
+        inline: [
+          String.raw`:[a-zA-Z][\w-]*(?:\[[^\]\n]*\](?:\{(?:"[^"]*"|'[^']*'|[^}"'])*\})?|\{(?:"[^"]*"|'[^']*'|[^}"'])*\}(?:\[[^\]\n]*\])?)`,
+          String.raw`\[[^\[\]\n]*\]\{(?:"[^"]*"|'[^']*'|[^}"'])*\}`,
+          String.raw`\{\s*(?:[.#][\w-]|:?[a-zA-Z@][\w:.-]*=)(?:"[^"]*"|'[^']*'|[^}"'])*\}`,
+        ],
       },
     };
     const card = "::card{to='a_b_c'}\n---\nicon: a_b\n---\n\n#title\n__a__\n\n```\n::\n```\n::";
     const inline = ':icon{name="a_b_c"}';
+    const nested = "::a\n::b\nText\n::\n  ::c\n  ::\n::";
     for (const [text, found] of [
       [card, [card]],
+      [`${nested}\n\nafter`, [nested]],
+      ["A [span]{.a_b} and **bold**{#x}.", ["[span]{.a_b}", "{#x}"]],
       [`Before\n\n${card}\n\nafter`, [card]],
       [`An ${inline} at 12:30, note: this.`, [inline]],
       ["::card\n\nSome *text*", ["::card\n\nSome *text*"]],
