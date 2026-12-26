@@ -21,9 +21,12 @@ pub(crate) fn eleventy_routes(site: &SiteFiles) -> Vec<FileRoute> {
     for (file, whole) in site.entries().filter(|(_, path)| settings.is_page(path)) {
         let path = whole.strip_prefix(&settings.input).unwrap_or(whole);
         let (folder, name, _) = split_path(path.trim_start_matches('/'));
-        let own = site
-            .front_matter(whole)
-            .and_then(|mut fields| fields.remove("permalink"));
+        let front = site.io.front_matter(&format!("{}/{whole}", site.root));
+        // It can have a `permalink` that Posto can't read.
+        if front.as_ref().is_some_and(|front| front.unread) {
+            continue;
+        }
+        let own = front.and_then(|front| front.values.get("permalink").cloned());
         let parent = split_path(whole).0.trim_end_matches('/');
         let permalink = own.or_else(|| folder_permalink(site, &settings, parent, &mut shared));
         let route = match permalink {

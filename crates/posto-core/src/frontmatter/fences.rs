@@ -28,6 +28,23 @@ pub(super) enum Block {
     },
 }
 
+/// Whether a fence is for JavaScript, which Eleventy runs.
+pub(super) fn is_javascript(fence: &str) -> bool {
+    let label = fence.strip_prefix("---").map(str::trim);
+    label.is_some_and(|label| {
+        ["js", "javascript"]
+            .iter()
+            .any(|js| label.eq_ignore_ascii_case(js))
+    })
+}
+
+/// Whether an object in JavaScript is also the same one in JSON, so that it can
+/// be edited as that.
+fn is_json(block: &str) -> bool {
+    // JavaScript has a use of its own for this key.
+    !block.contains("__proto__") && matches!(serde_json::from_str(block), Ok(Value::Object(_)))
+}
+
 /// How a line opens a block.
 pub(super) enum Opening<'a> {
     Fence {
@@ -155,6 +172,10 @@ pub(super) fn find(text: &str) -> Option<Block> {
                 });
             };
             let split = Split { open, close, body };
+            let format = format.or_else(|| {
+                let can_edit = is_javascript(fence) && is_json(&text[open..close]);
+                can_edit.then_some(DocumentFormat::Json)
+            });
             Some(match format {
                 Some(format) => Block::Fields { split, format },
                 None => Block::Unsupported {

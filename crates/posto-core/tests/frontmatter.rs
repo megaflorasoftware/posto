@@ -4,7 +4,7 @@
 
 use posto_core::document::EditableDoc;
 use posto_core::frontmatter::{
-    parse_file, scalar_frontmatter, serialize_file, DocumentFormat, FrontmatterError,
+    parse_file, scalar_frontmatter, serialize_file, DocumentFormat, FrontMatter, FrontmatterError,
     FrontmatterFormat, ParsedFile, SetOptions,
 };
 use posto_core::project::astro::json_schema::schema_fields;
@@ -252,7 +252,7 @@ fn the_closing_fence_is_alone_on_its_line() {
 fn unreadable_blocks_say_why_and_are_never_rewritten() {
     let cases = [
         (
-            "---js\n{ title: 1 }\n---\nBody\n",
+            "---js\nconst title = 1;\n---\nBody\n",
             "Posto can't read ---js frontmatter",
         ),
         ("---\ntitle: x\n", "The frontmatter's --- is never closed"),
@@ -567,4 +567,60 @@ fn scalars_read_the_same_from_every_format() {
     ] {
         assert_eq!(scalar_frontmatter(content), Some(expected.clone()));
     }
+}
+
+/// Eleventy evaluates an object in `---js`. One that's written as JSON means
+/// the same to both, so it can be edited.
+#[test]
+fn javascript_front_matter_is_only_edited_where_it_is_json() {
+    let source = "---js\r\n{\r\n  \"title\": \"A\",\r\n  \"n\": 1.50\r\n}\r\n---\r\nBody";
+    let mut parsed = parse_file(source);
+    assert_eq!(parsed.error, None);
+    assert_eq!(serialize_file(&parsed), source);
+    let title = ["title".into()];
+    parsed.doc.set(&title, &json!("B"), SetOptions::default());
+    let changed = source.replace("\"A\"", "\"B\"");
+    assert_eq!(serialize_file(&parsed), changed);
+
+    for code in [
+        "{ title: \"x\" }",
+        "{ \"title\": \"x\", }",
+        "{ \"title\": \"x\" } // note",
+        "{ \"__proto__\": { \"title\": \"x\" } }",
+        "const title = \"x\";",
+        "[1]",
+        "",
+    ] {
+        let source = format!("---javascript\n{code}\n---\nBody\n");
+        let mut parsed = parse_file(&source);
+        let error = parsed.error.clone().expect(code);
+        assert!(error.summary().contains("JavaScript"), "{code}");
+        parsed.doc.set(&title, &json!("B"), SetOptions::default());
+        parsed.body = "New\n".into();
+        let expected = source.replace("Body", "New");
+        assert_eq!(serialize_file(&parsed), expected, "{code}");
+    }
+}
+
+/// Lists and addresses go by what front matter says, also where it can't be
+/// edited.
+#[test]
+fn javascript_front_matter_is_read_as_far_as_it_is_plain() {
+    let read = |code: &str| {
+        let source = format!("---js\n{code}\n---\nBody\n");
+        let found = FrontMatter::read(&source).unwrap();
+        (json!(found.values), found.unread)
+    };
+    let object = "{\n  // The page\n  title: 'It\\'s', tags: ['a',], permalink: false,\n}";
+    let values = json!({ "title": "It's", "tags": ["a"], "permalink": false });
+    assert_eq!(read(object), (values, false));
+    for code in ["{ title: name() }", "const title = 'x';", "{ title: "] {
+        assert_eq!(read(code), (json!({}), true), "{code}");
+    }
+    let broken = FrontMatter::read("---\na: [\n---\n").unwrap();
+    assert!(broken.unread);
+    assert_eq!(
+        scalar_frontmatter("---js\n{ title: 'One' }\n---\n"),
+        Some(vec![("title".into(), "One".into())])
+    );
 }

@@ -10,9 +10,11 @@ mod fences;
 
 use crate::document::EditableDoc;
 pub use crate::document::{DocumentFormat, SetOptions};
+use crate::js::ast::parse_literal;
 use fences::Block;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::fmt;
 
 /// The text files whose first lines can be frontmatter.
@@ -100,6 +102,9 @@ impl FrontmatterError {
             Self::Unclosed { fence } => {
                 format!("the frontmatter that starts with {fence} is never closed.")
             }
+            Self::Unsupported { fence } if fences::is_javascript(fence) => {
+                format!("the frontmatter is JavaScript ({fence}), which Posto doesn't change.")
+            }
             Self::Unsupported { fence } => format!("Posto can't read {fence} frontmatter."),
         }
     }
@@ -168,6 +173,23 @@ impl ParsedFile {
             },
             close: line(close),
             block: String::new(),
+        }
+    }
+
+    /// The fields for whoever only reads them, which can be more than those that
+    /// can be edited: an object in JavaScript without anything to run.
+    fn readable(&self) -> Option<Cow<'_, EditableDoc>> {
+        match &self.error {
+            None => Some(Cow::Borrowed(&self.doc)),
+            Some(FrontmatterError::Unsupported { fence }) if fences::is_javascript(fence) => {
+                // Eleventy runs anything else as statements.
+                let object = self.block.trim_start().starts_with('{');
+                let object = object.then(|| parse_literal(&self.block)).flatten()?;
+                let values = object.to_json().filter(Value::is_object)?;
+                let doc = EditableDoc::parse(&values.to_string(), DocumentFormat::Json);
+                Some(Cow::Owned(doc))
+            }
+            Some(_) => None,
         }
     }
 
@@ -308,6 +330,8 @@ pub struct FrontMatter {
     pub values: Map<String, Value>,
     /// The top-level scalars as the sidebar shows them.
     pub scalars: Vec<(String, String)>,
+    /// There's a block that can't be read, so what it says isn't known.
+    pub unread: bool,
 }
 
 impl FrontMatter {
@@ -317,12 +341,16 @@ impl FrontMatter {
         if !parsed.had_frontmatter {
             return None;
         }
-        if parsed.error.is_some() {
-            return Some(Self::default());
-        }
+        let Some(doc) = parsed.readable() else {
+            return Some(Self {
+                unread: true,
+                ..Self::default()
+            });
+        };
         Some(Self {
-            values: parsed.doc.plain_values(),
-            scalars: parsed.doc.scalars(),
+            values: doc.plain_values(),
+            scalars: doc.scalars(),
+            unread: false,
         })
     }
 }
@@ -331,8 +359,5 @@ impl FrontMatter {
 /// document order; `None` without any, or when the block can't be read.
 pub fn scalar_frontmatter(content: &str) -> Option<Vec<(String, String)>> {
     let parsed = parse_file(content);
-    if parsed.error.is_some() {
-        return None;
-    }
-    Some(parsed.doc.scalars()).filter(|pairs| !pairs.is_empty())
+    Some(parsed.readable()?.scalars()).filter(|pairs| !pairs.is_empty())
 }

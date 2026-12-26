@@ -37,6 +37,8 @@ These are guesses, so nothing is required, and a page that differs from the othe
 
 `author` and `authors` become a choice from a collection of authors when there is one and every value in use is the key, or the file name, of one of its entries.
 
+Front matter in JavaScript (`---js`) is never run, and stays as it is in the file. The form says so instead of showing fields, but Posto does use the title, tags, and permalink of an object without anything to run in it. One that's also valid JSON can be edited like any other.
+
 ## Values from data files
 
 What a page gets from a data file is shown in its form, with the file it comes from: "From posts/posts.json". Posto reads [directory and template data files](https://www.11ty.dev/docs/data-template-dir/) (`posts.json`, `posts.11tydata.json`, and `posts.11tydata.js`) and `addGlobalData`. Such a value is never copied into the page. Setting the field in the page replaces it, except for tags and other lists, which Eleventy adds together.

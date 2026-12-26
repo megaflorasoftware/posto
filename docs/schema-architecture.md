@@ -235,7 +235,10 @@ frontmatter is YAML, TOML or JSON at the top of the file.
 - **Frontmatter** isn't up to adapters, except for the format that new files
   have without others to go by (`SiteConfig.usual_frontmatter`). Posto parses
   YAML (`---`), TOML (`+++`) and JSON, remembers which one a file used, and
-  writes the same one back.
+  writes the same one back. Eleventy's `---js` is kept as it is. Of a plain
+  object the values are read (`FrontMatter::read`), and one that's also JSON is
+  edited as that. `FrontMatter.unread` says that there's a block whose values
+  aren't known, so that no address is worked out without them.
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
   MDX, shortcodes). It depends on the project as well as the file extension.

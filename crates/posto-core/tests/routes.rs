@@ -431,6 +431,21 @@ fn eleventy_pages_are_below_the_input_folder() {
     );
 }
 
+/// Its `permalink` can be anything when only running it would tell.
+#[test]
+fn eleventy_pages_can_have_front_matter_in_javascript() {
+    assert_eq!(
+        routes(&[
+            ("eleventy.config.js", ""),
+            ("a.md", "---js\n{ permalink: '/one/' }\n---\n"),
+            ("b.md", "---js\nconst permalink = path();\n---\n"),
+            ("c.md", "---js\n{ title: 'C' }\n---\n"),
+            ("d.md", "---js\n{ permalink: false }\n---\n"),
+        ]),
+        ["a.md -> /one/?", "c.md -> /c/?"]
+    );
+}
+
 #[test]
 fn hugo_pages_are_below_the_content_folder() {
     assert_eq!(
