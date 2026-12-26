@@ -536,6 +536,7 @@ fn start_watching(
 #[cfg(test)]
 mod tests {
     use super::{DisplayGroupNode, Refreshed, Site, SiteData};
+    use posto_backend::paths::PathExt as _;
     use posto_core::project::data_document::{parse_data_document, DocumentFormat};
     use posto_core::project::entry_identity::find_entry;
     use posto_core::FileEntry;
@@ -608,7 +609,7 @@ mod tests {
         assert!(!is_ignored(&data));
         for (text, ignored) in [(r#"{"site":{"output":["www"]}}"#, true), ("{}", false)] {
             std::fs::write(&index, text).expect("file");
-            let changed = BTreeSet::from([index.to_string_lossy().into_owned()]);
+            let changed = BTreeSet::from([index.to_text()]);
             let Ok(Refreshed::Data(next)) = data.refresh(&site, &changed) else {
                 panic!("not refreshed");
             };

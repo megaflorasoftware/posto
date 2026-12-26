@@ -55,7 +55,7 @@ impl Site {
         for (path, text) in files {
             write(path, text);
         }
-        let root = dir.path().canonicalize().expect("root").to_text();
+        let root = dir.path().canonical().expect("root").to_text();
         let info = detect_project(&root, &NativeIo).expect("project");
         let project = Project::from(&info);
         let schemas = Schemas::load(&root, &project, &NativeIo, None);

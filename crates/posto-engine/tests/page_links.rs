@@ -19,7 +19,7 @@ fn written(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
         std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
         std::fs::write(path, content).expect("file");
     }
-    let root = dir.path().canonicalize().expect("root").to_text();
+    let root = dir.path().canonical().expect("root").to_text();
     (dir, root)
 }
 

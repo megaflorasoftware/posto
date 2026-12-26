@@ -55,7 +55,7 @@ impl Site {
             std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
             std::fs::write(path, content).expect("file");
         }
-        let root = dir.path().canonicalize().expect("root").to_text();
+        let root = dir.path().canonical().expect("root").to_text();
         let kind = detect_project(&root, &NativeIo).expect("project").kind;
         let config = Schemas::load(&root, &Project::from(kind), &NativeIo, None).config;
         Self {

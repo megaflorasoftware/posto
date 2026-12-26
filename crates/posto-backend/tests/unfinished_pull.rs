@@ -7,6 +7,7 @@ use git_common::*;
 use posto_backend::git::Client;
 use posto_backend::media::media_publish_recover;
 use posto_backend::media::publish::RecoveryOutcome;
+use posto_backend::paths::PathExt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -93,8 +94,8 @@ fn files(root: &Path) -> BTreeMap<String, String> {
             } else if path.is_dir() {
                 collect(&path, root, found);
             } else {
-                let name = path.strip_prefix(root).unwrap().to_string_lossy();
-                found.insert(name.into_owned(), std::fs::read_to_string(&path).unwrap());
+                let name = path.strip_prefix(root).unwrap().to_text();
+                found.insert(name, std::fs::read_to_string(&path).unwrap());
             }
         }
     }

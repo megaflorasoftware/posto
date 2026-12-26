@@ -207,6 +207,7 @@ impl BodyEditor {
 #[cfg(test)]
 mod tests {
     use super::{load_components, unknown_fields, SiteConfig};
+    use posto_backend::paths::PathExt as _;
     use posto_core::project::astro::ASTRO_COMPONENT_BLOCKS;
 
     #[test]
@@ -226,7 +227,7 @@ mod tests {
             .map(|name| format!("import {name} from './{name}.astro';"));
         let components = load_components(
             &ASTRO_COMPONENT_BLOCKS,
-            &dir.path().join("post.mdx").to_string_lossy(),
+            &dir.path().join("post.mdx").to_text(),
             &imports,
             &SiteConfig::default(),
         );
