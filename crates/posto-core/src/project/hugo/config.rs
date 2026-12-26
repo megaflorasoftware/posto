@@ -34,6 +34,16 @@ pub(crate) struct ContentFolder {
     pub language: Option<String>,
 }
 
+/// The language in a file's name, as in `first.fr.md`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NameLanguage<'a> {
+    None,
+    /// The name without it, and the language.
+    Is(&'a str, String),
+    /// One that the site doesn't show.
+    Off,
+}
+
 fn lower_case(value: Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -172,6 +182,28 @@ impl HugoConfig {
     pub fn default_language(&self) -> String {
         let default = self.text("defaultContentLanguage");
         default.unwrap_or_else(|| "en".into()).to_lowercase()
+    }
+
+    /// The language in a name without its extension. Any other dot belongs to
+    /// the name: `announcing-3.6`.
+    pub fn language_in<'n>(&self, name: &'n str) -> NameLanguage<'n> {
+        let known = self.get(&["languages"]).and_then(Value::as_object);
+        let default = self.default_language();
+        let mut dots = name.match_indices('.').map(|(at, _)| at).rev();
+        let mut end = name.len();
+        let found = dots.find_map(|dot| {
+            let code = name[dot + 1..end].to_lowercase();
+            end = dot;
+            let is_known = code == default || known.is_some_and(|known| known.contains_key(&code));
+            is_known.then_some((&name[..dot], code))
+        });
+        match found {
+            None => NameLanguage::None,
+            Some((name, code)) if code == default || self.language_codes().contains(&code) => {
+                NameLanguage::Is(name, code)
+            }
+            Some(_) => NameLanguage::Off,
+        }
     }
 
     fn folder_of(&self, language: &str) -> String {
