@@ -70,6 +70,31 @@ describe("template tags", () => {
     astro.destroy();
   });
 
+  test("keeps syntax that nobody knows as it is", () => {
+    // What Rust sends for a library with MDC: `UnknownSyntax`.
+    const mdc: TemplateTags = {
+      openings: [],
+      verbatim: [],
+      unknown: {
+        blocks: [String.raw`(:{2,})[a-zA-Z][\w-]*(?:\{.*\})?\s*$`],
+        inline: [String.raw`:[a-zA-Z][\w-]*(?:\[[^\]\n]*\](?:\{[^}\n]*\})?|\{[^}\n]*\})`],
+      },
+    };
+    const card = "::card{to='a_b_c'}\n---\nicon: a_b\n---\n\n#title\n__a__\n\n```\n::\n```\n::";
+    const inline = ':icon{name="a_b_c"}';
+    for (const [text, found] of [
+      [card, [card]],
+      [`Before\n\n${card}\n\nafter`, [card]],
+      [`An ${inline} at 12:30, note: this.`, [inline]],
+      ["::card\n\nSome *text*", ["::card\n\nSome *text*"]],
+    ] as const) {
+      const editor = markdownEditor(text, mdc);
+      expect(sources(editor)).toEqual(found);
+      expect(editor.getMarkdown()).toBe(text);
+      editor.destroy();
+    }
+  });
+
   test("leaves other braces as text", () => {
     const editor = markdownEditor("a {b} {{ c");
     expect(sources(editor)).toEqual([]);

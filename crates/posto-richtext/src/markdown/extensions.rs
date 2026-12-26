@@ -13,6 +13,7 @@ use posto_core::mdx::{
 };
 use posto_core::shortcodes::{ComponentTag, Content, Shortcodes, TagForm};
 use posto_core::{BodySyntax, TemplateSyntax};
+use regex::Regex;
 use std::sync::Arc;
 
 /// The extensions in TipTap's registration order (sorted extension list),
@@ -25,6 +26,13 @@ fn registered(syntax: &BodySyntax) -> Vec<Arc<dyn TokenizerExtension>> {
         Arc::new(HtmlBlock),
         Arc::new(HtmlInline),
     ];
+    if let Some(unknown) = syntax.unknown {
+        list.insert(0, Arc::new(UnknownBlock(patterns(unknown.blocks, "^"))));
+        list.push(Arc::new(UnknownInline {
+            at: patterns(unknown.inline, "^"),
+            anywhere: patterns(unknown.inline, ""),
+        }));
+    }
     if !syntax.templates.is_none() {
         list.push(Arc::new(TemplateBlock(syntax.templates)));
     }
@@ -94,6 +102,81 @@ fn search_tag(src: &str, first: impl Fn(u8) -> bool) -> Option<usize> {
     src.as_bytes()
         .windows(2)
         .position(|pair| pair[0] == b'<' && first(pair[1]))
+}
+
+fn patterns(patterns: &[&str], anchor: &str) -> Vec<Regex> {
+    let compiled = patterns
+        .iter()
+        .map(|pattern| Regex::new(&format!("{anchor}(?:{pattern})")));
+    compiled
+        .map(|pattern| pattern.expect("a source's pattern"))
+        .collect()
+}
+
+/// A block in syntax that Posto doesn't know: see
+/// [`UnknownSyntax`](posto_core::body_syntax::UnknownSyntax).
+struct UnknownBlock(Vec<Regex>);
+
+impl UnknownBlock {
+    /// How long the block at the start of `src` is.
+    fn length(&self, src: &str) -> Option<usize> {
+        let first = src.split('\n').next()?;
+        let mut patterns = self.0.iter();
+        let found = patterns.find_map(|pattern| pattern.captures(first))?;
+        let mut end = first.len();
+        let Some(close) = found.get(1) else {
+            return Some(end);
+        };
+        let mut is_code = false;
+        for line in src[end..].split('\n').skip(1) {
+            end += 1 + line.len();
+            let text = line.trim_start();
+            is_code ^= text.starts_with("```") || text.starts_with("~~~");
+            if !is_code && line.trim_end() == close.as_str() {
+                return Some(end);
+            }
+        }
+        // Nobody knows where it ends, so nothing after it is touched.
+        Some(src.len())
+    }
+}
+
+impl TokenizerExtension for UnknownBlock {
+    fn name(&self) -> &str {
+        "unknownBlock"
+    }
+    fn level(&self) -> Level {
+        Level::Block
+    }
+    fn start(&self, src: &str) -> Option<usize> {
+        line_start(src, |rest| self.length(rest).is_some())
+    }
+    fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
+        Some(custom_token("templateBlock", &src[..self.length(src)?]))
+    }
+}
+
+struct UnknownInline {
+    at: Vec<Regex>,
+    anywhere: Vec<Regex>,
+}
+
+impl TokenizerExtension for UnknownInline {
+    fn name(&self) -> &str {
+        "unknownInline"
+    }
+    fn level(&self) -> Level {
+        Level::Inline
+    }
+    fn start(&self, src: &str) -> Option<usize> {
+        let found = self.anywhere.iter().filter_map(|pattern| pattern.find(src));
+        found.map(|found| found.start()).min()
+    }
+    fn tokenize(&self, src: &str, _lexer: &mut Lexer) -> Option<Token> {
+        let mut found = self.at.iter().filter_map(|pattern| pattern.find(src));
+        let found = found.find(|found| !found.is_empty())?;
+        Some(custom_token("mdxRawInline", found.as_str()))
+    }
 }
 
 pub(crate) struct BlockImage;
