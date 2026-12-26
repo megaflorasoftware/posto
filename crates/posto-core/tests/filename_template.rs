@@ -3,8 +3,8 @@
 mod project_support;
 
 use posto_core::schema::filename::{
-    entry_filename_pattern, generate_filename, new_entry_values, renamed_filename,
-    DEFAULT_FILENAME_PATTERN,
+    entry_filename_pattern, expand_field_template, generate_filename, new_entry_values,
+    renamed_filename, DEFAULT_FILENAME_PATTERN,
 };
 use posto_core::{Collection, EntryType};
 use project_support::field;
@@ -217,4 +217,41 @@ fn renaming_keeps_what_kind_of_file_it_is() {
     }
     let kept = renamed_filename("{fields.slug}.md", &blog(), &values, "custom-slug.mdx");
     assert_eq!(kept, None);
+}
+
+/// As in `packages/core/test/filename-template.test.ts`.
+#[test]
+fn filters_make_something_else_of_a_value() {
+    let entry = Collection {
+        fields: vec![field("title", "string"), field("date", "date")],
+        ..Collection::default()
+    };
+    let values =
+        json!({ "title": "2. Hello World", "date": "2024-5-01T10:00:00Z", "slug": "日本" });
+    let values = values.as_object().unwrap();
+    let name = |template: &str| generate_filename(template, &entry, values, None);
+    let dated = "{fields.date|year}-{fields.date|month}-{fields.title|unnumbered|slug}.md";
+    assert_eq!(name(dated), "2024-05-hello-world.md");
+    assert_eq!(
+        expand_field_template(dated, values).as_deref(),
+        Some("2024-05-hello-world.md")
+    );
+    assert_eq!(name("{primary|unnumbered}.md"), "hello-world.md");
+    // The title isn't a date.
+    assert_eq!(name("{fields.title|year}.md"), ".md");
+    assert_eq!(expand_field_template("{title|year}", values), None);
+    assert_eq!(
+        renamed_filename("{fields.title|year}.md", &entry, values, "a.md"),
+        None
+    );
+    assert_eq!(
+        renamed_filename(dated, &entry, values, "2024-05-old.md").as_deref(),
+        Some("2024-05-hello-world.md")
+    );
+    // What a filter leaves nothing of, and what isn't one, stay what they were.
+    assert_eq!(
+        expand_field_template("a{slug|slug}", values).as_deref(),
+        Some("a")
+    );
+    assert_eq!(name("{title|upper}.md"), "{title|upper}.md");
 }

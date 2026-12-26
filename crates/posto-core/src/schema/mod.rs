@@ -6,6 +6,7 @@ pub mod infer;
 pub mod inherited;
 pub mod matching;
 pub mod names;
+pub(crate) mod template;
 pub mod usage;
 pub mod validate;
 pub mod values;
