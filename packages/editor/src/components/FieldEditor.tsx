@@ -29,7 +29,7 @@ import {
   hasTimeOfDay,
 } from "../dateValues";
 import { serializeFile, type ValuePath } from "@posto/core/site/frontmatter";
-import { hasNoBlocks, type Errors } from "@posto/core/site/validate";
+import { listItems, misfits, type Errors } from "@posto/core/site/validate";
 import type { FileGroup } from "@posto/ipc";
 import { FrontmatterForm, type FormStore } from "../forms";
 import { useFileForm } from "../hooks/useFileForm";
@@ -222,13 +222,16 @@ export function FieldEditor(props: {
 }) {
   if (props.field.hidden) return null;
   const shown =
-    props.field.type === UNSUPPORTED || hasNoBlocks(props.field, props.ctx.value(props.path));
+    props.field.type === UNSUPPORTED || misfits(props.field, props.ctx.value(props.path));
   return props.field.list && !shown ? (
     <ListField field={props.field} path={props.path} ctx={props.ctx} />
   ) : (
     <SingleField field={props.field} path={props.path} ctx={props.ctx} inBlock={props.inBlock} />
   );
 }
+
+const KEPT = "It's kept as it is. Edit it in the raw file.";
+const KEPT_UNSUPPORTED = "Posto has no control for this kind of value. Edit it in the raw file.";
 
 /** The fields of the branch that an object's values pick. */
 function applicable(fields: Field[], value: unknown): Field[] {
@@ -373,7 +376,7 @@ function SingleField(props: {
   const locked = isLockedField(props.field);
   const control = () => {
     const field = props.field;
-    switch (hasNoBlocks(field, value) ? UNSUPPORTED : field.type) {
+    switch (misfits(field, value) ? UNSUPPORTED : field.type) {
       case "string": {
         const rows = templateSchema?.rows ?? 1;
         const regenerate =
@@ -511,12 +514,17 @@ function SingleField(props: {
       case UNSUPPORTED:
         // A shape the form can't edit, as the raw file has it.
         return (
-          <Textarea
-            size="xs"
-            autosize
-            readOnly
-            value={value === undefined || value === null ? "" : stringify(value).trimEnd()}
-          />
+          <>
+            <Textarea
+              size="xs"
+              autosize
+              readOnly
+              value={value === undefined || value === null ? "" : stringify(value).trimEnd()}
+            />
+            <div className="field-description">
+              {field.type === UNSUPPORTED ? KEPT_UNSUPPORTED : KEPT}
+            </div>
+          </>
         );
       default:
         // text and anything the form doesn't know how to render
@@ -650,7 +658,7 @@ function SortableRow(props: {
 
 function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
   const rawItems = props.ctx.value(props.path);
-  const items = Array.isArray(rawItems) ? rawItems : [];
+  const items = listItems(props.field, rawItems) ?? [];
   const limits = typeof props.field.list === "object" ? props.field.list : {};
   const itemField: Field = { ...props.field, list: undefined, label: false, required: false };
   const isObjectList = props.field.type === "object";

@@ -422,7 +422,9 @@ describe("blocks", () => {
       "  - type: video   # not known\n    url:   'https://a.com/x'\n    title: [1,   2]\n";
     const content = `---\ntitle: A\nsections:\n${video}  - type: hero\n    title: A\n  - just text\n---\n`;
     const post = form(content, fields);
-    expect(Object.fromEntries(post.errors())).toEqual({});
+    expect(Object.fromEntries(post.errors())).toEqual({
+      "sections.2": "Must be a group of fields",
+    });
     for (const at of [
       ["sections", 0, "type"],
       ["sections", 0, "url"],
@@ -440,5 +442,92 @@ describe("blocks", () => {
     const kept = { type: "video", url: "https://a.com/x", title: [1, 2] };
     expect((post.values().sections as unknown[])[1]).toEqual(kept);
     expect(post.listRemove(["sections"], 1).content).not.toContain("video");
+  });
+});
+
+// crates/posto-engine/tests/misfits.rs has the same for Rust's form.
+describe("values that don't fit their field", () => {
+  const tags: Field = { name: "tags", type: "string", list: true };
+  const words: Field = { ...tags, name: "words", options: { words: true } };
+  const links: Field = { name: "links", type: "object", list: true, fields: [title, tags] };
+  const seo: Field = { name: "seo", type: "object", fields: [{ ...title, required: false }, tags] };
+  const draft: Field = { name: "draft", type: "boolean" };
+  const fields = [{ ...title, required: false }, tags, words, links, seo, draft];
+  const open = (front: string) => form(`---\n${front}---\n`, fields);
+  const written = (content: string) => content.slice(4, -4);
+
+  test.each([
+    ["seo: text # why\n", ["seo"], "Must be a group of fields"],
+    ["seo: [a, b]\n", ["seo"], "Must be a group of fields"],
+    ["links: text\n", ["links"], "Must be a list"],
+    ["links:\n  title: One\n", ["links"], "Must be a list"],
+    ["tags: { a: 1 }\n", ["tags"], "Must be a list"],
+    ["title: [a, b]\n", ["title"], "Must be text"],
+    ["seo:\n  tags: { a: 1 }\n", ["seo", "tags"], "Must be a list"],
+    ["links:\n  - just text\n  - title: B\n", ["links", 0], "Must be a group of fields"],
+    ["links:\n  - title: A\n    tags: { a: 1 }\n", ["links", 0, "tags"], "Must be a list"],
+    ["tags:\n  - { a: 1 }\n  - b\n", ["tags", 0], "Must be text"],
+  ])("are never written: %j", (source, at, error) => {
+    const post = open(source);
+    expect(post.errors().get(at.join("."))).toBe(error);
+    expect(post.needsRaw).toBe(true);
+    for (const path of [at, [...at, 0], [...at, "title"], [...at, 0, "title"]]) {
+      post.edit(path, "x");
+      post.edit(path, undefined);
+      post.listAppend(path, "");
+      post.listAppend(path, "x");
+      post.listMove(path, 0, 1);
+      post.listMove(path, 1, 0);
+      post.listRemove(path, 0);
+    }
+    expect(post.edit(["draft"], true)).toEqual({
+      content: `---\n${source}draft: true\n---\n`,
+      valid: true,
+    });
+  });
+
+  test("are a list when one value can stand for it, once that changes", () => {
+    const post = open("tags: news # one\nwords: a  b\n");
+    expect(post.values()).toMatchObject({ tags: ["news"], words: ["a", "b"] });
+    expect([post.needsRaw, post.errors().size]).toEqual([false, 0]);
+    const other = post.edit(["title"], "A").content;
+    expect(other).toBe('---\ntags: news # one\nwords: a  b\ntitle: "A"\n---\n');
+    expect(post.listAppend(["tags"], "").content).toBe(other);
+    expect(post.values().tags).toEqual(["news", ""]);
+    const added = post.edit(["tags", 1], "web").content;
+    expect(written(added)).toContain('tags: [ news, "web" ] # one\nwords: a  b\n');
+    expect(post.edit(["words", 1], "c").content).toContain('words:\n  - "a"\n  - "c"\n');
+    post.listMove(["tags"], 1, 0);
+    expect(post.values().tags).toEqual(["web", "news"]);
+
+    expect(open("tags: news\n").edit(["tags", 0], "web").content).toContain('tags: [ "web" ]');
+    expect(open("tags: news\n").listRemove(["tags"], 0).content).toContain("tags: []");
+    const cleared = open("tags: news\n");
+    cleared.edit(["tags", 0], undefined);
+    expect(cleared.values().tags).toEqual([""]);
+  });
+
+  test("don't include null and empty text", () => {
+    for (const nothing of ["", " null", ' ""']) {
+      const post = open(`tags:${nothing}\nseo:${nothing}\nlinks:${nothing}\n`);
+      expect(post.needsRaw).toBe(false);
+      post.listAppend(["tags"], "a");
+      post.edit(["seo", "title"], "T");
+      post.listAppend(["links"], { title: "L" });
+      expect(post.values()).toEqual({ tags: ["a"], seo: { title: "T" }, links: [{ title: "L" }] });
+    }
+  });
+
+  test("need the raw file, also in an item that's closed", () => {
+    const sections: Field = {
+      name: "sections",
+      type: "object",
+      list: true,
+      options: { blockKey: "type" },
+      fields: [{ name: "type", type: "select", options: { values: ["hero"] } }],
+    };
+    const post = (kind: string) => form(`---\nsections: [{ type: ${kind} }]\n---\n`, [sections]);
+    expect(post("hero").needsRaw).toBe(false);
+    expect(post("video").needsRaw).toBe(true);
   });
 });

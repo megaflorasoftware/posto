@@ -16,6 +16,16 @@ describe("editorTabsForFile", () => {
     expect(editorTabsForFile(file)).toEqual(["content"]);
   });
 
+  test("shows Raw to everyone when the form can't edit all of it", () => {
+    const file = {
+      filePath: "/site/post.md",
+      fileContent: "---\ntags: {a: 1}\n---\n",
+      entry: null,
+    };
+    expect(editorTabsForFile({ ...file, needsRaw: true })).toEqual(["content", "raw"]);
+    expect(editorTabsForFile({ ...file, needsRaw: false })).toEqual(["content"]);
+  });
+
   test("defaults each newly opened structured document to the visual editor", () => {
     expect(defaultEditorTabForFile("/site/post.md")).toBe("content");
     expect(

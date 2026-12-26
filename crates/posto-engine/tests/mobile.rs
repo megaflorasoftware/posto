@@ -628,7 +628,7 @@ fn a_form_has_the_fields_that_fit_its_file() {
     let other = "---\r\ntitle: A\r\ntags: a\r\nweight: [[1], [2]]\r\nown: true\r\n---\r\n";
     let fitted = [
         "own: boolean",
-        "tags: string",
+        "tags: string[]",
         "title: string",
         "weight: unsupported[]",
     ];

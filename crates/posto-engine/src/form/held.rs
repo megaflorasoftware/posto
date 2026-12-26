@@ -7,12 +7,12 @@
 //! the ones the user sees, held items included; [`Form::file_path`] gives the
 //! document's.
 
-use super::{key_of, update_prop, value_in, Document, Form, FormChange};
+use super::{key_of, only_shows, update_prop, value_in, Document, Form, FormChange};
 use crate::form_model::{field_for, values_at};
-use posto_core::document::EditableDoc;
-use posto_core::schema::field_applies;
+use posto_core::document::{EditableDoc, SetOptions};
 use posto_core::schema::validate::{field_label, validate_form, validate_value, Errors};
 use posto_core::schema::values::{empty_value, new_block, new_object};
+use posto_core::schema::{field_applies, is_nothing, list_items};
 use posto_core::{Field, PathSegment};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
@@ -428,6 +428,40 @@ impl Form {
         }
     }
 
+    /// Makes a list of a single value that stands for one, now that an edit is
+    /// `inside` of it, and lets go of `""` where an object belongs.
+    pub(super) fn make_lists(&mut self, inside: &[PathSegment]) {
+        for end in 1..=inside.len() {
+            let prefix = &inside[..end];
+            let Some(field) = self.field(prefix).filter(|_| !is_index(prefix.last())) else {
+                continue;
+            };
+            let props = matches!(self.document, Document::Props { .. });
+            let value = match props {
+                true => value_in(&self.values, prefix).cloned(),
+                false => self.file_value(prefix),
+            };
+            let Some(value) = value.filter(|value| !value.is_null() && !value.is_array()) else {
+                continue;
+            };
+            let items = list_items(&field, &value).filter(|_| field.is_list());
+            let at = self.file_path(prefix);
+            match (items, self.doc_mut()) {
+                (Some(items), Some((doc, base))) => {
+                    doc.make_list(&[base, &at].concat(), &items);
+                }
+                (Some(items), None) => {
+                    let items = Value::Array(items.into_owned());
+                    update_prop(&mut self.values, prefix, |_| Some(items));
+                }
+                (None, Some((doc, base))) if is_nothing(&value) => {
+                    doc.set(&[base, &at].concat(), &Value::Null, SetOptions::default());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Makes the lists and objects `inside` that aren't in the document yet.
     pub(super) fn open_containers(&mut self, inside: &[PathSegment]) {
         if self.infers_fields() {
@@ -457,8 +491,19 @@ impl Form {
         for held in &self.held {
             for end in 1..held.path.len() {
                 let prefix = &held.path[..end];
-                if value_in(&values, prefix).is_some_and(|value| !value.is_null()) {
-                    continue;
+                let field = field_for(&fields, &values, prefix);
+                match value_in(&values, prefix).filter(|value| !is_nothing(value)) {
+                    // What's held goes in the list that this stands for.
+                    Some(value) if !value.is_array() && !is_index(prefix.last()) => {
+                        let field = field.filter(|field| field.is_list());
+                        let items = field.and_then(|field| list_items(field, value));
+                        if let Some(items) = items.map(|items| items.into_owned()) {
+                            update_prop(&mut values, prefix, |_| Some(items.into()));
+                        }
+                        continue;
+                    }
+                    Some(_) => continue,
+                    None => {}
                 }
                 if let Some((_, value)) = container(&fields, &values, prefix) {
                     update_prop(&mut values, prefix, |_| Some(value));
@@ -484,6 +529,11 @@ impl Form {
             true => Errors::default(),
             false => validate_form(&fields, &values),
         };
+        self.needs_raw = only_shows(&fields, &values)
+            || self
+                .held
+                .iter()
+                .any(|held| held.error.as_deref() == Some(REFUSED));
         self.values = values;
         for held in &self.held {
             if let Some(error) = &held.error {

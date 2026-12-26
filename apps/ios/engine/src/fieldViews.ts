@@ -13,7 +13,7 @@ import {
   type SiteConfig,
 } from "@posto/core/site/config";
 import { isLockedField } from "@posto/core/posto/annotations";
-import { isUnlistedBlock } from "@posto/core/site/validate";
+import { misfits, misfitsOne, withLists } from "@posto/core/site/validate";
 import {
   controlValue,
   inheritedNote,
@@ -84,8 +84,8 @@ const RAW = "#raw";
 
 function shownBlock(field: Field, value: unknown): unknown {
   if (Array.isArray(value) && field.list) return value.map((item) => shownBlock(field, item));
-  if (!isUnlistedBlock(field, value)) {
-    const block = shownValues(field.fields ?? [], value ?? {}) as Record<string, unknown>;
+  if (!misfitsOne(field, value)) {
+    const block = showIn(field.fields ?? [], value ?? {}) as Record<string, unknown>;
     return { ...block, [LISTED]: true };
   }
   const key = field.options?.blockKey as string;
@@ -94,10 +94,16 @@ function shownBlock(field: Field, value: unknown): unknown {
   return { ...(kind === undefined ? {} : { [key]: kind }), [LISTED]: false, [RAW]: text };
 }
 
+/** A value that's kept as it is, for `FieldRow` and the like to show its text. */
+const kept = (value: unknown) => ({ [RAW]: stringify(value).trimEnd() });
+
 /** Values as the fields show them: one the form can't edit as its YAML text, and
  * a control without one as the site has it. Edits never write these. */
 export function shownValues(fields: Field[], values: unknown): unknown {
-  if (Array.isArray(values)) return values.map((item) => shownValues(fields, item));
+  return showIn(fields, values && withLists(fields, values as Record<string, unknown>));
+}
+
+function showIn(fields: Field[], values: unknown): unknown {
   if (!values || typeof values !== "object") return values;
   const shown: Record<string, unknown> = { ...values };
   for (const field of fields) {
@@ -106,11 +112,18 @@ export function shownValues(fields: Field[], values: unknown): unknown {
     if (!fieldApplies(field, shown)) continue;
     if (field.options?.blockKey !== undefined) {
       // A list that isn't there stays so.
-      if (value !== undefined || !field.list) shown[field.name] = shownBlock(field, value);
+      if (field.list && misfits(field, value)) shown[field.name] = kept(value);
+      else if (value !== undefined || !field.list) shown[field.name] = shownBlock(field, value);
     } else if (field.type === UNSUPPORTED) {
       if (value !== undefined && value !== null) shown[field.name] = stringify(value).trimEnd();
+    } else if (misfits(field, value)) {
+      shown[field.name] = kept(value);
+    } else if (field.list && Array.isArray(value)) {
+      const { fields: inside } = field;
+      const show = (item: unknown) => (inside ? showIn(inside, item) : item);
+      shown[field.name] = value.map((item) => (misfitsOne(field, item) ? kept(item) : show(item)));
     } else if (field.fields) {
-      if (value !== undefined) shown[field.name] = shownValues(field.fields, value);
+      if (value !== undefined) shown[field.name] = showIn(field.fields, value);
     } else if (value === undefined) {
       const given = controlValue(field, value);
       if (given !== undefined) shown[field.name] = given;

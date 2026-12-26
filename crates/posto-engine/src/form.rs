@@ -50,7 +50,7 @@ use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
 use posto_core::schema::values::{number_value, value_of_text};
 use posto_core::schema::{
-    field_applies, frontmatter_fields, has_no_blocks, is_unlisted_block, plain_date_field,
+    field_applies, frontmatter_fields, list_items, misfits, misfits_one, plain_date_field,
 };
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
@@ -69,8 +69,8 @@ mod left;
 
 use choices::reference_choices;
 pub use choices::ReferenceChoices;
+use held::Held;
 pub use held::{named_error, Unsaved};
-use held::{Held, REFUSED};
 pub use left::{unsaved_in, LeftForms};
 
 /// What an edit produced: the file's new text, which can always be saved.
@@ -330,12 +330,26 @@ pub fn first_unsaved(rows: &[FieldRow]) -> Option<&str> {
     Some(&found.key)
 }
 
-/// Whether the rows send the user to the raw file for some value.
-pub fn needs_raw(rows: &[FieldRow]) -> bool {
-    let needs = |row: &FieldRow| {
-        matches!(row.control, Control::Unsupported { .. }) || row.error.as_deref() == Some(REFUSED)
+/// Whether the form shows any of these fields as they are, for want of a control
+/// that fits what `record` has. It goes by the values, as a list doesn't have
+/// rows for what's in items that are closed.
+fn only_shows(fields: &[Field], record: &Map<String, Value>) -> bool {
+    let one = |field: &Field, value: &Value| {
+        let children = field.fields.as_deref().unwrap_or_default();
+        misfits_one(field, value) || only_shows(children, value.as_object().unwrap_or(&Map::new()))
     };
-    rows.iter().any(|row| row.find(&needs).is_some())
+    let mut shown = fields
+        .iter()
+        .filter(|field| field.hidden != Some(true) && field_applies(field, record));
+    shown.any(|field| {
+        let value = record.get(&field.name).unwrap_or(&Value::Null);
+        match field.is_list() {
+            _ if field.kind == UNSUPPORTED => true,
+            true => list_items(field, value)
+                .is_none_or(|items| items.iter().any(|item| one(field, item))),
+            false => one(field, value),
+        }
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -424,6 +438,8 @@ pub struct Form {
     /// Values templates and media folders expand over, when they aren't the
     /// form's own (component props use the file's frontmatter).
     outside_values: Option<Map<String, Value>>,
+    /// See [`Form::needs_raw`].
+    needs_raw: bool,
 }
 
 fn key_of(path: &[PathSegment]) -> String {
@@ -686,6 +702,7 @@ impl Form {
             held: Vec::new(),
             typing: None,
             outside_values: None,
+            needs_raw: false,
         };
         form.refresh();
         form
@@ -712,6 +729,7 @@ impl Form {
             held: Vec::new(),
             typing: None,
             outside_values: None,
+            needs_raw: false,
         };
         let found = find_entry(&parsed, &data_entry);
         form.show_entry(parsed, content, found);
@@ -771,6 +789,7 @@ impl Form {
             held: Vec::new(),
             typing: None,
             outside_values: None,
+            needs_raw: false,
         };
         form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
         form.refresh();
@@ -801,6 +820,7 @@ impl Form {
             held: Vec::new(),
             typing: None,
             outside_values: None,
+            needs_raw: false,
         };
         form.errors = validate_form(&form.fields(), &form.values);
         form
@@ -973,7 +993,21 @@ impl Form {
     }
 
     fn current_value(&self, path: &[PathSegment]) -> Option<Value> {
-        value_in(&self.values, path).cloned()
+        if let Some(value) = value_in(&self.values, path) {
+            return Some(value.clone());
+        }
+        // An item of what isn't in a list yet.
+        let (PathSegment::Index(index), list) = path.split_last()? else {
+            return None;
+        };
+        let value = value_in(&self.values, list)?;
+        list_items(&self.field(list)?, value)?.get(*index).cloned()
+    }
+
+    /// Whether some value can only be changed in the raw file, wherever in the
+    /// form it is.
+    pub fn needs_raw(&self) -> bool {
+        self.needs_raw
     }
 
     /// The field at `path`, in the branch the values pick.
@@ -1240,6 +1274,7 @@ impl Form {
 
     /// `inside` is the list or object the edit changes a part of.
     fn before_edit(&mut self, inside: &[PathSegment]) {
+        self.make_lists(inside);
         if !std::mem::replace(&mut self.nulls_written, true) {
             let fields = self.fields();
             match &mut self.document {
@@ -1291,7 +1326,7 @@ impl Form {
         }
         let field = self.field(path);
         let kind = field.as_ref().map(|field| field.kind.as_str());
-        if kind == Some(UNSUPPORTED) || self.is_in_unlisted_block(path) {
+        if kind == Some(UNSUPPORTED) || self.is_in_misfit(path) {
             return None;
         }
         let props = matches!(self.document, Document::Props { .. });
@@ -1363,9 +1398,9 @@ impl Form {
         Some(self.emit())
     }
 
-    /// Whether the value at `path` is a block of a kind the field doesn't list,
-    /// or in one. The form only shows those.
-    fn is_in_unlisted_block(&self, path: &[PathSegment]) -> bool {
+    /// Whether the value at `path` doesn't fit its field, or is in one that
+    /// doesn't. The form only shows those.
+    fn is_in_misfit(&self, path: &[PathSegment]) -> bool {
         let fields = self.fields();
         (1..=path.len()).any(|end| {
             let path = &path[..end];
@@ -1373,8 +1408,9 @@ impl Form {
             let field = field_for(&fields, &self.values, path);
             let found = field.zip(value_in(&self.values, path));
             found.is_some_and(|(field, value)| match is_item {
-                true => is_unlisted_block(field, value),
-                false => has_no_blocks(field, value),
+                _ if field.kind == UNSUPPORTED => true,
+                true => misfits_one(field, value),
+                false => misfits(field, value),
             })
         })
     }
@@ -1449,7 +1485,7 @@ impl Form {
     /// user has to give a value first. A new object item starts expanded.
     pub fn list_append(&mut self, path: &[PathSegment]) -> Option<FormChange> {
         let field = self.field(path)?;
-        if self.is_in_unlisted_block(path) {
+        if self.is_in_misfit(path) {
             return None;
         }
         let objects = field.kind == "object";
@@ -1473,7 +1509,7 @@ impl Form {
     /// Adds a given item, such as a created reference.
     pub fn list_append_value(&mut self, path: &[PathSegment], value: Value) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() || self.is_in_unlisted_block(path) {
+        if !self.editable() || self.is_in_misfit(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1508,7 +1544,7 @@ impl Form {
 
     pub fn list_remove(&mut self, path: &[PathSegment], index: usize) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() || self.is_in_unlisted_block(path) {
+        if !self.editable() || self.is_in_misfit(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1572,7 +1608,7 @@ impl Form {
         to: usize,
     ) -> Option<FormChange> {
         self.typing = None;
-        if !self.editable() || self.is_in_unlisted_block(path) {
+        if !self.editable() || self.is_in_misfit(path) {
             return None;
         }
         let len = self.list_len(path);
@@ -1667,10 +1703,13 @@ impl Form {
     }
 
     fn list_len(&self, path: &[PathSegment]) -> usize {
-        match self.effective_value(path) {
-            Some(Value::Array(items)) => items.len(),
-            _ => 0,
-        }
+        self.shown_items(path).map_or(0, |items| items.len())
+    }
+
+    /// The items the list at `path` has in the form.
+    fn shown_items(&self, path: &[PathSegment]) -> Option<Vec<Value>> {
+        let value = self.effective_value(path)?;
+        Some(list_items(&self.field(path)?, &value)?.into_owned())
     }
 
     fn list_rows(&mut self, path: &[PathSegment], len: usize) -> &mut ListRows {
@@ -1750,7 +1789,7 @@ impl Form {
         if field.hidden == Some(true) {
             return None;
         }
-        Some(if field.is_list() {
+        Some(if field.is_list() && field.kind != UNSUPPORTED {
             self.list_row(field, path, context)
         } else {
             self.single_row(field, path, context)
@@ -1859,7 +1898,11 @@ impl Form {
         }
         let locked = is_locked_field(field);
         let text = as_string(value.as_ref());
+        let misfit = value.as_ref().filter(|value| misfits_one(field, value));
         let control = match field.kind.as_str() {
+            _ if misfit.is_some() => Control::Unsupported {
+                value: yaml_text(misfit),
+            },
             "string" => {
                 let controlled = template_schema
                     .is_some_and(|schema| schema.edit_behavior == TemplateEditBehavior::Controlled);
@@ -1910,11 +1953,6 @@ impl Form {
             UNSUPPORTED => Control::Unsupported {
                 value: yaml_text(value.as_ref()),
             },
-            "object" if value.as_ref().is_some_and(|v| is_unlisted_block(field, v)) => {
-                Control::Unsupported {
-                    value: yaml_text(value.as_ref()),
-                }
-            }
             "object" => {
                 let children = field.fields.iter().flatten();
                 let mut children: Vec<_> = children
@@ -1940,15 +1978,10 @@ impl Form {
             return Vec::new();
         };
         let list = match path.split_last() {
-            Some((PathSegment::Index(_), list)) => self.effective_value(list),
+            Some((PathSegment::Index(_), list)) => self.shown_items(list),
             _ => None,
         };
-        let items = list.as_ref().and_then(Value::as_array);
-        let taken: Vec<_> = items
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        let taken: Vec<_> = list.iter().flatten().filter_map(Value::as_str).collect();
         suggestions(known, text, &taken)
     }
 
@@ -2004,14 +2037,11 @@ impl Form {
     }
 
     fn list_row(&self, field: &Field, path: Vec<PathSegment>, context: &FormContext) -> FieldRow {
-        let items = match self.effective_value(&path) {
-            Some(Value::Array(items)) => items,
-            Some(value) if has_no_blocks(field, &value) => {
-                let value = yaml_text(Some(&value));
-                let control = Control::Unsupported { value };
-                return self.shell(field, path, control, Vec::new(), context);
-            }
-            _ => Vec::new(),
+        let value = self.effective_value(&path).unwrap_or_default();
+        let Some(items) = list_items(field, &value) else {
+            let value = yaml_text(Some(&value));
+            let control = Control::Unsupported { value };
+            return self.shell(field, path, control, Vec::new(), context);
         };
         let (min, max) = list_limits(field);
         let item_field = Field {
@@ -2417,7 +2447,7 @@ mod tests {
             };
             let content = "---\nseo:\n  meta: a\n---\n";
             let form = Form::frontmatter("/site/a.md", content, Some(entry));
-            needs_raw(&form.rows(&context(&SiteConfig::default())))
+            form.needs_raw()
         };
         assert!(needs(UNSUPPORTED));
         assert!(!needs("string"));

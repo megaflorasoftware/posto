@@ -10,8 +10,9 @@ pub mod usage;
 pub mod validate;
 pub mod values;
 
-use crate::types::{Collection, Field};
+use crate::types::{Collection, Field, UNSUPPORTED};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use validate::is_choice;
 
 /// Fields that render in the form: everything except the special `body` key.
@@ -41,18 +42,13 @@ pub fn field_applies(field: &Field, record: &Map<String, Value>) -> bool {
     })
 }
 
-/// Whether a value of a field for blocks is of a kind that the field doesn't
-/// list, or no block at all. Nobody knows what may be in it, so the form shows
-/// it and leaves it alone. One that doesn't say its kind yet can get one.
-pub fn is_unlisted_block(field: &Field, value: &Value) -> bool {
+/// Whether a block is of a kind that its field doesn't list. Nobody knows what
+/// may be in it. One that doesn't say its kind yet can get one.
+fn is_unlisted_block(field: &Field, block: &Value) -> bool {
     let Some(key) = &field.options.block_key else {
         return false;
     };
-    let kind = match value {
-        Value::Null => return false,
-        Value::Object(block) => block.get(key).filter(|kind| !kind.is_null()),
-        _ => return true,
-    };
+    let kind = block.get(key).filter(|kind| !kind.is_null());
     kind.is_some_and(|kind| {
         let mut fields = field.fields.iter().flatten();
         let known = fields.find(|field| field.name == *key);
@@ -61,11 +57,46 @@ pub fn is_unlisted_block(field: &Field, value: &Value) -> bool {
     })
 }
 
-/// The same for all that a field has, which is a list for one that repeats. To
-/// add to anything else would write over it.
-pub fn has_no_blocks(field: &Field, value: &Value) -> bool {
+/// Whether there's nothing in a value that writing another could lose.
+pub fn is_nothing(value: &Value) -> bool {
+    matches!(value, Value::Null) || value.as_str().is_some_and(str::is_empty)
+}
+
+/// The items that a list field has with this value. A single one that isn't in a
+/// list is as good as a list of it: Hugo and Jekyll take `tags: news`, and so do
+/// most templates. `None` when the value is no list at all.
+pub fn list_items<'a>(field: &Field, value: &'a Value) -> Option<Cow<'a, [Value]>> {
+    match value {
+        Value::Array(items) => Some(Cow::Borrowed(items)),
+        value if is_nothing(value) => Some(Cow::Borrowed(&[])),
+        Value::Object(_) => None,
+        // Only a list or an object can be in place of one of these.
+        _ if matches!(field.kind.as_str(), "object" | UNSUPPORTED) => None,
+        Value::String(text) if field.options.words == Some(true) => {
+            Some(text.split_whitespace().map(Value::from).collect())
+        }
+        value => Some(Cow::Borrowed(std::slice::from_ref(value))),
+    }
+}
+
+/// Whether a value has another shape than one of its field's has: no object
+/// where fields belong, or a list or an object where a single value does. The
+/// control for it would show nothing, and write over what's there. So the form
+/// shows it as it is and leaves it alone, as it does a block of a kind that
+/// isn't listed.
+pub fn misfits_one(field: &Field, value: &Value) -> bool {
+    match field.kind.as_str() {
+        _ if is_nothing(value) => false,
+        UNSUPPORTED => false,
+        "object" => !value.is_object() || is_unlisted_block(field, value),
+        _ => value.is_array() || value.is_object(),
+    }
+}
+
+/// The same for all that a field has, which is a list for one that repeats.
+pub fn misfits(field: &Field, value: &Value) -> bool {
     match field.is_list() {
-        true => field.options.block_key.is_some() && !value.is_array() && !value.is_null(),
-        false => is_unlisted_block(field, value),
+        true => list_items(field, value).is_none(),
+        false => misfits_one(field, value),
     }
 }

@@ -119,6 +119,19 @@ read-only, never as an empty text box, and is kept as it is in the file. With
 `options.unread`, that's because the site's source doesn't tell its type, which
 `.posto/` can.
 
+So is a value of another shape than its field's (`schema::misfits`): text where
+the schema has a list of objects, or a list where it has text. A control for it
+would be empty, and the first edit would write over what's there. Its error says
+what it isn't, `Form::edit` and the like refuse to change it or anything in it,
+and `Form::needs_raw` offers the raw file, also for one in a list item that's
+closed. `null` and `""` have nothing to lose, so they aren't such values.
+
+One value where a list of single values belongs is as good as a list of it
+(`schema::list_items`), as in `tags: news`. It's shown as that list, and stays as
+it is in the file until something in the list changes. Then it becomes
+`tags: [news, "web"]`. With `options.words` the text has an item in each of its
+words, which is how Jekyll reads `tags` and `categories` (`tags: a b`).
+
 A `string` field with `options.types` also takes numbers or booleans, as a union
 of those does. An edit keeps the kind a value has for as long as the text is one
 of that kind (`schema::values::value_of_text`).
@@ -171,9 +184,9 @@ doesn't show them.
 
 **Blocks** (`type: "block"` in `.posto/`) are a union whose object has
 `options.blockKey`, the field that picks the branch. Each field belongs to one
-kind, for every kind to keep its own order. Unlike in other unions, a value of a
+kind, for every kind to keep its own order. Unlike in other unions, a block of a
 kind that isn't listed is only shown, and never written or checked
-(`schema::is_unlisted_block`), as nobody knows what it holds. A new block starts
+(`schema::misfits_one`), as nobody knows what it holds. A new block starts
 as the first kind. It starts over as another for as long as it has nothing but
 what the kind before started with (`Form::restart_block`).
 

@@ -150,6 +150,8 @@ export default function RepoHome({
   const [siteUrlVersion, setSiteUrlVersion] = useState(0);
   const [importLibrary, setImportLibrary] = useState<MediaLibrary | null>(null);
   const [editorTab, setEditorTab] = useState<EditorTab>("content");
+  /** What the open file's form said last, which stays while the raw file shows. */
+  const [needsRaw, setNeedsRaw] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletion, setDeletion] = useState<EntryDeletion | null>(null);
   const site = useProject(setError);
@@ -235,6 +237,7 @@ export default function RepoHome({
     },
     onOpened(path, _content, file) {
       setEditorTab(defaultEditorTabForFile(path, file?.dataEntry));
+      setNeedsRaw(false);
     },
     onOpenError(message) {
       setError(message);
@@ -598,6 +601,7 @@ export default function RepoHome({
     entry,
     dataEntry: currentFile.dataEntry,
     developerMode,
+    needsRaw,
   });
   const mobileActiveTab = resolveEditorTab(mobileEditorTabs, editorTab);
 
@@ -688,6 +692,8 @@ export default function RepoHome({
               void git.refreshLocalChanges(root);
             }}
             developerMode={developerMode}
+            needsRaw={needsRaw}
+            onNeedsRaw={setNeedsRaw}
             filenamePlacement="fields"
           />
         </main>

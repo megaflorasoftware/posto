@@ -4,6 +4,7 @@ import {
   appendListItem,
   deleteValue,
   getValue,
+  makeList,
   moveListItem,
   removeListItem,
   setValue,
@@ -185,6 +186,12 @@ export function deleteDataValue(parsed: ParsedDataDocument, path: ValuePath): vo
     const target = parentAt(parsed.value, path);
     if (target) delete target.parent[target.key];
   }
+}
+
+export function makeDataList(parsed: ParsedDataDocument, path: ValuePath, items: unknown[]): void {
+  requireWritable(parsed);
+  if (parsed.yaml) makeList(parsed.yaml, path, items);
+  else setDataValue(parsed, path, items);
 }
 
 export function appendDataListItem(

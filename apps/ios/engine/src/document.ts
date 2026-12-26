@@ -254,6 +254,8 @@ export class DocumentSession {
       entry: this.entry,
       dataEntry: this.dataEntry,
       developerMode: this.host.developerMode(),
+      // Or there would be no way back from it.
+      needsRaw: this.tab === "raw" || this.form?.needsRaw,
     });
   }
 

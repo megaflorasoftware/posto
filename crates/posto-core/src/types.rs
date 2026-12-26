@@ -228,13 +228,17 @@ pub struct FieldOptions {
     /// The object is a block of one of several kinds, and this key in it says
     /// which. The select for it lists the kinds that are known. One of another
     /// kind is shown as it is and never written: see
-    /// [`crate::schema::is_unlisted_block`].
+    /// [`crate::schema::misfits_one`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_key: Option<String>,
     /// Values other entries have here, offered while typing. Any other is as
     /// good, unlike in a select.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestions: Option<Vec<String>>,
+    /// Text in place of the list has an item in each of its words, as Jekyll
+    /// reads `tags: a b`. Otherwise it's one item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<bool>,
     /// The field is a guess from what the site's entries have, for want of a
     /// schema. `.posto` can change all of it, and an entry whose value is
     /// another kind isn't wrong: see `schema::usage::fields_in`.
@@ -310,6 +314,7 @@ impl From<Map<String, Value>> for FieldOptions {
             when: take(&mut other, "when"),
             block_key: take(&mut other, "blockKey"),
             suggestions: take(&mut other, "suggestions"),
+            words: take(&mut other, "words"),
             inferred: take(&mut other, "inferred"),
             unread: take(&mut other, "unread"),
             media: take(&mut other, "media"),

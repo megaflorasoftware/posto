@@ -53,6 +53,9 @@ export function EditorPane(props: {
   onMediaChanged?: (options?: { silent?: boolean }) => void;
   /** Reveals controls that write repository-level Posto configuration. */
   developerMode?: boolean;
+  /** Whether the form only shows some value, which the raw file can change. */
+  needsRaw?: boolean;
+  onNeedsRaw?: (needs: boolean) => void;
   /** Opens the desktop editor in its distraction-free workspace. */
   onFullscreen?: () => void;
   /** Closes the open file, rendered after the fullscreen button. */
@@ -85,8 +88,16 @@ export function EditorPane(props: {
   }
 
   const tabs = useMemo(
-    () => editorTabsForFile({ filePath, fileContent, entry, dataEntry, developerMode }),
-    [filePath, fileContent, entry, dataEntry, developerMode],
+    () =>
+      editorTabsForFile({
+        filePath,
+        fileContent,
+        entry,
+        dataEntry,
+        developerMode,
+        needsRaw: props.needsRaw,
+      }),
+    [filePath, fileContent, entry, dataEntry, developerMode, props.needsRaw],
   );
   const activeTab = resolveEditorTab(tabs, editorTab);
   const showForm = activeTab !== "raw";
@@ -264,6 +275,7 @@ export function EditorPane(props: {
               (props.filenamePlacement ?? "header") === "fields" ? filenameField : undefined
             }
             onChange={props.onFormEdit}
+            onNeedsRaw={props.onNeedsRaw}
             onPostoSaved={developerMode ? props.onPostoSaved : undefined}
             onReferenceCreated={props.onReferenceCreated}
           />
@@ -284,6 +296,7 @@ export function EditorPane(props: {
               (props.filenamePlacement ?? "header") === "fields" ? filenameField : undefined
             }
             onChange={props.onFormEdit}
+            onNeedsRaw={props.onNeedsRaw}
             onPostoSaved={developerMode ? props.onPostoSaved : undefined}
             onReferenceCreated={props.onReferenceCreated}
             onMediaChange={props.onMediaChange}

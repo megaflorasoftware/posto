@@ -76,22 +76,73 @@ function isChoice(options: unknown[], value: unknown): boolean {
   });
 }
 
-/** Whether a value of a field for blocks is of a kind that the field doesn't
- * list, or no block at all: Rust's `is_unlisted_block`. It's shown as it is and
- * never written. */
-export function isUnlistedBlock(field: Field, value: unknown): boolean {
+/** Whether a block is of a kind that its field doesn't list. */
+function isUnlistedBlock(field: Field, block: Values): boolean {
   const key = field.options?.blockKey;
-  if (typeof key !== "string" || isNothing(value)) return false;
-  if (!isRecord(value)) return true;
+  if (typeof key !== "string" || isNothing(block[key])) return false;
   const known = field.fields?.find(({ name }) => name === key)?.options?.values;
-  return !isNothing(value[key]) && !isChoice(Array.isArray(known) ? known : [], value[key]);
+  return !isChoice(Array.isArray(known) ? known : [], block[key]);
+}
+
+/** Whether there's nothing in a value that writing another could lose. */
+const isEmpty = (value: unknown) => isNothing(value) || value === "";
+
+/** The items that a list field has with this value, as Rust's `list_items` has
+ * them: a single one that isn't in a list is as good as a list of it. Null when
+ * the value is no list at all. */
+export function listItems(field: Field, value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value as unknown[];
+  if (isEmpty(value)) return [];
+  if (isRecord(value) || field.type === "object" || field.type === UNSUPPORTED) return null;
+  if (typeof value === "string" && field.options?.words === true) {
+    return value.split(/\s+/).filter((word) => word !== "");
+  }
+  return [value];
+}
+
+/** Whether a value has another shape than one of its field's has, or is a block
+ * of a kind that isn't listed: Rust's `misfits_one`. A control would write over
+ * it, so it's shown as it is and never written. */
+export function misfitsOne(field: Field, value: unknown): boolean {
+  if (isEmpty(value) || field.type === UNSUPPORTED) return false;
+  if (field.type === "object") return !isRecord(value) || isUnlistedBlock(field, value);
+  return Array.isArray(value) || isRecord(value);
 }
 
 /** The same for all that a field has, which is a list for one that repeats:
- * Rust's `has_no_blocks`. */
-export function hasNoBlocks(field: Field, value: unknown): boolean {
-  if (!field.list) return isUnlistedBlock(field, value);
-  return field.options?.blockKey !== undefined && !isNothing(value) && !Array.isArray(value);
+ * Rust's `misfits`. */
+export function misfits(field: Field, value: unknown): boolean {
+  return field.list ? listItems(field, value) === null : misfitsOne(field, value);
+}
+
+/** `values` with a list wherever a single value stands for one. */
+export function withLists(fields: Field[], values: Values): Values {
+  const shown = { ...values };
+  for (const field of fields) {
+    const value = values[field.name];
+    if (isEmpty(value) || !fieldApplies(field, values)) continue;
+    const inside = (item: unknown) =>
+      isRecord(item) && field.fields ? withLists(field.fields, item) : item;
+    if (!field.list) shown[field.name] = inside(value);
+    else shown[field.name] = listItems(field, value)?.map(inside) ?? value;
+  }
+  return shown;
+}
+
+/** Whether the form only shows some value of these fields, for want of a control
+ * that fits it, also in list items that are closed: Rust's `only_shows`. */
+export function onlyShows(fields: Field[], values: unknown): boolean {
+  const record = isRecord(values) ? values : {};
+  const one = (field: Field, value: unknown) =>
+    misfitsOne(field, value) || onlyShows(field.fields ?? [], value);
+  return fields
+    .filter((field) => !field.hidden && fieldApplies(field, record))
+    .some((field) => {
+      const value = record[field.name];
+      if (field.type === UNSUPPORTED) return true;
+      if (!field.list) return one(field, value);
+      return listItems(field, value)?.some((item) => one(field, item)) ?? true;
+    });
 }
 
 const plural = (count: number) => (count === 1 ? "" : "s");
@@ -159,9 +210,9 @@ function validateOne(field: Field, value: unknown, key: string, errors: Errors):
     if (errors.size === found) errors.set(key, requiredError(field));
     return;
   }
-  // As for a value without a control: only the raw file can change it.
-  if (isUnlistedBlock(field, value)) return;
   if (field.type === "object" && isRecord(value)) {
+    // As for a value without a control: only the raw file can change it.
+    if (isUnlistedBlock(field, value)) return;
     validateObject(field, value, key, errors);
     return;
   }
@@ -182,7 +233,11 @@ function validateField(field: Field, value: unknown, key: string, errors: Errors
     if (field.required) errors.set(key, requiredError(field));
     return;
   }
-  const items: unknown[] = Array.isArray(value) ? value : [value];
+  const items = listItems(field, value);
+  if (items === null) {
+    errors.set(key, "Must be a list");
+    return;
+  }
   if (typeof field.list === "object") {
     const { min, max } = field.list;
     if (typeof min === "number" && items.length < min) {

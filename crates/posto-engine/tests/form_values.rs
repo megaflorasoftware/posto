@@ -417,15 +417,15 @@ fn an_outside_change_to_a_list_drops_what_was_held_in_it() {
 }
 
 #[test]
-fn a_value_the_format_cant_hold_is_said_to_be_unsaved() {
+fn a_value_with_no_place_in_the_file_is_refused() {
     let entry = collection(
         json!([{"name": "a", "type": "object", "fields": [{"name": "b", "type": "string"}]}]),
     );
     let content = "+++\na = 1\n+++\n";
     let mut form = Form::frontmatter(FILE, content, Some(entry));
-    form.set_text(&path("a.b"), "x");
+    assert_eq!(form.set_text(&path("a.b"), "x"), None);
     assert_eq!(form.content(), content);
-    assert_eq!(unsaved(&form).len(), 1);
+    assert!(form.needs_raw());
 }
 
 #[test]

@@ -17,6 +17,8 @@ export function editorTabsForFile(input: {
   entry: Collection | null;
   dataEntry?: FileEntry["dataEntry"];
   developerMode?: boolean;
+  /** The form only shows some of its values (`needsRaw`). */
+  needsRaw?: boolean;
 }): EditorTab[] {
   if (!input.filePath) return [];
   const showForm = input.entry !== null || /\.(md|mdx|markdown)$/i.test(input.filePath);
@@ -27,7 +29,8 @@ export function editorTabsForFile(input: {
   if (/\.(md|mdx|markdown)$/i.test(input.filePath) && parseFile(input.fileContent).error) {
     return ["raw"];
   }
-  return ["content", ...(input.developerMode === true ? (["raw"] as const) : [])];
+  const offersRaw = input.developerMode === true || input.needsRaw === true;
+  return ["content", ...(offersRaw ? (["raw"] as const) : [])];
 }
 
 export function resolveEditorTab(tabs: EditorTab[], requested: EditorTab): EditorTab {

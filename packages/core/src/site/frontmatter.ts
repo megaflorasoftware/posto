@@ -208,6 +208,25 @@ export function listLength(doc: Document, path: ValuePath): number {
   return seqAt(doc, path)?.items.length ?? 0;
 }
 
+/** Makes a list of a value that stands for these items. One by itself keeps how
+ * it's written. */
+export function makeList(doc: Document, path: ValuePath, items: unknown[]): void {
+  const previous = doc.getIn(path, true);
+  if (items.length !== 1 || !isScalar(previous) || previous.value !== items[0]) {
+    setValue(doc, path, items);
+    return;
+  }
+  const list = new YAMLSeq(doc.schema);
+  list.flow = true;
+  list.comment = previous.comment;
+  list.commentBefore = previous.commentBefore;
+  list.spaceBefore = previous.spaceBefore;
+  previous.comment = previous.commentBefore = undefined;
+  previous.spaceBefore = undefined;
+  list.items.push(previous);
+  doc.setIn(path, list);
+}
+
 export function appendListItem(doc: Document, path: ValuePath, value: unknown): void {
   const seq = seqAt(doc, path);
   if (seq) {

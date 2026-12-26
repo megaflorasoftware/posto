@@ -25,7 +25,7 @@ use posto_core::project::data_document::{
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::layout::encode_path;
 use posto_core::schema::matching::match_entry;
-use posto_core::schema::{field_applies, is_unlisted_block};
+use posto_core::schema::{field_applies, misfits, misfits_one};
 use posto_core::{DataFormat, Field, FileGroup, MediaEntry, MediaLibrary, PathSegment, SiteConfig};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -217,9 +217,14 @@ pub(crate) fn visit_string_values(
                     visit(field, item, &path, true, visitor);
                 }
             }
-            _ if field.is_list() && !list_item => {}
+            // One value in place of a list. Of words, none is all of it.
+            _ if field.is_list() && !list_item => {
+                if !misfits(field, value) && field.options.words != Some(true) {
+                    visit(field, value, path, true, visitor);
+                }
+            }
             // Whatever is in there, it isn't known to be these fields.
-            _ if is_unlisted_block(field, value) => {}
+            _ if misfits_one(field, value) => {}
             (Value::Object(values), Some(children)) => {
                 visit_all(&children.iter().collect::<Vec<_>>(), values, path, visitor);
             }

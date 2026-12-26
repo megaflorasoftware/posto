@@ -55,3 +55,19 @@ describe("blocks", () => {
     expect(visible(view(blocks), shown.sections)).toEqual(["type:select"]);
   });
 });
+
+test("a value that doesn't fit its field is shown as its text", () => {
+  const tags: Field = { name: "tags", type: "string", list: true };
+  const seo: Field = { name: "seo", type: "object", fields: [tags, { name: "a", type: "string" }] };
+  const links = { ...seo, name: "links", list: true };
+  const values = { tags: "news", seo: { tags: { a: 1 }, a: [1] }, links: ["text", { tags: "x" }] };
+  expect(shownValues([tags, seo, links], values)).toEqual({
+    tags: ["news"],
+    seo: { tags: { "#raw": "a: 1" }, a: { "#raw": "- 1" } },
+    links: [{ "#raw": "text" }, { tags: ["x"] }],
+  });
+  expect(shownValues([seo, links], { seo: "text", links: "text" })).toEqual({
+    seo: { "#raw": "text" },
+    links: { "#raw": "text" },
+  });
+});

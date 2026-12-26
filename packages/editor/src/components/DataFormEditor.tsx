@@ -23,6 +23,7 @@ export function DataFormEditor(props: {
   project: LoadedProject;
   fieldsHeader?: ReactNode;
   onChange: (content: string, valid: boolean) => void;
+  onNeedsRaw?: (needs: boolean) => void;
   onPostoSaved?: () => void;
   onReferenceCreated?: FieldContext["onReferenceCreated"];
 }) {
@@ -36,6 +37,7 @@ export function DataFormEditor(props: {
     create: (content, fields, currentEntry) =>
       new DataEntryForm(content, fields, props.dataEntry.entry.format, currentEntry),
     onChange: props.onChange,
+    onNeedsRaw: props.onNeedsRaw,
   });
   const ctx: FieldContext = {
     ...context,

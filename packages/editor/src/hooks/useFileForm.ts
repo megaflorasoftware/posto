@@ -6,6 +6,7 @@ import type { FieldContext } from "../components/FieldEditor";
 import { formFields } from "../project";
 
 type EditableForm = FormStore & {
+  readonly needsRaw: boolean;
   setFields(next: Field[]): void;
   lose?(message: string, content: string): void;
 };
@@ -24,6 +25,8 @@ export function useFileForm<Form extends EditableForm>(input: {
   entry: Collection | null;
   create: (content: string, fields: FormFields, currentEntry: () => Collection | null) => Form;
   onChange: (content: string, valid: boolean) => void;
+  /** Told whether the form only shows some value. */
+  onNeedsRaw?: (needs: boolean) => void;
 }) {
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   // What an answer that arrives later needs.
@@ -62,6 +65,9 @@ export function useFileForm<Form extends EditableForm>(input: {
   }, [content, schema]);
 
   const form = kept.current?.form ?? null;
+  const needsRaw = form?.needsRaw ?? false;
+  const { onNeedsRaw } = input;
+  useEffect(() => onNeedsRaw?.(needsRaw), [onNeedsRaw, needsRaw]);
 
   function emit({ content: next, valid }: FormEmit) {
     if (kept.current) kept.current.emitted = next;

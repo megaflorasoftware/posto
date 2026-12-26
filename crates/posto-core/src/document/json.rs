@@ -240,6 +240,12 @@ impl SpliceDoc for JsonDoc {
                 let entry = entries.remove(*from);
                 entries.insert(*to, entry);
             })?,
+            Edit::Wrap { path } => {
+                let span = find(path)?.span.clone();
+                let mut text = self.text.clone();
+                text.replace_range(span.clone(), &format!("[{}]", &self.text[span]));
+                text
+            }
         };
         Ok(vec![text])
     }

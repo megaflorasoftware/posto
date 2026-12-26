@@ -317,7 +317,8 @@ fn values_of_an_unusual_kind_stay_what_they_are() {
         let field = shown.iter().find(|field| field.name == name).unwrap();
         (field.kind.as_str(), field.is_list())
     };
-    assert_eq!(kind("tags"), ("string", false));
+    // One tag is as good as a list of it.
+    assert_eq!(kind("tags"), ("string", true));
     assert_eq!(kind("date"), ("string", false));
     assert_eq!(kind("cover"), ("unsupported", false));
 }
