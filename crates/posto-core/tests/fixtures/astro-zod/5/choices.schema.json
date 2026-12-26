@@ -1,0 +1,163 @@
+{
+  "$ref": "#/definitions/choices",
+  "definitions": {
+    "choices": {
+      "type": "object",
+      "properties": {
+        "listed": {
+          "type": "string",
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        "shared": {
+          "type": "string",
+          "enum": [
+            "s",
+            "m",
+            "l"
+          ]
+        },
+        "keys": {
+          "type": "string",
+          "enum": [
+            "news",
+            "notes"
+          ]
+        },
+        "mapped": {
+          "type": "string",
+          "enum": [
+            "red",
+            "blue"
+          ]
+        },
+        "spread": {
+          "type": "string",
+          "enum": [
+            "s",
+            "m",
+            "l",
+            "xl"
+          ]
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        "rank": {
+          "type": "number",
+          "enum": [
+            1,
+            2,
+            3
+          ]
+        },
+        "record": {
+          "type": "string",
+          "enum": [
+            "up",
+            "down"
+          ]
+        },
+        "only": {
+          "type": "string",
+          "const": "x"
+        },
+        "yes": {
+          "type": "boolean",
+          "const": true
+        },
+        "one": {
+          "type": "number",
+          "const": 1
+        },
+        "literals": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ],
+          "enum": [
+            "a",
+            2,
+            false
+          ]
+        },
+        "enums": {
+          "type": "string",
+          "enum": [
+            "a",
+            "b",
+            "c"
+          ]
+        },
+        "fewer": {
+          "type": "string",
+          "enum": [
+            "a",
+            "c"
+          ]
+        },
+        "some": {
+          "type": "string",
+          "enum": [
+            "a",
+            "c"
+          ]
+        },
+        "names": {
+          "type": "string",
+          "enum": [
+            "first",
+            "last"
+          ]
+        },
+        "initial": {
+          "type": "string",
+          "enum": [
+            "s",
+            "m",
+            "l"
+          ],
+          "default": "m"
+        },
+        "fromEnum": {
+          "type": "string",
+          "enum": [
+            "low",
+            "high"
+          ],
+          "default": "high"
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "listed",
+        "shared",
+        "keys",
+        "mapped",
+        "spread",
+        "level",
+        "rank",
+        "record",
+        "only",
+        "yes",
+        "one",
+        "literals",
+        "enums",
+        "fewer",
+        "some",
+        "names"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

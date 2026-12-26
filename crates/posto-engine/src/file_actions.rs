@@ -20,8 +20,8 @@
 
 use crate::data_entries::create_data_document_entry;
 use crate::new_file::{
-    build_new_file, new_file_folder, new_file_format, rename_target_for_content, same_entry,
-    template_name, EntryName, NewFileSite,
+    build_new_file, new_file_folder, new_file_format, own_slug, rename_target_for_content,
+    same_entry, template_name, EntryName, NewFileSite,
 };
 use posto_backend::NativeIo;
 use posto_core::frontmatter::parse_file;
@@ -203,9 +203,9 @@ pub fn rename_for_template(
         return TemplateRename::None;
     };
     let values = parse_file(content).doc.plain_values();
-    let slug = values.get("slug").and_then(Value::as_str);
+    let slug = own_slug(&values);
     let paths = (saved_path, target.as_str());
-    if let Some(message) = conflict(root, config, groups, adapter, paths, slug) {
+    if let Some(message) = conflict(root, config, groups, adapter, paths, slug.as_deref()) {
         return TemplateRename::Conflict(message);
     }
     TemplateRename::Rename {

@@ -349,6 +349,10 @@
               "name": "mixed",
               "type": "string",
               "options": {
+                "types": [
+                  "string",
+                  "number"
+                ],
                 "buildDefault": 1
               }
             },
@@ -747,6 +751,10 @@
               "name": "mixed",
               "type": "string",
               "options": {
+                "types": [
+                  "string",
+                  "number"
+                ],
                 "buildDefault": 1
               }
             },
@@ -991,7 +999,7 @@
           "feature": "derived-config",
           "collection": "feed",
           "code": "unresolved-collection",
-          "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+          "message": "Posto can't tell where the files of feed are, because its loader is feedLoader from ./lib/feed, which isn't one Posto knows. If they're in a folder of this site, set \"path\" to it in .posto/collections/feed.json."
         },
         {
           "feature": "media-library",
@@ -1006,7 +1014,7 @@
         "feature": "derived-config",
         "collection": "feed",
         "code": "unresolved-collection",
-        "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+        "message": "Posto can't tell where the files of feed are, because its loader is feedLoader from ./lib/feed, which isn't one Posto knows. If they're in a folder of this site, set \"path\" to it in .posto/collections/feed.json."
       },
       {
         "feature": "media-library",
@@ -1382,6 +1390,10 @@
             "name": "mixed",
             "type": "string",
             "options": {
+              "types": [
+                "string",
+                "number"
+              ],
               "buildDefault": 1
             }
           },
@@ -1804,6 +1816,10 @@
             "name": "mixed",
             "type": "string",
             "options": {
+              "types": [
+                "string",
+                "number"
+              ],
               "buildDefault": 1
             }
           },
@@ -2068,7 +2084,7 @@
         "feature": "derived-config",
         "collection": "feed",
         "code": "unresolved-collection",
-        "message": "Posto can't tell where the files of feed are, because its loader isn't one Posto knows."
+        "message": "Posto can't tell where the files of feed are, because its loader is feedLoader from ./lib/feed, which isn't one Posto knows. If they're in a folder of this site, set \"path\" to it in .posto/collections/feed.json."
       },
       {
         "feature": "media-library",

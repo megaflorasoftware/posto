@@ -275,3 +275,90 @@ fn data_documents_match_the_typescript() {
         }
     }
 }
+
+/// Each edit of each format, on a file whose last line has no line break and
+/// on the same one with it.
+#[test]
+fn files_end_as_they_did() {
+    let yaml = "- id: a\n  n: 1\n- id: b\n  n: 2";
+    let cases = [
+        (DocumentFormat::Yaml, yaml.to_string()),
+        (DocumentFormat::Yaml, yaml.replace('\n', "\r\n")),
+        (DocumentFormat::Yaml, "a: {n: 1}\nb: {n: 2} # last".into()),
+        (
+            DocumentFormat::Yaml,
+            "a:\n  n: 1\nb:\n  n: 2\n  l:\n    - x".into(),
+        ),
+        (
+            DocumentFormat::Json,
+            "{\n  \"a\": {\"n\": 1},\n  \"b\": {\"n\": 2}\n}".into(),
+        ),
+        (
+            DocumentFormat::Json,
+            "[{\"id\": \"a\"}, {\"id\": \"b\", \"n\": 2}]".into(),
+        ),
+        (DocumentFormat::Toml, "[a]\nn = 1\n\n[b]\nn = 2".into()),
+        (
+            DocumentFormat::Toml,
+            "[[x]]\nid = \"a\"\r\n\r\n[[x]]\r\nid = \"b\"\r\nn = 2".into(),
+        ),
+    ];
+    type Change = fn(&mut ParsedDataDocument, &DataEntryLocator);
+    let changes: [(&str, Change); 5] = [
+        ("nothing", |_, _| {}),
+        ("a value", |doc, last| {
+            set_data_value(
+                doc,
+                &with(&last.path, &[key("n")]),
+                &json!(3),
+                SetOptions::default(),
+            );
+        }),
+        ("a new key", |doc, last| {
+            let path = with(&last.path, &[key("more")]);
+            set_data_value(doc, &path, &json!({ "x": ["y"] }), SetOptions::default());
+        }),
+        ("a new entry", |doc, _| {
+            append_data_entry(doc, &record(json!({ "id": "c", "n": 3 })));
+        }),
+        ("the last entry", |doc, last| remove_data_entry(doc, last)),
+    ];
+    for (format, open) in cases {
+        let newline = if open.contains("\r\n") { "\r\n" } else { "\n" };
+        for (what, change) in changes {
+            let written = |source: &str| {
+                let mut doc = parse_data_document(source, format);
+                let last = data_document_entries(&doc).pop().unwrap();
+                change(&mut doc, &last);
+                let text = serialize_data_document(&doc);
+                let reread = parse_data_document(&text, format).current_value();
+                assert_eq!(reread, doc.current_value(), "{what} of {source:?}");
+                text
+            };
+            let text = written(&open);
+            assert!(!text.ends_with('\n'), "{what} of {open:?}: {text:?}");
+            assert_eq!(
+                written(&format!("{open}{newline}")).trim_end(),
+                text.trim_end(),
+                "{what} of {open:?}"
+            );
+            let closed = written(&format!("{open}{newline}"));
+            assert!(closed.ends_with(newline), "{what} of {open:?}: {closed:?}");
+        }
+    }
+}
+
+/// Without its line break, the text would be another.
+#[test]
+fn a_line_break_that_belongs_to_a_value_stays() {
+    let mut doc = parse_data_document("a: 1\nb: x", DocumentFormat::Yaml);
+    let path = [key("b")];
+    set_data_value(&mut doc, &path, &json!("one\ntwo\n"), SetOptions::default());
+    let text = serialize_data_document(&doc);
+    let reread = parse_data_document(&text, DocumentFormat::Yaml);
+    assert_eq!(reread.doc.get(&path), Some(json!("one\ntwo\n")), "{text:?}");
+    let source = "a: 1\nb: |\n  one";
+    let mut doc = parse_data_document(source, DocumentFormat::Yaml);
+    set_data_value(&mut doc, &[key("a")], &json!(2), SetOptions::default());
+    assert_eq!(serialize_data_document(&doc), source.replace('1', "2"));
+}

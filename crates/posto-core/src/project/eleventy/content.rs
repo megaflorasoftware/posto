@@ -2,8 +2,8 @@
 //! files give to each file in them. Eleventy itself goes by tags, which those
 //! data files or the config mostly give to a whole folder.
 
-use super::config::eleventy_output;
-use super::site::{resolved, EleventySite, DATA, TEMPLATES};
+use super::config::{config_problems, eleventy_output};
+use super::site::{resolved, EleventySite, DATA};
 use crate::media::paths::normalize_path;
 use crate::paths::{below, capitalized, folder_of, literal, name_of, stem};
 use crate::project::adapter::DerivedConfig;
@@ -255,12 +255,14 @@ pub(crate) fn load_eleventy_config(
         .iter()
         .filter_map(|path| Some(below(&site.input, path)?.to_string()))
         .collect();
-    let mut files: Vec<String> = site_files(base, &written, &TEMPLATES, io)?
+    let mut files: Vec<String> = site_files(base, &written, &site.templates, io)?
         .into_iter()
         .map(at_site)
         .filter(|path| site.is_page(path))
         .collect();
     files.sort();
+    let paths: Vec<_> = files.iter().map(|path| format!("{root}/{path}")).collect();
+    io.prepare_front_matter(&paths);
     let front = |path: &str| io.front_matter(&format!("{root}/{path}"));
     // It's for whoever works on the site.
     files.retain(|path| !name_of(path).eq_ignore_ascii_case("README.md") || front(path).is_some());
@@ -452,7 +454,7 @@ pub(crate) fn load_eleventy_config(
     data.retain(|entry| !entry.path.ends_with("eleventyComputed.json"));
     add_apart(&mut content, data, "data");
     link_references(root, &mut content, &files, &[], io);
-    Ok(derived(content, Vec::new()))
+    Ok(derived(content, config_problems(root, io)))
 }
 
 /// Whether a collection has entries that are a folder with an `index` file,

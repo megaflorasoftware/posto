@@ -14,8 +14,36 @@ use project_support::MemoryIo;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
+/// The site's pages, for the collections of its own config.
+fn routes_of_config(files: Files) -> Vec<FileRoute> {
+    routes_in(files, |io| {
+        let kind = detect_project("/site", io).unwrap().kind;
+        let derived = project_adapter(kind).load_derived_config("/site", io);
+        derived.unwrap().unwrap().config
+    })
+}
+
 /// The site's pages, for collections in these folders.
 fn routes_with(files: Files, collections: &[(&str, &str)]) -> Vec<FileRoute> {
+    let content = collections.iter().map(|(name, path)| Collection {
+        name: name.to_string(),
+        path: path.to_string(),
+        unresolved: path.is_empty().then_some(true),
+        fields: vec![Field {
+            name: "title".into(),
+            kind: "string".into(),
+            ..Field::default()
+        }],
+        ..Collection::default()
+    });
+    let config = SiteConfig {
+        content: content.collect(),
+        ..SiteConfig::default()
+    };
+    routes_in(files, |_| config)
+}
+
+fn routes_in(files: Files, config: impl FnOnce(&MemoryIo) -> SiteConfig) -> Vec<FileRoute> {
     let files: Vec<_> = files
         .iter()
         .map(|(path, source)| (format!("/site/{path}"), *source))
@@ -32,21 +60,7 @@ fn routes_with(files: Files, collections: &[(&str, &str)]) -> Vec<FileRoute> {
         files: entries.collect(),
         ..FileGroup::default()
     }];
-    let content = collections.iter().map(|(name, path)| Collection {
-        name: name.to_string(),
-        path: path.to_string(),
-        unresolved: path.is_empty().then_some(true),
-        fields: vec![Field {
-            name: "title".into(),
-            kind: "string".into(),
-            ..Field::default()
-        }],
-        ..Collection::default()
-    });
-    let config = SiteConfig {
-        content: content.collect(),
-        ..SiteConfig::default()
-    };
+    let config = config(&io);
     project_adapter(kind).file_routes(&SiteFiles {
         root: "/site",
         config: &config,
@@ -431,6 +445,21 @@ fn eleventy_pages_are_below_the_input_folder() {
     );
 }
 
+/// Its `permalink` can be anything when only running it would tell.
+#[test]
+fn eleventy_pages_can_have_front_matter_in_javascript() {
+    assert_eq!(
+        routes(&[
+            ("eleventy.config.js", ""),
+            ("a.md", "---js\n{ permalink: '/one/' }\n---\n"),
+            ("b.md", "---js\nconst permalink = path();\n---\n"),
+            ("c.md", "---js\n{ title: 'C' }\n---\n"),
+            ("d.md", "---js\n{ permalink: false }\n---\n"),
+        ]),
+        ["a.md -> /one/?", "c.md -> /c/?"]
+    );
+}
+
 #[test]
 fn hugo_pages_are_below_the_content_folder() {
     assert_eq!(
@@ -451,6 +480,238 @@ fn hugo_pages_are_below_the_content_folder() {
             "content/posts/trip/index.md -> /posts/journey/?",
         ]
     );
+}
+
+/// Only a language that the site has can be in a file's name.
+#[test]
+fn hugo_names_can_have_dots() {
+    let page = "---\ntitle: A\n---\n";
+    let files: Files = &[
+        ("content/announcing-3.6.md", page),
+        ("content/about.en.md", page),
+        ("content/notes/thing.fr.md", page),
+    ];
+    assert_eq!(
+        routes(&[&[("hugo.toml", "")], files].concat()),
+        [
+            "content/about.en.md -> /about/?",
+            "content/announcing-3.6.md -> /announcing-3.6/?",
+            "content/notes/thing.fr.md -> /notes/thing.fr/?",
+        ]
+    );
+    let config = "[languages.en]\n[languages.fr]\n[languages.de]\ndisabled = true\n";
+    let more: Files = &[
+        ("hugo.toml", config),
+        ("content/notes/thing.1.2.fr.md", page),
+        ("content/notes/thing.de.md", page),
+        ("content/notes/x.fr.b.md", page),
+    ];
+    assert_eq!(
+        routes(&[more, files].concat()),
+        [
+            "content/about.en.md -> /about/?",
+            "content/announcing-3.6.md -> /announcing-3.6/?",
+            "content/notes/thing.1.2.fr.md -> /fr/notes/thing.1.2/?",
+            "content/notes/thing.fr.md -> /fr/notes/thing/?",
+            "content/notes/x.fr.b.md -> /fr/notes/x/?",
+        ]
+    );
+}
+
+#[test]
+fn hugo_makes_pages_of_files_without_front_matter() {
+    assert_eq!(
+        routes(&[
+            ("hugo.toml", ""),
+            ("content/bare.md", "No front matter"),
+            ("content/notes/_index.md", "Nor here"),
+            ("content/trip/index.md", ""),
+            // It's a part of the page beside it.
+            ("content/trip/more.md", "More"),
+            ("content/trip/deep/more.md", "---\ntitle: More\n---\n"),
+        ]),
+        [
+            "content/bare.md -> /bare/?",
+            "content/notes/_index.md -> /notes/?",
+            "content/trip/index.md -> /trip/?",
+        ]
+    );
+    // To Hugo, all of this is one page.
+    let home: Files = &[
+        ("hugo.toml", ""),
+        ("content/index.md", ""),
+        ("content/a.md", ""),
+        ("content/posts/b.md", ""),
+    ];
+    assert_eq!(routes(home), ["content/index.md -> /?"]);
+}
+
+#[test]
+fn hugo_front_matter_moves_pages_however_its_written() {
+    assert_eq!(
+        routes(&[
+            ("hugo.toml", ""),
+            ("content/n/a.md", "---\nSlug: My Slug\n---\n"),
+            ("content/n/b.md", "---\nslug: 123\n---\n"),
+            ("content/n/c.md", "---\nslug: 1.50\n---\n"),
+            ("content/n/d.md", "---\nURL: /Foo/Bar\n---\n"),
+            ("content/n/e.md", "---\nurl: rel/One.html\n---\n"),
+            ("content/n/Wh a  t_é!.md", ""),
+            // Whether these move what's in them depends on Hugo's version.
+            ("content/n/sec/_index.md", "---\nslug: moved\n---\n"),
+            ("content/n/sec/a.md", ""),
+        ]),
+        [
+            "content/n/Wh a  t_é!.md -> /n/wh-a--t_%C3%A9/?",
+            "content/n/a.md -> /n/my-slug/?",
+            "content/n/b.md -> /n/123/?",
+            "content/n/c.md -> /n/1.5/?",
+            "content/n/d.md -> /Foo/Bar/?",
+            "content/n/e.md -> /rel/One.html?",
+        ]
+    );
+    let config =
+        "removePathAccents = true\ndisablePathToLower = true\n[languages.en]\n[languages.fr]\n";
+    assert_eq!(
+        routes(&[
+            ("hugo.toml", config),
+            ("content/n/Été One.md", ""),
+            ("content/n/d.fr.md", "---\nurl: /Foo/Bar\n---\n"),
+            ("content/n/e.fr.md", "---\nurl: rel/One.html\n---\n"),
+        ]),
+        [
+            "content/n/d.fr.md -> /Foo/Bar/?",
+            "content/n/e.fr.md -> /fr/rel/One.html?",
+            "content/n/Été One.md -> /n/Ete-One/?",
+        ]
+    );
+}
+
+#[test]
+fn hugo_permalinks_move_pages() {
+    let config = r#"
+[languages.en]
+[languages.fr.permalinks.page]
+posts = "/b/:slug/"
+[permalinks]
+old = "/o/:06/:Jan/:weekday/:yearday/:title/"
+"/" = "/top/:contentbasename/"
+[permalinks.page]
+posts = "/a/:slugorcontentbasename/"
+notes = "/n/:sectionslugs/:filename/"
+docs = "/x/:sections[last]/:sections[1:]/:contentbasename"
+[permalinks.section]
+docs = "/dd/:slug/"
+[permalinks.term]
+tags = "/t/:slug/"
+"#;
+    assert_eq!(
+        routes(&[
+            ("hugo.toml", config),
+            ("content/about.md", ""),
+            ("content/posts/one.md", "---\ntitle: One T\n---\n"),
+            ("content/posts/one.fr.md", "---\ntitle: Un T\n---\n"),
+            ("content/posts/v.1.2.md", "---\nSlug: V 1\n---\n"),
+            ("content/notes/_index.md", "---\ntitle: The Notes\n---\n"),
+            ("content/notes/a.b.md", ""),
+            // French has rules of its own, without one for these.
+            ("content/notes/a.b.fr.md", ""),
+            (
+                "content/notes/sub/_index.md",
+                "---\ntitle: S\nslug: Sub Slug\n---\n"
+            ),
+            ("content/notes/sub/deep/q.md", ""),
+            ("content/notes/sub/bun/index.md", ""),
+            (
+                "content/old/a.md",
+                "---\ntitle: \"C++ / C#: What%?\"\ndate: 2024-02-03T23:30:00-05:00\n---\n"
+            ),
+            // A folder is only a section with a page of its own.
+            ("content/docs/a/b.md", ""),
+            ("content/docs/c/_index.md", "---\ntitle: The C!\n---\n"),
+            ("content/docs/c/b/index.md", ""),
+            ("content/tags/_index.md", "---\ntitle: TT\n---\n"),
+            (
+                "content/tags/Big One/_index.md",
+                "---\ntitle: Big & One\n---\n"
+            ),
+        ]),
+        [
+            "content/about.md -> /top/about/?",
+            "content/docs/a/b.md -> /x/docs/b/?",
+            "content/docs/c/_index.md -> /dd/the-c/?",
+            "content/docs/c/b/index.md -> /x/c/c/b/?",
+            "content/notes/_index.md -> /notes/?",
+            "content/notes/a.b.fr.md -> /fr/notes/a.b/?",
+            "content/notes/a.b.md -> /n/the-notes/a.b/?",
+            "content/notes/sub/bun/index.md -> /n/the-notes/sub-slug/bun/?",
+            "content/notes/sub/deep/q.md -> /n/the-notes/sub-slug/q/?",
+            "content/old/a.md -> /o/24/feb/6/34/c-c-what/?",
+            "content/posts/one.fr.md -> /fr/b/un-t/?",
+            "content/posts/one.md -> /a/one/?",
+            "content/posts/v.1.2.md -> /a/v-1/?",
+            "content/tags/Big One/_index.md -> /t/big-one/?",
+            "content/tags/_index.md -> /tags/?",
+        ]
+    );
+}
+
+#[test]
+fn hugo_takes_dates_for_addresses_from_where_the_site_says() {
+    let files: Files = &[
+        ("content/posts/2024-02-03-hi.md", "---\ntitle: A\n---\n"),
+        ("content/posts/2024-02-03-bun/index.md", ""),
+        (
+            "content/posts/z.md",
+            "---\npublishDate: 2020-05-06T23:00:00Z\n---\n",
+        ),
+        (
+            "content/posts/q.md",
+            "+++\nDate = 2020-05-07T23:00:00Z\n+++\n",
+        ),
+    ];
+    let config = "[permalinks]\nposts = '/:year/:month/:day/:slugorfilename/'\n";
+    assert_eq!(
+        routes(&[&[("hugo.toml", config)], files].concat()),
+        [
+            "content/posts/q.md -> /2020/05/07/q/?",
+            "content/posts/z.md -> /2020/05/06/z/?",
+        ]
+    );
+    let named = format!("{config}[frontmatter]\ndate = [':filename', ':default']\n");
+    assert_eq!(
+        routes(&[&[("hugo.toml", &*named)], files].concat()),
+        [
+            "content/posts/2024-02-03-bun/index.md -> /2024/02/03/bun/?",
+            "content/posts/2024-02-03-hi.md -> /2024/02/03/hi/?",
+            "content/posts/q.md -> /2020/05/07/q/?",
+            "content/posts/z.md -> /2020/05/06/z/?",
+        ]
+    );
+}
+
+/// An address that can't be told isn't guessed, as Hugo will list it.
+#[test]
+fn hugo_permalinks_that_cant_be_told_give_no_page() {
+    let file = ("content/posts/a/one.md", "---\ntitle: One\n---\n");
+    for (config, expected) in [
+        ("[permalinks]\nposts = '/:year/:slug/'", None),
+        ("[permalinks]\nposts = '/:sectionslug/:slug/'", None),
+        ("[permalinks]\nposts = '/:whim/:slug/'", None),
+        // Hugo picks one of these at random.
+        ("[permalinks]\nposts = '/a/:slug/'\n'posts/a' = '/b/:slug/'", None),
+        ("[[permalinks]]\npattern = '/a/:slug/'\n[permalinks.target]\npath = '/{posts,posts/**}'\nenvironment = 'production'", None),
+        ("[[permalinks]]\npattern = '/n/:slug/'\n[permalinks.target]\npath = '/notes/**'\nenvironment = 'production'\n\
+          [[permalinks]]\npattern = '/p/:slug/'\n[permalinks.target]\npath = '/posts/**'\nkind = '{page,section}'\n\
+          [[permalinks]]\npattern = '/all/:slug/'", Some("/p/one/")),
+        ("permalinks = []", Some("/posts/a/one/")),
+    ] {
+        let expected: Vec<_> = expected
+            .map(|route| format!("{} -> {route}?", file.0))
+            .into_iter()
+            .collect();
+        assert_eq!(routes(&[("hugo.toml", config), file]), expected, "{config}");
+    }
 }
 
 const JEKYLL: Files = &[
@@ -528,6 +789,62 @@ fn jekyll_settings_move_pages() {
     );
 }
 
+/// What Jekyll 4.4 makes of these, on a computer in any time zone.
+#[test]
+fn jekyll_has_dates_in_the_sites_time_zone() {
+    let paths = |zone: &str| {
+        let config = format!("timezone: {zone}\npermalink: /:month/:day/:hour:minute/:title/\n");
+        let found = routes(&[
+            ("_config.yml", &config),
+            ("_posts/2024-01-05-day.md", "---\ndate: 2024-02-07\n---\n"),
+            ("_posts/2024-01-05-named.md", "---\n---\n"),
+            (
+                "_posts/2024-01-05-off.md",
+                "---\ndate: 2024-07-07 20:30:00 -0500\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-plain.md",
+                "---\ndate: 2024-02-07 23:30:00\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-short.md",
+                "---\ndate: 2024-02-07 23:30\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-z.md",
+                "---\ndate: 2024-02-07T23:30:00Z\n---\n",
+            ),
+        ]);
+        let paths = found
+            .iter()
+            .map(|page| page.split_once(" -> ").unwrap().1.to_string());
+        paths.collect::<Vec<_>>()
+    };
+    let expected = |[off, plain, z]: [&str; 3]| {
+        [
+            "/02/07/0000/day/?".to_string(),
+            "/01/05/0000/named/?".to_string(),
+            format!("/{off}/off/?"),
+            format!("/{plain}/plain/?"),
+            "/02/07/2330/short/?".to_string(),
+            format!("/{z}/z/?"),
+        ]
+    };
+    for (zone, dates) in [
+        ("Asia/Tokyo", ["07/08/1030", "02/08/0830", "02/08/0830"]),
+        // With and without daylight saving time.
+        (
+            "America/New_York",
+            ["07/07/2130", "02/07/1830", "02/07/1830"],
+        ),
+        ("EST5EDT", ["07/07/2130", "02/07/1830", "02/07/1830"]),
+        ("UTC", ["07/08/0130", "02/07/2330", "02/07/2330"]),
+        ("Nowhere/Land", ["07/08/0130", "02/07/2330", "02/07/2330"]),
+    ] {
+        assert_eq!(paths(zone), expected(dates), "{zone}");
+    }
+}
+
 /// Without a Gemfile, GitHub builds the site with plugins of its own.
 #[test]
 fn jekyll_takes_other_types_for_markdown() {
@@ -570,6 +887,50 @@ fn eleventy_lists_its_pages_without_those_in_javascript() {
         let own = formats(&[("eleventy.config.js", config), script]);
         assert_eq!(own.as_deref(), Some("md"), "{config}");
     }
+    // As 11ty.dev has it: plugins add formats too.
+    let webc = "import webc from '@11ty/eleventy-plugin-webc';\nexport default (c) => {\n  \
+                c.addPlugin(webc);\n  c.addTemplateFormats('css, 11ty.ts');\n  \
+                return { templateFormats: ['html', 'njk', 'md', '11ty.js'] };\n};";
+    let own = formats(&[("eleventy.config.js", webc), script]);
+    assert_eq!(own.as_deref(), Some("html,njk,md,css,webc"));
+    let none = "export default (c) => { c.setTemplateFormats(['md', 'njk']); };";
+    assert_eq!(formats(&[("eleventy.config.js", none), script]), None);
+    // The command line's go over the config's.
+    let package = r#"{"scripts":{"start":"eleventy --formats=md,11ty.js,njk"}}"#;
+    let own = formats(&[
+        ("eleventy.config.js", webc),
+        ("package.json", package),
+        script,
+    ]);
+    assert_eq!(own.as_deref(), Some("md,njk"));
+    let all = package.replace("md,11ty.js,njk", "'*'");
+    let own = formats(&[("eleventy.config.js", webc), ("package.json", &all), script]);
+    assert_eq!(own.as_deref(), Some("html,njk,md,css,webc"));
+}
+
+#[test]
+fn eleventy_has_pages_in_webc_with_its_plugin() {
+    let site = |config: &str| {
+        routes(&[
+            ("eleventy.config.js", config),
+            ("a.webc", "---\npermalink: /one/\n---\n<p>"),
+            ("_components/b.webc", "<b>"),
+            ("parts/c.webc", "<i>"),
+        ])
+    };
+    let page = "a.webc -> /one/?".to_string();
+    assert_eq!(site("export default () => {};"), [""; 0]);
+    let own = "const webc = require('@11ty/eleventy-plugin-webc');\nmodule.exports = (c) => { c.addPlugin(webc); };";
+    assert_eq!(
+        site(own),
+        [page.clone(), "parts/c.webc -> /parts/c/?".into()]
+    );
+    let elsewhere = "import webc from '@11ty/eleventy-plugin-webc';\n\
+                     export default (c) => { c.addPlugin(webc, { components: ['./parts/**/*.webc', 'npm:x/*.webc'] }); };";
+    assert_eq!(
+        site(elsewhere),
+        ["_components/b.webc -> /_components/b/?".to_string(), page]
+    );
 }
 
 #[test]
@@ -739,4 +1100,52 @@ fn listed_addresses_become_routes() {
     let printed = r#"[{"url":"/été/","inputPath":"./src/a.md"}]"#;
     let routes = list.routes("/site", "/docs", &[], printed).unwrap();
     assert_eq!(shown(&routes), ["src/a.md -> /%C3%A9t%C3%A9/"]);
+}
+
+/// What Astro 5.18, 6.4 and 7.5 gave for these files.
+#[test]
+fn astro_ids_of_slugs_and_of_collections_without_a_loader() {
+    let page = |id: &str| {
+        format!(
+            "---\nexport async function getStaticPaths() {{\n  const all = await getCollection('old');\n  \
+             return all.map((post) => ({{ params: {{ path: post.{id} }} }}));\n}}\n---"
+        )
+    };
+    let config = |loader: &str| {
+        format!("export const collections = {{ old: defineCollection({{ {loader} }}) }};")
+    };
+    let glob = config("loader: glob({ base: './src/content/old', pattern: '**/*.md' })");
+    let none = config("type: 'content'");
+    let compat = "export default { legacy: { collectionsBackwardsCompat: true } };";
+    let found = |version: &str, astro: &str, config: &str, id: &str| {
+        let package = format!(r#"{{ "dependencies": {{ "astro": "^{version}.0.0" }} }}"#);
+        let page = page(id);
+        let files: Files = &[
+            ("astro.config.mjs", astro),
+            ("package.json", &package),
+            ("src/content.config.ts", config),
+            ("src/content/old/2024/one.md", "---\nslug: my-old\n---\n"),
+            ("src/content/old/2024/Two Old.md", "---\ntitle: Two\n---\n"),
+            ("src/pages/[...path].astro", &page),
+        ];
+        let routes = routes_of_config(files).into_iter();
+        let mut routes: Vec<_> = routes.map(|page| page.route).collect();
+        routes.sort();
+        routes
+    };
+    let by_slug = ["/2024/two-old", "/my-old"];
+    let by_file = ["/2024/Two%20Old.md", "/2024/one.md"];
+    // A slug replaces the whole ID, folders included.
+    for version in ["5", "6", "7"] {
+        assert_eq!(found(version, "", &glob, "id"), by_slug, "Astro {version}");
+    }
+    assert_eq!(found("5", "", &none, "slug"), by_slug);
+    assert_eq!(found("5", "", &none, "id"), by_file);
+    for version in ["6", "7"] {
+        assert_eq!(
+            found(version, compat, &none, "id"),
+            ["/2024/Two%20Old.md", "/my-old"],
+            "Astro {version}"
+        );
+    }
 }

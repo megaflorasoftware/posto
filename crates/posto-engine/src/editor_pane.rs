@@ -508,11 +508,14 @@ mod tests {
                 false,
             )
         };
-        let unreadable = header("---js\n{}\n---\n");
+        let unreadable = header("---js\n{ a: 1 }\n---\n");
         assert_eq!(unreadable.content, PaneContent::Raw);
         assert_eq!(
             unreadable.raw_notice.as_deref(),
-            Some("Form editing is unavailable: Posto can't read ---js frontmatter.")
+            Some(
+                "Form editing is unavailable: the frontmatter is JavaScript (---js), which \
+                 Posto doesn't change."
+            )
         );
         assert_eq!(header("+++\na = 1\n+++\n").raw_notice, None);
     }

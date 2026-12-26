@@ -6,6 +6,7 @@ use super::validate::validate_value;
 use super::values::starting_value;
 use crate::jsext::js_trim;
 use crate::types::{Collection, Field, UNSUPPORTED};
+use chrono::{DateTime, FixedOffset};
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -81,9 +82,9 @@ pub const DEFAULT_FILENAME_PATTERN: &str = "{year}-{month}-{day}-{primary}.md";
 
 const DATE_TOKENS: [&str; 6] = ["year", "month", "day", "hour", "minute", "second"];
 
-fn current_date_tokens() -> BTreeMap<String, String> {
+/// The dates that a template can have in it, for [`generate_filename`].
+pub fn date_tokens(now: DateTime<FixedOffset>) -> BTreeMap<String, String> {
     use chrono::{Datelike, Timelike};
-    let now = chrono::Local::now();
     BTreeMap::from([
         ("year".to_string(), now.year().to_string()),
         ("month".to_string(), format!("{:02}", now.month())),
@@ -189,7 +190,7 @@ pub fn generate_filename(
     values: &Map<String, Value>,
     dates: Option<&BTreeMap<String, String>>,
 ) -> String {
-    let mut date_tokens = current_date_tokens();
+    let mut date_tokens = date_tokens(chrono::Local::now().fixed_offset());
     if let Some(dates) = dates {
         date_tokens.extend(
             dates
@@ -255,13 +256,13 @@ fn title_field(entry: &Collection) -> Option<&Field> {
         .or_else(|| primary_field(entry).filter(text))
 }
 
-/// Today, as a date field holds it.
-fn today(field: &Field) -> Value {
+/// The day of `now`, as a date field holds it.
+fn today(field: &Field, now: DateTime<FixedOffset>) -> Value {
     let text = if field.options.time == Some(true) {
-        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+        now.to_utc().format("%Y-%m-%dT%H:%M:%SZ")
     } else {
-        // The day it is here, as in the filename.
-        chrono::Local::now().format("%Y-%m-%d")
+        // As in the filename.
+        now.format("%Y-%m-%d")
     };
     Value::String(text.to_string())
 }
@@ -270,6 +271,15 @@ fn today(field: &Field) -> Value {
 /// title, today for the dates it needs, and empty values for what else is
 /// required and can be empty. The rest is left out for the user to fill in.
 pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value> {
+    new_entry_values_at(chrono::Local::now().fixed_offset(), pattern, entry)
+}
+
+/// [`new_entry_values`] for a site with a clock of its own.
+pub fn new_entry_values_at(
+    now: DateTime<FixedOffset>,
+    pattern: &str,
+    entry: &Collection,
+) -> Map<String, Value> {
     let named = pattern_fields(pattern, entry);
     let title = title_field(entry).map(|field| &field.name);
     let mut values = Map::new();
@@ -282,7 +292,7 @@ pub fn new_entry_values(pattern: &str, entry: &Collection) -> Map<String, Value>
             if title == Some(&field.name) && validate_value(field, &untitled).is_none() {
                 value = Some(untitled);
             } else if field.kind == "date" && (in_name || field.required == Some(true)) {
-                value = Some(today(field));
+                value = Some(today(field, now));
             } else if let Some(default) = field.options.build_default.as_ref().filter(|_| in_name) {
                 value = Some(default.clone());
             }

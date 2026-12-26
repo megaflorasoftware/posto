@@ -360,3 +360,99 @@ fn a_pattern_without_flags_stays_as_it_is() {
     let fields = schema_fields(&source.to_string(), false).unwrap();
     assert_eq!(fields[0].pattern, Some(Pattern::Regex("^[a-z]+$".into())));
 }
+
+#[test]
+fn what_nothing_fits_is_no_choice_of_a_union() {
+    // Zod 3's `z.string().optional().nullable()` and the like.
+    let never = json!({ "not": {} });
+    let maybe =
+        |schema: Value| json!({ "anyOf": [{ "anyOf": [never, schema] }, { "type": "null" }] });
+    let fields = fields(json!({
+        "text": maybe(json!({ "type": "string", "maxLength": 9 })),
+        "tag": maybe(json!({ "type": "string", "enum": ["a", "b"] })),
+        "group": maybe(json!({ "type": "object", "properties": { "a": { "type": "string" } } })),
+        "tags": maybe(json!({ "type": "array", "items": { "anyOf": [never, { "type": "string" }] } })),
+        // `z.string().optional().and(…)`
+        "both": { "allOf": [{ "anyOf": [never, { "type": "string" }] }, { "type": "string" }] },
+        "never": never,
+    }));
+    assert_eq!(
+        kinds(&fields),
+        [
+            ("text", "string"),
+            ("tag", "select"),
+            ("group", "object"),
+            ("tags", "string"),
+            ("both", "string"),
+            ("never", "unsupported"),
+        ]
+    );
+    assert!(fields.iter().all(|field| field.required.is_none()));
+    assert_eq!(fields[0].options.max_length, Some(9.into()));
+    assert!(fields[3].is_list());
+}
+
+#[test]
+fn unions_of_text_numbers_and_booleans_say_what_they_take() {
+    let any = |schemas: Value| json!({ "anyOf": schemas });
+    let (text, number) = (json!({ "type": "string" }), json!({ "type": "number" }));
+    let flag = json!({ "type": "boolean" });
+    let auto = json!({ "type": "string", "const": "auto" });
+    let fields = fields(json!({
+        "text": any(json!([text, number])),
+        "all": { "type": ["string", "number", "boolean", "null"] },
+        "size": any(json!([{ "type": "integer", "minimum": 1 }, flag])),
+        "width": any(json!([number, auto, { "type": "string", "enum": ["a.b", "full"] }])),
+        "mail": any(json!([{ "type": "string", "format": "email" }, number])),
+        "words": any(json!([auto, flag])),
+        // One number isn't any number.
+        "one": any(json!([text, { "type": "number", "const": 1 }])),
+        "odd": any(json!([number, { "type": "boolean", "const": true }])),
+        "day": any(json!([number, { "type": "string", "format": "date" }])),
+        "object": any(json!([text, { "type": "object", "properties": { "a": text } }])),
+        "list": any(json!([text, { "type": "array", "items": text }])),
+    }));
+    let types = |name: &str| {
+        let field = find(&fields, name);
+        let types = serde_json::to_value(&field.options.types).unwrap();
+        (field.kind.clone(), types)
+    };
+    let string = |types: Value| ("string".to_string(), types);
+    assert_eq!(types("text"), string(json!(["string", "number"])));
+    assert_eq!(types("all"), string(json!(["string", "number", "boolean"])));
+    assert_eq!(types("size"), string(json!(["number", "boolean"])));
+    assert_eq!(types("width"), string(json!(["string", "number"])));
+    assert_eq!(types("mail"), string(json!(["string", "number"])));
+    assert_eq!(types("words").0, "select");
+    assert_eq!(types("one"), string(Value::Null));
+    for name in ["odd", "day", "object", "list"] {
+        assert_eq!(types(name).0, "unsupported", "{name}");
+    }
+    let wrong = |name: &str, value: Value| errors(&fields, json!({ name: value }));
+    let size = "size: Must be a number or true or false";
+    for (name, value, expected) in [
+        ("size", json!("x"), Some(size)),
+        ("size", json!(0), Some("size: Must be at least 1")),
+        ("size", json!(1.5), Some("size: Must be a whole number")),
+        ("size", json!(false), None),
+        ("width", json!(1.5), None),
+        ("width", json!("a.b"), None),
+        (
+            "width",
+            json!("axb"),
+            Some("width: Must be a number or auto or a.b or full"),
+        ),
+        (
+            "width",
+            json!(true),
+            Some("width: Must be text or a number"),
+        ),
+        ("mail", json!(3), None),
+        ("mail", json!("3"), Some("mail: Must be an email address")),
+        ("text", json!(true), Some("text: Must be text or a number")),
+        ("all", Value::Null, None),
+    ] {
+        let expected: Vec<&str> = expected.into_iter().collect();
+        assert_eq!(wrong(name, value.clone()), expected, "{name}: {value}");
+    }
+}

@@ -190,16 +190,62 @@ fn runs(command: &str, program: &str) -> bool {
         .any(|word| word == program)
 }
 
+/// The words of a command line, as they're written, by the commands in it.
+fn commands_in(line: &str) -> Vec<Vec<&str>> {
+    let mut commands = vec![Vec::new()];
+    let (mut start, mut quote) = (None, None);
+    for (at, char) in line.char_indices().chain([(line.len(), ' ')]) {
+        let is_end = quote.is_none() && (char.is_whitespace() || "&|;".contains(char));
+        if is_end || at == line.len() {
+            let command = commands.last_mut().expect("there's one");
+            command.extend(start.take().map(|start: usize| &line[start..at]));
+            if "&|;".contains(char) {
+                commands.push(Vec::new());
+            }
+            continue;
+        }
+        start = start.or(Some(at));
+        match quote {
+            Some(open) if open == char => quote = None,
+            None if matches!(char, '"' | '\'') => quote = Some(char),
+            _ => {}
+        }
+    }
+    commands
+}
+
+/// Whether a word is one of `programs`, also at a path or with a version:
+/// `node_modules/.bin/eleventy`, `@11ty/eleventy@3`.
+fn is_program(word: &str, programs: &[&str]) -> bool {
+    let word = word.trim_matches(['"', '\'']);
+    let name = match word.rfind('@') {
+        Some(at) if at > 0 && !word[at..].contains('/') => &word[..at],
+        _ => word,
+    };
+    let is_at_path = |program: &&str| {
+        let folder = name.strip_suffix(*program);
+        folder.is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
+    };
+    programs.iter().any(is_at_path)
+}
+
+/// What a command line gives to one of `programs`, if it runs any.
+pub(crate) fn arguments_of<'c>(command: &'c str, programs: &[&str]) -> Option<Vec<&'c str>> {
+    commands_in(command).into_iter().find_map(|words| {
+        let at = words.iter().position(|word| is_program(word, programs))?;
+        // It's what these are for, and doesn't run.
+        let before = at.checked_sub(1).map(|at| words[at]);
+        let runs = !before.is_some_and(|word| ["cd", "install", "add", "i"].contains(&word));
+        runs.then(|| words[at + 1..].to_vec())
+    })
+}
+
 /// The options in `keep`, with their values, that a command line gives to one
 /// of `programs`: ` --config=a.js`.
 pub(crate) fn options_of(command: &str, programs: &[&str], keep: &[&str]) -> String {
     let mut options = String::new();
-    let mut words = command
-        .split_whitespace()
-        .skip_while(|word| !programs.contains(word))
-        .skip(1)
-        .take_while(|word| !word.starts_with(['&', '|', ';']))
-        .peekable();
+    let words = arguments_of(command, programs).unwrap_or_default();
+    let mut words = words.into_iter().peekable();
     while let Some(word) = words.next() {
         let name = word.split('=').next().unwrap_or(word);
         if !keep.contains(&name) {
@@ -218,6 +264,26 @@ pub(crate) fn options_of(command: &str, programs: &[&str], keep: &[&str]) -> Str
     options
 }
 
+/// The value of an option, unless only a shell would know it.
+pub(crate) fn option_value(arguments: &[&str], name: &str) -> Option<String> {
+    let given = arguments.iter().enumerate().rev().find_map(|(at, word)| {
+        let rest = word.strip_prefix(name)?;
+        match rest.strip_prefix('=') {
+            Some(value) => Some(value),
+            None if rest.is_empty() => {
+                let next = arguments.get(at + 1).copied();
+                next.filter(|value| !value.starts_with('-'))
+            }
+            None => None,
+        }
+    })?;
+    let value: String = given
+        .chars()
+        .filter(|char| !"\"'".contains(*char))
+        .collect();
+    (!value.contains(['$', '`'])).then_some(value)
+}
+
 /// The command that a site configures in `.posto/index.json`, or its `dev` or
 /// `start` script.
 pub(crate) fn site_command(root: &str, io: &dyn ProjectIo) -> Result<Option<String>, String> {
@@ -226,7 +292,7 @@ pub(crate) fn site_command(root: &str, io: &dyn ProjectIo) -> Result<Option<Stri
     Ok(configured_command(root, io)?.or_else(|| script.map(str::to_string)))
 }
 
-fn package_json(root: &str, io: &dyn ProjectIo) -> Result<Option<PackageJson>, String> {
+pub(crate) fn package_json(root: &str, io: &dyn ProjectIo) -> Result<Option<PackageJson>, String> {
     io.read_text_file_optional(&format!("{root}/package.json"))?
         .map(|source| PackageJson::parse(&source))
         .transpose()

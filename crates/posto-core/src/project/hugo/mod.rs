@@ -6,6 +6,7 @@ mod cascade;
 pub(crate) mod config;
 mod content;
 mod layout;
+mod permalinks;
 mod routes;
 mod shortcodes;
 
@@ -47,6 +48,20 @@ pub struct HugoAdapter;
 
 pub static HUGO_ADAPTER: HugoAdapter = HugoAdapter;
 
+/// A file's name without its extension, and what looks like a language at the
+/// end of it: `first` and `fr` of `first.fr.md`. In `announcing-3.6.md`, the
+/// dot belongs to the name.
+fn name_and_language(name: &str) -> (&str, &str) {
+    static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?i)[a-z]{2,3}(?:-[a-z0-9]{2,8})*$").expect("language codes")
+    });
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let parts = stem.rsplit_once('.');
+    parts
+        .filter(|(_, code)| LANGUAGE.is_match(code))
+        .unwrap_or((stem, ""))
+}
+
 /// Hugo knows a page by its place in the content, and a term by its name,
 /// which is also that of the folder with its page.
 #[derive(Debug)]
@@ -55,8 +70,7 @@ struct HugoEntryIds;
 impl EntryIdSource for HugoEntryIds {
     fn derive(&self, rel_path: &str, _slug: Option<&str>) -> String {
         let (folder, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
-        let name = name.split_once('.').map_or(name, |(name, _)| name);
-        match name {
+        match name_and_language(name).0 {
             "index" | "_index" => folder.to_string(),
             name if folder.is_empty() => name.to_string(),
             name => format!("{folder}/{name}"),
@@ -66,8 +80,7 @@ impl EntryIdSource for HugoEntryIds {
     /// `first.fr.md` is another page than `first.md`, and `first.html` isn't.
     fn unique(&self, rel_path: &str, slug: Option<&str>) -> String {
         let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        let language = stem.split_once('.').map_or("", |(_, language)| language);
+        let (_, language) = name_and_language(name);
         format!("{}.{language}", self.derive(rel_path, slug))
     }
 }
@@ -75,7 +88,7 @@ impl EntryIdSource for HugoEntryIds {
 /// What `ref` and `relref` can call the page with this file in the content.
 fn names_of(path: &str) -> Vec<String> {
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let stem = name.split('.').next().unwrap_or(name);
+    let (stem, _) = name_and_language(name);
     let with_all = |page: &str, ends: &[&str]| {
         let short = name_of(page);
         let names = ends.iter().flat_map(|end| {

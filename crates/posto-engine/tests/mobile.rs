@@ -912,12 +912,25 @@ fn a_site_comes_with_what_is_wrong_with_it() {
     // What can't be read is one of them, and what's only technical is told apart.
     std::fs::write(site.at(".posto/collections/posts.json"), [0xff]).expect("written");
     assert_eq!(notices(&site)[0].diagnostic.code, "unreadable");
-    let files = std::fs::read_to_string(ipc_source("demo-site.json")).expect("demo site");
-    let io = DemoFiles(serde_json::from_str(&files).expect("files"));
-    let demo = mobile::load_project_from("/mock/site", &io).expect("project");
-    let reference = demo.notices.iter();
-    let mut reference = reference.filter(|found| found.diagnostic.code == "unresolved-reference");
-    let reference = reference.next().expect("one of the demo's");
+    let schema = "z.object({ author: reference(process.env.AUTHORS) })";
+    let site = Site::new(&[
+        ("package.json", r#"{"dependencies": {"astro": "^6"}}"#),
+        ("src/content/posts/a.md", "---\nauthor: jane\n---\n"),
+        (
+            "src/content.config.ts",
+            &format!(
+                "import {{ defineCollection, reference, z }} from 'astro:content';\n\
+                 import {{ glob }} from 'astro/loaders';\n\
+                 const loader = glob({{ pattern: '**/*.md', base: 'src/content/posts' }});\n\
+                 export const collections = {{ posts: defineCollection({{ loader, schema: {schema} }}) }};\n"
+            ),
+        ),
+    ]);
+    let found = notices(&site);
+    let mut reference = found
+        .iter()
+        .filter(|found| found.diagnostic.code == "unresolved-reference");
+    let reference = reference.next().expect("which collection isn't known");
     assert!(reference.technical && !reference.is_shown(false) && reference.is_shown(true));
 }
 

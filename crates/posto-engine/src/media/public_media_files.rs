@@ -16,7 +16,7 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "gql", "graphql", "h", "hpp", "htm", "html", "ini", "java", "js", "json", "json5", "jsx", "kt",
     "kts", "less", "liquid", "lock", "log", "markdown", "md", "mdx", "mjs", "mustache", "njk",
     "php", "pug", "py", "rb", "rs", "sass", "scss", "sh", "sql", "svelte", "swift", "toml", "ts",
-    "tsv", "tsx", "txt", "vue", "xml", "yaml", "yml", "zsh",
+    "tsv", "tsx", "txt", "vue", "webc", "xml", "yaml", "yml", "zsh",
 ];
 
 fn extension(path: &str) -> String {

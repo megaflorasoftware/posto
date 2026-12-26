@@ -7,10 +7,11 @@ use crate::form_model::writable;
 use posto_core::frontmatter::{
     can_have_frontmatter, parse_file, serialize_file, FrontmatterFormat, ParsedFile, SetOptions,
 };
+use posto_core::js::scalar_string;
 use posto_core::project::adapter::{NewEntry, ProjectAdapter};
 use posto_core::schema::filename::{
-    bundle_pattern, collection_extension, entry_filename_pattern, generate_filename,
-    new_entry_values, renamed_filename, renamed_folder,
+    bundle_pattern, collection_extension, date_tokens, entry_filename_pattern, generate_filename,
+    new_entry_values_at, renamed_filename, renamed_folder,
 };
 use posto_core::schema::frontmatter_fields;
 use posto_core::schema::infer::infer_fields;
@@ -58,6 +59,12 @@ pub struct NewFileSite<'a> {
     pub config: &'a SiteConfig,
     pub adapter: &'a dyn ProjectAdapter,
     pub io: &'a dyn ProjectIo,
+}
+
+/// The ID that an entry's values give it. Astro makes text of a number.
+pub(crate) fn own_slug(values: &Map<String, Value>) -> Option<String> {
+    let slug = values.get("slug").map(scalar_string);
+    slug.filter(|slug| !slug.is_empty())
 }
 
 /// The entry that a file at `to` would share its ID with, among `others`: to
@@ -176,7 +183,8 @@ pub fn build_new_file(
     let Some(entry) = entry else {
         return Ok(untitled(group, format));
     };
-    let values = new_entry_values(entry_filename_pattern(entry), entry);
+    let now = site.adapter.now(site.root, site.io);
+    let values = new_entry_values_at(now, entry_filename_pattern(entry), entry);
     let file = new_entry_file(site, entry, group, &values, format);
     // Only `.posto` gives a collection without a schema of its own defaults.
     let defaults = entry.fields.iter().filter(|field| field.default.is_some());
@@ -230,7 +238,7 @@ fn start_entry(
             path: relative.unwrap_or(&file.path),
             values,
             format,
-            now: chrono::Local::now().fixed_offset(),
+            now: site.adapter.now(site.root, site.io),
         },
         site.io,
     )?;
@@ -305,7 +313,8 @@ pub fn new_entry_file(
     static EXTENSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\.([a-z0-9]+)\s*$").expect("extension pattern"));
     let pattern = entry_filename_pattern(entry);
-    let generated = generate_filename(pattern, entry, values, None);
+    let dates = date_tokens(site.adapter.now(site.root, site.io));
+    let generated = generate_filename(pattern, entry, values, Some(&dates));
     let generated = crate::date_values::js_trim(&generated);
     // A template over empty fields can expand to "", "/" or a bare ".mdx",
     // which the sidebar would hide as a dotfile. Those become an always
@@ -344,7 +353,8 @@ pub fn new_entry_file(
         Some((_, file)) => format!("{name}/{file}"),
         None => name.to_string(),
     };
-    let slug = values.get("slug").and_then(Value::as_str);
+    let slug = own_slug(values);
+    let slug = slug.as_deref();
     let others = LazyCell::new(|| with_slugs(site, entry, group));
     let name = dedupe_filename(&name, |name| {
         let to = format!("{}/{}", group.path, in_bundle(name));
@@ -873,6 +883,46 @@ mod tests {
             io: &dyn ProjectIo,
         ) -> Result<posto_core::project::dev_server::FrameworkServer, String> {
             GENERIC_ADAPTER.dev_server(root, io)
+        }
+    }
+
+    /// Jekyll leaves out a post from tomorrow.
+    #[test]
+    fn a_new_post_has_the_day_that_it_is_for_the_site() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_string_lossy().into_owned();
+        // At any time, it's a later day in the first than in the second.
+        for (zone, hours) in [("Pacific/Kiritimati", 14), ("Pacific/Niue", -11)] {
+            std::fs::write(
+                dir.path().join("_config.yml"),
+                format!("timezone: {zone}\n"),
+            )
+            .expect("written");
+            let config = config(json!({
+                "name": "posts", "type": "collection", "path": "_posts",
+                "filename": "{year}-{month}-{day}-{primary}.md",
+                "fields": [{"name": "title", "type": "string"},
+                           {"name": "date", "type": "date", "required": true}]
+            }));
+            let site = NewFileSite {
+                root: &root,
+                config: &config,
+                adapter: &posto_core::project::jekyll::JEKYLL_ADAPTER,
+                io: &posto_backend::NativeIo,
+            };
+            let day = || {
+                let now = chrono::Utc::now() + chrono::Duration::hours(hours);
+                now.format("%Y-%m-%d").to_string()
+            };
+            let before = day();
+            let group = group(&format!("{root}/_posts"), &[]);
+            let created = build_new_file(site, &group, FrontmatterFormat::Yaml).expect("built");
+            // Midnight can come in between.
+            let is_day = |day: &str| {
+                created.path == format!("{root}/_posts/{day}-untitled.md")
+                    && created.content.contains(&format!("date: {day}\n"))
+            };
+            assert!(is_day(&before) || is_day(&day()), "{zone}: {created:?}");
         }
     }
 

@@ -10,7 +10,8 @@
 
 use crate::jsext::parse_json;
 use crate::posto::annotations::field_default_annotation;
-use crate::types::{Field, FieldCondition, FieldOptions, ListOption, Pattern, UNSUPPORTED};
+use crate::schema::validate::kinds_text;
+use crate::types::{Field, FieldCondition, FieldOptions, ListOption, Pattern, Scalar, UNSUPPORTED};
 use serde_json::{Map, Number, Value};
 
 type JsonSchema = Map<String, Value>;
@@ -93,6 +94,13 @@ fn literals(schema: &JsonSchema) -> Option<Vec<Value>> {
 fn takes_anything(schema: &JsonSchema) -> bool {
     const NOTES: [&str; 3] = ["$schema", "description", "default"];
     schema.keys().all(|key| NOTES.contains(&key.as_str()))
+}
+
+fn takes_nothing(schema: &Value) -> bool {
+    schema
+        .get("not")
+        .and_then(Value::as_object)
+        .is_some_and(takes_anything)
 }
 
 /// `z.date()`, which a string in the file doesn't satisfy.
@@ -335,6 +343,43 @@ fn select(name: &str, values: Vec<Value>) -> Shape {
     )
 }
 
+/// The kinds of a union's branches that aren't text. One that's spelled out
+/// isn't any value of its kind.
+fn other_kinds(branches: &[Resolved]) -> Vec<Scalar> {
+    let has = |kinds: &[&str]| {
+        let mut branches = branches.iter().map(|branch| &branch.schema);
+        branches.any(|schema| {
+            has_type(schema, kinds) && literals(schema).is_none() && !schema.contains_key("format")
+        })
+    };
+    let number = has(&["number", "integer"]).then_some(Scalar::Number);
+    let boolean = has(&["boolean"]).then_some(Scalar::Boolean);
+    number.into_iter().chain(boolean).collect()
+}
+
+/// A union that takes any text, and maybe other values.
+fn text_or_other(name: &str, branches: &[Resolved]) -> Field {
+    let others = other_kinds(branches);
+    let types =
+        (!others.is_empty()).then(|| std::iter::once(Scalar::String).chain(others).collect());
+    Field {
+        options: FieldOptions {
+            types,
+            ..FieldOptions::default()
+        },
+        ..field(name, "string")
+    }
+}
+
+/// Text as a pattern for exactly that, also in JavaScript.
+fn escape(text: &str) -> String {
+    let special = |c: char| r".*+?^${}()|[]\/".contains(c);
+    let escaped = text
+        .chars()
+        .flat_map(|c| special(c).then_some('\\').into_iter().chain([c]));
+    escaped.collect()
+}
+
 fn object(name: &str, fields: Vec<Field>) -> Field {
     Field {
         fields: Some(fields),
@@ -402,7 +447,10 @@ impl Converter<'_> {
             shared.shift_remove(key);
         }
         let mut branches = Vec::new();
-        for branch in schema.get(key)?.as_array()? {
+        let given = schema.get(key)?.as_array()?;
+        // Astro 5 has one that nothing fits for `undefined`, which a file can't
+        // have: `.optional().nullable()`.
+        for branch in given.iter().filter(|branch| !takes_nothing(branch)) {
             let resolved = branch
                 .as_object()
                 .and_then(|branch| self.resolve(branch, refs))
@@ -559,12 +607,81 @@ impl Converter<'_> {
         let only_text =
             all(&|schema| has_type(schema, &["string"]) && !is_date(schema, self.draft7));
         if all(&scalar) && (any_text || only_text) {
-            return (field(name, "string"), nullable);
+            return (text_or_other(name, &branches), nullable);
+        }
+        if let Some(field) = self.limited_scalars(name, &branches) {
+            return (field, nullable);
         }
         if all(&|schema| has_type(schema, &["object"]) && properties(schema).is_some()) {
             return (object(name, self.union_fields(&branches)), nullable);
         }
         (field(name, UNSUPPORTED), nullable)
+    }
+
+    /// A union of numbers, booleans and text that has to be something, such as
+    /// `z.number().or(z.literal('auto'))`. Dates aren't text that a control for
+    /// all of these could tell from other text.
+    fn limited_scalars(&self, name: &str, branches: &[Resolved]) -> Option<Field> {
+        let schemas = || branches.iter().map(|branch| &branch.schema);
+        let is_text = |schema: &&JsonSchema| has_type(schema, &["string"]);
+        let fixed = |schema: &JsonSchema| literals(schema).is_some();
+        let kinds = other_kinds(branches);
+        // A number that's spelled out would need another control.
+        let known = schemas().all(|schema| match text(schema, "type") {
+            Some("string") => true,
+            Some("number" | "integer" | "boolean") => !fixed(schema),
+            _ => false,
+        });
+        if !known || kinds.is_empty() {
+            return None;
+        }
+        let words: Vec<String> = schemas()
+            .filter(is_text)
+            .filter_map(literals)
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_string))
+            .collect();
+        let texts: Vec<Field> = schemas()
+            .filter(is_text)
+            .filter(|schema| !fixed(schema))
+            .map(|schema| string_field(name, schema, self.draft7))
+            .collect();
+        let mut found = match (texts.as_slice(), words.as_slice()) {
+            ([], []) => field(name, "string"),
+            ([], words) => {
+                let choices: Vec<_> = words.iter().map(|word| escape(word)).collect();
+                let message = format!("Must be {} or {}", kinds_text(&kinds), words.join(" or "));
+                Field {
+                    pattern: Some(Pattern::WithMessage {
+                        regex: format!("^(?:{})$", choices.join("|")),
+                        message: Some(message),
+                    }),
+                    ..field(name, "string")
+                }
+            }
+            ([only], []) => only.clone(),
+            // Several rules for text are more than one field can have.
+            _ => field(name, "string"),
+        };
+        if found.kind != "string" || texts.iter().any(|text| text.kind != "string") {
+            return None;
+        }
+        let has_text = !texts.is_empty() || !words.is_empty();
+        let text = has_text.then_some(Scalar::String);
+        found.options.types = Some(text.into_iter().chain(kinds).collect());
+        let mut numbers = schemas().filter(|schema| has_type(schema, &["number", "integer"]));
+        if let (Some(only), None) = (numbers.next(), numbers.next()) {
+            let limits = number_field(name, only).options;
+            found.options = FieldOptions {
+                min: limits.min,
+                max: limits.max,
+                exclusive_min: limits.exclusive_min,
+                exclusive_max: limits.exclusive_max,
+                integer: limits.integer,
+                ..found.options
+            };
+        }
+        Some(found)
     }
 
     /// The property that says which branch a value is: spelled out in every
@@ -680,9 +797,13 @@ impl Converter<'_> {
 /// 5.14: an object or, since 6, also a list, of entries. Older versions
 /// describe one entry.
 pub fn schema_fields(source: &str, items: bool) -> Option<Vec<Field>> {
-    let root = parse_json(source).ok()?;
+    entry_fields(&parse_json(source).ok()?, items)
+}
+
+/// The same for a schema that's parsed already.
+pub fn entry_fields(root: &Value, items: bool) -> Option<Vec<Field>> {
     let converter = Converter {
-        root: &root,
+        root,
         draft7: root
             .get("$schema")
             .and_then(Value::as_str)

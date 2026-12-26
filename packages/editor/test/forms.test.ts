@@ -127,6 +127,34 @@ describe("what an edit writes", () => {
     expect(post.edit(["level"], "2").content).toBe("---\nlevel: 2\n---\n");
   });
 
+  test("a value in the kind it had, for a field that takes several", () => {
+    const either: Field = {
+      name: "either",
+      type: "string",
+      options: { types: ["string", "number"] },
+    };
+    const size: Field = {
+      name: "size",
+      type: "string",
+      options: { types: ["number", "boolean"], min: 1 },
+    };
+    const post = form("---\neither: 5\nsize: 2\n---\n", [either, size]);
+    // A number on the way to another one isn't text.
+    expect(post.edit(["either"], "5.").content).toContain('either: "5."');
+    expect(post.edit(["either"], "5.2").content).toContain("either: 5.2\n");
+    expect(post.edit(["either"], "5 km").content).toContain('either: "5 km"');
+    expect(post.edit(["size"], "true").content).toContain("size: true\n");
+    expect(post.edit(["either"], "7").content).toContain('either: "7"');
+    expect(post.edit(["size"], "wide")).toEqual({
+      content: '---\neither: "7"\nsize: true\n---\n',
+      valid: false,
+    });
+    expect(post.errors().get("size")).toBe("Must be a number or true or false");
+    // A number that's too low isn't something else instead.
+    expect(post.edit(["size"], "0").valid).toBe(false);
+    expect(post.edit(["size"], "3").content).toContain("size: 3\n");
+  });
+
   test("never a value the form can't edit", () => {
     const extra: Field = { name: "extra", type: "unsupported", required: true };
     const content = "---\ntitle: Hi\nextra: [[1, 2], [3]]\n---\n";

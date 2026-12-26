@@ -18,7 +18,7 @@ Posto opens a [Jekyll](https://jekyllrb.com/) site without any setup, including 
 
 ## Post file names
 
-Jekyll takes a post's date from its file name and leaves out a post without one. A new post gets today's date, and keeps its date when you rename it. That goes for every file in a `_posts` folder, also when you [describe the collection](/frameworks/describing-collections/) yourself or give it another name. Posto lists posts without a date in the site's notices.
+Jekyll takes a post's date from its file name and leaves out a post without one. A new post gets today's date, by the `timezone` in `_config.yml` if there is one, and keeps its date when you rename it. That goes for every file in a `_posts` folder, also when you [describe the collection](/frameworks/describing-collections/) yourself or give it another name. Posto lists posts without a date in the site's notices.
 
 ## Fields
 

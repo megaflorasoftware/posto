@@ -1,7 +1,7 @@
 //! Which files an Eleventy site's pages are made of, and the data files that
 //! give them values.
 
-use super::config::{eleventy_config, eleventy_input, CONFIGS};
+use super::config::{eleventy_input, ConfigFile};
 use super::content::{known_field, Known};
 use crate::js::{glob_match, JsValue};
 use crate::jsext::parse_json;
@@ -15,6 +15,27 @@ use serde_json::{Map, Value};
 pub(crate) const TEMPLATES: [&str; 4] = ["md", "njk", "html", "liquid"];
 pub(super) const DATA: [&str; 4] = ["json", "mjs", "cjs", "js"];
 
+/// Its templates are pages where the site has this.
+pub(super) const WEBC_PLUGIN: &str = "@11ty/eleventy-plugin-webc";
+
+/// The components that the WebC plugin keeps from being pages.
+fn webc_components(config: &JsConfig) -> Vec<String> {
+    let mut options = config
+        .calls_of("addPlugin")
+        .filter_map(|given| given.get(1));
+    let given = options.find_map(|options| match options.get("components") {
+        JsValue::Undefined => None,
+        given => Some(given),
+    });
+    let globs = match given {
+        None => vec!["_components/**/*.webc"],
+        Some(JsValue::Array(globs)) => globs.iter().filter_map(text).collect(),
+        Some(glob) => text(glob).into_iter().collect(),
+    };
+    let globs = globs.into_iter().filter(|glob| !glob.starts_with("npm:"));
+    globs.map(|glob| resolved("", glob)).collect()
+}
+
 /// What the config says about where things are. Folders are relative to the
 /// site.
 pub(crate) struct EleventySite {
@@ -23,7 +44,9 @@ pub(crate) struct EleventySite {
     pub layouts: String,
     pub data: String,
     pub config: JsConfig,
-    config_file: &'static str,
+    config_file: String,
+    /// The types of files that are templates, of those Posto knows.
+    pub templates: Vec<&'static str>,
     /// What a folder's data file is called, instead of after the folder.
     data_name: Option<String>,
     ignores: Vec<String>,
@@ -37,7 +60,8 @@ pub(super) fn resolved(folder: &str, path: &str) -> String {
 
 impl EleventySite {
     pub fn read(root: &str, io: &dyn ProjectIo) -> Self {
-        let config = eleventy_config(root, io);
+        let config_file = ConfigFile::find(root, io).path();
+        let config = JsConfig::read(root, config_file.as_ref(), io);
         let input = eleventy_input(root, io);
         let folder = |key: &str, method: &str, default: &str| {
             let configured = config.text(&["dir", key]).or_else(|| config.given(method));
@@ -50,7 +74,6 @@ impl EleventySite {
             true => folder("layouts", "setLayoutsDirectory", ""),
             false => includes.clone(),
         };
-        let is_there = |path: &&str| io.path_exists(&format!("{root}/{path}"), None) == Ok(true);
         let mut ignores = Vec::new();
         let git = (!config.given_false("setUseGitIgnore")).then_some(("", ".gitignore"));
         let own = [("", ".eleventyignore"), (&*input, ".eleventyignore")];
@@ -62,9 +85,15 @@ impl EleventySite {
             ignores.extend(lines.map(|line| resolved(folder, line)));
         }
         ignores.extend(config.ignores().iter().map(|path| resolved("", path)));
+        let mut templates = TEMPLATES.to_vec();
+        if config.imports(WEBC_PLUGIN) {
+            templates.push("webc");
+            ignores.extend(webc_components(&config));
+        }
         Self {
             data: folder("data", "setDataDirectory", "_data"),
-            config_file: CONFIGS.into_iter().find(is_there).unwrap_or(CONFIGS[0]),
+            config_file: config_file.unwrap_or_else(|| "the site's config".into()),
+            templates,
             data_name: config.given("setDataFileBaseName"),
             includes,
             layouts,
@@ -81,7 +110,7 @@ impl EleventySite {
         };
         let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
         let used = [&self.includes, &self.layouts, &self.data];
-        TEMPLATES.contains(&extension)
+        self.templates.contains(&extension)
             // Posto lists no hidden files, though Eleventy has pages of them.
             && !inside.split('/').any(|name| name.starts_with('.'))
             && !used
@@ -169,7 +198,7 @@ impl EleventySite {
             ))
         });
         let values: Map<_, _> = values.collect();
-        (!values.is_empty()).then(|| self.given("", self.config_file, values))
+        (!values.is_empty()).then(|| self.given("", &self.config_file, values))
     }
 }
 

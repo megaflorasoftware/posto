@@ -1,4 +1,4 @@
-import { fieldApplies, UNSUPPORTED, type Field } from "./config";
+import { fieldApplies, scalarTypes, UNSUPPORTED, type Field, type Scalar } from "./config";
 
 // Validates plain frontmatter values (doc.toJS() output) against the schema.
 // Keys are dotted paths ("author.email", "images.1.alt") so the form can show
@@ -33,10 +33,22 @@ export function fieldLabel(field: Field): string {
   return typeof field.label === "string" ? field.label : field.name;
 }
 
+const KINDS: Record<Scalar, string> = {
+  string: "text",
+  number: "a number",
+  boolean: "true or false",
+};
+
 /** What's wrong with a value of another kind than the field's. Text that holds a
- * number isn't listed: a schema that takes either is a text field too. */
+ * number isn't listed, unless the field says what it takes. */
 function wrongKind(field: Field, value: unknown): string | null {
   const nested = Array.isArray(value) || isRecord(value);
+  const types = scalarTypes(field);
+  if (types) {
+    const kind = isNumber(value) ? "number" : typeof value;
+    if (types.some((type) => type === kind)) return null;
+    return `Must be ${types.map((type) => KINDS[type]).join(" or ")}`;
+  }
   switch (field.type) {
     case "number":
       return isNumber(value) ? null : "Must be a number";
@@ -94,7 +106,7 @@ export function valueError(field: Field, value: unknown): string | null {
       return `Must be at most ${max} character${plural(max)}`;
     }
   }
-  if (field.type === "number" && isNumber(value)) {
+  if ((field.type === "number" || scalarTypes(field)) && isNumber(value)) {
     const number = Number(value);
     const { min, max } = options;
     const above = options.exclusiveMin === true;

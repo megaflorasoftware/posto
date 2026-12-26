@@ -106,6 +106,26 @@ pub enum IdScheme {
     Framework,
 }
 
+/// The kinds of value that one control can edit as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scalar {
+    String,
+    Number,
+    Boolean,
+}
+
+impl Scalar {
+    pub fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(_) => Some(Self::String),
+            Value::Number(_) => Some(Self::Number),
+            Value::Bool(_) => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+}
+
 /// The [`Field::kind`] of a value whose shape the form can't edit. It's shown
 /// as it is and never written.
 pub const UNSUPPORTED: &str = "unsupported";
@@ -164,6 +184,11 @@ pub struct FieldOptions {
     /// `label`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<Value>>,
+    /// What a `string` field takes when that isn't only text, as a union of
+    /// text and a number does. `schema::values::value_of_text` says which of
+    /// them something typed is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<Scalar>>,
     /// The date is backed by a string schema, so it's written quoted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quoted: Option<bool>,
@@ -209,6 +234,10 @@ pub struct FieldOptions {
     /// another kind isn't wrong: see `schema::usage::fields_in`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inferred: Option<bool>,
+    /// The field is `unsupported` because its type can't be read from the
+    /// site's source. One in `.posto` settles it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
     /// The media folder an image field uses, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
@@ -259,6 +288,7 @@ impl From<Map<String, Value>> for FieldOptions {
             value: take(&mut other, "value"),
             label: take(&mut other, "label"),
             values: take(&mut other, "values"),
+            types: take(&mut other, "types"),
             quoted: take(&mut other, "quoted"),
             time: take(&mut other, "time"),
             min: take(&mut other, "min"),
@@ -274,6 +304,7 @@ impl From<Map<String, Value>> for FieldOptions {
             when: take(&mut other, "when"),
             suggestions: take(&mut other, "suggestions"),
             inferred: take(&mut other, "inferred"),
+            unread: take(&mut other, "unread"),
             media: take(&mut other, "media"),
             default_from: take(&mut other, "defaultFrom"),
             media_source: take(&mut other, "mediaSource"),
@@ -409,6 +440,10 @@ pub struct DataFile {
 /// Code of the diagnostic for a collection that is `unresolved`. Saying in
 /// `.posto` where it is settles it.
 pub const UNRESOLVED_COLLECTION: &str = "unresolved-collection";
+
+/// Code of the diagnostic for a site whose list of collections can't be read,
+/// so any name may be one of them.
+pub const UNREAD_COLLECTIONS: &str = "unread-collections";
 
 /// How a collection's entries are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

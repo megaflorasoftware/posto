@@ -7,6 +7,7 @@
 //! a device that can't.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The names of an entry's fields from its root. List items add nothing: the
@@ -16,6 +17,8 @@ pub type FieldPath = Vec<String>;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ContentConfig {
+    /// The site has one, if only one that can't be read.
+    pub exists: bool,
     /// By exported name, which Astro names the schema files after.
     pub collections: BTreeMap<String, CollectionSource>,
     /// `collections` names every collection the site has, so a schema file for
@@ -34,9 +37,14 @@ pub struct ContentConfig {
 #[serde(rename_all = "camelCase")]
 pub struct CollectionSource {
     pub location: Location,
-    /// Whether the collection declares a schema.
+    /// The JSON schema of an entry, read from the source of the collection's
+    /// own. `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Value>,
+    /// The loader is Astro's `file()`, wherever its file is. The schema that
+    /// Astro generates is then of the whole file.
     #[serde(default)]
-    pub has_schema: bool,
+    pub one_file: bool,
     #[serde(default)]
     pub references: Vec<ReferenceField>,
     #[serde(default)]
@@ -50,7 +58,8 @@ impl CollectionSource {
     pub fn new(location: Location) -> Self {
         Self {
             location,
-            has_schema: false,
+            schema: None,
+            one_file: false,
             references: Vec::new(),
             images: Vec::new(),
             custom_ids: false,
@@ -79,6 +88,8 @@ pub enum Location {
     },
     /// One file with every entry.
     File { path: String },
+    /// The same, which only a parser of the site's own finds the entries in.
+    Parsed { path: String },
     /// `reason` completes "Posto can't tell where its files are, because …".
     Unresolved { reason: String },
 }
