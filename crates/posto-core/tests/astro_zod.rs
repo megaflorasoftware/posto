@@ -514,3 +514,21 @@ fn the_version_of_zod_comes_from_the_packages() {
     assert!(!needs(both, None, "zod"));
     assert!(needs(both, None, "astro/zod"));
 }
+
+#[test]
+fn schemas_that_go_on_forever_come_to_an_end() {
+    let config = site(
+        "const tree = (n) => z.object({ name: z.string(), left: tree(n + 1), right: tree(n + 1) });
+const block = z.lazy(() => z.union([z.object({ a: block }), z.object({ b: z.array(block) }), z.object({ c: block, d: block })]));
+const loop = loop.extend({ a: loop });
+export const collections = {
+  trees: defineCollection({ loader: md('trees'), schema: tree(0) }),
+  blocks: defineCollection({ loader: md('blocks'), schema: z.object({ title: z.string(), block }) }),
+  loops: defineCollection({ loader: md('loops'), schema: loop }),
+};",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(kinds(fields(&config, "trees"))[0], ("name", "string"));
+    assert_eq!(kinds(fields(&config, "blocks"))[0], ("title", "string"));
+}

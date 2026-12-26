@@ -318,38 +318,21 @@ impl Read {
         self.set("allOf", patterns);
     }
 
-    /// The limit of a length, of which the tightest counts.
-    fn length(&mut self, key: &str, limit: Option<f64>) {
+    /// A limit, of which the tightest counts. One that can't be read leaves the
+    /// schema incomplete.
+    fn limit(&mut self, key: &str, limit: Option<f64>) {
         let Some(limit) = limit else {
             return self.unread();
         };
+        // Zod 3 only has the last limit of a number in its schema.
+        let last = self.version == Version::V3 && key.ends_with("imum");
         let known = self.schema.get(key).and_then(Json::as_f64);
-        let limit = match known {
-            Some(known) if key.starts_with("min") => known.max(limit),
+        let limit = match known.filter(|_| !last) {
+            Some(known) if key.to_lowercase().contains("min") => known.max(limit),
             Some(known) => known.min(limit),
             None => limit,
         };
         self.set(key, number(limit));
-    }
-
-    /// The limit of a number. In zod 3, the last one counts.
-    fn limit(&mut self, key: &str, limit: Option<f64>) {
-        if self.version == Version::V3 {
-            self.schema.shift_remove(key);
-        }
-        match limit {
-            Some(_) => {
-                // `exclusiveMinimum` starts otherwise than `minimum`.
-                let known = self.schema.get(key).and_then(Json::as_f64);
-                let limit = match (known, limit) {
-                    (Some(known), Some(limit)) if key.ends_with("inimum") => known.max(limit),
-                    (Some(known), Some(limit)) => known.min(limit),
-                    (_, limit) => limit.unwrap_or_default(),
-                };
-                self.set(key, number(limit));
-            }
-            None => self.unread(),
-        }
     }
 }
 
@@ -1123,13 +1106,13 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
             });
         if read.is("array") {
             match name {
-                "min" => read.length("minItems", amount),
-                "max" => read.length("maxItems", amount),
+                "min" => read.limit("minItems", amount),
+                "max" => read.limit("maxItems", amount),
                 "length" => {
-                    read.length("minItems", amount);
-                    read.length("maxItems", amount);
+                    read.limit("minItems", amount);
+                    read.limit("maxItems", amount);
                 }
-                "nonempty" => read.length("minItems", Some(1.0)),
+                "nonempty" => read.limit("minItems", Some(1.0)),
                 _ => return false,
             }
             return true;
@@ -1170,13 +1153,13 @@ impl<'e, 'm, 'a> ZodReader<'e, 'm, 'a> {
         let v4 = read.version == Version::V4;
         let first = args.first().map(|arg| self.evaluator.value(arg));
         match name {
-            "min" => read.length("minLength", amount),
-            "max" => read.length("maxLength", amount),
+            "min" => read.limit("minLength", amount),
+            "max" => read.limit("maxLength", amount),
             "length" => {
-                read.length("minLength", amount);
-                read.length("maxLength", amount);
+                read.limit("minLength", amount);
+                read.limit("maxLength", amount);
             }
-            "nonempty" => read.length("minLength", Some(1.0)),
+            "nonempty" => read.limit("minLength", Some(1.0)),
             "trim" | "toLowerCase" | "toUpperCase" | "normalize" | "slugify" => {}
             "regex" => match first.and_then(|regex| self.evaluator.regex(&regex)) {
                 Some((source, flags)) => {
