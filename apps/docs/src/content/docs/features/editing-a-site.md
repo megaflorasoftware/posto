@@ -81,6 +81,8 @@ An entry of a data file stays open when the file changes around it. If it's remo
 
 The site's schema supplies both the controls and their validation. For example, a post with a title, publish date, optional cover image, and draft flag gets a text input, date picker, image picker, and toggle. Required fields, length limits, and allowed values are checked as you edit.
 
+A value that doesn't fit its field, such as text where the schema has a list of objects, is shown as it is in the file, with what it should be. The form never writes over it: change it in the raw file, which **Show raw file** opens. One value where a list belongs, as in `tags: news`, is shown as a list with that one item. It becomes a list in the file once you change it.
+
 Posto only writes the fields you change. An optional field you leave alone, or a list item you haven't filled in yet, stays out of the file, and so does a default that the site applies when it builds. Clearing an optional field removes it from the file. Clearing a required text field leaves it empty, with a note in case that wasn't intended.
 
 ### When a value can't be saved

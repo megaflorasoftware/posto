@@ -102,7 +102,7 @@ A collection is in one place, named by one of these keys. All paths are relative
 
 | Key        | The collection is                                                                        |
 | ---------- | ---------------------------------------------------------------------------------------- |
-| `path`     | A folder of Markdown or other text files, one per entry. `"."` is the site.              |
+| `path`     | A folder with a file for each entry: Markdown, other text, or data. `"."` is the site.   |
 | `dataFile` | One JSON, YAML, or TOML file with many entries.                                          |
 | `file`     | One file and nothing else, such as a home page, `src/_data/site.json`, or `_config.yml`. |
 
@@ -110,7 +110,7 @@ See [data files](#data-files) for what one can hold.
 
 These narrow down a `path`:
 
-- **`include`** — globs for the files that belong, relative to `path`. Without it, every text file in the folder and its subfolders does. Use `["*.md"]` to leave out subfolders.
+- **`include`** — globs for the files that belong, relative to `path`. Without it, every text file in the folder and its subfolders does. Use `["*.md"]` to leave out subfolders, and name their type for [other files](#a-data-file-for-each-entry), as in `["*.yml"]`.
 - **`exclude`** — globs for files that don't belong.
 - **`layout`** — `"bundle"` when an entry can be a folder with an `index.md` and its images. Other files in such a folder aren't entries. `"mixed"` is for a collection that has such folders beside single files. The default, `"file"`, makes each file an entry.
 - **`indexName`** — what the file of such a folder is called, without its extension, when that isn't `index`. See [pages of app frameworks](#pages-of-app-frameworks).
@@ -118,6 +118,28 @@ These narrow down a `path`:
 Files in no collection stay in the sidebar, in their folder.
 
 When a file fits several collections, it belongs to the most specific one: a `file` or `dataFile` first, then a glob that names a folder or a file, such as `blog/**/*.md`, then the longest `path`. A glob like `**/*.md` only names a type, so it doesn't count.
+
+## A data file for each entry
+
+An entry can be a JSON, YAML, or TOML file. All of the file is its fields, and it has no body. Name the type in `include`:
+
+```json
+{
+  "displayName": "Authors",
+  "path": "authors",
+  "include": ["*.yml"],
+  "fields": {
+    "name": { "type": "string", "required": true },
+    "photo": { "type": "image" }
+  }
+}
+```
+
+`authors/jane.yml` is then an entry like `authors/jane.md` would be: you can make, rename, delete, and search for one, and refer to it. A collection can have both, with `["*.{md,yml}"]`. A new entry gets the type that most of the others have, unless `filename` ends in one.
+
+A file that holds a list or a single value has no fields, so it opens as text. `package.json`, lock files, and the framework's own config aren't entries, unless a glob has their name.
+
+`include` can name any other type of text too, such as `["**/*.svx"]`. Such a file has a form if it starts with frontmatter, and opens as text if it doesn't.
 
 ## The page that an entry makes
 

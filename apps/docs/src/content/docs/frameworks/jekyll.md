@@ -11,7 +11,7 @@ Posto opens a [Jekyll](https://jekyllrb.com/) site without any setup, including 
 - **Drafts** in `_drafts`.
 - Each collection under `collections` in `_config.yml`.
 - **Pages**: the other files with front matter, and those in folders that `include` names, such as `_pages`. On GitHub Pages, Markdown files without front matter are pages too.
-- Data files in `_data`. A list, or a map of similar items, has an entry for each. Any other file is one form. Files in a folder with more than twelve of them, and files more than one folder deep, aren't listed.
+- Data files in `_data`. A list, or a map of similar items, has an entry for each. Any other file is one form. A folder with three or more files that have the same kind of fields, such as `_data/people/ada.yml`, is a collection with an entry for each. Other files in a folder with more than twelve of them, and files more than one folder deep, aren't listed.
 - **Site settings**, which is `_config.yml` itself. Jekyll reads it only when it starts, so restart the preview after changing it.
 
 `collections_dir`, `source`, `data_dir`, `layouts_dir`, `markdown_ext`, `include`, and `exclude` all count.

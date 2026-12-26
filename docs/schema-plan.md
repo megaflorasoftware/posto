@@ -8,20 +8,6 @@ when all of them have.
 Its principles stand. Two matter most here: Posto never runs a site's code to
 learn its schema, and what it can't tell, it says.
 
-## 2. An entry can be a data file
-
-`authors/jane.yml` is an entry just as `authors/jane.md` is, whose fields are
-the whole file and which has no body.
-
-- A collection has the files its `include` names, also when their extension is
-  that of a data file. Without `include` it has content files, as now.
-- They're listed, opened, made, renamed, deleted, sorted and referred to like
-  any other entry. A new one gets the format the others have.
-- `CollectionSchema.files` goes: such a collection is in `SiteConfig.content`.
-- Image libraries (a photo with its metadata beside it) stay what they are.
-  A collection that is one isn't listed a second time.
-- Any extension that `include` names belongs, so `**/*.svx` works.
-
 ## 4. Content libraries
 
 In this order, each read from its config without running it, with the reader for

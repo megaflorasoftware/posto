@@ -87,7 +87,7 @@ to change in `packages/core/src/site/config.ts` too.
 
 - `path`: the base folder, relative to the site.
 - `include` / `exclude`: globs relative to `path`. Without `include`, every
-  content file belongs. Matching a file, listing the sidebar, media references
+  content file belongs. A glob can name other types, such as `*.yml`. Matching a file, listing the sidebar, media references
   and publishing all use one membership function.
 - `layout`: `file` (one file per entry), `bundle` (`<entry>/index.md` with its
   images beside it) or `mixed` (either, as in Hugo). `indexName` is what that
@@ -153,6 +153,29 @@ into it: the form holds it beside the document (`posto_engine::form::held`),
 shows it in place as not saved, and writes it once it's valid. The same goes for
 list items without a value yet. Problems a file already had are shown, and block
 nothing.
+
+**An entry can be a data file.** `authors/jane.yml` is one just as
+`authors/jane.md` is, whose fields are the whole file and which has no body.
+`frontmatter::parse_entry` takes any entry's file apart by its name, and
+`serialize_file` puts it together again, so the form, new files, renames,
+references and publishing don't tell them apart. The text goes through the same
+documents as frontmatter does. Two versions of one are merged by what they say
+(`data_entries::whole_entry`), as merged lines can be no JSON at all. One that's no
+object, or has a mistake in it, is listed and opens as text.
+
+A collection has files of such a type, or of one Posto doesn't know (`*.svx`),
+only where a glob names the type: `authors/**` means the Markdown that's there
+(`matching::names_type`). Text of an unknown type has a form if it starts with
+frontmatter, and opens as text otherwise. Not content, however wide the glob:
+hidden files, images and the like, files that tools give a meaning
+(`package.json`, lock files), and the framework's own config, by its markers
+(`Project::settle`). A glob that names such a file means it. A new entry gets the
+type that most of the others have (`new_file::usual_type`), unless `filename` says
+which.
+
+The metadata of an image library is in no collection (`matching::match_entry`),
+and a collection that is one isn't in `SiteConfig.content`. The media views have
+it, and references to it are its own. `collection_schemas` does have its fields.
 
 **Entries of data files.** Whether entries go by a key, an ID or their place
 (`DataFile.positional`) follows from the file, also for one that `.posto/`
@@ -523,7 +546,9 @@ show a form, and couldn't work on mobile. A `path` in `.posto/` says where such 
 collection is. Code in packages isn't followed either: the diagnostic names the
 package and the `.posto/` file to write.
 
-An entry's `slug` is its whole ID, whatever folder it's in. Collections without a
+An entry's `slug` is its whole ID, whatever folder it's in, in a data file as well.
+A collection of `type: "data"` has its files' paths as they're written instead
+(`Collection.plain_entry_ids`). Collections without a
 loader differ (`astro::config::OldIds`): before Astro 6 an entry's `id` is its
 file, while its `slug` is what other IDs are. Later, with
 `legacy.collectionsBackwardsCompat`, the file is the ID of an entry without a
@@ -568,3 +593,9 @@ gives a diagnostic. Its collections are folders,
 because a file's place is what a sidebar and new entries need, while Eleventy
 goes by tags. They have the tag's name where a data file gives it to all of the
 folder.
+
+`project::data_files` has the data folders of these and of Hugo. A file is a
+collection of its records, or one entry. A folder with at least three files that
+are one record each, with keys in common, is a collection with an entry for each.
+Folders that aren't sure to be that stay as they were: a collection for each
+file, and none for more than twelve.
