@@ -13,9 +13,11 @@ import {
   expandFieldTemplate,
   frontmatterFields,
   plainDateField,
+  scalarTypes,
   UNSUPPORTED,
   type Collection,
   type Field,
+  type Scalar,
 } from "@posto/core/site/config";
 import {
   appendListItem,
@@ -124,6 +126,8 @@ abstract class DocumentForm implements FormStore {
   private hasSchema: boolean;
   abstract readonly readOnly: string | null;
   private held: Held[] = [];
+  /** The field that text is typed in, and the kind its value was before. */
+  private typing: { key: string; before: string } | null = null;
   private shown: { values: Record<string, unknown>; errors: Errors } | null = null;
 
   /** `currentEntry` is the entry as the config has it now: templates apply from
@@ -322,11 +326,23 @@ abstract class DocumentForm implements FormStore {
     return null;
   }
 
+  /** What was typed in a field for several kinds of value: see valueOfText. */
+  private typed(path: ValuePath, field: Field | null, value: unknown): unknown {
+    const key = keyOf(path);
+    const typing = this.typing?.key === key ? this.typing : null;
+    this.typing = null;
+    if (!field || !scalarTypes(field)) return value;
+    // A number stays a number, also when it was `5.` on the way to `5.2`.
+    const before = typing?.before ?? kindOf(valueAt(this.values(), path));
+    this.typing = { key, before };
+    return typeof value === "string" ? valueOfText(field, value, before) : value;
+  }
+
   edit(path: ValuePath, given: unknown): FormEmit {
     const field = fieldFor(this.fields, this.values(), path);
     if (this.readOnly || this.parseError || field?.type === UNSUPPORTED) return this.emit();
     const item = this.heldAt(path)?.item ?? false;
-    const accepted = this.accept(path, field, choice(field, given));
+    const accepted = this.accept(path, field, this.typed(path, field, choice(field, given)));
     if (accepted) {
       this.release(path);
       this.openContainers(path.slice(0, -1));
@@ -360,6 +376,7 @@ abstract class DocumentForm implements FormStore {
 
   /** What's held in a list follows its items. */
   private remap(list: ValuePath, next: (index: number) => number | null) {
+    this.typing = null;
     this.held = this.held.flatMap((held) => {
       if (!startsWith(held.path, list)) return [held];
       const index = next(held.path[list.length] as number);
@@ -394,6 +411,28 @@ abstract class DocumentForm implements FormStore {
     });
     return this.emit();
   }
+}
+
+const kindOf = (value: unknown) => (typeof value === "bigint" ? "number" : typeof value);
+
+/** What something typed is, as `schema::values::value_of_text` has it: a value
+ * keeps its kind for as long as the text is one of that kind. Otherwise it's the
+ * first kind that the field takes it as, text before others. */
+function valueOfText(field: Field, text: string, before: string): unknown {
+  const types = scalarTypes(field) ?? [];
+  const read = (kind: Scalar): unknown => {
+    if (kind === "string") return text;
+    if (kind === "boolean") return text === "true" ? true : text === "false" ? false : undefined;
+    const number = Number(text);
+    return Number.isFinite(number) && String(number) === text ? number : undefined;
+  };
+  const kept = types.find((kind) => kind !== "string" && kind === before);
+  const value = kept && read(kept);
+  if (value !== undefined) return value;
+  const all: Scalar[] = ["string", "number", "boolean"];
+  const values = all.filter((kind) => types.includes(kind)).map(read);
+  const fits = values.find((read) => read !== undefined && valueError(field, read) === null);
+  return fits ?? text;
 }
 
 /** A select's choice as the schema has it: the control only knows text. */

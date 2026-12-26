@@ -599,7 +599,8 @@ fn other_than_a_default(field: &Field, value: &Value) -> Option<String> {
     let one = |value: &Value| -> Option<String> {
         let kind = field.kind.as_str();
         // A file can have a number where text goes, but here it's a mistake.
-        let text = matches!(kind, "string" | "text" | "date" | "image");
+        let text =
+            matches!(kind, "string" | "text" | "date" | "image") && field.options.types.is_none();
         if text && !value.is_string() {
             return Some("must be text".into());
         }

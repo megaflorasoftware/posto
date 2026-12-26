@@ -19,6 +19,21 @@ impl PackageJson {
             .flat_map(|group| group.keys().map(String::as_str))
     }
 
+    /// The major version of the package itself.
+    pub fn major(&self) -> Option<u32> {
+        first_number(self.0.get("version")?.as_str()?)
+    }
+
+    /// The first major version that the range of a dependency names, as `5` in
+    /// `^5.1.0`. `None` when it names none, such as `latest`.
+    pub fn major_of(&self, name: &str) -> Option<u32> {
+        let groups = ["dependencies", "devDependencies", "peerDependencies"];
+        let mut ranges = groups
+            .iter()
+            .filter_map(|group| self.0.get(group)?.get(name)?.as_str());
+        ranges.find_map(first_number)
+    }
+
     pub fn depends_on(&self, name: &str) -> bool {
         self.dependencies().any(|dependency| dependency == name)
     }
@@ -50,4 +65,10 @@ impl PackageJson {
             .filter_map(|name| scripts.get(name)?.as_str())
             .find(|script| !script.trim().is_empty())
     }
+}
+
+fn first_number(version: &str) -> Option<u32> {
+    let version = version.trim_start_matches(|c: char| "^~>=<v ".contains(c));
+    let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }

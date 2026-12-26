@@ -625,3 +625,53 @@ fn whatever_happens_to_a_list_the_file_has_the_items_with_values() {
         }
     }
 }
+
+/// `z.union([z.string(), z.number()])` and others like it.
+#[test]
+fn a_value_keeps_its_kind_until_the_text_is_another() {
+    let fields = json!([
+        {"name": "either", "type": "string", "options": {"types": ["string", "number"]}},
+        {"name": "size", "type": "string", "options": {"types": ["number", "boolean"], "min": 1}},
+        {"name": "width", "type": "string", "options": {"types": ["string", "number"]},
+         "pattern": {"regex": "^(?:auto)$", "message": "Must be a number or auto"}},
+        {"name": "all", "type": "string", "list": true,
+         "options": {"types": ["string", "number", "boolean"]}}
+    ]);
+    for format in FORMATS {
+        let values = json!({"either": 5, "size": 2, "width": "auto", "all": [1, "1", true]});
+        let content = file(format, &values, "Body\n");
+        let mut form = Form::frontmatter(FILE, &content, Some(collection(fields.clone())));
+        let mut typed = |at: &str, steps: &[&str]| {
+            for step in steps {
+                if let Some(change) = form.set_text(&path(at), step) {
+                    form.sync(&change.content);
+                }
+            }
+            (saved(&form), unsaved(&form).len())
+        };
+        // A number on the way to another one isn't text.
+        let (now, _) = typed("either", &["5.", "5.2"]);
+        assert_eq!(now["either"], json!(5.2), "{format:?}");
+        assert_eq!(typed("either", &["", "6"]).0["either"], json!(6));
+        assert_eq!(typed("either", &["6 km"]).0["either"], json!("6 km"));
+        // Another field in between: it's text now, and stays that.
+        typed("size", &["3"]);
+        assert_eq!(typed("either", &["7"]).0["either"], json!("7"));
+
+        assert_eq!(typed("size", &["true"]).0["size"], json!(true));
+        let (now, held) = typed("size", &["wide"]);
+        assert_eq!((now["size"].clone(), held), (json!(true), 1));
+        // A number that's too low isn't something else instead.
+        let (now, held) = typed("size", &["12", "0"]);
+        assert_eq!((now["size"].clone(), held), (json!(12), 1));
+        assert_eq!(typed("size", &["1"]).1, 0);
+
+        assert_eq!(typed("width", &["80"]).0["width"], json!(80));
+        assert_eq!(typed("width", &["auto"]).0["width"], json!("auto"));
+
+        let (now, _) = typed("all.0", &["2"]);
+        assert_eq!(now["all"], json!([2, "1", true]));
+        assert_eq!(typed("all.1", &["2"]).0["all"], json!([2, "2", true]));
+        assert_eq!(typed("all.2", &["false"]).0["all"], json!([2, "2", false]));
+    }
+}

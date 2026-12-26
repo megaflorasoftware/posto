@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "1": {
+      "type": "string"
+    },
+    "any": {},
+    "unknown": {},
+    "optionalAny": {},
+    "flag": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    },
+    "comment": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema0"
+      }
+    },
+    "dashed-name": {
+      "type": "string"
+    },
+    "nothing": {
+      "type": "null"
+    },
+    "late": {
+      "type": "string"
+    },
+    "set": {},
+    "body": {
+      "type": "string"
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "1",
+    "any",
+    "unknown",
+    "flag",
+    "text",
+    "comment",
+    "comments",
+    "dashed-name",
+    "nothing",
+    "body"
+  ],
+  "$defs": {
+    "__schema0": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        }
+      },
+      "required": [
+        "text"
+      ]
+    }
+  }
+}

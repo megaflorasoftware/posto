@@ -47,11 +47,12 @@ use posto_core::schema::infer::infer_fields;
 use posto_core::schema::matching::{new_entry_extension, new_entry_folder, takes_entries};
 use posto_core::schema::usage::{fields_in, has_guesses};
 use posto_core::schema::validate::{hint, validate_form, Errors};
+use posto_core::schema::values::{number_value, value_of_text};
 use posto_core::schema::{field_applies, frontmatter_fields, plain_date_field};
 use posto_core::yaml::{StringStyle, YamlDoc};
 use posto_core::{
     CdnSource, Collection, DataEntryRef, DataFormat, Field, FileGroup, IdScheme, Inherited, Label,
-    ListOption, MediaEntry, MediaLibrary, PathSegment, SiteConfig, TemplateEditBehavior,
+    ListOption, MediaEntry, MediaLibrary, PathSegment, Scalar, SiteConfig, TemplateEditBehavior,
     UNSUPPORTED,
 };
 use regex::Regex;
@@ -414,6 +415,8 @@ pub struct Form {
     lists: HashMap<String, ListRows>,
     /// What isn't in the document, in the order it's in the form.
     held: Vec<Held>,
+    /// The field that text is typed in, and the kind its value was before.
+    typing: Option<(Vec<PathSegment>, Option<Scalar>)>,
     /// Values templates and media folders expand over, when they aren't the
     /// form's own (component props use the file's frontmatter).
     outside_values: Option<Map<String, Value>>,
@@ -643,16 +646,6 @@ fn image_library<'a>(
         .find(|library| library.collection == *collection)
 }
 
-/// `Number(value)` stored the way JavaScript prints it: integers without a
-/// decimal point.
-fn number_value(number: f64) -> Value {
-    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
-        Value::from(number as i64)
-    } else {
-        serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
-    }
-}
-
 impl Form {
     /// A Markdown (or other) file's frontmatter. Without an `entry`, or with
     /// one whose collection lists no fields, they are inferred from the frontmatter's shape and nothing is validated.
@@ -677,6 +670,7 @@ impl Form {
             errors: Errors::default(),
             lists: HashMap::new(),
             held: Vec::new(),
+            typing: None,
             outside_values: None,
         };
         form.refresh();
@@ -702,6 +696,7 @@ impl Form {
             errors: Errors::default(),
             lists: HashMap::new(),
             held: Vec::new(),
+            typing: None,
             outside_values: None,
         };
         let found = find_entry(&parsed, &data_entry);
@@ -760,6 +755,7 @@ impl Form {
             errors: Errors::default(),
             lists: HashMap::new(),
             held: Vec::new(),
+            typing: None,
             outside_values: None,
         };
         form.inferred = own_fields(form.entry.as_ref(), &form.file_values());
@@ -789,6 +785,7 @@ impl Form {
             errors: Errors::default(),
             lists: HashMap::new(),
             held: Vec::new(),
+            typing: None,
             outside_values: None,
         };
         form.errors = validate_form(&form.fields(), &form.values);
@@ -1071,6 +1068,7 @@ impl Form {
         if content == shown {
             return;
         }
+        self.typing = None;
         let before = self.file_values();
         self.processed = content.to_string();
         self.last_emitted = None;
@@ -1273,6 +1271,7 @@ impl Form {
     /// controlled fields. A value the schema rejects stays out of the document:
     /// see [`Form::unsaved`]. `None` while the form can't be edited.
     pub fn edit(&mut self, path: &[PathSegment], value: Option<Value>) -> Option<FormChange> {
+        self.typing = None;
         if !self.editable() {
             return None;
         }
@@ -1353,8 +1352,21 @@ impl Form {
     /// Clearing it removes the key, so optional fields don't leave `key: ""`
     /// behind. A required field keeps an empty value, if it can have one.
     pub fn set_text(&mut self, path: &[PathSegment], text: &str) -> Option<FormChange> {
-        let value = (!text.is_empty()).then(|| Value::String(text.to_string()));
-        self.edit(path, value)
+        let field = self.field(path);
+        let several = field.filter(|field| field.options.types.is_some());
+        let Some(field) = several else {
+            let value = (!text.is_empty()).then(|| Value::String(text.to_string()));
+            return self.edit(path, value);
+        };
+        // A number stays a number, also when it was `5.` on the way to `5.2`.
+        let before = match self.typing.take() {
+            Some((typed, before)) if typed == path => before,
+            _ => self.current_value(path).as_ref().and_then(Scalar::of),
+        };
+        let value = (!text.is_empty()).then(|| value_of_text(&field, text, before));
+        let change = self.edit(path, value);
+        self.typing = Some((path.to_vec(), before));
+        change
     }
 
     /// A number input; `None` when cleared.
@@ -1426,6 +1438,7 @@ impl Form {
 
     /// Adds a given item, such as a created reference.
     pub fn list_append_value(&mut self, path: &[PathSegment], value: Value) -> Option<FormChange> {
+        self.typing = None;
         if !self.editable() {
             return None;
         }
@@ -1460,6 +1473,7 @@ impl Form {
     }
 
     pub fn list_remove(&mut self, path: &[PathSegment], index: usize) -> Option<FormChange> {
+        self.typing = None;
         if !self.editable() {
             return None;
         }
@@ -1523,6 +1537,7 @@ impl Form {
         from: usize,
         to: usize,
     ) -> Option<FormChange> {
+        self.typing = None;
         if !self.editable() {
             return None;
         }

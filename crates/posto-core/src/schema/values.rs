@@ -3,8 +3,52 @@
 
 use super::field_applies;
 use super::validate::validate_value;
-use crate::types::{Field, ListOption};
+use crate::js::number_string;
+use crate::types::{Field, ListOption, Scalar};
 use serde_json::{Map, Value};
+
+/// What something typed is, in a field that takes several kinds of value. One
+/// that was a number stays one for as long as the text is a number, and so does
+/// `true`. Otherwise it's the first kind that the field takes it as, text
+/// before others.
+pub fn value_of_text(field: &Field, text: &str, before: Option<Scalar>) -> Value {
+    let written = Value::from(text);
+    let Some(kinds) = &field.options.types else {
+        return written;
+    };
+    let read = |kind: Scalar| match kind {
+        Scalar::String => Some(written.clone()),
+        Scalar::Number => {
+            let number = text
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.is_finite())?;
+            // `5.` and `1e3` are still being typed, or meant as text.
+            (number_string(number) == text).then(|| number_value(number))
+        }
+        Scalar::Boolean => text.parse::<bool>().ok().map(Value::Bool),
+    };
+    let kept = before.filter(|kind| *kind != Scalar::String && kinds.contains(kind));
+    if let Some(value) = kept.and_then(read) {
+        return value;
+    }
+    let all = [Scalar::String, Scalar::Number, Scalar::Boolean];
+    let taken = all.into_iter().filter(|kind| kinds.contains(kind));
+    taken
+        .filter_map(read)
+        .find(|value| validate_value(field, value).is_none())
+        .unwrap_or(written)
+}
+
+/// `Number(value)` stored the way JavaScript prints it: integers without a
+/// decimal point.
+pub fn number_value(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+        Value::from(number as i64)
+    } else {
+        serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+    }
+}
 
 /// What a required field holds while it's empty: `null` where the schema takes
 /// it, else an empty value of its kind. `None` when nothing empty is valid, as

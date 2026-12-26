@@ -66,7 +66,13 @@ in its name goes by its folder, not by what its collection is called.
 
 **Fields.** Known options are typed (`FieldOptions`), and unknown keys are kept.
 A value whose shape the form can't edit has type `unsupported`: it's shown
-read-only, never as an empty text box, and is kept as it is in the file.
+read-only, never as an empty text box, and is kept as it is in the file. With
+`options.unread`, that's because the site's source doesn't tell its type, which
+`.posto/` can.
+
+A `string` field with `options.types` also takes numbers or booleans, as a union
+of those does. An edit keeps the kind a value has for as long as the text is one
+of that kind (`schema::values::value_of_text`).
 
 **References** are resolved by field path, not field name.
 
@@ -313,10 +319,35 @@ reads from the content config's source. It follows names, imports and the
 site's own functions with `posto_core::js::eval`, and recognizes when it can't
 tell. The result is `posto_core::project::astro::content_config::ContentConfig`.
 
+A site that Astro hasn't run for has no generated schemas, as a fresh clone on a
+phone does. Then `posto_core::zod` reads them from the source too. It makes the
+JSON Schema that Astro would, so `json_schema` turns either into fields. Which
+one zod 3 or 4 makes goes by the site's `package.json`. `tests/astro_zod.rs`
+compares the two for what Astro 5, 6 and 7 really wrote for the configs in
+`fixtures/astro-versions` and `fixtures/astro-zod`; run `astro sync` on those
+again for a new version. The reader isn't Astro's: a framework says through
+`zod::Framework` which packages have zod, and what its own helpers stand for.
+
+What the source doesn't tell is `x-unknown` in that JSON Schema, which becomes
+an `unsupported` field, and `x-unread` where only a rule, a default or some
+fields aren't known. A spread or `.merge()` of something unknown can replace any
+field before it, so those are unknown as well. Diagnostics name all of these.
+
+Where both exist, the generated schema stands. `source_schema` compares the names
+of their fields, and says when the generated one is plainly older. It says
+nothing about what the source leaves open.
+
 Posto doesn't run the config. That would only add what depends on the
 environment or on a loader Posto doesn't know, would execute the site's code to
 show a form, and couldn't work on mobile. A `path` in `.posto/` says where such a
-collection is.
+collection is. Code in packages isn't followed either: the diagnostic names the
+package and the `.posto/` file to write.
+
+An entry's `slug` is its whole ID, whatever folder it's in. Collections without a
+loader differ (`astro::config::OldIds`): before Astro 6 an entry's `id` is its
+file, while its `slug` is what other IDs are. Later, with
+`legacy.collectionsBackwardsCompat`, the file is the ID of an entry without a
+`slug`.
 
 ## Hugo
 

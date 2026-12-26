@@ -82,7 +82,6 @@ fn a_location_that_is_not_written_out_is_unresolved() {
         "loader: feedLoader({ url: 'https://example.com' }),",
         "loader: withDrafts(glob({ base: './src/blog', pattern: '**/*.md' })),",
         "loader: file(PATH),",
-        "loader: file('src/data/pets.json', { parser: (text) => JSON.parse(text).dogs }),",
         "loader,",
         "...shared,",
     ] {
@@ -124,7 +123,7 @@ export const collections: Record<string, any> = {
             .map(String::as_str),
         Some("i")
     );
-    assert!(!config.collections["side-notes"].has_schema);
+    assert_eq!(config.collections["side-notes"].schema, None);
 }
 
 #[test]
@@ -198,7 +197,7 @@ export {{ collections }};
         location("guides"),
         folder("src/guides", &["*.md", "*.mdx"], &["drafts/**"])
     );
-    assert!(!config.collections["guides"].has_schema);
+    assert_eq!(config.collections["guides"].schema, None);
     assert_eq!(location("notes"), folder("src/notes", &["*.md"], &[]));
     assert_eq!(location("near"), folder("src/near", &["*.md"], &[]));
 }
@@ -550,7 +549,12 @@ fn builds_collections_and_a_type_registry() {
         .flatten()
         .map(|entry| entry.name.as_str())
         .collect();
-    assert_eq!(registry, ["customIds", "data", "posts", "remote"]);
+    // Astro hasn't written the schema of `pending` yet, so its source counts.
+    assert_eq!(
+        registry,
+        ["customIds", "data", "posts", "remote", "pending"]
+    );
+    assert_eq!(collection("pending").fields[0].name, "title");
 
     let diagnostics: Vec<(&str, &str)> = config
         .diagnostics
@@ -558,13 +562,7 @@ fn builds_collections_and_a_type_registry() {
         .flatten()
         .map(|item| (item.collection.as_deref().unwrap_or(""), item.code.as_str()))
         .collect();
-    assert_eq!(
-        diagnostics,
-        [
-            ("remote", "unresolved-collection"),
-            ("pending", "missing-schema")
-        ]
-    );
+    assert_eq!(diagnostics, [("remote", "unresolved-collection")]);
 }
 
 #[test]

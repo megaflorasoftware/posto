@@ -14,8 +14,36 @@ use project_support::MemoryIo;
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
+/// The site's pages, for the collections of its own config.
+fn routes_of_config(files: Files) -> Vec<FileRoute> {
+    routes_in(files, |io| {
+        let kind = detect_project("/site", io).unwrap().kind;
+        let derived = project_adapter(kind).load_derived_config("/site", io);
+        derived.unwrap().unwrap().config
+    })
+}
+
 /// The site's pages, for collections in these folders.
 fn routes_with(files: Files, collections: &[(&str, &str)]) -> Vec<FileRoute> {
+    let content = collections.iter().map(|(name, path)| Collection {
+        name: name.to_string(),
+        path: path.to_string(),
+        unresolved: path.is_empty().then_some(true),
+        fields: vec![Field {
+            name: "title".into(),
+            kind: "string".into(),
+            ..Field::default()
+        }],
+        ..Collection::default()
+    });
+    let config = SiteConfig {
+        content: content.collect(),
+        ..SiteConfig::default()
+    };
+    routes_in(files, |_| config)
+}
+
+fn routes_in(files: Files, config: impl FnOnce(&MemoryIo) -> SiteConfig) -> Vec<FileRoute> {
     let files: Vec<_> = files
         .iter()
         .map(|(path, source)| (format!("/site/{path}"), *source))
@@ -32,21 +60,7 @@ fn routes_with(files: Files, collections: &[(&str, &str)]) -> Vec<FileRoute> {
         files: entries.collect(),
         ..FileGroup::default()
     }];
-    let content = collections.iter().map(|(name, path)| Collection {
-        name: name.to_string(),
-        path: path.to_string(),
-        unresolved: path.is_empty().then_some(true),
-        fields: vec![Field {
-            name: "title".into(),
-            kind: "string".into(),
-            ..Field::default()
-        }],
-        ..Collection::default()
-    });
-    let config = SiteConfig {
-        content: content.collect(),
-        ..SiteConfig::default()
-    };
+    let config = config(&io);
     project_adapter(kind).file_routes(&SiteFiles {
         root: "/site",
         config: &config,
@@ -1086,4 +1100,52 @@ fn listed_addresses_become_routes() {
     let printed = r#"[{"url":"/été/","inputPath":"./src/a.md"}]"#;
     let routes = list.routes("/site", "/docs", &[], printed).unwrap();
     assert_eq!(shown(&routes), ["src/a.md -> /%C3%A9t%C3%A9/"]);
+}
+
+/// What Astro 5.18, 6.4 and 7.5 gave for these files.
+#[test]
+fn astro_ids_of_slugs_and_of_collections_without_a_loader() {
+    let page = |id: &str| {
+        format!(
+            "---\nexport async function getStaticPaths() {{\n  const all = await getCollection('old');\n  \
+             return all.map((post) => ({{ params: {{ path: post.{id} }} }}));\n}}\n---"
+        )
+    };
+    let config = |loader: &str| {
+        format!("export const collections = {{ old: defineCollection({{ {loader} }}) }};")
+    };
+    let glob = config("loader: glob({ base: './src/content/old', pattern: '**/*.md' })");
+    let none = config("type: 'content'");
+    let compat = "export default { legacy: { collectionsBackwardsCompat: true } };";
+    let found = |version: &str, astro: &str, config: &str, id: &str| {
+        let package = format!(r#"{{ "dependencies": {{ "astro": "^{version}.0.0" }} }}"#);
+        let page = page(id);
+        let files: Files = &[
+            ("astro.config.mjs", astro),
+            ("package.json", &package),
+            ("src/content.config.ts", config),
+            ("src/content/old/2024/one.md", "---\nslug: my-old\n---\n"),
+            ("src/content/old/2024/Two Old.md", "---\ntitle: Two\n---\n"),
+            ("src/pages/[...path].astro", &page),
+        ];
+        let routes = routes_of_config(files).into_iter();
+        let mut routes: Vec<_> = routes.map(|page| page.route).collect();
+        routes.sort();
+        routes
+    };
+    let by_slug = ["/2024/two-old", "/my-old"];
+    let by_file = ["/2024/Two%20Old.md", "/2024/one.md"];
+    // A slug replaces the whole ID, folders included.
+    for version in ["5", "6", "7"] {
+        assert_eq!(found(version, "", &glob, "id"), by_slug, "Astro {version}");
+    }
+    assert_eq!(found("5", "", &none, "slug"), by_slug);
+    assert_eq!(found("5", "", &none, "id"), by_file);
+    for version in ["6", "7"] {
+        assert_eq!(
+            found(version, compat, &none, "id"),
+            ["/2024/Two%20Old.md", "/my-old"],
+            "Astro {version}"
+        );
+    }
 }

@@ -1,0 +1,78 @@
+{
+  "$ref": "#/definitions/odd",
+  "definitions": {
+    "odd": {
+      "type": "object",
+      "properties": {
+        "1": {
+          "type": "string"
+        },
+        "any": {},
+        "unknown": {},
+        "optionalAny": {},
+        "flag": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "replies": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/odd/properties/comment"
+              }
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/odd/properties/comment"
+          }
+        },
+        "dashed-name": {
+          "type": "string"
+        },
+        "nothing": {
+          "type": "null"
+        },
+        "late": {
+          "type": "string"
+        },
+        "set": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "string"
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "1",
+        "comment",
+        "comments",
+        "dashed-name",
+        "nothing",
+        "body"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

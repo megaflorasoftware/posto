@@ -1,6 +1,7 @@
 //! Builds a `SiteConfig` from Astro content collections: the fields from the
-//! JSON schemas Astro generates (`astro sync`, dev and build all do), and
-//! where the files are from the content config.
+//! JSON schemas Astro generates (`astro sync`, dev and build all do) or, before
+//! it has, from the source of the content config, which also says where the files
+//! are.
 //!
 //! There are no labels, media folders or select labels: neither source has
 //! them.
@@ -10,10 +11,12 @@ use crate::posto::annotations::annotated_fields;
 use crate::project::astro::content_config::{
     CollectionSource, ContentConfig, ImageField, Location,
 };
+use crate::project::astro::source_schema::{listed, unread_fields, SourceSchema};
 use crate::schema::matching::takes_entries;
 use crate::types::{
     Collection, CollectionSchema, DataFile, DataFormat, Diagnostic, EntryFiles, EntryType, Field,
-    IdScheme, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNRESOLVED_COLLECTION,
+    IdScheme, MediaLibrary, MetadataExtension, Pattern, SiteConfig, UNREAD_COLLECTIONS,
+    UNRESOLVED_COLLECTION,
 };
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -313,7 +316,7 @@ fn collection_entry(
         ..Collection::default()
     };
     let (base, include, exclude) = match &source.location {
-        Location::Unresolved { .. } => {
+        Location::Unresolved { .. } | Location::Parsed { .. } => {
             return Some(Collection {
                 unresolved: Some(true),
                 ..entry
@@ -411,9 +414,137 @@ pub fn settle_references(config: &mut SiteConfig) {
     });
 }
 
+/// What to do about a collection without a place.
+fn unresolved_location(name: &str, source: &CollectionSource) -> Option<Diagnostic> {
+    let settings = format!(".posto/collections/{name}.json");
+    let message = match &source.location {
+        Location::Unresolved { reason } => {
+            let (key, them) = match source.one_file {
+                true => ("dataFile", "it's a file of this site"),
+                false => ("path", "they're in a folder of this site"),
+            };
+            format!(
+                "Posto can't tell where the files of {name} are, because {reason}. If {them}, set \"{key}\" to it in {settings}."
+            )
+        }
+        Location::Parsed { path } => format!(
+            "Posto can't edit the entries of {name}, because the site reads {path} with a parser of its own. If the file is a list or an object of entries by itself, set \"dataFile\" to \"{path}\" in {settings}."
+        ),
+        _ => return None,
+    };
+    Some(derived_diagnostic(name, UNRESOLVED_COLLECTION, message))
+}
+
+/// What makes Astro write its schemas, which say what the source doesn't.
+const RUN_ASTRO: &str = "Start the preview or run \"astro sync\", so that Astro describes";
+
+/// What the form lacks because a schema's source can't be read. Fields without
+/// a type wait for `.posto`: see [`report_unread`].
+fn unread_schema(name: &str, read: &SourceSchema) -> Vec<Diagnostic> {
+    let whole = read.unknown.iter().chain(&read.open).any(Vec::is_empty);
+    let mut found = Vec::new();
+    let mut add = |code: &str, message: String| {
+        found.push(derived_diagnostic(name, code, message));
+    };
+    match &read.fields {
+        None if !whole => add(
+            "unsupported-schema",
+            format!("Posto can't make a form from the schema of {name}, so it shows what each file has."),
+        ),
+        Some(fields) if whole && !fields.is_empty() => add(
+            "unread-schema",
+            format!("The schema of {name} has fields that Posto can't read from the content config, so the form leaves them out. {RUN_ASTRO} them."),
+        ),
+        _ if whole => add(
+            "unread-schema",
+            format!("Posto can't read the schema of {name} from the content config, so it shows what each file has. {RUN_ASTRO} it."),
+        ),
+        _ => {}
+    }
+    let names = |paths: &[Vec<String>]| {
+        let paths = paths.iter().filter(|path| !path.is_empty());
+        paths.map(|path| path.join(".")).collect::<Vec<_>>()
+    };
+    let open = names(&read.open);
+    if !open.is_empty() {
+        add(
+            "unread-schema",
+            format!("Posto can't read all that {} can have in {name}, so the form leaves some of it out. {RUN_ASTRO} the rest.", listed(&open)),
+        );
+    }
+    let unruled = names(&read.unruled);
+    if !unruled.is_empty() {
+        add(
+            "unread-rules",
+            format!("Posto can't read every rule or default of {} in {name}, so the form doesn't go by all of them. {RUN_ASTRO} them.", listed(&unruled)),
+        );
+    }
+    found
+}
+
+/// Says that a generated schema is of an older content config.
+fn stale_schema(name: &str, read: &SourceSchema, generated: &[Field]) -> Option<Diagnostic> {
+    let (added, removed) = read.compare(generated);
+    let mut differences = Vec::new();
+    if !added.is_empty() {
+        differences.push(format!("doesn't have {}", listed(&added)));
+    }
+    if !removed.is_empty() {
+        differences.push(format!("still has {}", listed(&removed)));
+    }
+    (!differences.is_empty()).then(|| {
+        derived_diagnostic(
+            name,
+            "stale-schema",
+            format!(
+                "The schema that Astro generated for {name} is older than the content config: it {}. Start the preview or run \"astro sync\" to update it.",
+                differences.join(" and ")
+            ),
+        )
+    })
+}
+
+/// Names the fields that are read-only because their type can't be read, now
+/// that `.posto` had a chance to give them one.
+pub fn report_unread(config: &mut SiteConfig) {
+    let entries = config.content.iter();
+    let found: Vec<_> = entries
+        .filter_map(|entry| {
+            let names = unread_fields(&entry.fields);
+            (!names.is_empty()).then(|| {
+                let name = &entry.name;
+                derived_diagnostic(
+                    name,
+                    "unread-fields",
+                    format!(
+                        "Posto can't read the type of {} in {name} from the content config, so the form only shows what's there. {RUN_ASTRO} them, or give them a type in .posto/collections/{name}.json.",
+                        listed(&names)
+                    ),
+                )
+            })
+        })
+        .collect();
+    if !found.is_empty() {
+        config.diagnostics.get_or_insert_default().extend(found);
+    }
+}
+
+/// Says that the site can have collections that Posto doesn't know of.
+fn unread_collections(problem: &str) -> Diagnostic {
+    Diagnostic {
+        collection: None,
+        ..derived_diagnostic(
+            "",
+            UNREAD_COLLECTIONS,
+            format!("Posto may not know all collections of this site, because {problem}. Start the preview or run \"astro sync\", so that Astro lists them, or describe the missing ones in .posto/collections."),
+        )
+    }
+}
+
 /// Assembles the config. `schemas` has the fields of each generated schema,
-/// by collection; `None` for one the form can't show. Schemas of collections
-/// the site no longer has are left out.
+/// by collection; `None` for one the form can't show. Where one is missing, the
+/// source's own schema stands in. Schemas of collections the site no longer has
+/// are left out.
 pub fn build_astro_config(
     schemas: &BTreeMap<String, Option<Vec<Field>>>,
     config: &ContentConfig,
@@ -445,15 +576,20 @@ pub fn build_astro_config(
             collection: name,
             diagnostics: Vec::new(),
         };
+        let mut add_schema = |fields: Vec<Field>, source: Option<&CollectionSource>| {
+            collection_schemas.push(CollectionSchema {
+                name: name.clone(),
+                fields: fields.clone(),
+                files: source.and_then(|source| data_files(name, source)),
+            });
+            fields
+        };
         let fields = match schemas.get(name) {
             Some(Some(fields)) => {
-                let fields = resolver.resolve(fields, &[]);
-                collection_schemas.push(CollectionSchema {
-                    name: name.clone(),
-                    fields: fields.clone(),
-                    files: source.and_then(|source| data_files(name, source)),
-                });
-                fields
+                let schema = source.and_then(|source| source.schema.as_ref());
+                let read = schema.map(SourceSchema::read);
+                diagnostics.extend(read.and_then(|read| stale_schema(name, &read, fields)));
+                add_schema(resolver.resolve(fields, &[]), source)
             }
             Some(None) => {
                 diagnostics.push(derived_diagnostic(
@@ -464,26 +600,28 @@ pub fn build_astro_config(
                 Vec::new()
             }
             None => {
-                if source.is_some_and(|source| source.has_schema) {
-                    diagnostics.push(derived_diagnostic(
-                        name,
-                        "missing-schema",
-                        format!("Astro hasn't written a schema for {name} yet. Start the preview to update it."),
-                    ));
+                let schema = source.and_then(|source| source.schema.as_ref());
+                let read = schema.map(SourceSchema::read);
+                if let Some(read) = &read {
+                    diagnostics.extend(unread_schema(name, read));
                 }
-                Vec::new()
+                match read.map(|read| (read.fields.clone(), read)) {
+                    Some((Some(mut fields), read)) => {
+                        read.mark_unread(&mut fields);
+                        add_schema(resolver.resolve(&fields, &[]), source)
+                    }
+                    _ => Vec::new(),
+                }
             }
         };
         let source = source.unwrap_or(&unread);
-        if let Location::Unresolved { reason } = &source.location {
-            diagnostics.push(derived_diagnostic(
-                name,
-                UNRESOLVED_COLLECTION,
-                format!("Posto can't tell where the files of {name} are, because {reason}."),
-            ));
-        }
+        diagnostics.extend(unresolved_location(name, source));
         diagnostics.append(&mut resolver.diagnostics);
         content.extend(collection_entry(name, source, fields));
+    }
+    // Once Astro has run, there's a schema for each.
+    if let Some(problem) = config.problem.as_ref().filter(|_| schemas.is_empty()) {
+        diagnostics.push(unread_collections(problem));
     }
     let (libraries, library_diagnostics) = discover_image_libraries(&collection_schemas, config);
     diagnostics.extend(library_diagnostics);

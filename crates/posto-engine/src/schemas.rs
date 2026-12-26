@@ -10,7 +10,7 @@ use posto_core::posto::places::settle_places;
 use posto_core::project::adapter::ProjectAdapter;
 use posto_core::project::detect::ProjectType;
 use posto_core::project::layout::SiteLayout;
-use posto_core::{ProjectIo, SiteConfig};
+use posto_core::{ProjectIo, SiteConfig, UNREAD_COLLECTIONS};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -169,9 +169,13 @@ fn resolve_effective_config(
     config.layout = layout;
     if let Some(posto) = posto {
         let mut found = posto.diagnostics.clone();
-        // Until the framework has generated its schemas, any name may be one
-        // of its collections.
-        if derived.is_some() || !adapter.capabilities().derives_collections {
+        // While the framework's collections aren't all known, any name may be
+        // one of them.
+        let unread = config.diagnostics.iter().flatten();
+        let known = !unread
+            .map(|unread| &unread.code)
+            .any(|code| code == UNREAD_COLLECTIONS);
+        if known && (derived.is_some() || !adapter.capabilities().derives_collections) {
             found.extend(check_posto_names(&config, posto));
         }
         if !found.is_empty() {

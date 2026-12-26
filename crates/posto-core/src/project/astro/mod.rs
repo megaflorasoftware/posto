@@ -13,6 +13,7 @@ pub mod config_source;
 pub mod content_config;
 pub mod json_schema;
 mod routes;
+mod source_schema;
 
 use crate::body_syntax::{BodySyntax, TemplateSyntax};
 use crate::project::adapter::{
@@ -26,45 +27,44 @@ use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, SiteFiles};
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
-use collections::{build_astro_config, settle_references};
+use collections::{build_astro_config, report_unread, settle_references};
 pub use components::ASTRO_COMPONENT_BLOCKS;
 use config::{astro_config, astro_layout, astro_output, astro_server};
 use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_CONFIGS};
-use content_config::Location;
 use json_schema::schema_fields;
 use routes::astro_routes;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Reads `.astro/collections/*.schema.json` and the content config.
-/// `None` when Astro hasn't generated anything for the site yet.
+/// Reads the content config, and what Astro generated from it in
+/// `.astro/collections/*.schema.json`, if it has run. `None` when the site has
+/// no collections.
 pub fn load_astro_derived_config(
     root: &str,
     io: &dyn ProjectIo,
 ) -> Result<Option<DerivedConfig>, String> {
     const SUFFIX: &str = ".schema.json";
-    let Some(listed) =
-        io.list_dir_files_optional(&format!("{root}/{GENERATED_SCHEMAS}"), &["json"])?
-    else {
-        return Ok(None);
-    };
+    let listed = io.list_dir_files_optional(&format!("{root}/{GENERATED_SCHEMAS}"), &["json"])?;
     let content_config = load_content_config(root, io)?;
     let mut schemas = BTreeMap::new();
-    for file in listed {
+    for file in listed.into_iter().flatten() {
         let Some(name) = file.name.strip_suffix(SUFFIX) else {
             continue;
         };
         let Some(source) = io.read_text_file_optional(&file.path)? else {
             continue;
         };
-        let items = content_config
-            .collections
-            .get(name)
-            .is_some_and(|source| matches!(source.location, Location::File { .. }));
+        let collection = content_config.collections.get(name);
+        let items = collection.is_some_and(|source| source.one_file);
         schemas.insert(name.to_string(), schema_fields(&source, items));
     }
+    if schemas.is_empty() && !content_config.exists {
+        return Ok(None);
+    }
     let mut config = build_astro_config(&schemas, &content_config);
-    if config.content.is_empty() && config.collection_schemas.iter().flatten().next().is_none() {
+    let said = config.diagnostics.iter().flatten().next().is_some();
+    let read = config.collection_schemas.iter().flatten().next().is_some();
+    if config.content.is_empty() && !read && !said {
         return Ok(None);
     }
     config.media = ASTRO_ADAPTER.layout(root, io).media();
@@ -199,6 +199,7 @@ impl ProjectAdapter for AstroAdapter {
 
     fn settle(&self, _root: &str, config: &mut SiteConfig, _io: &dyn ProjectIo) {
         settle_references(config);
+        report_unread(config);
     }
 
     fn capabilities(&self) -> Capabilities {
