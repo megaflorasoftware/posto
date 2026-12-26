@@ -76,7 +76,6 @@ export interface RepoView {
   /** The chooser can go back to the open project (it was opened over one,
    * rather than because none is selected yet). */
   canCancelWorkspaceChooser: boolean;
-  projectDiagnostic: string | null;
   projectType: string;
   error: string | null;
   repairError: string | null;
@@ -88,7 +87,8 @@ export interface RepoView {
   hasMediaLibraries: boolean;
   showSourceMedia: boolean;
   orderableCollections: Array<{ name: string; label: string }>;
-  diagnostics: Array<{ feature: string; collection: string | null; code: string; message: string }>;
+  /** What to tell the user about the site. */
+  notices: Array<{ collection: string | null; message: string }>;
   git: {
     behindUpstream: boolean;
     pulling: boolean;
@@ -703,7 +703,6 @@ export class RepoSession {
       workspaceCandidates:
         this.workspaceCandidates?.map((candidate) => this.candidateView(candidate)) ?? null,
       canCancelWorkspaceChooser: this.workspaceCandidates !== null && this.loaded !== null,
-      projectDiagnostic: this.project.project.diagnostic ?? null,
       projectType: this.project.project.type,
       error: this.error,
       repairError: this.repairError,
@@ -715,12 +714,9 @@ export class RepoSession {
       hasMediaLibraries: (config.mediaLibraries?.length ?? 0) > 0,
       showSourceMedia: sourceFolder(layoutOf(this.project.config)) !== null,
       orderableCollections: collections,
-      diagnostics: (config.diagnostics ?? []).map((diagnostic) => ({
-        feature: diagnostic.feature,
-        collection: diagnostic.collection ?? null,
-        code: diagnostic.code,
-        message: diagnostic.message,
-      })),
+      notices: this.project.notices
+        .filter((notice) => this.developerMode || !notice.technical)
+        .map((notice) => ({ collection: notice.collection ?? null, message: notice.message })),
       git: {
         behindUpstream: this.git.behindUpstream,
         pulling: this.git.pulling,

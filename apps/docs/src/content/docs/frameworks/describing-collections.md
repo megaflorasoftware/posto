@@ -118,7 +118,7 @@ When a file fits several collections, it belongs to the most specific one: a `fi
 
 ## Data files
 
-A data file holds either a list of objects that each have an `id` or `slug`, or an object with an entry under each key. The files that Posto finds by itself in the data folder of an Eleventy or Jekyll site can also be plain lists, such as the links of a menu.
+A data file holds a list of objects, or an object with an entry under each key. The objects of a list can each have an `id` or `slug`. Without those it's a plain list, such as the links of a menu. The list can also be the only one in the file, as TOML needs (`[[items]]`). For a file that is one entry, use `file` instead.
 
 An edit changes only the text of what you edit. Comments, formatting, and the other entries stay as they are. When a YAML value has an anchor (`&cover`), its aliases (`*cover`) keep the value they had: editing or deleting the original writes that value out in their place.
 

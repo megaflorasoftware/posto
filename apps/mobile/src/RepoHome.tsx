@@ -22,7 +22,7 @@ import {
   editorTabsForFile,
   refreshImageLibraryAssets,
   resolveEditorTab,
-  SchemaDiagnostics,
+  SiteNotices,
   type RunChange,
   useBranches,
   useCurrentFile,
@@ -803,12 +803,6 @@ export default function RepoHome({
               </Alert>
             )}
 
-            {site.project.project.diagnostic && (
-              <Alert color="yellow" variant="light" title="Limited support">
-                {site.project.project.diagnostic}
-              </Alert>
-            )}
-
             {error && (
               <Alert color="red" variant="light" title="Files could not be loaded">
                 <Stack gap="sm">
@@ -891,8 +885,10 @@ export default function RepoHome({
                       Collection settings
                     </button>
                   )}
-                  {developerMode && <SchemaDiagnostics config={config} />}
                 </div>
+              )}
+              {!loading && (
+                <SiteNotices notices={site.project.notices} developerMode={developerMode} />
               )}
             </ScrollArea>
           </div>

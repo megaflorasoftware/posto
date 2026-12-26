@@ -194,10 +194,10 @@ struct EntryDeletion: Codable, Hashable, Sendable {
     let question: Question?
 }
 
-struct SchemaDiagnostic: Codable, Hashable, Sendable {
-    let feature: String
+/// A mistake in the site's settings, or something of its schemas that Posto
+/// can't use.
+struct SiteNotice: Codable, Hashable, Sendable {
     let collection: String?
-    let code: String
     let message: String
 }
 
@@ -224,7 +224,6 @@ struct RepoView: Codable, Sendable {
     let workspaceCandidates: [WorkspaceCandidate]?
     /// The chooser was opened over a project it can go back to.
     let canCancelWorkspaceChooser: Bool
-    let projectDiagnostic: String?
     let projectType: String
     let error: String?
     let repairError: String?
@@ -236,7 +235,7 @@ struct RepoView: Codable, Sendable {
     let hasMediaLibraries: Bool
     let showSourceMedia: Bool
     let orderableCollections: [CollectionRef]
-    let diagnostics: [SchemaDiagnostic]
+    let notices: [SiteNotice]
     let git: GitStatus
     let branch: String?
     let branchSwitching: Bool

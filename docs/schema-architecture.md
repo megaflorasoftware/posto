@@ -208,7 +208,12 @@ with a higher one is read as well as possible and never written. One diagnostic
 says so, and nothing else in it counts as a mistake, as it may be right there. When
 the index is newer, or can't be read, no file in `.posto/` is written.
 
-Mistakes become diagnostics that name the file and key. The JSON Schemas in
+Mistakes become diagnostics that name the file and key. `posto_engine::notices`
+lists them for every app, with a schema or setting that can't be read. The sidebar
+has one row that opens them, for everyone: who writes these files by hand needn't
+be in developer mode. Only what nothing in the site needs fixing for is
+`technical`, and left to that mode. Checks that look at the site's files are in
+`posto::places`, and list a folder only when two collections share it. The JSON Schemas in
 `crates/posto-core/schemas` are both what editors complete from and what
 `posto::check` walks, so a new key goes there first. A test checks that the
 parser reads every key they offer.

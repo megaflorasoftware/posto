@@ -6,7 +6,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::layout::SiteLayout;
-use posto_core::{Collection, Diagnostic, FileEntry, FileGroup, SiteConfig};
+use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
+use posto_engine::notices::Notice;
 use posto_engine::sidebar_tree::{
     can_create_file_in_group, menu_rows, orderable_collections, tree_cursor, tree_step,
     visible_rows, DisplayGroup, DisplayGroupNode, MenuRow, OpenFolders, TreeKey, TreeRow,
@@ -43,7 +44,7 @@ pub struct FilesSidebar {
     /// How many collections the order dialog would list.
     orderable: usize,
     /// What there is to know about the project and its schemas.
-    notices: Rc<Vec<Diagnostic>>,
+    notices: Vec<Notice>,
     scroll: UniformListScrollHandle,
     /// The tree takes one stop of Tab; arrow keys move between its rows.
     focus: FocusHandle,
@@ -75,7 +76,7 @@ impl FilesSidebar {
             confirming_delete: None,
             developer_mode: false,
             orderable: 0,
-            notices: Rc::default(),
+            notices: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
             cursor: None,
@@ -100,8 +101,8 @@ impl FilesSidebar {
         self.refresh_rows(cx);
     }
 
-    pub fn set_notices(&mut self, notices: Vec<Diagnostic>, cx: &mut Context<Self>) {
-        self.notices = Rc::new(notices);
+    pub fn set_notices(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {
+        self.notices = notices;
         cx.notify();
     }
 
@@ -417,25 +418,25 @@ impl FilesSidebar {
     }
 }
 
-/// What to know about the site, in a popover.
-fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
+/// What to know about the site: one row that opens the list.
+fn site_notices(notices: Rc<Vec<Notice>>, cx: &App) -> impl IntoElement {
     let count = notices.len();
     let noun = if count == 1 { "notice" } else { "notices" };
     let label = SharedString::from(format!("{count} site {noun}"));
-    let trigger = Button::new("schema-notices-button")
+    let trigger = Button::new("site-notices-button")
         .ghost()
         .small()
         .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
         .label(label.clone())
         .accessibility_label(label.clone());
     h_flex().flex_none().mb_2().child(
-        Popover::new("schema-notices")
+        Popover::new("site-notices")
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
             .content(move |_, _, cx| {
                 let warning = cx.theme().warning;
                 v_flex()
-                    .id("schema-notices-list")
+                    .id("site-notices-list")
                     .role(Role::Group)
                     .aria_label(label.clone())
                     // Where the preview covers menus, this stays off it.
@@ -448,7 +449,7 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
                     .overflow_y_scroll()
                     .gap_3()
                     .children(notices.iter().map(|notice| {
-                        let subject = notice.collection.clone();
+                        let subject = notice.diagnostic.collection.clone();
                         v_flex()
                             .child(
                                 div()
@@ -457,7 +458,7 @@ fn schema_notices(notices: Rc<Vec<Diagnostic>>, cx: &App) -> impl IntoElement {
                                     .text_color(warning)
                                     .child(subject.unwrap_or_else(|| "Project".to_string())),
                             )
-                            .child(div().text_sm().child(notice.message.clone()))
+                            .child(div().text_sm().child(notice.diagnostic.message.clone()))
                     }))
             }),
     )
@@ -563,6 +564,9 @@ fn row_action(
 
 impl Render for FilesSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Someone who writes `.posto/` by hand needn't be in developer mode.
+        let shown = |notice: &&Notice| notice.is_shown(self.developer_mode);
+        let notices: Vec<_> = self.notices.iter().filter(shown).cloned().collect();
         v_flex()
             .size_full()
             .child(
@@ -590,8 +594,8 @@ impl Render for FilesSidebar {
             .when(self.developer_mode && self.orderable > 1, |sidebar| {
                 sidebar.child(self.render_footer(cx))
             })
-            .when(self.developer_mode && !self.notices.is_empty(), |sidebar| {
-                sidebar.child(schema_notices(self.notices.clone(), cx))
+            .when(!notices.is_empty(), |sidebar| {
+                sidebar.child(site_notices(Rc::new(notices), cx))
             })
     }
 }

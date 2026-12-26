@@ -38,7 +38,7 @@ export function repositoryProjects(root: string): Promise<RepositoryProjects> {
 export async function loadProject(root: string, previous?: LoadedProject): Promise<LoadedProject> {
   const loaded = await invoke<LoadedProject>("load_project", { root });
   if (loaded.error && previous && previous.project.type === loaded.project.type) {
-    return { ...previous, error: loaded.error };
+    return { ...previous, error: loaded.error, notices: loaded.notices };
   }
   return loaded;
 }

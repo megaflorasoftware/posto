@@ -13,6 +13,7 @@ use posto_engine::media::image_library_assets::load_library;
 use posto_engine::mobile::{
     self, CollectionPreferences, CreatedEntry, KnownEntry, MediaChanged, SidebarNode,
 };
+use posto_engine::notices::site_notices;
 use posto_engine::schemas::Schemas;
 use posto_engine::sidebar_tree::{sidebar_display_tree, with_folder_entries};
 use serde_json::{json, Value};
@@ -879,6 +880,45 @@ fn settings_are_saved_beside_what_a_file_has() {
     let index = read(".posto/index.json");
     assert_eq!(index["collections"]["order"], json!(["posts"]));
     assert_eq!(index["frontmatter"], "toml");
+}
+
+/// Phones and desktop list the same ones, whoever is looking.
+#[test]
+fn a_site_comes_with_what_is_wrong_with_it() {
+    let site = Site::new(&[
+        (".posto/index.json", r#"{"project": "gatsby", "colour": 1}"#),
+        (".posto/collections/posts.json", r#"{"path": "gone"}"#),
+    ]);
+    let notices = |site: &Site| {
+        let project = mobile::load_project(site.root.clone()).expect("project");
+        let info = detect_project(&site.root, &NativeIo).expect("project");
+        let adapter = project_adapter(info.kind);
+        let schemas = Schemas::load(&site.root, adapter, &NativeIo, None);
+        assert_eq!(project.notices, site_notices(&info, &schemas));
+        project.notices
+    };
+    let codes: Vec<_> = notices(&site)
+        .into_iter()
+        .map(|notice| {
+            assert!(notice.is_shown(false), "{notice:?}");
+            notice.diagnostic.code
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        ["project-type", "bad-value", "unknown-key", "missing-place"]
+    );
+
+    // What can't be read is one of them, and what's only technical is told apart.
+    std::fs::write(site.at(".posto/collections/posts.json"), [0xff]).expect("written");
+    assert_eq!(notices(&site)[0].diagnostic.code, "unreadable");
+    let files = std::fs::read_to_string(ipc_source("demo-site.json")).expect("demo site");
+    let io = DemoFiles(serde_json::from_str(&files).expect("files"));
+    let demo = mobile::load_project_from("/mock/site", &io).expect("project");
+    let reference = demo.notices.iter();
+    let mut reference = reference.filter(|found| found.diagnostic.code == "unresolved-reference");
+    let reference = reference.next().expect("one of the demo's");
+    assert!(reference.technical && !reference.is_shown(false) && reference.is_shown(true));
 }
 
 /// It used to start afresh, so a comma too many cost the site all of its

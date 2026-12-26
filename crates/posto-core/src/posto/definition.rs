@@ -126,6 +126,7 @@ pub(super) fn parse_definition(doc: &Map<String, Value>) -> Definition {
         Some(Place::DataFile(DataFile {
             format,
             path,
+            // Up to the file: `places` reads it.
             positional: None,
         }))
     };

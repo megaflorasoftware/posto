@@ -19,6 +19,7 @@ use crate::changes;
 use crate::field_templates::{update_settings_file, write_field_template};
 use crate::file_groups::{load_data_groups, load_physical_groups};
 use crate::new_file::EntryName;
+use crate::notices::{site_notices, Notice};
 use crate::schemas::Schemas;
 use crate::sidebar_tree::with_folder_entries;
 use crate::site_url::resolve_site_url;
@@ -64,6 +65,8 @@ pub struct LoadedProject {
     pub new_entry_folders: BTreeMap<String, String>,
     /// What couldn't be read. The config lacks it then.
     pub error: Option<String>,
+    /// What to tell the user about the site.
+    pub notices: Vec<Notice>,
     /// Whether the framework's own schemas were found.
     pub has_derived: bool,
     pub capabilities: ProjectCapabilities,
@@ -148,6 +151,7 @@ pub fn load_project_from(root: &str, io: &dyn ProjectIo) -> Result<LoadedProject
     let capabilities = adapter.capabilities();
     let ignore = watch_ignores(adapter, root, io).into_iter();
     Ok(LoadedProject {
+        notices: site_notices(&project, &schemas),
         has_derived: schemas.has_derived(),
         capabilities: ProjectCapabilities {
             derives_collections: capabilities.derives_collections,

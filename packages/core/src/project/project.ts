@@ -27,6 +27,13 @@ export interface TemplateTags {
   verbatim: string[];
 }
 
+/** A mistake in the site's settings, or something of its schemas that Posto
+ * can't use. */
+export interface SiteNotice extends Diagnostic {
+  /** Nothing in the site needs fixing for it, so it's for developer mode. */
+  technical: boolean;
+}
+
 export interface LoadedProject {
   project: ProjectInfo;
   config: SiteConfig;
@@ -34,6 +41,8 @@ export interface LoadedProject {
   newEntryFolders: Record<string, string>;
   /** What couldn't be read. The config lacks it then. */
   error: string | null;
+  /** What to tell the user about the site. */
+  notices: SiteNotice[];
   hasDerived: boolean;
   capabilities: ProjectCapabilities;
   frontmatter: "yaml" | "toml" | "json" | "fenced-json";
@@ -186,6 +195,7 @@ export const EMPTY_PROJECT: LoadedProject = {
   config: { media: [], content: [] },
   newEntryFolders: {},
   error: null,
+  notices: [],
   hasDerived: false,
   capabilities: { derivesCollections: false, componentBlocks: false, entryIds: false },
   frontmatter: "yaml",
