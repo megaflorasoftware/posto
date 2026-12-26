@@ -100,6 +100,7 @@ export default defineConfig({
             { label: "Hugo sites", slug: "frameworks/hugo" },
             { label: "Jekyll sites", slug: "frameworks/jekyll" },
             { label: "Zola sites", slug: "frameworks/zola" },
+            { label: "Next.js, Nuxt, and other apps", slug: "frameworks/app-frameworks" },
             {
               label: "Describing collections",
               slug: "frameworks/describing-collections",

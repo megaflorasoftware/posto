@@ -11,6 +11,7 @@ Posto can open any Git repository that contains editable content files. The site
 
 - **Astro sites** get the deepest support. Posto generates typed editing forms from the site's [content collections](https://docs.astro.build/en/guides/content-collections/), inserts the site's own components into MDX, and manages image collections as [media libraries](/frameworks/astro/media-libraries/). See [Getting started with Astro](/frameworks/astro/getting-started/).
 - **[Hugo](/frameworks/hugo/), [Eleventy](/frameworks/eleventy/), [Jekyll](/frameworks/jekyll/), and [Zola](/frameworks/zola/) sites** have collections worked out from their folders, data files, and config, with fields from what their entries use.
+- **[Next.js, Nuxt, SvelteKit, and other apps](/frameworks/app-frameworks/)** are recognized, so their preview and static files work. Their content needs a description in `.posto/` for typed forms.
 - **Other sites** still open. Markdown files get a rich-text body editor and controls inferred from their frontmatter; other file types open as raw text.
 
 If a repository contains several sites, Posto asks which project directory to open. Editing, preview setup, and publishing then stay scoped to that project.

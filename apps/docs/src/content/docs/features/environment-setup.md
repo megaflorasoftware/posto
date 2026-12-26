@@ -26,7 +26,7 @@ Posto uses the first of these that the site has:
 
 1. The command in `.posto/index.json`.
 2. The `dev` script in `package.json`, or else its `start` script. Posto adds `--port` with a free port.
-3. The framework's own command, for Astro, Eleventy, Hugo, Jekyll, and Zola. Hugo and Jekyll also show drafts and future posts this way, and Zola drafts. Posto's command for Hugo needs version 0.123 or later.
+3. The framework's own command, for Astro, Eleventy, Hugo, Jekyll, Zola, and [app frameworks](/frameworks/app-frameworks/). Hugo and Jekyll also show drafts and future posts this way, and Zola drafts. Posto's command for Hugo needs version 0.123 or later.
 4. Its own server for plain HTML, if there is an `index.html` at the top of the site. It needs nothing installed, and reloads the page when a file changes. It serves only files inside the site's folder, and none whose name starts with a dot, except in `.well-known`.
 
 Set a command if a site needs something else. `{port}` stands for the port to serve on, which is also in the `PORT` environment variable:

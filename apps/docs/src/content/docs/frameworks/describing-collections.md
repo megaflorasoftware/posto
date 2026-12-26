@@ -178,14 +178,14 @@ Two things can be added to Astro's schema:
 
 ## Site settings
 
-| Key                 | Meaning                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------------ |
-| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, `zola`, or `generic`, for a site Posto doesn't recognize. |
-| `collections.order` | Collection names in sidebar order.                                                               |
-| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                               |
-| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                               |
-| `media.folders`     | Folders that images are picked from. The first is the default.                                   |
-| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                 |
+| Key                 | Meaning                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project`           | `astro`, `eleventy`, `hugo`, `jekyll`, `zola`, `generic`, or an [app framework](/frameworks/app-frameworks/), for a site Posto doesn't recognize. |
+| `collections.order` | Collection names in sidebar order.                                                                                                                |
+| `frontmatter`       | The format of new files: `yaml`, `toml`, `json`, or `fenced-json`.                                                                                |
+| `dev.command`       | The command that serves the preview. `{port}` stands for the port.                                                                                |
+| `media.folders`     | Folders that images are picked from. The first is the default.                                                                                    |
+| `media.sources`     | Storage for [CDN media](/frameworks/cdn-media/).                                                                                                  |
 
 Without `frontmatter`, a new file gets the format that most files in its collection have, or without any, YAML (TOML in a Zola site). Setting it decides for all new files, whatever the others have; existing files keep theirs. `json` is a bare object, as Hugo reads it, and `fenced-json` goes between `---json` and `---`, as Eleventy does.
 

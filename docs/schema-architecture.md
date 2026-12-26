@@ -14,16 +14,61 @@ How Posto learns what a site contains, and what a framework has to provide.
   it, and nothing is written on the strength of a guess.
 - **Never damage a file.** Posto refuses an edit it can't write back faithfully,
   and syntax it doesn't understand is kept byte for byte.
-- **Framework knowledge lives in adapters.** Each framework has a folder in
-  `posto_core::project`, with its config, content, routes, layout and server
-  beside its adapter. No code outside of `project` asks which framework a site
-  has, or assumes `public/`, `src/content` or Node. What several frameworks do
-  is in `project::conventions`, or a property that adapters set. `mdx/` and
+- **Knowledge of frameworks and libraries lives in `project`.** Each has a folder
+  in `posto_core::project`, with its config, content, routes, layout and server,
+  as far as it has those. The rest of the code asks a `Project`. None of it asks
+  which framework or library a site has, or assumes `public/`, `src/content` or
+  Node. What several frameworks do
+  is in `project::conventions`, or a property that they set. `mdx/` and
   `js/` do know the syntax of `.astro` files.
+
+## A site is a framework and content sources
+
+- A **framework** (`ProjectAdapter`) is how the site is built and served: static
+  folders, routes, dev server, build output, address, packages.
+- A **content source** (`ContentSource`) is what the entries are: collections,
+  schemas, IDs, names, what new entries start with, body syntax, components.
+
+Astro, Hugo, Eleventy, Jekyll and Zola are both, in one folder each. Next.js and
+the like are only the first, and a content library is only the second. A site
+can have any number of libraries.
+
+`Project` (`project::site`) has the framework and the sources, and is the only one
+to ask:
+
+- What's about a file or an entry goes to the source that has its collection.
+  `SiteConfig.sources` says which that is, for collections of libraries. One that
+  isn't in it, such as what `.posto/` defines, and a file in no collection, are
+  the framework's own source's. If the framework has none, there's a plain default:
+  every template syntax is kept, and there are no IDs or names.
+- What's about the site goes to the framework.
+- What a change affects, what tools write, and the pages of entries are added up.
+
+**Names.** When two sources have a collection of the same name, the second gets
+its source's name in front: `velite-posts`. The framework's own source is the
+first, and libraries come in the order of `CONTENT_LIBRARIES`. `Project::joined`
+renames it everywhere in that source's config, with references and the files that
+diagnostics tell to write. All the rest of the code only sees the new name, and so
+does `.posto/collections/velite-posts.json`. The site's own code has the old one,
+which `SiteConfig::own_name` gives back, and `Project::entry_calls` translates.
+
+A source that can't be read keeps what it said before, and the others are read
+anew. In `settle`, what a source does to the collections of others is undone.
+
+**Detection.** The framework with the strongest markers counts, but one that has
+content goes before all app frameworks (`ProjectAdapter::precedence`), and Vite is
+last, as others are built on it. Then every library is there whose markers are.
+`project` in `.posto/index.json` names the framework, and doesn't change which
+libraries there are. `ProjectInfo.sources` has the names of all sources. A site
+where they change is opened again, as one with another framework is. The phones
+hand the `ProjectInfo` back with their questions, which becomes a `Project`.
+
+In a repository with several projects, a folder that's only known to use Vite
+isn't offered, as packages do that too.
 
 ## Where a schema comes from
 
-1. The adapter's **derived config**: Astro's content collections. Frameworks
+1. Each source's **derived config**, such as Astro's content collections. Those
    without schemas derive collections from their folder conventions.
 2. **`.posto/`**, merged on top by collection name. It adjusts derived
    collections and defines collections the framework doesn't describe.
@@ -59,8 +104,8 @@ matches no files, isn't given a guessed folder, and carries a diagnostic with
 the code `UNRESOLVED_COLLECTION`. A place in `.posto/` settles it, and with it
 the references to the collection.
 
-**What depends on a place** isn't settled before `.posto/` is merged. Adapters
-get to do so afterwards (`ProjectAdapter::settle`): which references have
+**What depends on a place** isn't settled before `.posto/` is merged. Sources get
+to do so afterwards (`ContentSource::settle`): which references have
 entries to pick from, and which names new entries need. That a post needs a date
 in its name goes by its folder, not by what its collection is called.
 
@@ -229,12 +274,14 @@ parser reads every key they offer.
 
 ## What an adapter provides
 
-`ProjectAdapter` has a default for all that most frameworks don't need. The list
-in `project::registry` is the only one of frameworks. A test checks the names in
-`posto-index.schema.json` and `packages/core/src/project/project.ts` against it.
-To add one:
+`ProjectAdapter` and `ContentSource` have a default for all that most don't need.
+The lists in `project::registry` are the only ones. A test checks the names in
+`posto-index.schema.json` and `packages/core/src/project/project.ts` against them.
 
-1. Write its folder, and name the module in `project/mod.rs`.
+To add a **framework with content**:
+
+1. Write its folder, and name the module in `project/mod.rs`. One type implements
+   both traits, and `ProjectAdapter::content` gives itself.
 2. Import its adapter in `project/registry.rs` and add it to the list there.
 3. Add its name to those two files, and a page to `apps/docs`.
 
@@ -242,19 +289,34 @@ To add one:
 are either beside its `index` or not told apart from others (`EntryLayout`), and
 frontmatter is YAML, TOML or JSON at the top of the file.
 
+To add an **app framework**, add a row to `project::app_frameworks`, and do 2 and 3
+with the page they share. A row has the markers, the static folder, the settings
+that move it or the site, what's written, and a command for a site without a script.
+
+To add a **content library**:
+
+1. Write its folder with a `ContentSource`, and name the module in
+   `project/mod.rs`. It needs a `name`, `markers`, `load_derived_config`,
+   `body_syntax` and `capabilities`, and what a change affects
+   (`content_invalidations`).
+2. Add it to `CONTENT_LIBRARIES` in `project/registry.rs`.
+3. Say in `apps/docs` that it's read.
+
+It uses its own names for collections and never looks at others'. Its config has no
+`media` unless it has folders of its own for that.
+`posto-core/tests/support/notes_source.rs` is one that only the tests have.
+
+What each has to say. Of a framework:
+
 - **Markers** (`markers`): the files, folders and packages its sites are
-  recognized by. Of a file whose name others use too, it says whether one is its
-  own: a `config.toml` with a `base_url` is Zola's, and otherwise Hugo's. Finding
-  projects, watching them and invalidation all use these. `own_folders` are
-  those that can look like sites of their own, such as `themes/`.
-- **Derived config**, and `settle` for what depends on `.posto/` too.
+  recognized by. Libraries have them too. Of a file whose name others use too, it
+  says whether one is its own: a `config.toml` with a `base_url` is Zola's, and
+  otherwise Hugo's. Finding projects, watching them and invalidation all use
+  these. `own_folders` are those that can look like sites of their own, such as
+  `themes/`.
 - **Invalidation:** what to read again after a change, as globs relative to the
   site. `posto_engine::changes::affected_by` adds Posto's own rules, on desktop
   and phones alike.
-- **Entry IDs**, for references. `EntryIdSource::unique` is what no two entries
-  can share, which isn't always the ID: Hugo's `first.md` and `first.fr.md` are
-  one page in two languages. `new_file::same_entry` goes by it whenever an entry
-  gets a name.
 - **Layout** (`SiteLayout`): the static folders and the public URL of each
   (Astro `public/`, Hugo `static/`, what Eleventy copies, Jekyll's whole site),
   source media folders, the base path that references need, whether a page
@@ -266,6 +328,27 @@ frontmatter is YAML, TOML or JSON at the top of the file.
   them.
 - **Dev server:** the command, the tools it needs and the path the site's pages
   are under. Only a site whose tools include Node is asked to install Node.
+- **Routes:** which page each file makes, by the framework's conventions
+  (`file_routes`), and the command with which the framework lists its pages
+  itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
+  up pages by file and files by page. A route that isn't certain is only used
+  once the dev server has served it.
+- **Address:** what the config says the site's public address is, and the static
+  folders, which can have a `CNAME`.
+- **Packages:** folders with themes and the like (`package_folders`). What's in
+  a repository of its own, or ignored by the site's, isn't listed.
+
+And of a content source:
+
+- **Derived config**, and `settle` for what depends on `.posto/` too.
+- **Schema files** (`schema_sources`), with the folder that generated ones are in,
+  if there is one.
+- **Entry IDs**, for references. An `EntryFile` has the path, the
+  values and the site's config, with `name_languages`: without French, the dot in
+  `first.fr.md` is the name's own, as in `node.js.md`. `EntryIdSource::unique` is
+  what no two entries can share, which isn't always the ID: Hugo's `first.md` and
+  `first.fr.md` are one page in two languages. `new_file::same_entry` goes by it
+  whenever an entry gets a name.
 - **Frontmatter** isn't up to adapters, except for the format that new files
   have without others to go by (`SiteConfig.usual_frontmatter`). Posto parses
   YAML (`---`), TOML (`+++`) and JSON, remembers which one a file used, and
@@ -275,19 +358,14 @@ frontmatter is YAML, TOML or JSON at the top of the file.
   aren't known, so that no address is worked out without them.
 - **Body syntax:** which template syntax to keep verbatim (`{{ }}`, `{% %}`,
   Hugo shortcodes) and which component syntax can be edited as blocks (JSX in
-  MDX, shortcodes). It depends on the project as well as the file extension.
+  MDX, shortcodes). It depends on the file's collection as well as its extension,
+  and can on the site's files. Syntax that Posto doesn't know at all, such as
+  `::card` in MDC, is an `UnknownSyntax`: patterns for where it starts and ends, by
+  which the desktop and the phones keep it byte for byte and show its source.
 - **Components:** the ones a document can use, with their props as fields.
   Astro's come from component files, Hugo's from shortcode templates, and
   Eleventy's from the functions its config adds. `project::js_components` reads
   JavaScript modules. Posto reads these and never runs them.
-- **Routes:** which page each file makes, by the framework's conventions
-  (`file_routes`), and the command with which the framework lists its pages
-  itself, where it has one (`page_list`). `RouteIndex` joins the two and looks
-  up pages by file and files by page. A route that isn't certain is only used
-  once the dev server has served it.
-- **Address:** what the config says the site's public address is, and the static
-  folders, which can have a `CNAME`.
-
 - **Page names** (`page_names`): how the framework's own links name a page, such
   as `ref "posts/first"`. `posto_engine::page_links` has links follow a renamed
   page by these, by its file's path, and by its address. Only what names the page
@@ -299,8 +377,8 @@ frontmatter is YAML, TOML or JSON at the top of the file.
 - **New entries:** a collection's filename template says where they go, which
   can be a folder (`{primary}/index.md`), and `starting_content` what's in them.
   `entry_name` can keep a part of a name that means something.
-- **Packages:** folders with themes and the like (`package_folders`). What's in
-  a repository of its own, or ignored by the site's, isn't listed.
+- **For a library**, also the pages that its conventions make (`entry_routes`) and
+  what it writes (`generated_paths`).
 
 `ProjectIo::front_matter` is how adapters read entries. The desktop remembers
 what it read until the file changes, so deriving fields, listing files and
