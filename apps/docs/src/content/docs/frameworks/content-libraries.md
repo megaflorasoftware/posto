@@ -8,7 +8,8 @@ Posto finds the collections of a site that uses one of these libraries by itself
 What the libraries have in common:
 
 - **Fields** come from the schema, for [Zod](https://zod.dev) 3 and 4. `transform` only changes what the site gets, so it doesn't matter to a form.
-- **Files of data.** A single JSON or YAML file opens as a form. Folders with a data file for each entry, such as `authors/*.yml`, aren't listed yet.
+- **Data files** are entries like Markdown files are: `authors/*.yml` has a form for each author. A single JSON or YAML file opens as a form.
+- **References.** None of these libraries has any. To pick an entry of another collection, [describe the field](/frameworks/describing-collections/#fields) with `"value": "{id}"`. What the ID is differs, and is below.
 - **Pages.** The site's own code decides which page shows an entry, so the preview doesn't follow the file you open, except with Fumadocs. Give the collection a [`route`](/frameworks/describing-a-site/) for that.
 - **Components** in MDX are kept as they are. You can edit their source, and there's no form for their props.
 - **What can't be read** is in the site's notices, with the file in `.posto/` to describe it in. See [Describing collections](/frameworks/describing-collections/).
@@ -19,7 +20,7 @@ A site has [Content Collections](https://www.content-collections.dev/) if there'
 
 Posto reads `defineCollection`, with `name`, `directory`, `include`, `exclude`, and `schema`, and `defineSingleton`. The functions of `z` that older versions had for schemas work too. `content` is the text of a document, so it isn't in the form.
 
-In references, an entry is its `_meta.path`: `guides/start` for `guides/start.md` and for `guides/start/index.md`.
+The ID of an entry is its `_meta.path`: `guides/start` for `guides/start.md` and for `guides/start/index.md`.
 
 Not supported:
 
@@ -45,7 +46,7 @@ Velite's own schemas have these fields:
 | `s.markdown()`, `s.mdx()`, and `s.raw()`  | Nothing in a document, where they're its text. Text in a data file      |
 | `s.path()`, `s.toc()`, and `s.metadata()` | Nothing, as Velite works them out                                       |
 
-In references, an entry is what `s.path()` gives: `posts/start` for `posts/start.md` in the root.
+The ID of an entry is what `s.path()` gives: `posts/start` for `posts/start.md` in the root.
 
 The folder with Velite's data isn't listed or published, and neither is the one for `assets`, unless that's a folder at the top of the site, such as `public`.
 
@@ -60,12 +61,15 @@ A site has [Fumadocs MDX](https://www.fumadocs.dev/docs/mdx) if `fumadocs-mdx` i
 
 Without a `dir`, `defineDocs` has the pages in `content/docs`. Pages have the fields that Fumadocs gives them: `title`, `description`, `icon`, and `full`, with those that the site adds. New pages are MDX files.
 
+`meta.json` files order and name the pages of their folder. They're settings and not entries, so Posto doesn't list them. A collection of `type: "meta"` with a folder of its own, such as `content/authors`, has the site's data, which is listed.
+
+The ID of an entry is its path in the folder, without the extension: `guides/start`.
+
 Fumadocs makes a page's address from its file. Posto takes the `baseUrl` that the site gives to `loader()`, and leaves out `index` and folders in parentheses, as Fumadocs does. The preview goes there once the dev server has the page. In a site with languages (`i18n`), or with its own `slugs` or `url`, Posto doesn't work addresses out.
 
 An image from `public/` is written without the site's `basePath`, as Fumadocs looks for the file by its address.
 
 Not supported:
 
-- `meta.json` files, which order and name the pages in the sidebar. Their collection, such as `docs-meta`, is empty for now. `meta.ts` can't be edited.
 - Fields that Fumadocs' own tools write, such as `_openapi`, are kept in the file and not shown.
 - Sources other than Fumadocs MDX, apart from Content Collections, which is above.

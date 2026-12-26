@@ -1,6 +1,6 @@
 //! Sites with Content Collections, Velite or Fumadocs. What's expected of files, IDs
-//! and pages is what Content Collections 0.15, Velite 0.4 and the `loader()` of
-//! Fumadocs 17 make of the same.
+//! and pages is what Content Collections 0.15, Velite 0.4, and Next.js with Fumadocs
+//! MDX 15 and 16 make of the same.
 
 mod project_support;
 
@@ -331,8 +331,9 @@ fn fumadocs_defines_collections_in_its_config() {
     assert!(site.collection("blog").pages.is_empty());
     assert!(site.has("blog", "content/blog/a.mdx") && !site.has("blog", "content/blog/draft.mdx"));
     assert_eq!(site.collection("guides").fields.len(), 5);
-    assert_eq!(site.collection("docs-meta").path, "content/docs");
-    assert_eq!(site.collection("guidesMeta").path, "content/guides");
+    // Files that only order the pages beside them aren't entries.
+    let names = site.config.content.iter().map(|entry| entry.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["docs", "guides", "blog"]);
 }
 
 /// From version 15, any module can.
@@ -367,6 +368,8 @@ fn fumadocs_defines_collections_where_they_are_used() {
         ("y/index.mdx", "/docs/y"),
         ("Sub Dir/B c.mdx", "/docs/Sub%20Dir/B%20c"),
         ("d.fr.mdx", "/docs/d.fr"),
+        ("_u/v.mdx", "/docs/_u/v"),
+        ("_w.mdx", "/docs/_w"),
     ];
     let file = |path: &str| FileEntry {
         path: format!("/site/content/docs/{path}"),
@@ -384,9 +387,12 @@ fn fumadocs_defines_collections_where_they_are_used() {
     assert!(routes.iter().all(|route| !route.certain));
     let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
     assert_eq!(routes, expected.map(|(_, page)| page));
+    for path in [".dot/q.mdx", ".hid.mdx", "meta.json", "notes.txt"] {
+        assert!(!site.has("docs", &format!("content/docs/{path}")), "{path}");
+    }
 }
 
-/// `![](/docs/a.png)` would import `public/docs/a.png`.
+/// `![](/docs/a.png)` would import `public/docs/a.png`, and the page isn't built.
 #[test]
 fn fumadocs_images_have_no_base_path() {
     let site = Site::new(

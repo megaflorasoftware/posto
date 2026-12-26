@@ -1,10 +1,10 @@
 //! The Astro adapter: derived config from generated collection schemas,
 //! component blocks from `.astro` props, and page routes.
 //!
-//! Astro generates a JSON schema per collection ([`json_schema`]), and the
-//! site's content config has what those leave out ([`content_config`], read
-//! from its source by [`config_source`]). [`collections`] puts the two
-//! together.
+//! Astro generates a JSON schema per collection, and the site's content config
+//! has what those leave out, read from its source by [`config_source`].
+//! [`collections`] puts the two together. What this shares with content libraries
+//! is in [`crate::project::schemas`].
 
 pub mod collections;
 mod components;
@@ -22,14 +22,14 @@ use crate::project::dev_server::FrameworkServer;
 use crate::project::entry_ids::PATH_ENTRY_IDS;
 use crate::project::layout::SiteLayout;
 use crate::project::routes::{FileRoute, SiteFiles};
-pub use crate::project::schemas::{content_config, json_schema};
-use crate::project::schemas::{fields::report_unread, SCRIPTS};
+use crate::project::schemas::fields::report_unread;
+use crate::project::schemas::json_schema::schema_fields;
+use crate::project::schemas::SCRIPTS;
 use crate::types::{ProjectIo, SiteConfig};
 use collections::{build_astro_config, find_images_elsewhere, settle_references, RUN_ASTRO};
 pub use components::ASTRO_COMPONENT_BLOCKS;
 use config::{astro_config, astro_layout, astro_output, astro_server};
 use config_source::{load_content_config, source_folder, ASTRO_CONFIGS, CONTENT_CONFIGS};
-use json_schema::schema_fields;
 use routes::astro_routes;
 use std::collections::BTreeMap;
 

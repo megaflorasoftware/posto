@@ -325,6 +325,8 @@ fn pages_are_at_their_path_or_the_one_they_name() {
     let site = Site::new(&[
         ("/site/content/1.a.md", "# A"),
         ("/site/content/b.md", "---\npath: /custom\n---\n"),
+        ("/site/content/2.d.yml", "title: D"),
+        ("/site/content/e.json", "{\"path\": \"/own\"}"),
     ]);
     let file = |path: &str| FileEntry {
         path: format!("/site/{path}"),
@@ -334,7 +336,13 @@ fn pages_are_at_their_path_or_the_one_they_name() {
         root: "/site",
         config: &site.config,
         groups: &[FileGroup {
-            files: vec![file("content/1.a.md"), file("content/b.md"), file("c.md")],
+            files: vec![
+                file("content/1.a.md"),
+                file("content/b.md"),
+                file("content/2.d.yml"),
+                file("content/e.json"),
+                file("c.md"),
+            ],
             ..FileGroup::default()
         }],
         io: &site.io,
@@ -342,7 +350,7 @@ fn pages_are_at_their_path_or_the_one_they_name() {
     // Whether the site shows them there is up to its components.
     assert!(routes.iter().all(|route| !route.certain));
     let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
-    assert_eq!(routes, ["/a", "/custom"]);
+    assert_eq!(routes, ["/a", "/custom", "/d", "/own"]);
 }
 
 #[test]

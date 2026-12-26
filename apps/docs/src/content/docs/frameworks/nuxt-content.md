@@ -10,6 +10,7 @@ Posto finds the collections of a site with [Nuxt Content](https://content.nuxt.c
 Posto reads `content.config.ts` without running it: `defineCollection`, with the `source`, `type`, and `schema` of each. It follows names, imports of the site's own files, and helper functions. Without a config, all of `content/` is one collection of pages, as it is for Nuxt Content.
 
 - **`source`** can be a glob, an object with `include`, `exclude`, `prefix`, and `cwd`, or a list of those. A collection whose source is one file, such as `index.yml`, opens as that file.
+- **Data files** are entries like Markdown files are, in collections of either `type`: `authors/*.yml` has a form for each author.
 - **Layers** count when they're in the site: folders in `layers/`, and those that `extends` names with a path. Posto doesn't read the config of a layer from a package, such as Docus, and says so.
 - **`repository`**: files that come from another repository aren't listed. Edit them there.
 
@@ -37,9 +38,11 @@ Nuxt Content doesn't check files against the schema. Posto does, and shows what'
 
 ## Pages
 
-Nuxt Content gives each page a path from its file's name. Numbers in front (`1.guide/2.install.md`) and `index` are left out, and `prefix` takes the place of the folders before the first `*`. Posto works out the same path, or takes the `path` in the front matter. The preview goes to that address once the dev server has a page there, which is up to the site's own components.
+Nuxt Content gives each page a path from its file's name. Numbers in front (`1.guide/2.install.md`) and `index` are left out, and `prefix` takes the place of the folders before the first `*`. Posto works out the same path, or takes the `path` that the file has. The preview goes to that address once the dev server has a page there, which is up to the site's own components.
 
 Renaming a file keeps its number.
+
+To [refer to entries](/frameworks/describing-collections/#fields) from another collection, use `"value": "{id}"`. That's the path of a page, and of other entries what Nuxt Content calls the `stem`: `authors/jane`.
 
 A [`route`](/frameworks/describing-a-site/) in `.posto/` goes over that path.
 
@@ -55,6 +58,5 @@ An image from `public/` is written without the site's `app.baseURL`, since Nuxt 
 - **Valibot.** A schema made with it can't be read. Pages still have the fields of every page.
 - **`.inherit()`.** The props of a Vue component aren't read, so such a field is only shown. Give it a type in `.posto/`.
 - **CSV.** A collection whose entries are the rows of a table isn't listed.
-- **Folders of data files**, such as `authors/*.yml`, aren't listed yet. One data file by itself is.
 - **Slugs of your own** (`content.build.pathMeta`). Then Posto doesn't know the pages' addresses.
 - **Languages.** Collections for each language are listed as separate collections.

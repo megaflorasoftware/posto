@@ -1,7 +1,7 @@
 //! How date schemas become fields. The frontmatter
 //! output those fields produce is checked with the frontmatter writer.
 
-use posto_core::project::astro::json_schema::schema_fields;
+use posto_core::project::schemas::json_schema::schema_fields;
 use posto_core::schema::plain_date_field;
 use posto_core::{Field, FieldOptions};
 use serde_json::{json, Value};

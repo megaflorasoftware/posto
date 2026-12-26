@@ -429,6 +429,7 @@ To add a **content library**:
 
 It uses its own names for collections and never looks at others'. Its config has no
 `media` unless it has folders of its own for that.
+`velite/` and `content_collections/` are small ones to start from, and
 `posto-core/tests/support/notes_source.rs` is one that only the tests have.
 
 What each has to say. Of a framework:
@@ -525,9 +526,13 @@ they're content.
 `project::schemas` has what Astro and the content libraries share: what a config
 says of a collection (`content_config`), the fields of a JSON Schema
 (`json_schema`), what the source leaves open (`source_schema`), and the notices
-about that (`fields`). `library` builds a library's collections from it. Only that
-one asks `astro::collections` which files make a collection that's listed, so that
-data files are treated the same everywhere.
+about that (`fields`). `entries` tells which files make a collection, data files as
+well as text, and `library` builds a library's collections from all of it. Image
+libraries are Astro's idea: a collection of a content library never is one.
+
+Libraries have no references of their own. A field in `.posto/` whose `value` is
+`{id}` stores an entry's ID as its source has it (`IdScheme::Framework`), as Astro's
+references do.
 
 `posto_core::zod` reads the schemas. Through `zod::Framework` a library says which
 packages have zod, what its own functions stand for (`schema`), and which methods it
@@ -541,7 +546,7 @@ Field shapes come from the JSON schemas Astro generates. Those drop folders,
 reference targets and image fields, which `posto_core::project::astro::config_source`
 reads from the content config's source. It follows names, imports and the
 site's own functions with `posto_core::js::eval`, and recognizes when it can't
-tell. The result is `posto_core::project::astro::content_config::ContentConfig`.
+tell. The result is `posto_core::project::schemas::content_config::ContentConfig`.
 
 A site that Astro hasn't run for has no generated schemas, as a fresh clone on a
 phone does. Then `posto_core::zod` reads them from the source too. It makes the
@@ -630,11 +635,14 @@ site's.
 ## Fumadocs
 
 `project::fumadocs` reads collections from `source.config.ts` and, as newer versions
-have them, from modules in `lib`. In both, `defineDocs()` gives the pages of a folder
-and the files that order them, `docs` and `docs-meta`. The addresses of pages follow
-from their files and from the `baseUrl` that a module gives to `loader()`. They're
-only claimed where nothing else has a say in them, such as languages, and never
-certain.
+have them, from modules in `lib`. Files called `meta.json` order and name the pages
+of their folder. Nothing opens them, as a collection of entries that are all called
+the same would only be in the way. One of `type: 'meta'` with a folder of its own has
+the site's data, and is like any other.
+
+The addresses of pages follow from their files and from the `baseUrl` that a module
+gives to `loader()`. They're only claimed where nothing else has a say in them, such
+as languages, and never certain.
 
 ## Eleventy and Jekyll
 

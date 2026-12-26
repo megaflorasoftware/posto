@@ -1,4 +1,5 @@
-//! Turns the JSON schema Astro generates for a collection into form fields.
+//! Turns the JSON schema of a collection into form fields: one that Astro
+//! generates, or that [`crate::zod`] reads from a config's source.
 //!
 //! Astro 5 writes them with zod-to-json-schema (draft 7, the root behind a
 //! `$ref`), Astro 6 and 7 with zod's own `toJSONSchema` (draft 2020-12). Both

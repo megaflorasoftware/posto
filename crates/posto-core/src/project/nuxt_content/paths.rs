@@ -110,12 +110,12 @@ impl EntryIdSource for NuxtIds {
     }
 }
 
-/// A page is at its path, or at the one it names.
+/// A page is at its path, or at the one it names, as data files can too.
 pub(super) fn page(site: &SiteFiles, collection: &Collection, path: &str) -> Option<String> {
     let conventional = page_path(&collection.pages, path)?;
-    let values = site.front_matter(path).unwrap_or_default();
-    let own = values.get("path").and_then(|path| path.as_str());
-    Some(own.map_or(conventional, str::to_string))
+    let found = site.io.front_matter(&format!("{}/{path}", site.root));
+    let own = found.and_then(|found| Some(found.values.get("path")?.as_str()?.to_string()));
+    Some(own.unwrap_or(conventional))
 }
 
 #[cfg(test)]

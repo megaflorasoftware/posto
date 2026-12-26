@@ -1,4 +1,4 @@
-//! Fumadocs MDX: folders of pages, with files beside them that order and name
+//! Fumadocs MDX: folders of pages, with `meta.json` files that order and name
 //! those. `source.config.ts` defines them, and from version 15 so can any module of
 //! the app. The module that gives them to `loader()` says where the pages are.
 
@@ -108,6 +108,26 @@ impl<'a> Framework<'a> for SiteZod {
 const PAGES: &str = "**/*.{mdx,md}";
 const META: &str = "**/*.{json,yaml}";
 
+/// Leaves out the collections of `meta.json` files, which order and name the pages
+/// of the folder they're in. As entries they would all be called the same. One
+/// with a folder of its own has the site's data.
+fn without_settings(library: &mut Library) {
+    let folder = |declared: &Declared| match &declared.source.location {
+        Location::Folder { base, .. } => Some(base.clone()),
+        _ => None,
+    };
+    let is_pages = |declared: &&Declared| declared.extension.is_some();
+    let pages: Vec<String> = library
+        .collections
+        .iter()
+        .filter(is_pages)
+        .filter_map(folder)
+        .collect();
+    library.collections.retain(|declared| {
+        is_pages(&declared) || folder(declared).is_none_or(|own| !pages.contains(&own))
+    });
+}
+
 struct Reader<'r, 'm, 'a> {
     root: &'r str,
     evaluator: Evaluator<'m, 'a>,
@@ -136,10 +156,14 @@ impl<'a> Reader<'_, '_, 'a> {
         })
     }
 
-    fn collection(&self, name: &str, options: &Properties<'a>, library: &mut Library) {
+    fn is_meta(&self, options: &Properties<'a>) -> bool {
         let kind = options.get("type");
         let kind = kind.and_then(|kind| self.evaluator.text(kind));
-        let is_meta = kind.as_deref() == Some("meta");
+        kind.as_deref() == Some("meta")
+    }
+
+    fn collection(&self, name: &str, options: &Properties<'a>, library: &mut Library) {
+        let is_meta = self.is_meta(options);
         let source = match self.location(options, is_meta) {
             Ok(location) => CollectionSource::new(location),
             Err(reason) => CollectionSource::unresolved(reason),
@@ -179,10 +203,8 @@ impl<'a> Reader<'_, '_, 'a> {
         }
         let part = |part: &str| self.evaluator.properties(options.get(part)?);
         match (part("docs"), part("meta")) {
-            (Some(docs), Some(meta)) => {
-                self.collection(name, &docs, library);
-                self.collection(&format!("{name}-meta"), &meta, library);
-            }
+            // Its `meta.json` files are settings of the folders with the pages.
+            (Some(docs), Some(_)) => self.collection(name, &docs, library),
             _ => self.collection(name, &options, library),
         }
     }
@@ -284,6 +306,8 @@ fn read(root: &str, io: &dyn ProjectIo) -> Result<Library, String> {
             reader.declaration(&name, &value, &mut library);
         }
     }
+    let is_defined = !library.collections.is_empty();
+    without_settings(&mut library);
     for path in &others {
         for (name, url) in loaders(&evaluator, path) {
             let mut known = library.collections.iter_mut();
@@ -302,7 +326,7 @@ fn read(root: &str, io: &dyn ProjectIo) -> Result<Library, String> {
     }
     if has_config && !is_valid(&config) {
         library.problem = Library::unread(false).problem;
-    } else if library.collections.is_empty() {
+    } else if !is_defined {
         library.problem = Some(format!(
             "it finds none in {CONFIG}, or in the modules in lib and src/lib"
         ));
