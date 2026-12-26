@@ -600,6 +600,66 @@ fn eleventy_entries_inherit_from_data_files() {
 }
 
 #[test]
+fn an_eleventy_config_that_cant_be_read_is_said() {
+    let told = |files: Files| {
+        let page = ("a.md", "---\ntitle: A\n---\n");
+        let site = Site::new(ProjectType::Eleventy, &[files, &[page]].concat());
+        let told = site.derived.diagnostics.iter();
+        told.map(|told| told.message.clone()).collect::<Vec<_>>()
+    };
+    let one = |files: Files, expected: &str| {
+        let told = told(files);
+        assert!(told.len() == 1 && told[0].contains(expected), "{told:?}");
+    };
+    let quiet: [Files; 3] = [
+        &[("package.json", "{}")],
+        &[(
+            "eleventy.config.js",
+            "export default (c) => { c.addPlugin(x); }",
+        )],
+        &[
+            (
+                "eleventy.config.ts",
+                "export default () => ({ dir: { input: '.' } })",
+            ),
+            (
+                "package.json",
+                r#"{"scripts":{"build":"eleventy --config=eleventy.config.ts"}}"#,
+            ),
+        ],
+    ];
+    for files in quiet {
+        assert_eq!(told(files), [""; 0], "{files:?}");
+    }
+    one(
+        &[("eleventy.config.ts", "export default () => {}")],
+        "--config=eleventy.config.ts",
+    );
+    one(
+        &[(
+            "package.json",
+            r#"{"scripts":{"dev":"eleventy --config=conf/gone.js"}}"#,
+        )],
+        "conf/gone.js, which Posto can't find",
+    );
+    one(
+        &[("eleventy.config.js", "export default (c) => { c.")],
+        "eleventy.config.js has a syntax error",
+    );
+    one(
+        &[(
+            "eleventy.config.js",
+            "import { site } from 'kit';\nexport default site({ dir: { input: 'a' } });",
+        )],
+        "can't tell what eleventy.config.js sets",
+    );
+    one(
+        &[("eleventy.config.js", "export default (c) => { c.setOutputDirectory(process.env.OUT); return { dir: { input: process.env.IN, includes: 'x' } }; };")],
+        "input and output folders",
+    );
+}
+
+#[test]
 fn new_eleventy_entries_belong_with_the_others() {
     let site = Site::new(ProjectType::Eleventy, ELEVENTY);
     let trips = site.get("trips");

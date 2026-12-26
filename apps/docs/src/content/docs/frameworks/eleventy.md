@@ -5,6 +5,14 @@ description: How Posto finds an Eleventy site's collections, fields, and inherit
 
 Posto opens an [Eleventy](https://www.11ty.dev/) site without any setup. It works out the site's collections from its folders, data files, and config, and the fields of each from what its entries have.
 
+## Config
+
+Posto reads the config that Eleventy reads: `.eleventy.js` or `eleventy.config.js`, `.mjs`, or `.cjs`, or the file that `--config` names in the site's `dev` or `start` script. Without either of those running Eleventy, another script in `package.json` that does counts. `--input`, `--output`, `--formats`, and `--pathprefix` in that script go over what the config says.
+
+Eleventy doesn't look for `eleventy.config.ts` by itself. Name it in the script: `eleventy --serve --config=eleventy.config.ts`.
+
+Posto reads the config without running it. The site's notices say so when there is a config that Eleventy won't read, when it has a syntax error, or when its folders can't be told, and Posto then goes by Eleventy's defaults.
+
 ## Collections
 
 Each folder in the input folder that has entries is a collection. A folder that only groups others, such as `content` with `blog` and `notes` in it, isn't. Pages directly in the input folder are together under **Pages**.
@@ -18,6 +26,8 @@ A collection has the name that Eleventy uses for it, if there is one:
 Pages in the input folder that the config collects with `getFilteredByTag` are listed as a collection of their own. Add new ones by making a page and giving it the tag.
 
 The folders for includes, layouts, and data aren't content, and neither is what `.gitignore`, `.eleventyignore`, or `eleventyConfig.ignores.add()` leaves out. With `setUseGitIgnore(false)`, `.gitignore` doesn't count. Unlike in Git, a name in these files is only the one beside the file: `drafts` doesn't leave out `posts/drafts`. Other folders that start with an underscore are content, as they are to Eleventy. Posto doesn't list files and folders that start with a dot.
+
+[WebC](https://www.11ty.dev/docs/languages/webc/) files are pages when the config uses its plugin, apart from those that the plugin's `components` name.
 
 ## Fields
 

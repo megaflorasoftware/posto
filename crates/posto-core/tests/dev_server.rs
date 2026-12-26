@@ -144,6 +144,36 @@ fn missing_gems_are_told_from_other_failures() {
     assert_eq!(told("Liquid Exception: Liquid syntax error"), None);
 }
 
+/// Without a script to preview with, the others still say how the site is made.
+#[test]
+fn eleventy_keeps_what_the_sites_scripts_give_it() {
+    let served = |package: &str| {
+        let server = serve(&[("eleventy.config.js", ""), ("package.json", package)]).unwrap();
+        let command = server.command(4000, 4001).unwrap();
+        (command, server.base_path)
+    };
+    let with = |options: &str| format!("npx @11ty/eleventy --serve --port 4000{options}");
+    assert_eq!(
+        served(
+            r#"{"scripts":{"css":"sass a","build":"eleventy --quiet --config=eleventy.config.ts --input='my site' --formats=md,njk --output=dist --pathprefix=/repo/"}}"#
+        ),
+        (
+            with(" --config=eleventy.config.ts --input='my site' --formats=md,njk --output=dist"),
+            // Where a build is published says nothing of the preview.
+            String::new()
+        )
+    );
+    assert_eq!(
+        served(
+            r#"{"scripts":{"build":"eleventy --config=b.js","serve":"eleventy --serve --config a.js --pathprefix=/x"}}"#
+        ),
+        (with(" --config a.js --pathprefix=/x"), "/x".to_string())
+    );
+    let own = r#"{"scripts":{"dev":"eleventy --serve --config=a.js --pathprefix=x","build":"eleventy --config=b.js"}}"#;
+    let expected = "eleventy --serve --config=a.js --pathprefix=x --port 4000";
+    assert_eq!(served(own), (expected.to_string(), "/x".to_string()));
+}
+
 #[test]
 fn a_configured_command_wins_over_everything() {
     let index = r#"{"dev":{"command":"make preview PORT={port}"}}"#;

@@ -16,8 +16,9 @@ use serde_json::{Map, Value};
 use std::fmt;
 
 /// The text files whose first lines can be frontmatter.
-const EXTENSIONS: [&str; 11] = [
-    "md", "mdx", "markdown", "html", "htm", "njk", "liquid", "hbs", "mustache", "ejs", "pug",
+const EXTENSIONS: [&str; 12] = [
+    "md", "mdx", "markdown", "html", "htm", "njk", "liquid", "webc", "hbs", "mustache", "ejs",
+    "pug",
 ];
 
 /// Whether files with this one's extension can have frontmatter.

@@ -794,6 +794,50 @@ fn eleventy_lists_its_pages_without_those_in_javascript() {
         let own = formats(&[("eleventy.config.js", config), script]);
         assert_eq!(own.as_deref(), Some("md"), "{config}");
     }
+    // As 11ty.dev has it: plugins add formats too.
+    let webc = "import webc from '@11ty/eleventy-plugin-webc';\nexport default (c) => {\n  \
+                c.addPlugin(webc);\n  c.addTemplateFormats('css, 11ty.ts');\n  \
+                return { templateFormats: ['html', 'njk', 'md', '11ty.js'] };\n};";
+    let own = formats(&[("eleventy.config.js", webc), script]);
+    assert_eq!(own.as_deref(), Some("html,njk,md,css,webc"));
+    let none = "export default (c) => { c.setTemplateFormats(['md', 'njk']); };";
+    assert_eq!(formats(&[("eleventy.config.js", none), script]), None);
+    // The command line's go over the config's.
+    let package = r#"{"scripts":{"start":"eleventy --formats=md,11ty.js,njk"}}"#;
+    let own = formats(&[
+        ("eleventy.config.js", webc),
+        ("package.json", package),
+        script,
+    ]);
+    assert_eq!(own.as_deref(), Some("md,njk"));
+    let all = package.replace("md,11ty.js,njk", "'*'");
+    let own = formats(&[("eleventy.config.js", webc), ("package.json", &all), script]);
+    assert_eq!(own.as_deref(), Some("html,njk,md,css,webc"));
+}
+
+#[test]
+fn eleventy_has_pages_in_webc_with_its_plugin() {
+    let site = |config: &str| {
+        routes(&[
+            ("eleventy.config.js", config),
+            ("a.webc", "---\npermalink: /one/\n---\n<p>"),
+            ("_components/b.webc", "<b>"),
+            ("parts/c.webc", "<i>"),
+        ])
+    };
+    let page = "a.webc -> /one/?".to_string();
+    assert_eq!(site("export default () => {};"), [""; 0]);
+    let own = "const webc = require('@11ty/eleventy-plugin-webc');\nmodule.exports = (c) => { c.addPlugin(webc); };";
+    assert_eq!(
+        site(own),
+        [page.clone(), "parts/c.webc -> /parts/c/?".into()]
+    );
+    let elsewhere = "import webc from '@11ty/eleventy-plugin-webc';\n\
+                     export default (c) => { c.addPlugin(webc, { components: ['./parts/**/*.webc', 'npm:x/*.webc'] }); };";
+    assert_eq!(
+        site(elsewhere),
+        ["_components/b.webc -> /_components/b/?".to_string(), page]
+    );
 }
 
 #[test]

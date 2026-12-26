@@ -1,6 +1,6 @@
 //! What an Eleventy site copies as it is, and to where.
 
-use super::config::{eleventy_config, eleventy_input, eleventy_server};
+use super::config::{eleventy_config, eleventy_input, eleventy_server, ConfigFile};
 use crate::js::JsValue;
 use crate::paths::below;
 use crate::project::folders::is_skipped;
@@ -109,10 +109,19 @@ pub(crate) fn eleventy_layout(root: &str, io: &dyn ProjectIo, output: &[String])
     .outside(output);
     if let (true, Some(folder)) = (copies_none, layout.static_folders.first_mut()) {
         let path = &folder.path;
+        let known = match ConfigFile::find(root, io) {
+            ConfigFile::Found(_) => {
+                format!("Eleventy doesn't copy {path}/ to the site, as far as Posto can tell")
+            }
+            _ => format!(
+                "Posto found no Eleventy config, and without one Eleventy doesn't copy {path}/ to \
+                 the site"
+            ),
+        };
         folder.unserved = Some(format!(
-            "Eleventy doesn't copy {path}/ to the site, as far as Posto can tell, so files in it \
-             won't show. To copy it, add eleventyConfig.addPassthroughCopy({{ \"{path}\": \"/\" }}) \
-             to the site's Eleventy config."
+            "{known}, so files in it won't show. To copy it, add \
+             eleventyConfig.addPassthroughCopy({{ \"{path}\": \"/\" }}) to the site's Eleventy \
+             config."
         ));
     }
     layout

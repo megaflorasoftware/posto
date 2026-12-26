@@ -209,7 +209,8 @@ pub(crate) fn derived(
         content,
         ..SiteConfig::default()
     };
-    (!config.content.is_empty()).then_some(DerivedConfig {
+    let says_anything = !config.content.is_empty() || !diagnostics.is_empty();
+    says_anything.then_some(DerivedConfig {
         config,
         diagnostics,
     })

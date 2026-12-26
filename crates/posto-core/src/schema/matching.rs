@@ -8,9 +8,9 @@ use crate::types::{Collection, EntryLayout, EntryType, FileEntry, FileGroup, Sit
 
 /// File types that can hold an entry, which are also the ones the sidebar
 /// lists. Images and code beside them never belong to a collection.
-pub const CONTENT_EXTENSIONS: [&str; 14] = [
-    "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "hbs", "mustache", "ejs",
-    "pug", "rst", "csv",
+pub const CONTENT_EXTENSIONS: [&str; 15] = [
+    "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "webc", "hbs", "mustache",
+    "ejs", "pug", "rst", "csv",
 ];
 
 pub(crate) fn is_content_extension(extension: &str) -> bool {

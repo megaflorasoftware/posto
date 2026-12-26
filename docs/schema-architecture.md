@@ -294,6 +294,10 @@ each section, the pages in none (`_pages`), the pages of sections (`_index`),
 terms and data files. Text files beside a bundle's index are part of its
 section, though Hugo calls them resources: people edit them.
 
+Routes follow Hugo's own rules (`hugo::routes`, `hugo::permalinks`), which its
+tests take from what Hugo 0.173 lists. An address that depends on what Posto
+can't tell gives no route, until Hugo has listed its pages.
+
 Archetypes are evaluated in Rust (`hugo::archetype`), not with `hugo new
 content`. That fails when any page of the site has an error, and leaves a
 placeholder in the content folder when it does. Its tests compare with what Hugo
@@ -314,7 +318,11 @@ in use is an entry's key, and what a new entry has in common with its siblings.
 
 `project::jekyll` follows Jekyll's own rules for which part a file has
 (`JekyllSite::part`), which the routes use too. `project::eleventy` reads the
-config and JavaScript data files with `js::eval`. Its collections are folders,
+config and JavaScript data files with `js::eval`. Which config that is, and what
+goes over it, comes from the command line in the site's scripts
+(`eleventy::config::Given`). The preview, the list of pages and the layout all
+use that one reading. A config that Eleventy won't read, or that Posto can't,
+gives a diagnostic. Its collections are folders,
 because a file's place is what a sidebar and new entries need, while Eleventy
 goes by tags. They have the tag's name where a data file gives it to all of the
 folder.
