@@ -16,13 +16,13 @@ A collection's [loader](https://docs.astro.build/en/guides/content-collections/#
 
 Posto works out `base`, `pattern`, and the `file()` path without running the config. It follows constants, template strings, spreads, and your own helper functions, also into files the config imports, with or without a `tsconfig.json` alias. The config can have any name Astro takes, in the `srcDir` your `astro.config` sets.
 
-It does not guess. When a value depends on running code, such as an environment variable, a condition, or a `file()` parser, the collection's files aren't matched to its schema. Schema files left over from a renamed or removed collection are ignored.
+It does not guess. When a value depends on running code, such as an environment variable, a condition, a helper from an npm package, or a `file()` parser, the collection's files aren't matched to its schema. Posto then says why, and which file in [`.posto`](/frameworks/describing-collections/#collections-that-the-framework-defines) can tell it where the entries are. Schema files left over from a renamed or removed collection are ignored.
 
 Entry IDs follow Astro's default `generateId` (the frontmatter `slug`, otherwise the base-relative path slugified), so the filenames Posto manages match the site's URLs.
 
 ## How Zod schemas become form fields
 
-Posto reads Astro's generated JSON Schema. These common Zod types produce dedicated controls:
+Posto reads the JSON Schema that Astro generates, or [the source of your schemas](#before-astro-has-run) until there is one. These common Zod types produce dedicated controls:
 
 | Zod schema                                    | Posto field                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------------ |
@@ -37,7 +37,8 @@ Posto reads Astro's generated JSON Schema. These common Zod types produce dedica
 | `z.object({...})`, `.and()`                   | Nested group of fields                                                   |
 | `z.discriminatedUnion("type", [...])`         | Select dropdown, then the fields of the chosen branch                    |
 | `z.union([...])` of objects                   | The fields of every branch; those not in all of them are optional        |
-| `z.union([z.string(), z.number()])`           | Text input                                                               |
+| `z.union([z.string(), z.number()])`           | Text input. A number stays a number until you type something else        |
+| `z.union([z.number(), z.literal("auto")])`    | Text input that takes a number or one of the words                       |
 | `image()`                                     | Image picker                                                             |
 | `reference("collection")`                     | Dropdown of that collection's entries                                    |
 | `.optional()`                                 | Same control, not required                                               |
@@ -65,13 +66,21 @@ const blog = defineCollection({
 
 If a schema comes from a package or depends on running code, these fields fall back to plain string inputs. Validation is unaffected; only the specialized control is lost.
 
+### Before Astro has run
+
+A fresh clone has no generated schemas, unless you [commit them](/frameworks/astro/getting-started/#recommended-gitignore). Posto then works out the fields from the source of your schemas, in Zod 3 or 4, without running it. It follows constants, spreads, enums, your own functions, and schemas from other files of the site, and gives you the same form that the generated schema would.
+
+What it can't read, such as a schema from an npm package, is shown read-only. A notice names those fields. Either have Astro generate its schemas, by starting the preview or running `astro sync`, or give the fields a type in [`.posto`](/frameworks/describing-collections/#collections-that-the-framework-defines).
+
+Once there are generated schemas, Posto goes by them. If one has other fields than your content config, because it was generated before the last change, a notice says which.
+
 ## Not supported
 
 Posto has no control for these values. It shows them read-only, keeps them as they are in the file, and never blocks a save because of them. Edit them in the raw file, which **Show raw file** above the fields opens. You don't need developer mode for that.
 
 - **Records and tuples**, e.g. `z.record(...)` and `z.tuple([...])`.
 - **Arrays of arrays.**
-- **Unions that mix objects or lists with other values**, e.g. `z.union([z.boolean(), z.object({...})])`.
+- **Unions that mix objects or lists with other values**, e.g. `z.union([z.boolean(), z.object({...})])`, and those of dates and numbers.
 - **Schemas that contain themselves**, from where they repeat.
 - **`z.custom()`, `z.any()`, `z.unknown()`**, and other schemas with no concrete shape.
 
