@@ -6,7 +6,7 @@ use crate::project::routes::{split_path, FileRoute, SiteFiles};
 use crate::project::settings::folder_or;
 use crate::schema::inherited::is_for;
 use crate::types::FileEntry;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -71,6 +71,7 @@ struct Config {
 
 /// A post, or an entry of another collection.
 struct Document<'a> {
+    site: &'a JekyllSite,
     collection: &'a str,
     /// From the collection's folder, without its extension.
     path: &'a str,
@@ -122,6 +123,7 @@ impl Config {
         let mut folders: Vec<&str> = parents.split('/').collect();
         folders.pop();
         let document = Document {
+            site: &self.site,
             collection,
             path: &inside[..inner.len() + name.len()],
             fields: &fields,
@@ -230,7 +232,7 @@ impl Document<'_> {
 
     fn date(&self) -> Option<NaiveDateTime> {
         let own = self.fields.get("date").and_then(Value::as_str);
-        own.and_then(local_date)
+        own.and_then(|text| local_date(text, self.site))
             .or_else(|| Some(self.dated_name().0?.and_time(NaiveTime::MIN)))
     }
 
@@ -310,9 +312,9 @@ impl Document<'_> {
     }
 }
 
-/// A date in front matter, by this computer's clock, as Jekyll sees it. One
-/// with seconds but no time zone is in UTC, because YAML says so.
-fn local_date(text: &str) -> Option<NaiveDateTime> {
+/// A date in front matter, by the site's clock, as Jekyll sees it. One with
+/// seconds but no time zone is in UTC, because YAML says so.
+fn local_date(text: &str, site: &JekyllSite) -> Option<NaiveDateTime> {
     let text = text.trim().replacen('T', " ", 1);
     for format in [
         "%Y-%m-%d %H:%M:%S%.f %z",
@@ -323,15 +325,11 @@ fn local_date(text: &str) -> Option<NaiveDateTime> {
             .strip_suffix('Z')
             .map_or(text.clone(), |text| format!("{text}+0000"));
         if let Ok(date) = DateTime::parse_from_str(&text, format) {
-            return Some(date.with_timezone(&Local).naive_local());
+            return Some(site.local(date.to_utc()).naive_local());
         }
     }
     if let Ok(date) = NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f") {
-        return Some(
-            Utc.from_utc_datetime(&date)
-                .with_timezone(&Local)
-                .naive_local(),
-        );
+        return Some(site.local(date.and_utc()).naive_local());
     }
     if let Ok(date) = NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M") {
         return Some(date);

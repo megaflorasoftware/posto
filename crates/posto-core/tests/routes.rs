@@ -767,6 +767,62 @@ fn jekyll_settings_move_pages() {
     );
 }
 
+/// What Jekyll 4.4 makes of these, on a computer in any time zone.
+#[test]
+fn jekyll_has_dates_in_the_sites_time_zone() {
+    let paths = |zone: &str| {
+        let config = format!("timezone: {zone}\npermalink: /:month/:day/:hour:minute/:title/\n");
+        let found = routes(&[
+            ("_config.yml", &config),
+            ("_posts/2024-01-05-day.md", "---\ndate: 2024-02-07\n---\n"),
+            ("_posts/2024-01-05-named.md", "---\n---\n"),
+            (
+                "_posts/2024-01-05-off.md",
+                "---\ndate: 2024-07-07 20:30:00 -0500\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-plain.md",
+                "---\ndate: 2024-02-07 23:30:00\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-short.md",
+                "---\ndate: 2024-02-07 23:30\n---\n",
+            ),
+            (
+                "_posts/2024-01-05-z.md",
+                "---\ndate: 2024-02-07T23:30:00Z\n---\n",
+            ),
+        ]);
+        let paths = found
+            .iter()
+            .map(|page| page.split_once(" -> ").unwrap().1.to_string());
+        paths.collect::<Vec<_>>()
+    };
+    let expected = |[off, plain, z]: [&str; 3]| {
+        [
+            "/02/07/0000/day/?".to_string(),
+            "/01/05/0000/named/?".to_string(),
+            format!("/{off}/off/?"),
+            format!("/{plain}/plain/?"),
+            "/02/07/2330/short/?".to_string(),
+            format!("/{z}/z/?"),
+        ]
+    };
+    for (zone, dates) in [
+        ("Asia/Tokyo", ["07/08/1030", "02/08/0830", "02/08/0830"]),
+        // With and without daylight saving time.
+        (
+            "America/New_York",
+            ["07/07/2130", "02/07/1830", "02/07/1830"],
+        ),
+        ("EST5EDT", ["07/07/2130", "02/07/1830", "02/07/1830"]),
+        ("UTC", ["07/08/0130", "02/07/2330", "02/07/2330"]),
+        ("Nowhere/Land", ["07/08/0130", "02/07/2330", "02/07/2330"]),
+    ] {
+        assert_eq!(paths(zone), expected(dates), "{zone}");
+    }
+}
+
 /// Without a Gemfile, GitHub builds the site with plugins of its own.
 #[test]
 fn jekyll_takes_other_types_for_markdown() {

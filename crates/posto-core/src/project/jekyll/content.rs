@@ -223,14 +223,14 @@ impl Derive<'_> {
 }
 
 /// Posts that Jekyll passes over, which is easily missed.
-fn undated_posts(posts: &[&str]) -> Option<Diagnostic> {
+fn undated_posts(posts: &[&str], site: &JekyllSite) -> Option<Diagnostic> {
     let undated: Vec<&str> = posts
         .iter()
         .copied()
         .filter(|path| date_of(name_of(path)).is_none())
         .collect();
     let first = undated.first()?;
-    let today = chrono::Local::now().format("%Y-%m-%d");
+    let today = site.local(chrono::Utc::now()).format("%Y-%m-%d");
     let (subject, them) = match undated.len() {
         1 => (format!("{first} has"), "it"),
         count => (format!("{first} and {} more posts have", count - 1), "them"),
@@ -303,7 +303,7 @@ pub(crate) fn load_jekyll_config(
         );
     }
     let all: Vec<&str> = posts.values().flatten().map(String::as_str).collect();
-    let diagnostics = undated_posts(&all).into_iter().collect();
+    let diagnostics = undated_posts(&all, &site).into_iter().collect();
     content.push(derive.dated("posts", posts));
     if !drafts.is_empty() {
         content.push(derive.dated("drafts", drafts));

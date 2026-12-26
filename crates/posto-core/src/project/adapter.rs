@@ -243,6 +243,10 @@ pub struct StartingContent {
 
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
+    /// The time by the site's own clock, for new entries.
+    fn now(&self, _root: &str, _io: &dyn ProjectIo) -> DateTime<FixedOffset> {
+        chrono::Local::now().fixed_offset()
+    }
     /// What its sites are recognized by.
     fn markers(&self) -> Vec<Marker>;
     /// Folders in its sites that can look like sites themselves, as a theme

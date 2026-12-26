@@ -19,6 +19,7 @@ use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
 use crate::shortcodes::Shortcodes;
 use crate::types::{ProjectIo, SiteConfig};
+use chrono::{DateTime, FixedOffset, Utc};
 use config::{
     jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part, CONFIGS,
 };
@@ -106,6 +107,11 @@ impl ProjectAdapter for JekyllAdapter {
 
     fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String> {
         jekyll_output(root, io)
+    }
+
+    /// Jekyll leaves out a post of a day that hasn't begun by the site's clock.
+    fn now(&self, root: &str, io: &dyn ProjectIo) -> DateTime<FixedOffset> {
+        JekyllSite::read(root, io).local(Utc::now())
     }
 
     /// The layout that the others have. Without one, a post is a bare text.

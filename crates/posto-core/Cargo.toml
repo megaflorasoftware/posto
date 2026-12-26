@@ -20,6 +20,8 @@ fancy-regex = "0.21"
 # for filename date tokens.
 url = "2.5"
 unicode-normalization = "0.1"
+# The time zones of the world, as phones don't all have them.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # js::ast: TypeScript and JavaScript source (component props, imports, Astro's
 # configs). The newest version the mobile apps' pinned Rust can build.
