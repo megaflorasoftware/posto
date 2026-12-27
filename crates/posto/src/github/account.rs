@@ -89,7 +89,7 @@ fn badge(icon: IconName, cx: &App) -> Div {
         .justify_center()
         .rounded(cx.radius_large())
         .bg(cx.color(Token::BackgroundModifierActiveHover))
-        .text_color(cx.color(Token::TextAccent))
+        .text_color(cx.color(Token::IconColorActive))
         .child(Icon::new(icon).with_size(px(30.)))
 }
 
@@ -181,7 +181,7 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
                 .border_color(link)
                 .rounded(cx.radius())
                 .bg(cx.color(Token::BackgroundModifierActiveHover))
-                .text_color(link)
+                .text_color(cx.color(Token::IconColorActive))
                 .cursor_pointer()
                 .child(
                     div()

@@ -353,6 +353,7 @@ impl Frame<'_> {
                 .icon(icon)
                 .small()
                 .bg(cx.color(Token::ModalBackground))
+                .text_color(cx.color(Token::TextNormal))
                 .tooltip(label)
                 .accessibility_label(label)
                 .tab_stop(false)

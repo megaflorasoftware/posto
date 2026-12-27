@@ -55,6 +55,8 @@ pub struct TextBlock {
     decorations: Decorations,
     boxes: TextBoxes,
     blur: Pixels,
+    /// How much of the room beside each row is to its left.
+    align: f32,
 }
 
 impl TextBlock {
@@ -75,7 +77,14 @@ impl TextBlock {
             decorations,
             boxes: boxes.clone(),
             blur: px(0.),
+            align: 0.,
         }
+    }
+
+    /// Moves rows by this share of the room beside them.
+    pub fn aligned(mut self, share: f32) -> Self {
+        self.align = share;
+        self
     }
 
     /// Draws the text out of focus, with this for the blur's deviation, and nothing of the caret or
@@ -131,6 +140,7 @@ fn soften(run: &mut TextRun) {
 /// Shapes once, then wraps at whatever width layout settles on.
 struct Wrapped {
     paragraph: Paragraph,
+    align: f32,
     last: RefCell<Option<(Option<Pixels>, Rc<TextLayout>)>>,
 }
 
@@ -140,7 +150,7 @@ impl Wrapped {
         if let Some((_, layout)) = last.as_ref().filter(|(at, _)| *at == width) {
             return layout.clone();
         }
-        let layout = Rc::new(self.paragraph.wrap(width));
+        let layout = Rc::new(self.paragraph.wrap(width).aligned(self.align));
         *last = Some((width, layout.clone()));
         layout
     }
@@ -197,6 +207,7 @@ impl Element for TextBlock {
         let paragraph = Paragraph::shape(content, line_height, tab_width, window);
         let wrapped = Rc::new(Wrapped {
             paragraph,
+            align: self.align,
             last: RefCell::default(),
         });
         let id = window.request_measured_layout(Style::default(), {
@@ -209,7 +220,11 @@ impl Element for TextBlock {
                 });
                 let natural = wrapped.paragraph.natural_width().ceil();
                 let layout = wrapped.at(width);
-                let width = width.map_or(natural, |width| width.min(natural));
+                let width = match width {
+                    // Where a row is depends on all the room there is.
+                    Some(width) if wrapped.align > 0. => width,
+                    width => width.map_or(natural, |width| width.min(natural)),
+                };
                 size(known.width.unwrap_or(width), layout.size.height)
             }
         });

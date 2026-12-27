@@ -119,6 +119,7 @@ impl Frame<'_> {
             NodeKind::Heading => {
                 let style = look::heading(node, style, cx);
                 let text = self.text(node, start, &style, None, window, cx);
+                let text = text.aligned(look::heading_align(node, cx));
                 look::heading_frame(node, text, cx).into_any_element()
             }
             NodeKind::CodeBlock => {

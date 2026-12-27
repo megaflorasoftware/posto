@@ -2,7 +2,7 @@
 //! the arrow keys and the buttons step by one, within the field's `min` and
 //! `max`.
 
-use crate::theme::{ActiveColors as _, Token};
+use crate::theme::{hsla, ActiveColors as _, Part, Token};
 use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::NumberInput;
@@ -23,7 +23,12 @@ pub fn number_field(
         cx.color(Token::BackgroundModifierBorderHover).opacity(0.4),
         cx.color(Token::BackgroundModifierBorderHover).opacity(0.6),
     );
-    let (foreground, faded) = (cx.color(Token::TextNormal), cx.color(Token::TextFaint));
+    let own = cx.look(Part::Input).color;
+    let foreground = own.map_or(cx.color(Token::TextNormal), hsla);
+    let faded = match own {
+        Some(_) => foreground.opacity(0.5),
+        None => cx.color(Token::TextFaint),
+    };
     let step = move |icon: IconName, label: &'static str| {
         move |button: gpui_kit::base::Button| {
             button
@@ -48,7 +53,7 @@ pub fn number_field(
         .border_color(if focused {
             cx.color(Token::BackgroundModifierBorderFocus)
         } else {
-            cx.color(Token::BackgroundModifierBorderHover)
+            cx.theme().input
         })
         .bg(cx.theme().input_background())
         .themed(cx)
@@ -65,6 +70,7 @@ pub fn number_field(
                     Input::new(input)
                         .appearance(false)
                         .disabled(disabled)
+                        .text_color(foreground)
                         .h_full(),
                 ),
         )

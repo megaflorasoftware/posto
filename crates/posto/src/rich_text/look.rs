@@ -2,7 +2,7 @@
 //! them.
 
 use super::text_block::TextMetrics;
-use crate::theme::{default_font, hsla, ActiveColors as _, Align, Line, Part, Style, Token};
+use crate::theme::{default_font, hsla, ActiveColors as _, Align, Color, Line, Part, Style, Token};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use posto_richtext::model::Node;
@@ -34,15 +34,42 @@ pub(super) struct TextStyle {
     pub metrics: TextMetrics,
     pub font: Font,
     pub color: Hsla,
+    /// What it's on, if that isn't the page. Colors are made for the page.
+    pub below: Option<Color>,
 }
 
 impl TextStyle {
+    /// A color for text in here, or that of the rest of it if that couldn't be read.
+    fn readable(&self, wanted: Hsla) -> Hsla {
+        match self.below {
+            Some(below) if !reads(wanted, below) => self.color,
+            _ => wanted,
+        }
+    }
+
     /// Another size, with lines that are this many times as high.
     fn resize(&mut self, size: Pixels, line: f32) {
         self.metrics = TextMetrics {
             font_size: size,
             line_height: (size * line).round(),
         };
+    }
+}
+
+/// Whether text can be read on something.
+fn reads(text: Hsla, below: Color) -> bool {
+    color(text).over(below).contrast(below) >= 2.5
+}
+
+/// A color as themes have it.
+fn color(color: Hsla) -> Color {
+    let Rgba { r, g, b, a } = color.into();
+    let [red, green, blue, alpha] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
+    Color {
+        red,
+        green,
+        blue,
+        alpha,
     }
 }
 
@@ -57,6 +84,7 @@ pub(super) fn body(cx: &App) -> TextStyle {
         },
         font: font(family.unwrap_or_else(|| cx.theme().font_family.clone())),
         color: look.color.map_or(cx.color(Token::TextNormal), hsla),
+        below: None,
     };
     if let Some(weight) = look.weight {
         style.font.weight = FontWeight(weight);
@@ -112,7 +140,11 @@ pub(super) fn heading(node: &Node, around: &TextStyle, cx: &App) -> TextStyle {
     let part = heading_part(node);
     let look = cx.look(part);
     let mut style = around.clone();
-    style.color = cx.color(COLORS[index]);
+    let own = look.background.and(look.color).map(hsla);
+    style.color = own.unwrap_or_else(|| around.readable(cx.color(COLORS[index])));
+    if let Some(background) = look.background {
+        style.below = Some(background.over(page_color(around, cx)));
+    }
     style.font.weight = look.weight.map_or(FontWeight::BOLD, FontWeight);
     if let Some(family) = cx.font(part) {
         style.font.family = family;
@@ -131,7 +163,13 @@ pub(super) fn heading(node: &Node, around: &TextStyle, cx: &App) -> TextStyle {
     style
 }
 
-/// Puts a heading in the box, on the line or in the place a theme has for it.
+/// What's behind text, once that is solid.
+fn page_color(style: &TextStyle, cx: &App) -> Color {
+    let page = cx.palette().get(Token::BackgroundPrimary);
+    style.below.unwrap_or(page)
+}
+
+/// Puts a heading in the box or on the line a theme has for it.
 pub(super) fn heading_frame(node: &Node, text: impl IntoElement, cx: &App) -> Div {
     let look = cx.look(heading_part(node));
     let size = body_size(cx);
@@ -144,10 +182,15 @@ pub(super) fn heading_frame(node: &Node, text: impl IntoElement, cx: &App) -> Di
             .when(has(look.left), |frame| frame.pl(size * 0.6))
             .when(has(look.bottom), |frame| frame.pb(size * 0.25)),
     };
-    match look.align {
-        Some(Align::Center) => frame.flex().justify_center().child(text),
-        Some(Align::Right) => frame.flex().justify_end().child(text),
-        _ => frame.child(text),
+    frame.child(text)
+}
+
+/// How much of the room beside a heading is to its left.
+pub(super) fn heading_align(node: &Node, cx: &App) -> f32 {
+    match cx.look(heading_part(node)).align {
+        Some(Align::Center) => 0.5,
+        Some(Align::Right) => 1.,
+        Some(Align::Left) | None => 0.,
     }
 }
 
@@ -179,6 +222,9 @@ fn corner(radius: f32) -> Pixels {
 pub(super) fn quote(around: &TextStyle, cx: &App) -> TextStyle {
     let look = cx.look(Part::Quote);
     let mut style = around.clone();
+    if let Some(background) = look.background {
+        style.below = Some(background.over(page_color(around, cx)));
+    }
     if let Some(color) = look.color {
         style.color = hsla(color);
     }
@@ -216,6 +262,7 @@ pub(super) fn code_block(around: &TextStyle, cx: &App) -> TextStyle {
     let family = cx.font(Part::CodeBlock);
     style.font = font(family.unwrap_or_else(|| cx.theme().mono_font_family.clone()));
     style.color = look.color.map_or(cx.color(Token::CodeNormal), hsla);
+    style.below = None;
     style.resize(
         body_size(cx) * look.size.unwrap_or(CODE_BLOCK_SIZE),
         look.line_height.unwrap_or(CODE_BLOCK_LINE),
@@ -241,12 +288,8 @@ pub(super) struct Marked {
 
 /// The font, color and size of text with such marks, among others.
 pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsla, Pixels) {
-    let TextStyle {
-        metrics,
-        mut font,
-        mut color,
-    } = around.clone();
-    let mut size = metrics.font_size;
+    let (mut font, mut color) = (around.font.clone(), around.color);
+    let mut size = around.metrics.font_size;
     let own = [
         (marks.bold, Part::Bold),
         (marks.italic, Part::Italic),
@@ -281,12 +324,25 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
         font.family = cx.theme().mono_font_family.clone();
         size *= look.size.unwrap_or(CODE_SIZE);
         color = look.color.map_or(color, hsla);
+        let (pill, ..) = code_pill(cx);
+        let below = self::color(pill).over(page_color(around, cx));
+        if !reads(color, below) {
+            let usual = cx.color(Token::CodeNormal);
+            color = if reads(usual, below) {
+                usual
+            } else {
+                around.color
+            };
+        }
     }
     if marks.link {
         if let Some(weight) = cx.look(Part::Link).weight {
             font.weight = FontWeight(weight.max(font.weight.0));
         }
         color = cx.color(Token::LinkColor);
+    }
+    if !marks.code || marks.link {
+        color = around.readable(color);
     }
     (font, color, size)
 }
@@ -345,8 +401,9 @@ pub(super) fn rule(cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{block_gap, body, code_block, heading, heading_gap, marked, page_width};
-    use super::{Marked, TextStyle, HEADINGS};
+    use super::{color, reads, Marked, TextStyle, HEADINGS};
     use crate::rich_text::text_block::TextMetrics;
+    use crate::theme::{hsla, ActiveColors as _, Color, Token};
     use gpui_kit::{px, FontWeight, TestAppContext};
     use posto_richtext::model::{Node, NodeKind};
     use serde_json::json;
@@ -381,6 +438,36 @@ mod tests {
             let (_, color, size) = marked(&code, &body, cx);
             assert_eq!((color, size), (body.color, px(13.5)));
             assert_eq!(page_width(cx), None);
+        });
+    }
+
+    /// Colors are made for the page, and a theme may have something else behind text.
+    #[gpui_kit::test]
+    fn text_in_a_box_can_be_read(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let dark = Color::parse("#202020").unwrap();
+            let mut style = body(cx);
+            style.color = hsla(Color::WHITE);
+            style.below = Some(dark);
+            let node = |level: u32| {
+                let attrs = [("level".to_string(), json!(level))].into_iter().collect();
+                Node::new(NodeKind::Heading, attrs, Vec::new())
+            };
+            assert!(reads(heading(&node(1), &style, cx).color, dark));
+            for (code, link) in [(false, true), (true, false)] {
+                let marks = Marked {
+                    code,
+                    link,
+                    ..Marked::default()
+                };
+                let (_, text, _) = marked(&marks, &style, cx);
+                let below = match code {
+                    true => cx.palette().get(Token::CodeBackground),
+                    false => dark,
+                };
+                assert!(reads(text, below), "{:?} {code}", color(text));
+            }
         });
     }
 }

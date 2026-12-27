@@ -103,9 +103,19 @@ fn decode(data: &str) -> Option<Vec<u8>> {
     let bytes = STANDARD_NO_PAD.decode(clean).ok()?;
     match bytes.get(..4)? {
         b"wOF2" => wuff::decompress_woff2(&bytes).ok(),
-        b"wOFF" => wuff::decompress_woff1(&bytes).ok(),
+        b"wOFF" if unpacked_size(&bytes)? <= LARGEST => wuff::decompress_woff1(&bytes).ok(),
+        b"wOFF" => None,
         _ => Some(bytes),
     }
+}
+
+/// What the tables of a WOFF come to. The decoder makes room for whatever they say.
+fn unpacked_size(font: &[u8]) -> Option<usize> {
+    let count = u16::from_be_bytes(font.get(12..14)?.try_into().ok()?);
+    (0..usize::from(count)).try_fold(0_usize, |sum, index| {
+        let size = font.get(44 + index * 20 + 12..)?.get(..4)?;
+        sum.checked_add(u32::from_be_bytes(size.try_into().ok()?) as usize)
+    })
 }
 
 /// The weight a font has, or nothing if text can't be written in it: GPUI wants
@@ -142,10 +152,14 @@ fn rename(font: &[u8], family: &str, index: usize, weight: u16, italic: bool) ->
     let read = |at: usize| Some(u32::from_be_bytes(font.get(at..at + 4)?.try_into().ok()?));
     let count = u16::from_be_bytes(font.get(4..6)?.try_into().ok()?);
     let mut tables: Vec<([u8; 4], Cow<[u8]>)> = Vec::new();
+    // They're to lie beside each other. A font could name the same place many times
+    // over, and come to far more than it is.
+    let mut room = font.len();
     for entry in (0..usize::from(count)).map(|index| 12 + index * 16) {
         let tag: [u8; 4] = font.get(entry..entry + 4)?.try_into().ok()?;
         let start = read(entry + 8)? as usize;
         let data = font.get(start..start.checked_add(read(entry + 12)? as usize)?)?;
+        room = room.checked_sub(data.len())?;
         if !VARIATIONS.contains(&&tag) && &tag != b"name" {
             tables.push((tag, data.into()));
         }
@@ -156,6 +170,8 @@ fn rename(font: &[u8], family: &str, index: usize, weight: u16, italic: bool) ->
             b"OS/2" if table.len() >= 64 => {
                 let table = table.to_mut();
                 table[4..6].copy_from_slice(&weight.to_be_bytes());
+                // An older way to say the same, which macOS may prefer.
+                table[32..42].fill(0);
                 // Slanted, bold and regular, and nothing of what else it says.
                 let style = match (bold, italic) {
                     (false, false) => 1 << 6,
@@ -338,6 +354,20 @@ mod tests {
             let (theme, fonts) = unpacked(&rule("Böxes", "a: b", font));
             assert!(theme.fonts.is_empty() && fonts.is_empty());
         }
+        // One table that's named many times over.
+        let font = decode(&STANDARD_NO_PAD.encode(WOFF)).unwrap();
+        let mut many = font[..4].to_vec();
+        many.extend(2000_u16.to_be_bytes());
+        many.extend([0; 6]);
+        for _ in 0..2000 {
+            many.extend(&font[12..28]);
+        }
+        many.resize(many.len() + font.len(), 0);
+        assert_eq!(rename(&many, "New", 0, 400, false), None);
+        // One that says it's huge.
+        let mut huge = WOFF.to_vec();
+        huge[56..60].fill(0xff);
+        assert_eq!(decode(&STANDARD_NO_PAD.encode(huge)), None);
         // Whatever is wrong with it, nothing else is.
         let face = Face {
             family: String::new(),

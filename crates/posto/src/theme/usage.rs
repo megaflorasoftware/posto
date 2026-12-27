@@ -43,7 +43,7 @@ const FORBIDDEN: &[(&str, &str)] = &[
 
 /// All that's for the app to take from gpui-kit's theme. The rest are colors
 /// and sizes that have a name here.
-const FROM_THE_KIT: &[&str] = &["font_family", "mono_font_family", "input_background()"];
+const FROM_THE_KIT: &[&str] = &["font_family", "mono_font_family", "input"];
 
 fn check(path: &Path, name: &str, problems: &mut Vec<String>) {
     let text = std::fs::read_to_string(path).unwrap();

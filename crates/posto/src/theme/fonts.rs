@@ -1,5 +1,6 @@
 //! Finds the fonts a theme asks for among those there are.
 
+use gpui_kit::component::Theme;
 use gpui_kit::{font, App, SharedString};
 use posto_engine::theme::{Look, Part, ThemeFile};
 use std::collections::HashMap;
@@ -9,6 +10,25 @@ use std::collections::HashMap;
 pub struct Defaults {
     pub text: SharedString,
     pub code: SharedString,
+}
+
+impl Defaults {
+    pub fn new(installed: &Installed, cx: &App) -> Self {
+        let theme = Theme::global(cx);
+        let mut text = theme.font_family.clone();
+        // GPUI's name for the system's font may stand for one that isn't there, as on
+        // most Linux desktops. What it has instead then is never bold or slanted,
+        // unless it's asked for by its own name.
+        if !installed.0.is_empty() {
+            let fonts = cx.text_system();
+            let found = fonts.get_font_for_id(fonts.resolve_font(&font(text.clone())));
+            text = found.map_or(text, |found| found.family);
+        }
+        Self {
+            text,
+            code: theme.mono_font_family.clone(),
+        }
+    }
 }
 
 /// Every font there is, by its name in lowercase.

@@ -1703,7 +1703,7 @@ impl LibraryPane {
             cx.color(Token::BackgroundModifierHover),
             cx.color(Token::BackgroundModifierActiveHover),
         );
-        let (muted, link) = (cx.color(Token::TextMuted), cx.color(Token::TextAccent));
+        let (muted, link) = (cx.color(Token::TextMuted), cx.color(Token::IconColorActive));
         let badges = details.pages.iter().enumerate().map(|(index, route)| {
             let page = self.page.as_ref();
             let shown = page.is_some_and(|page| routes_equal(page, route));

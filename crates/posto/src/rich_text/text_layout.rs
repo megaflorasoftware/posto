@@ -65,6 +65,8 @@ pub struct Row {
     pub height: Pixels,
     /// More of the same line follows on the next row.
     wraps: bool,
+    /// Where its content starts.
+    left: Pixels,
     pieces: Vec<Piece>,
 }
 
@@ -237,6 +239,7 @@ impl Paragraph {
                     top,
                     height,
                     wraps: !last,
+                    left: px(0.),
                     pieces,
                 });
                 top += height;
@@ -373,10 +376,11 @@ impl Row {
         }
     }
 
+    /// Where its content ends.
     fn width(&self) -> Pixels {
         self.pieces
             .last()
-            .map_or(px(0.), |piece| piece.x + piece.width)
+            .map_or(self.left, |piece| piece.x + piece.width)
     }
 
     fn closest(&self, x: Pixels) -> usize {
@@ -419,6 +423,20 @@ impl Row {
 }
 
 impl TextLayout {
+    /// Moves every row to the right by this share of the room it leaves: half of it
+    /// for the middle.
+    pub fn aligned(mut self, share: f32) -> Self {
+        for row in &mut self.rows {
+            // The space a row broke at doesn't show.
+            let end = row.x_for(row.last_offset());
+            row.left = ((self.size.width - end) * share).max(px(0.));
+            for piece in &mut row.pieces {
+                piece.x += row.left;
+            }
+        }
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -660,5 +678,28 @@ mod tests {
         assert_eq!(layout.rects(0..4, px(5.)).len(), 3);
         assert_eq!(layout.rects(0..1, px(5.)).len(), 1);
         assert!(layout.rects(2..2, px(5.)).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn rows_stand_in_the_middle(cx: &mut TestAppContext) {
+        let shaped = paragraph(vec![text("aa bbbb cc"), Inline::Break, Inline::Break], cx);
+        let width = shaped.natural_width() * 0.6;
+        let plain = shaped.wrap(Some(width));
+        let layout = shaped.wrap(Some(width)).aligned(0.5);
+        assert!(layout.rows.len() >= 4);
+        for (row, plain) in layout.rows.iter().zip(&plain.rows) {
+            let start = layout.caret(row.range.start).left();
+            let end = layout.caret(row.last_offset()).left();
+            // As much room on one side as on the other.
+            assert!((start - (width - end)).abs() < px(0.01));
+            let wide = plain.x_for(plain.last_offset());
+            assert!((end - start - wide).abs() < px(0.01));
+            // Beside it, the nearest place is at its end or start.
+            let row = layout.row_of(row.range.start);
+            assert_eq!(
+                layout.closest_on_row(row, px(0.)),
+                layout.rows[row].range.start
+            );
+        }
     }
 }

@@ -20,11 +20,11 @@ use gpui_kit::{
 };
 use posto_backend::settings::{self, Appearance, ThemeChoice};
 use posto_backend::{themes, Backend};
-use posto_engine::theme::{bundled, Color, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
+use posto_engine::theme::{bundled, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-pub use posto_engine::theme::{Align, Line, Part, Style, Token};
+pub use posto_engine::theme::{Align, Color, Line, Part, Style, Token};
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
 pub const HEADER_HEIGHT: Pixels = px(44.);
@@ -122,19 +122,74 @@ impl ToSave {
         self.files.insert(id, change);
     }
 
-    fn save(&mut self, backend: &Backend) -> Result<(), String> {
-        for (id, theme) in std::mem::take(&mut self.files) {
-            match theme {
-                Change::Kept(theme, Some(fonts)) => themes::save(backend, &id, &theme, &fonts)?,
-                Change::Kept(theme, None) => themes::update(backend, &id, &theme)?,
-                Change::Removed => themes::remove(backend, &id)?,
+    /// What to save next.
+    fn take(&mut self) -> Option<Work> {
+        let file = self.files.pop_first();
+        file.map(|(id, change)| Work::File(id, change))
+            .or_else(|| self.choice.take().map(Work::Choice))
+    }
+
+    /// For what couldn't be saved, to be tried again with the next change, unless
+    /// something newer is there by now.
+    fn put_back(&mut self, work: Work) {
+        match work {
+            Work::Choice(choice) => {
+                self.choice.get_or_insert(choice);
+            }
+            Work::File(id, change) => {
+                let change = match (change, self.files.remove(&id)) {
+                    (Change::Kept(_, fonts), Some(Change::Kept(theme, None))) => {
+                        Change::Kept(theme, fonts)
+                    }
+                    (change, newer) => newer.unwrap_or(change),
+                };
+                self.files.insert(id, change);
             }
         }
-        match self.choice.take() {
-            Some(choice) => settings::set_theme(backend, &choice),
-            None => Ok(()),
+    }
+}
+
+enum Work {
+    File(String, Change),
+    Choice(ThemeChoice),
+}
+
+impl Work {
+    fn save(&self, backend: &Backend) -> Result<(), String> {
+        match self {
+            Self::File(id, Change::Kept(theme, Some(fonts))) => {
+                themes::save(backend, id, theme, fonts)
+            }
+            Self::File(id, Change::Kept(theme, None)) => themes::update(backend, id, theme),
+            Self::File(id, Change::Removed) => themes::remove(backend, id),
+            Self::Choice(choice) => settings::set_theme(backend, choice),
         }
     }
+}
+
+/// Saves all there is, one after the other. What's waiting is only held on to for a
+/// moment, as the window may want to add to it.
+fn save_all(to_save: &Mutex<ToSave>, backend: &Backend) -> Result<(), String> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _alone = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let waiting = || to_save.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut failed = Vec::new();
+    let mut result = Ok(());
+    loop {
+        // Not in the loop's head, where it would be locked throughout.
+        let Some(work) = waiting().take() else {
+            break;
+        };
+        if let Err(error) = work.save(backend) {
+            failed.push(work);
+            result = result.and(Err(error));
+        }
+    }
+    let mut waiting = waiting();
+    for work in failed {
+        waiting.put_back(work);
+    }
+    result
 }
 
 /// What a theme makes of the app, in light or in dark.
@@ -260,7 +315,12 @@ pub fn init(cx: &mut App) {
     let saved = themes::load(&backend);
     let mut saved: Vec<ThemeFile> = saved
         .iter()
-        .filter_map(|text| serde_json::from_str(text).ok())
+        .filter_map(|text| {
+            let theme = serde_json::from_str(text);
+            theme
+                .inspect_err(|error| log::warn!("A saved theme can't be read: {error}"))
+                .ok()
+        })
         .collect();
     sort(&mut saved);
     list.extend(saved);
@@ -269,12 +329,10 @@ pub fn init(cx: &mut App) {
         Palette::new(colors, Look::default(), Fonts::new())
     };
     // A theme may be in use already, and what's there is that theme's then.
+    let installed_fonts = Installed::new(cx);
     let default_fonts = match cx.try_global::<Themes>() {
         Some(themes) => themes.default_fonts.clone(),
-        None => Defaults {
-            text: Theme::global(cx).font_family.clone(),
-            code: Theme::global(cx).mono_font_family.clone(),
-        },
+        None => Defaults::new(&installed_fonts, cx),
     };
     cx.set_global(Themes {
         choice: settings::get_theme(&backend),
@@ -283,7 +341,7 @@ pub fn init(cx: &mut App) {
         light: own(false),
         dark: own(true),
         list,
-        installed_fonts: Installed::new(cx),
+        installed_fonts,
         default_fonts,
         loaded_fonts: HashSet::new(),
     });
@@ -332,14 +390,19 @@ fn load_fonts(theme: &ThemeFile, fonts: Option<&[Vec<u8>]>, cx: &mut App) {
         Some(fonts) => fonts.to_vec(),
         None => themes::load_fonts(&backend(cx), &theme.id),
     };
+    let mut any = false;
     for font in fonts {
         // One that's broken shouldn't keep the others from being used.
-        if let Err(error) = cx.text_system().add_fonts(vec![font.into()]) {
-            log::warn!("A font of {} can't be used: {error}", theme.name);
+        match cx.text_system().add_fonts(vec![font.into()]) {
+            Ok(()) => any = true,
+            Err(error) => log::warn!("A font of {} can't be used: {error}", theme.name),
         }
     }
-    let families = theme.fonts.iter().map(|font| font.family.clone());
-    cx.global_mut::<Themes>().loaded_fonts.extend(families);
+    // Otherwise they may still come with the theme when it's installed again.
+    if any {
+        let families = theme.fonts.iter().map(|font| font.family.clone());
+        cx.global_mut::<Themes>().loaded_fonts.extend(families);
+    }
 }
 
 /// Draws every window in the theme that's to be used now.
@@ -460,10 +523,7 @@ fn save(cx: &App, file: Option<(String, Change)>) -> Task<Result<(), String>> {
             to_save.add(id, change);
         }
     }
-    run(cx, move |backend| {
-        let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
-        to_save.save(&backend)
-    })
+    run(cx, move |backend| save_all(&to_save, &backend))
 }
 
 pub fn set_appearance(appearance: Appearance, cx: &mut App) -> Task<Result<(), String>> {
@@ -526,6 +586,24 @@ mod tests {
         theme.light = None;
         (theme.source, theme.copyright) = (None, None);
         theme
+    }
+
+    /// One that can't be saved keeps nothing else from being saved, and isn't lost.
+    #[test]
+    fn saves_what_it_can() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::new(posto_backend::AppDirs::in_root(root.path()));
+        let kept = |text: &str, fonts| Change::Kept(text.to_string(), fonts);
+        let to_save = Mutex::new(ToSave::default());
+        let add = |id: &str, change| to_save.lock().unwrap().add(id.to_string(), change);
+        add("a/../b", kept("{}", None));
+        add("c/d", kept("{}", Some(vec![vec![1]])));
+        add("c/d", kept("{ }", None));
+        assert!(save_all(&to_save, &backend).is_err());
+        assert_eq!(themes::load(&backend), ["{ }"]);
+        assert_eq!(themes::load_fonts(&backend, "c/d"), [[1]]);
+        let left = to_save.lock().unwrap();
+        assert_eq!(left.files.keys().collect::<Vec<_>>(), ["a/../b"]);
     }
 
     #[gpui_kit::test]

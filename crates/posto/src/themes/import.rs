@@ -27,6 +27,9 @@ pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<(ThemeFile, Vec<Vec
         false => sides(&css).ok_or(NO_THEME)?,
     };
     let mut read = read_theme(&css, made_for, &theme.repo, &theme.name, &theme.author);
+    if !read.has_any() {
+        return Err("Its stylesheet can't be read.".to_string());
+    }
     let fonts = unpack(&css, &mut read);
     // It's asked for again when someone wants to see it.
     read.license = fetch_license(&theme.repo).ok();

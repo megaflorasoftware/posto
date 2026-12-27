@@ -97,7 +97,9 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
 async fn fetch(url: String, largest: usize) -> Result<Option<Vec<u8>>, String> {
     let client = reqwest::Client::builder()
         .user_agent("Posto")
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(20))
+        // Of nothing at all. A large theme may well take minutes.
+        .read_timeout(Duration::from_secs(30))
         .build()
         .map_err(|error| error.to_string())?;
     // GitHub's API otherwise answers with what it knows about a file.
@@ -122,9 +124,10 @@ async fn fetch(url: String, largest: usize) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn unreachable(error: reqwest::Error) -> String {
-    match error.is_connect() || error.is_timeout() {
-        true => "There's no connection to the server".to_string(),
-        false => error.without_url().to_string(),
+    match (error.is_connect(), error.is_timeout()) {
+        (true, _) => "There's no connection to the server".to_string(),
+        (_, true) => "The server stopped answering".to_string(),
+        _ => error.without_url().to_string(),
     }
 }
 
@@ -164,8 +167,14 @@ pub fn load(backend: &Backend) -> Vec<String> {
 pub fn save(backend: &Backend, id: &str, theme: &str, fonts: &[Vec<u8>]) -> Result<(), String> {
     let file = file(backend, id)?;
     std::fs::create_dir_all(folder(backend)?).map_err(|error| error.to_string())?;
-    save_fonts(&file, fonts).map_err(|error| error.to_string())?;
-    save_text(&file, theme)
+    // The fonts of the version before stay until the new one is there, so it works
+    // whenever this is interrupted.
+    let folder = file.with_extension("fonts");
+    let kept = save_fonts(&folder, fonts).map_err(|error| error.to_string())?;
+    save_text(&file, theme)?;
+    // Fonts that are left over do no harm.
+    remove_others(&folder, &kept).ok();
+    Ok(())
 }
 
 /// Changes what's kept of a theme, and leaves its fonts.
@@ -174,21 +183,44 @@ pub fn update(backend: &Backend, id: &str, theme: &str) -> Result<(), String> {
 }
 
 fn save_text(file: &Path, theme: &str) -> Result<(), String> {
-    // Not a file cut short, should this be interrupted.
-    let partial = tempfile_beside(file);
-    std::fs::write(&partial, theme).map_err(|error| error.to_string())?;
-    std::fs::rename(partial, file).map_err(|error| error.to_string())
+    write_whole(file, theme.as_bytes()).map_err(|error| error.to_string())
 }
 
-fn save_fonts(theme: &Path, fonts: &[Vec<u8>]) -> std::io::Result<()> {
-    let folder = theme.with_extension("fonts");
-    remove_folder(&folder)?;
-    if fonts.is_empty() {
-        return Ok(());
+/// Leaves no file cut short, should this be interrupted.
+fn write_whole(file: &Path, content: &[u8]) -> std::io::Result<()> {
+    let partial = tempfile_beside(file);
+    let written = std::fs::write(&partial, content).and_then(|()| std::fs::rename(&partial, file));
+    if written.is_err() {
+        std::fs::remove_file(partial).ok();
     }
-    std::fs::create_dir_all(&folder)?;
-    for (index, font) in fonts.iter().enumerate() {
-        std::fs::write(folder.join(format!("{index}.ttf")), font)?;
+    written
+}
+
+/// Adds fonts to a folder, and returns their files, which are named by what's in
+/// them.
+fn save_fonts(folder: &Path, fonts: &[Vec<u8>]) -> std::io::Result<Vec<PathBuf>> {
+    if !fonts.is_empty() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut files = Vec::new();
+    for font in fonts {
+        let file = folder.join(format!("{:x}.ttf", Sha256::digest(font)));
+        if !file.is_file() {
+            write_whole(&file, font)?;
+        }
+        files.push(file);
+    }
+    Ok(files)
+}
+
+fn remove_others(folder: &Path, kept: &[PathBuf]) -> std::io::Result<()> {
+    if kept.is_empty() {
+        return remove_folder(folder);
+    }
+    for file in std::fs::read_dir(folder)?.flatten() {
+        if !kept.contains(&file.path()) {
+            std::fs::remove_file(file.path())?;
+        }
     }
     Ok(())
 }
@@ -208,7 +240,9 @@ pub fn load_fonts(backend: &Backend, id: &str) -> Vec<Vec<u8>> {
     let files = std::fs::read_dir(theme.with_extension("fonts"));
     let files = files.into_iter().flatten().flatten();
     files
-        .filter_map(|file| std::fs::read(file.path()).ok())
+        .map(|file| file.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "ttf"))
+        .filter_map(|path| std::fs::read(path).ok())
         .collect()
 }
 
@@ -289,6 +323,16 @@ mod tests {
         let mut themes = load(&backend);
         themes.sort();
         assert_eq!(themes, ["{1}", "{}"]);
+        // One that can't be saved leaves what was there.
+        let file = file(&backend, "a/b").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(save(&backend, "a/b", "{}", &[vec![9]]).is_err());
+        assert!(fonts("a/b").contains(&vec![1]));
+        let left = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten();
+        let names = left.map(|file| file.file_name().into_string().unwrap());
+        assert!(!names.into_iter().any(|name| name.ends_with("partial")));
+        std::fs::remove_dir(&file).unwrap();
         // A newer version may have fewer.
         save(&backend, "a/b", "{}", &[vec![3]]).unwrap();
         assert_eq!(fonts("a/b"), [[3]]);
