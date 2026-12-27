@@ -113,9 +113,7 @@ impl RichText {
             transaction.set_selection(selection);
             self.dispatch(transaction, cx);
         }
-        // To the top of the body, below the file's fields.
-        let top = self.scroll.offset().y - (self.bounds.top() - self.scroll.bounds().top());
-        self.views.restore = Some((top + self.covered()).min(px(0.)));
+        self.views.restore = Some(self.body_top());
         cx.notify();
     }
 
@@ -151,16 +149,19 @@ impl RichText {
         }
         let edited = !Arc::ptr_eq(&state.doc, &self.state.doc);
         let head = state.selection.head;
-        if let Some((position, node)) = self.opened_component(cx).and_then(|id| self.node(id)) {
-            let inside = position < head && head < position + node.node_size();
-            if inside || edited {
-                // Undo can reach the rest of the page, so go there with it.
-                if !inside {
-                    self.views.opened = None;
-                }
+        if let Some((position, _)) = self.opened_component(cx).and_then(|id| self.node(id)) {
+            // As it is after the change, which may have made it longer.
+            let node = state.doc.node_at(position);
+            let node = node.filter(|node| node.kind == NodeKind::MdxComponent);
+            let end = position + node.map_or(0, |node| node.node_size());
+            if position < head && head < end {
                 return state;
             }
-            return self.state.clone();
+            if !edited {
+                return self.state.clone();
+            }
+            // Undo can reach the rest of the page, so go there with it.
+            self.views.restore = self.views.opened.take().map(|(_, back)| back);
         }
         let Ok(resolved) = state.doc.resolve(head) else {
             return state;
@@ -188,6 +189,19 @@ impl RichText {
         let view = ComponentView::get(cx);
         if view == ComponentView::Current {
             return false;
+        }
+        // From its text too, the component is what's closed.
+        if press.key == "Escape" && self.opened_component(cx).is_some() {
+            if let Some((id, back)) = self.views.opened.take() {
+                self.views.restore = Some(back);
+                let selection = self.ids.position(id);
+                let selection = selection.and_then(|at| Selection::node(&self.state.doc, at));
+                if let Some(selection) = selection {
+                    self.select(selection, cx);
+                }
+                cx.notify();
+            }
+            return true;
         }
         let Some(id) = self.selected_component() else {
             return false;
@@ -223,13 +237,11 @@ impl RichText {
             "Enter" if view == ComponentView::Outline => {
                 let back = self.scroll.offset().y;
                 self.views.opened.get_or_insert((id, back));
+                self.views.restore = Some(self.body_top());
                 cx.notify();
             }
             "Escape" => {
-                if let Some((_, back)) = self.views.opened.take() {
-                    self.views.restore = Some(back);
-                    cx.notify();
-                } else if let Some(at) = self.boxes.next_to(position, false) {
+                if let Some(at) = self.boxes.next_to(position, false) {
                     self.select(Selection::cursor(at), cx);
                 }
             }
@@ -299,10 +311,25 @@ impl RichText {
             transaction.set_selection(selection);
         }
         self.dispatch(transaction, cx);
-        self.views.reveal = self.ids.at(at);
-        if ComponentView::get(cx) == ComponentView::Cards {
-            self.views.unfolded.extend(self.ids.at(at));
+        let Some(id) = self.ids.at(at) else { return };
+        self.views.reveal = Some(id);
+        match ComponentView::get(cx) {
+            ComponentView::Cards => {
+                self.views.unfolded.insert(id);
+            }
+            ComponentView::Outline => {
+                let back = self.scroll.offset().y;
+                self.views.opened = Some((id, self.views.opened.map_or(back, |(_, back)| back)));
+                self.views.restore = Some(self.body_top());
+            }
+            ComponentView::Page | ComponentView::Current => {}
         }
+    }
+
+    /// Where to scroll for the body to start below the toolbar.
+    fn body_top(&self) -> Pixels {
+        let top = self.scroll.offset().y - (self.bounds.top() - self.scroll.bounds().top());
+        (top + self.covered()).min(px(0.))
     }
 
     /// Moves a component with everything the editor knows about it.

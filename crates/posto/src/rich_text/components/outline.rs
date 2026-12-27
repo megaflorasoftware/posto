@@ -127,6 +127,7 @@ impl Frame<'_> {
         let text = match text_of(&part.node) {
             text if !text.is_empty() => text,
             _ if titled => String::new(),
+            _ if part.facts.has_props => "Nothing filled in yet".to_string(),
             _ => "Drawn by your site".to_string(),
         };
         let target = part.target.clone();
@@ -293,6 +294,11 @@ impl Frame<'_> {
                 .gap_5()
                 .child(own(div()).child(crumbs))
                 .children(part.picture(relative(1.).into(), px(220.), false, cx))
+                .when(form.is_none() && text.is_none(), |page| {
+                    page.child(heading(
+                        "Your site draws this one. There's nothing to edit here.",
+                    ))
+                })
                 .children(form.map(|form| own(div()).w_full().child(form)))
                 .children(text.map(|text| {
                     v_flex().gap_2().child(heading("Content")).child(

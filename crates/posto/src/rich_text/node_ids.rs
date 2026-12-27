@@ -158,7 +158,8 @@ mod tests {
         names.update(&doc("<A />\n\n<A />\n\n<A />"));
         let first = ids(&names);
         // The first goes between the other two.
-        let order = names.order_after_move(0..1, 2);
+        let places: Vec<_> = names.by_position.keys().copied().collect();
+        let order = names.order_after_move(places[0]..places[1], places[2]);
         names.assign(&order);
         assert_eq!(ids(&names), [first[1], first[0], first[2]]);
     }
