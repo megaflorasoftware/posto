@@ -170,6 +170,18 @@ pub fn stylesheet_urls(repo: &str, manifest: Option<&str>) -> Vec<String> {
     released.into_iter().chain(files).collect()
 }
 
+/// Where a theme's license may be, the best place first. Nearly all have it by one
+/// of these names. GitHub knows the others as well, and is asked last, as it only
+/// answers so many questions an hour.
+pub fn license_urls(repo: &str) -> Vec<String> {
+    let files = ["LICENSE", "LICENSE.md", "LICENSE.txt"];
+    let files = files.iter().filter_map(|file| file_url(repo, file));
+    let github = repository(repo).map(|repo| format!("{GITHUB_API}/repos/{repo}/license"));
+    files.chain(github).collect()
+}
+
+const GITHUB_API: &str = "https://api.github.com";
+
 fn file_url(repo: &str, path: &str) -> Option<String> {
     let mut url = Url::parse("https://raw.githubusercontent.com").ok()?;
     let path = path.trim().trim_start_matches("./").trim_start_matches('/');
@@ -253,6 +265,14 @@ mod tests {
             "{}",
             urls[0]
         );
+    }
+
+    #[test]
+    fn asks_github_for_a_license_last() {
+        let urls = license_urls("a/b");
+        assert!(urls[0].ends_with("/a/b/HEAD/LICENSE"));
+        assert_eq!(urls[3], "https://api.github.com/repos/a/b/license");
+        assert_eq!(urls.len(), 4);
     }
 
     #[test]

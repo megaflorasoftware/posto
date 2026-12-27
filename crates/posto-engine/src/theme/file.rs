@@ -20,6 +20,10 @@ pub struct ThemeFile {
     /// Who has the rights to one that comes with Posto. See [`LICENSE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copyright: Option<String>,
+    /// The license an imported one came with. Empty if it has none, and `None` if
+    /// that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<ColorSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,6 +37,32 @@ impl ThemeFile {
             .as_ref()
             .unwrap_or(&self.id)
             .eq_ignore_ascii_case(repo)
+    }
+
+    /// What one may do with it, in paragraphs. `None` if it isn't known, and
+    /// nothing if the theme doesn't say.
+    pub fn license(&self) -> Option<Vec<String>> {
+        let text = match (&self.copyright, &self.license) {
+            (Some(copyright), _) => format!("MIT License\n\n{copyright}\n\n{LICENSE}"),
+            (None, Some(license)) => license.clone(),
+            (None, None) => return None,
+        };
+        // Its lines are broken for reading it as a file.
+        let mut paragraphs = vec![String::new()];
+        for line in text.lines() {
+            let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            match paragraphs.last_mut() {
+                Some(last) if !words.is_empty() => {
+                    if !last.is_empty() {
+                        last.push(' ');
+                    }
+                    last.push_str(&words);
+                }
+                _ => paragraphs.push(String::new()),
+            }
+        }
+        paragraphs.retain(|paragraph| !paragraph.is_empty());
+        Some(paragraphs)
     }
 
     pub fn has(&self, dark: bool) -> bool {
@@ -112,6 +142,23 @@ mod tests {
             assert!(notice.contains(copyright.unwrap()), "{}", theme.id);
             assert!(!theme.author.is_empty());
         }
+    }
+
+    #[test]
+    fn a_license_is_in_paragraphs() {
+        let mut theme = bundled().remove(1);
+        let license = theme.license().unwrap();
+        assert_eq!(
+            license[..2],
+            ["MIT License", "Copyright (c) 2021 Catppuccin"]
+        );
+        assert!(license[2].starts_with("Permission is hereby granted"));
+        theme.copyright = None;
+        assert_eq!(theme.license(), None);
+        theme.license = Some("  One\r\n two\r\n \r\n\r\nThree\n".to_string());
+        assert_eq!(theme.license().unwrap(), ["One two", "Three"]);
+        theme.license = Some(String::new());
+        assert!(theme.license().unwrap().is_empty());
     }
 
     /// Posto's own theme is where to look up what a color is.

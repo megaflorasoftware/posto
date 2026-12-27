@@ -279,6 +279,10 @@ fn change(
 ) -> Task<Result<(), String>> {
     change(&mut cx.global_mut::<Themes>().choice);
     apply(cx);
+    save(cx, file)
+}
+
+fn save(cx: &App, file: Option<(String, Option<String>)>) -> Task<Result<(), String>> {
     let themes = cx.global::<Themes>();
     let to_save = themes.to_save.clone();
     {
@@ -308,11 +312,26 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     let come_with_posto = list.iter().filter(|theme| !is_imported(&theme.id)).count();
     // Those that come with Posto are first.
     sort(&mut list[come_with_posto..]);
-    let text = serde_json::to_string_pretty(&theme).expect("a theme is only text");
+    let text = as_text(&theme);
     let id = theme.id.clone();
     change(cx, Some((theme.id, Some(text))), |choice| {
         choice.id = Some(id)
     })
+}
+
+fn as_text(theme: &ThemeFile) -> String {
+    serde_json::to_string_pretty(theme).expect("a theme is only text")
+}
+
+/// Keeps the license of a theme that was imported without.
+pub fn set_license(id: &str, license: String, cx: &mut App) -> Task<Result<(), String>> {
+    let mut list = cx.global_mut::<Themes>().list.iter_mut();
+    let Some(theme) = list.find(|theme| theme.id == id) else {
+        return Task::ready(Ok(()));
+    };
+    theme.license = Some(license);
+    let file = (theme.id.clone(), Some(as_text(theme)));
+    save(cx, Some(file))
 }
 
 /// Forgets an imported theme. If it's in use, Posto's own takes over.
@@ -335,6 +354,7 @@ mod tests {
         let mut theme = bundled().remove(1);
         theme.id = id.to_string();
         theme.light = None;
+        (theme.source, theme.copyright) = (None, None);
         theme
     }
 
@@ -380,6 +400,14 @@ mod tests {
             init(cx);
             assert_eq!(chosen(cx).id, "someone/night");
             assert!(uses_dark(cx));
+        });
+
+        cx.update(|cx| set_license("someone/night", "Free".to_string(), cx))
+            .await
+            .unwrap();
+        cx.update(|cx| {
+            init(cx);
+            assert_eq!(chosen(cx).license().unwrap(), ["Free"]);
         });
 
         cx.update(|cx| remove("someone/night".to_string(), cx))

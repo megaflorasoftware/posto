@@ -90,8 +90,8 @@ use in Posto, which has no callouts and no colored highlights: `--callout-*` and
 `--color-red` to `--color-purple`.
 
 The stylesheet comes from the release that the theme's manifest names, as in
-Obsidian, or else from the repository's files. Only the colors are kept, in the
-`themes` folder beside the settings.
+Obsidian, or else from the repository's files. Only the colors and the license are kept, in
+the `themes` folder beside the settings.
 
 `tests/theme_css.rs` holds `theme::css` to what Chromium says, which Obsidian runs
 in. To add a case, put it in `scripts/golden/theme-css.mjs` and record it again.

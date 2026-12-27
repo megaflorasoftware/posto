@@ -48,6 +48,7 @@ pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -
         author: author.to_string(),
         source: None,
         copyright: None,
+        license: None,
         light,
         dark,
     }

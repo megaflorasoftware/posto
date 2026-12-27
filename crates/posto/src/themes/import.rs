@@ -1,7 +1,7 @@
 //! Turns an Obsidian theme on GitHub into one of Posto's.
 
 use posto_backend::{block_on, themes};
-use posto_engine::theme::community::{manifest_url, stylesheet_urls, CommunityTheme};
+use posto_engine::theme::community::{license_urls, manifest_url, stylesheet_urls, CommunityTheme};
 use posto_engine::theme::reader::{read_theme, sides, Sides};
 use posto_engine::theme::ThemeFile;
 
@@ -24,13 +24,23 @@ pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<ThemeFile, String> 
         },
         false => sides(&css).ok_or(NO_THEME)?,
     };
-    Ok(read_theme(
-        &css,
-        made_for,
-        &theme.repo,
-        &theme.name,
-        &theme.author,
-    ))
+    let read = read_theme(&css, made_for, &theme.repo, &theme.name, &theme.author);
+    Ok(ThemeFile {
+        // It's asked for again when someone wants to see it.
+        license: fetch_license(&theme.repo).ok(),
+        ..read
+    })
+}
+
+/// Gets the license in a repository, or nothing if there is none for sure. This
+/// blocks.
+pub fn fetch_license(repo: &str) -> Result<String, String> {
+    for url in license_urls(repo) {
+        if let Some(text) = block_on(themes::download_page(url))? {
+            return Ok(text.trim().to_string());
+        }
+    }
+    Ok(String::new())
 }
 
 fn first_there(urls: Vec<String>) -> Result<Option<String>, String> {

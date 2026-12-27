@@ -12,6 +12,7 @@ use crate::Backend;
 
 /// The largest themes embed fonts and pictures, and come to 45 megabytes.
 const LARGEST_THEME: usize = 64 * 1024 * 1024;
+const LARGEST_PAGE: usize = 256 * 1024;
 const LARGEST_PICTURE: usize = 16 * 1024 * 1024;
 /// The longest side of a theme's picture, in image pixels.
 const PICTURE_SIZE: u32 = 280;
@@ -23,6 +24,12 @@ const PICTURE_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Gets a text file from the web. `None` if there's no such file.
 pub async fn download(url: String) -> Result<Option<String>, String> {
     let bytes = fetch(url, LARGEST_THEME).await?;
+    Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// The same for one that's never more than a few pages, such as a license.
+pub async fn download_page(url: String) -> Result<Option<String>, String> {
+    let bytes = fetch(url, LARGEST_PAGE).await?;
     Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -93,7 +100,11 @@ async fn fetch(url: String, largest: usize) -> Result<Option<Vec<u8>>, String> {
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|error| error.to_string())?;
-    let mut response = client.get(url).send().await.map_err(unreachable)?;
+    // GitHub's API otherwise answers with what it knows about a file.
+    let request = client
+        .get(url)
+        .header("Accept", "application/vnd.github.raw, */*");
+    let mut response = request.send().await.map_err(unreachable)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
