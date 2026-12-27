@@ -192,7 +192,9 @@ impl Frame<'_> {
         };
         // An opened one has it among its props.
         let picture = (!open).then(|| self.picture(part, cx)).flatten();
-        let tint = cx.color(Token::BackgroundModifierActiveHover);
+        // Themes have a solid color for what's chosen in a list, which the row's quiet
+        // text and what's in it may not be readable on.
+        let tint = cx.color(Token::InteractiveAccent).opacity(0.08);
         let values = self.values(part, cx);
         // What takes drops beside the component. Its text takes them itself.
         let header = |element: Div| {
