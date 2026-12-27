@@ -923,11 +923,13 @@ impl Workspace {
         let coming = moving.then(|| preview_frame(self.panes.target(split), split, room));
         let margin = preview_margin(self.panes.line(split), split);
         // Beside the editor, the line between the two is what can be dragged.
-        let alone = self.panes.rests_at(PaneView::Preview);
+        let alone = self.panes.view() == PaneView::Preview;
+        let draggable = self.panes.rests_at(PaneView::Preview);
         self.preview.update(cx, |preview, cx| {
             preview.set_margin(margin);
-            preview.set_draggable(alone, cx);
             preview.expect_width(coming, cx);
+            preview.set_alone(alone, cx);
+            preview.set_draggable(draggable, cx);
         });
     }
 
