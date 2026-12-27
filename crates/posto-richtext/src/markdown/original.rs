@@ -8,6 +8,7 @@ use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
 use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
+use super::stand_ins::{joins_closing_tag, space_between, with_space_between, StandIns};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
@@ -715,18 +716,37 @@ impl Original {
             }
             base.extend(self.pieces[piece].nodes.iter().cloned());
         }
-        let theirs = self.render_anew(nodes);
-        let text = merge(&self.render_anew(&base), self.source_of(pieces), &theirs)?;
-        let text = text.trim_matches('\n').to_string();
         let hidden = self.gaps[pieces.start + 1..pieces.end].iter();
-        let whole = hidden.into_iter().all(|gap| text.contains(&gap.hidden));
+        let hidden: Vec<_> = hidden.map(|gap| &gap.hidden).collect();
         // Text below it has to stay out of it, which code without an end takes in.
         let below = Arc::new(Node::text("below", Vec::new()));
         let below = Node::new(NodeKind::Paragraph, Attrs::new(), vec![below]);
         let mut all = nodes.to_vec();
         all.push(Arc::new(below));
-        let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
-        (whole && !is_blank(&text) && ends()).then_some(text)
+        let was = self.source_of(pieces);
+        let accept = |text: String| {
+            let text = text.trim_matches('\n').to_string();
+            let whole = hidden.iter().all(|gap| text.contains(gap.as_str()));
+            let fits = whole && !is_blank(&text) && !joins_closing_tag(&text, was);
+            let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
+            (fits && ends()).then_some(text)
+        };
+        // Components within that weren't edited go as the file has them, so one
+        // that was moved stays the same.
+        let kept = StandIns::new(nodes, was).and_then(|(stand_ins, ours)| {
+            let render = |nodes: &[Arc<Node>]| self.render(&stand_ins.put_in(nodes), None);
+            let (mut base, mut theirs) = (render(&base), render(nodes));
+            // With as much space between them as the file has.
+            if let Some(space) = space_between(&ours) {
+                base = with_space_between(&base, space);
+                theirs = with_space_between(&theirs, space);
+            }
+            accept(stand_ins.take_out(&merge(&base, &ours, &theirs)?, &theirs)?)
+        });
+        kept.or_else(|| {
+            let (base, theirs) = (self.render_anew(&base), self.render_anew(nodes));
+            accept(merge(&base, was, &theirs)?)
+        })
     }
 
     /// Whether `text` can be where `pieces` were, with the same around it.
@@ -775,11 +795,18 @@ impl Original {
         };
         let read = |text: &str| {
             let blocks = Parser.parse_document(&self.lexer().lex(text));
-            self.render_anew(&document(text, blocks).content)
+            document(text, blocks).content.clone()
         };
         let expected = self.render_anew(nodes);
-        let result = read(text);
-        same(&result, &expected) || same(&result, &read(&expected))
+        let blocks = read(text);
+        let result = self.render_anew(&blocks);
+        if same(&result, &expected) {
+            // Space means something in code, however wide a tab is.
+            return !tabs || code_in(&blocks) == code_in(nodes);
+        }
+        let again = read(&expected);
+        let as_written = same(&result, &self.render_anew(&again));
+        as_written && (!tabs || code_in(&blocks) == code_in(&again))
     }
 
     /// The same as [`Self::render`] with components written from what's in them
@@ -807,6 +834,21 @@ impl Original {
         let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
         self.write_doc(&doc, marker)
     }
+}
+
+/// The code in some blocks, and what else has to stay to the letter.
+fn code_in(nodes: &[Arc<Node>]) -> Vec<String> {
+    let mut code = Vec::new();
+    for node in nodes {
+        if node.kind == NodeKind::CodeBlock {
+            code.push(node.text_between(0, node.content_size(), None, None));
+        }
+        let kept = ["props", "content", "source"];
+        let kept = kept.iter().filter_map(|name| node.attrs.get(*name));
+        code.extend(kept.map(ToString::to_string));
+        code.extend(code_in(&node.content));
+    }
+    code
 }
 
 fn empty_paragraph() -> Arc<Node> {

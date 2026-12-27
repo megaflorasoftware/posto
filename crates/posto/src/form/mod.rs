@@ -13,3 +13,4 @@ mod number;
 pub use fields::{
     init, FieldForm, FormEvent, FormLayout, Hint, ImageRequest, ImageTarget, MediaReference,
 };
+pub use image::image_button;

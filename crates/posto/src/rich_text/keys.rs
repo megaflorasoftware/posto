@@ -55,6 +55,7 @@ pub fn init(cx: &mut App) {
     let page = |down, caret| TextFieldKey::Page(Page { down, caret });
     let mut keys = vec![
         ("enter", "Enter", Nothing),
+        ("escape", "Escape", Nothing),
         ("shift-enter", "Shift-Enter", Nothing),
         ("tab", "Tab", Nothing),
         ("shift-tab", "Shift-Tab", Nothing),
@@ -111,6 +112,8 @@ pub fn init(cx: &mut App) {
         ]);
     } else {
         keys.extend([
+            ("alt-up", "Alt-ArrowUp", Nothing),
+            ("alt-down", "Alt-ArrowDown", Nothing),
             ("ctrl-left", "Mod-ArrowLeft", Move(WordLeft)),
             ("ctrl-right", "Mod-ArrowRight", Move(WordRight)),
             ("ctrl-home", "Mod-Home", Move(DocumentStart)),

@@ -24,7 +24,7 @@ use posto_engine::form::{
     ImageControl, Unsaved,
 };
 use posto_engine::media::files::page_media;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -86,7 +86,7 @@ pub enum ImageTarget {
 pub enum FormLayout {
     /// One field under another.
     Page,
-    /// As many columns as fit, for the props on a component's card.
+    /// Names and values, for the props on a component.
     Card,
 }
 
@@ -97,6 +97,9 @@ pub struct Hint {
     /// The text is a JavaScript expression.
     pub expression: bool,
     pub read_only: bool,
+    /// The component needs it, though the form has no control of its own for
+    /// its type and so doesn't check it.
+    pub required: bool,
 }
 
 pub struct FieldForm {
@@ -115,6 +118,10 @@ pub struct FieldForm {
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
+    /// The props a component is given, for [`FormLayout::Card`].
+    given: HashSet<String>,
+    /// Optional props shown though they're empty, in [`FormLayout::Card`].
+    revealed: HashSet<String>,
     _site: Subscription,
 }
 
@@ -153,6 +160,8 @@ impl FieldForm {
             showing: None,
             controls: HashMap::new(),
             previous: HashMap::new(),
+            given: HashSet::new(),
+            revealed: HashSet::new(),
             _site: subscription,
         };
         this.refresh(cx);
@@ -173,6 +182,24 @@ impl FieldForm {
 
     pub fn form(&self) -> &Form {
         &self.form
+    }
+
+    pub fn set_given(&mut self, given: HashSet<String>) {
+        self.given = given;
+    }
+
+    /// Whether a component has this prop, whatever a control shows without it.
+    pub fn is_given(&self, name: &str) -> bool {
+        self.given.contains(name)
+    }
+
+    pub fn rows(&self) -> Rc<[FieldRow]> {
+        self.rows.clone()
+    }
+
+    /// Whether it's a list of names and values.
+    pub(super) fn is_property_list(&self) -> bool {
+        self.layout == FormLayout::Card
     }
 
     /// The values here that couldn't be saved, by file: this form's, called
@@ -244,6 +271,27 @@ impl FieldForm {
         self.edit(cx, |form| form.set_image(path, image));
     }
 
+    /// Asks for another image for a field, by its name.
+    pub fn pick_image(&self, name: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|row| row.name == name) else {
+            return;
+        };
+        let target = match &row.control {
+            Control::Image(image) => image.media.clone().map(|media| ImageTarget::Media {
+                media,
+                source: image.cdn_source.clone(),
+            }),
+            Control::ImageLibraryReference { library, .. } => {
+                Some(ImageTarget::Library(library.clone()))
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            let request = self.image_request(row, target, !is_blank(&row.control), cx);
+            cx.emit(FormEvent::PickImage(Box::new(request)));
+        }
+    }
+
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -280,17 +328,17 @@ impl FieldForm {
             .map(|action| self.action(row, &id, action, cx))
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
-        let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
+        if self.is_property_list() && row.path.len() == 1 {
+            let actions = open.flatten().into_iter().chain(actions).collect();
+            return property(row, self.is_needed(row), control, actions, cx);
+        }
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
         v_flex()
             .gap_1()
             .when_some(shown, |shell, (_, scroll)| {
                 shell.relative().child(scroll_here(scroll))
             })
-            .map(|shell| match self.layout {
-                FormLayout::Card if !wide && row.path.len() == 1 => shell.flex_1().min_w(px(180.)),
-                _ => shell.w_full(),
-            })
+            .w_full()
             .children(row.label.clone().map(|label| {
                 h_flex()
                     .gap_1()
@@ -326,16 +374,7 @@ impl FieldForm {
                             .child(text.clone())
                     }),
             )
-            .children(row.error.clone().map(|error| {
-                let error = match row.unsaved {
-                    true => format!("Not saved: {error}"),
-                    false => error,
-                };
-                div()
-                    .text_xs()
-                    .text_color(cx.color(Token::TextError))
-                    .child(error)
-            }))
+            .children(error_text(row, cx))
             .children(row.hint.clone().map(|hint| {
                 div()
                     .text_xs()
@@ -870,6 +909,9 @@ impl Render for FieldForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.previous = std::mem::take(&mut self.controls);
         let rows = self.rows.clone();
+        if self.is_property_list() {
+            return self.property_list(&rows, window, cx);
+        }
         let children: Vec<_> = rows
             .iter()
             .filter(|row| !self.only_editable || !is_fixed(row))
@@ -880,17 +922,154 @@ impl Render for FieldForm {
             .collect();
         // What nothing claimed belonged to a field that's gone.
         self.previous.clear();
-        match self.layout {
-            FormLayout::Page => v_flex().w_full().gap_3().children(children),
-            FormLayout::Card => h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_start()
-                .gap_x_3()
-                .gap_y_2()
-                .children(children),
-        }
+        v_flex().w_full().gap_3().children(children)
     }
+}
+
+impl FieldForm {
+    fn is_needed(&self, row: &FieldRow) -> bool {
+        row.required || self.hints.get(&row.key).is_some_and(|hint| hint.required)
+    }
+
+    /// Each prop on a line, pictures first. Optional ones without a value are
+    /// only named, and added with a click.
+    fn property_list(
+        &mut self,
+        rows: &Rc<[FieldRow]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (shown, hidden): (Vec<_>, Vec<_>) = rows.iter().partition(|row| {
+            let needed = self.is_needed(row) || row.error.is_some();
+            let given = match row.control {
+                Control::Boolean { .. } => self.is_given(&row.name),
+                _ => !is_blank(&row.control),
+            };
+            let wanted = needed || given;
+            wanted || self.revealed.contains(&row.key)
+        });
+        // One that's emptied while it's edited doesn't go away.
+        self.revealed
+            .extend(shown.iter().map(|row| row.key.clone()));
+        let picture = |row: &&FieldRow| {
+            matches!(
+                row.control,
+                Control::Image(_) | Control::ImageLibraryReference { .. }
+            )
+        };
+        let (pictures, rest): (Vec<_>, Vec<_>) = shown.into_iter().partition(picture);
+        let children: Vec<_> = (pictures.into_iter().chain(rest))
+            .map(|row| self.row(row, row.key.clone(), window, cx))
+            .collect();
+        self.previous.clear();
+        let muted = cx.color(Token::TextMuted);
+        let add = (!hidden.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(div().w(LABEL).text_xs().text_color(muted).child("Add"))
+                .children(hidden.into_iter().map(|row| {
+                    let key = row.key.clone();
+                    let label = field_label(row).to_string();
+                    Button::new(SharedString::from(format!("reveal-{key}")))
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .accessibility_label(format!("Add {label}"))
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.revealed.insert(key.clone());
+                            cx.notify();
+                        }))
+                }))
+        });
+        v_flex().w_full().gap_2().children(children).children(add)
+    }
+}
+
+/// How wide the names of props are.
+const LABEL: Pixels = px(84.);
+
+fn is_blank(control: &Control) -> bool {
+    match control {
+        Control::Text { value, .. }
+        | Control::LongText { value }
+        | Control::Date { value, .. }
+        | Control::Unsupported { value } => value.is_empty(),
+        Control::Number { text, .. } => text.is_empty(),
+        Control::Select { value, .. } | Control::Reference { value, .. } => value.is_none(),
+        Control::Image(image) => image.value.is_empty(),
+        Control::ImageLibraryReference { value, .. } => value.is_none(),
+        Control::List(list) => list.items.is_empty(),
+        Control::Boolean { checked } => !checked,
+        Control::Object { children } => children.iter().all(|row| is_blank(&row.control)),
+    }
+}
+
+/// What's wrong with a field's value, and whether that keeps it out of the file.
+fn error_text(row: &FieldRow, cx: &App) -> Option<Div> {
+    let error = row.error.clone()?;
+    let error = match row.unsaved {
+        true => format!("Not saved: {error}"),
+        false => error,
+    };
+    let danger = cx.color(Token::TextError);
+    Some(div().text_xs().text_color(danger).child(error))
+}
+
+/// A prop's name beside its value, and what's wrong with it below.
+fn property(
+    row: &FieldRow,
+    needed: bool,
+    control: AnyElement,
+    actions: Vec<Button>,
+    cx: &App,
+) -> AnyElement {
+    let notes = [
+        (&row.inherited, cx.color(Token::TextMuted)),
+        (&row.description, cx.color(Token::TextMuted)),
+        (&row.hint, cx.color(Token::TextWarning)),
+    ];
+    let notes = notes.into_iter().filter_map(|(note, color)| {
+        let note = note.clone()?;
+        Some(div().text_xs().text_color(color).child(note))
+    });
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_1()
+        .child(
+            h_flex()
+                .flex_none()
+                .w(LABEL)
+                .min_h(px(32.))
+                .text_xs()
+                .text_color(cx.color(Token::TextMuted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(field_label(row).to_string()),
+                )
+                .when(needed, |label| {
+                    label.child(
+                        div()
+                            .pl_0p5()
+                            .text_color(cx.color(Token::TextError))
+                            .child("*"),
+                    )
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(control)
+                .children(notes)
+                .children(error_text(row, cx)),
+        )
+        .children(actions)
+        .into_any_element()
 }
 
 /// Scrolls to where it's drawn, a little below the top.

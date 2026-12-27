@@ -103,7 +103,7 @@ the source of each top-level block and of what's between them:
 for each file (`ProjectAdapter::body_syntax`), with the shortcodes the site has.
 When a file is renamed or the shortcodes change, `BodyEditor` reads the body again.
 
-Shortcodes are components like those in MDX: the same nodes, cards, props and
+Shortcodes are components like those in MDX: the same nodes, rows, props and
 insert menu, from the same `ComponentSchemaSource`. `TagForm` says how the tag is
 written, and `posto_core::shortcodes` reads and writes those that aren't JSX. A
 shortcode the site doesn't have stays opaque.
@@ -113,6 +113,27 @@ of. A file that has one opens as text, with a notice.
 
 `tests/corpus/` has bodies as Hugo, Jekyll, Eleventy and Astro sites write them.
 Editing any text in one may change nothing else.
+
+While a block with components in it is merged, a character stands in for each of
+those that weren't edited (`markdown/stand_ins.rs`). The merge can't change them
+then, so moving one only changes where it is.
+
+## Components in the body
+
+`rich_text/components` draws every component as a row, and those that another
+holds as a list of rows. What a row says may only come from what's known of any
+component, never from what its props are called or how its site is styled:
+
+- Its label is the first required prop declared as plain text (`editor/facts.rs`).
+  Other props are shown by name. A picture comes from a prop that takes images.
+- It's drawn as a container if it holds components, or if it's empty and holds
+  some elsewhere on the site. `editor/usage.rs` counts that in the site's MDX,
+  which is also where the suggestions for what to add in it come from.
+
+"/" in the text opens a menu of blocks and components (`rich_text/view/slash.rs`,
+with its items from `editor/slash.rs`). Typing never replaces a selected
+component. A component that's moved keeps its `NodeId`, and with that its form
+and whether it's open.
 
 ## Preview and overlays
 

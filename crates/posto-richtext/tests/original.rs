@@ -2,6 +2,7 @@
 
 use posto_core::shortcodes::Content;
 use posto_core::{ComponentSyntax, TemplateSyntax};
+use posto_richtext::commands::media::body_node_move_transaction;
 use posto_richtext::document::LoadedBody;
 use posto_richtext::markdown::{clear_component_raw, parse, serialize_with, BodySyntax};
 use posto_richtext::model::Node;
@@ -156,6 +157,152 @@ fn moved_removed_and_added_blocks() {
     );
     assert_eq!(change(&|blocks| blocks.truncate(1)), "# A\n\n[r]: /u\n");
     assert_eq!(change(&|blocks| blocks.clear()), "");
+}
+
+/// However a component is written, moving it to another place among the others
+/// in its container is all that changes.
+#[test]
+fn a_component_moved_in_its_container_keeps_its_source() {
+    let first = "<Item name=\"One\">\nFirst.\n</Item>";
+    let second = "<Item\n  name=\"Two\"\n  roles={[\n    { title: 'Fellow' },\n  ]}\n>\n  Second,\n  on two lines.\n\n[Link](/two)\n\n</Item>";
+    let third = "<Item name=\"Three\" />";
+    let list = |items: [&str; 3]| {
+        format!(
+            "Before.\n\n<List>\n{}\n</List>\n\nAfter.\n",
+            items.join("\n\n")
+        )
+    };
+    let mut editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+    let doc = editor.state.doc.clone();
+    let start = doc.content[0].node_size() + 2;
+    let items = &doc.content[1].content[0].content;
+    let source = start + items[0].node_size();
+    let moved = body_node_move_transaction(&editor.state, source, start, true).unwrap();
+    let before = editor.state.clone();
+    editor.state = editor.state.apply(moved);
+    assert_eq!(editor.save(), list([second, first, third]));
+    editor.state = before;
+    let end = source + items[1].node_size() + items[2].node_size();
+    let moved = body_node_move_transaction(&editor.state, source, end, true).unwrap();
+    editor.state = editor.state.apply(moved);
+    assert_eq!(editor.save(), list([first, third, second]));
+}
+
+/// The same with everything in the container indented, whatever is between the
+/// components in it.
+#[test]
+fn a_moved_component_keeps_its_indentation() {
+    let first = "  <Item name=\"One\">\n    First,\n    on two lines.\n  </Item>";
+    let second = "  <Item\n    name=\"Two\"\n  >\n    Second with a [link](/two)\n  </Item>";
+    let third = "  <Item name=\"Three\">Third</Item>";
+    for between in ["\n", "\n\n", "\n  \n"] {
+        let list = |items: [&str; 3]| format!("<List>\n{}\n</List>\n", items.join(between));
+        let editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+        let start = 2;
+        let items = editor.state.doc.content[0].content[0].content.clone();
+        let size = |index: usize| items[index].node_size();
+        let last = start + size(0) + size(1);
+        let moves = [
+            (last, start, [third, first, second]),
+            (start, last + size(2), [second, third, first]),
+            (start + size(0), start, [second, first, third]),
+        ];
+        for (source, target, expected) in moves {
+            let mut editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+            let moved = body_node_move_transaction(&editor.state, source, target, true);
+            editor.state = editor.state.apply(moved.unwrap());
+            assert_eq!(editor.save(), list(expected), "between {between:?}");
+        }
+    }
+}
+
+/// An edit in one component leaves the source of the others alone, wherever
+/// they're moved to after it.
+#[test]
+fn an_edit_and_a_move_leave_other_components_alone() {
+    let item = |n: usize| {
+        format!("  <Item\n    name=\"n{n}\"\n    role=\"r\"\n  >\n    Text {n}.\n\n    ```python\n    if a:\n        b\n    ```\n  </Item>")
+    };
+    // A tab anywhere made this looser once.
+    for other in [
+        "",
+        "\n\n  <Code>\n    ```js\n    \tif (a) b();\n    ```\n  </Code>",
+    ] {
+        let source = format!(
+            "<List>\n{}\n\n{}\n\n{}{other}\n</List>\n",
+            item(1),
+            item(2),
+            item(3)
+        );
+        let mut editor = Editor::open(&source, &BodySyntax::MDX);
+        editor.replace("Text 1", "Edited 1");
+        editor.save();
+        let items = editor.state.doc.content[0].content[0].content.clone();
+        let second = 2 + items[0].node_size();
+        let moved = body_node_move_transaction(&editor.state, second, 2, true).unwrap();
+        editor.state = editor.state.apply(moved);
+        let saved = editor.save();
+        assert!(
+            saved.starts_with(&format!("<List>\n{}\n", item(2))),
+            "{saved}"
+        );
+        assert!(saved.contains(&item(3)), "{saved}");
+        assert!(
+            saved.contains(other) && saved.contains("Edited 1."),
+            "{saved}"
+        );
+    }
+}
+
+/// MDX can't read a closing tag right behind text when the opening one is on
+/// a line of its own.
+#[test]
+fn a_closing_tag_stays_on_its_line() {
+    let body = "<List>\n  Some text.\n  <Item />\n</List>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let slot = editor.state.doc.content[0].content[0].clone();
+    let item = 2 + slot.content[0].node_size();
+    let mut tr = editor.state.tr();
+    tr.delete(item, item + slot.content[1].node_size()).unwrap();
+    editor.state = editor.state.apply(tr);
+    let saved = editor.save();
+    assert!(
+        saved.ends_with("\n</List>\n") && saved.contains("Some text."),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_list_in_a_component_with_text_before_it_opens() {
+    let body = "<Card>\nOne.\n\nTwo.\n\n- a\n- b\n</Card>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    assert!(editor.body.loss().is_none());
+    editor.replace("Two", "Three");
+    assert_eq!(editor.save(), body.replace("Two", "Three"));
+}
+
+#[test]
+fn undo_brings_back_an_import() {
+    let body = "import A from './A.astro';\nimport B from './B.astro';\n\n<A />\n\n<B />\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let before = editor.state.clone();
+    let size = editor.state.doc.content[0].node_size();
+    let mut tr = editor.state.tr();
+    tr.delete(0, size).unwrap();
+    editor.state = editor.state.apply(tr);
+    assert!(!editor.save().contains("import A"));
+    editor.state = before.clone();
+    assert_eq!(editor.save(), body);
+    // One that the text has itself by then isn't written twice.
+    let mut tr = before.tr();
+    tr.delete(0, size).unwrap();
+    editor.state = before.apply(tr);
+    editor.save();
+    let own = "import A from './other.astro';\n\n<A />\n";
+    assert_eq!(
+        editor.body.imports.compose(own).matches("import A").count(),
+        1
+    );
 }
 
 #[test]

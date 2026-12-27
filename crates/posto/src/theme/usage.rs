@@ -42,8 +42,9 @@ const FORBIDDEN: &[(&str, &str)] = &[
 ];
 
 /// All that's for the app to take from gpui-kit's theme. The rest are colors
-/// and sizes that have a name here.
-const FROM_THE_KIT: &[&str] = &["font_family", "mono_font_family", "input"];
+/// and sizes that have a name here. `accent` is behind the row of a menu that one is
+/// at, which `kit::hover` makes sure is seen.
+const FROM_THE_KIT: &[&str] = &["font_family", "mono_font_family", "input", "accent"];
 
 fn check(path: &Path, name: &str, problems: &mut Vec<String>) {
     let text = std::fs::read_to_string(path).unwrap();

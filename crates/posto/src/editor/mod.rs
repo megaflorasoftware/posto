@@ -2,11 +2,14 @@
 
 mod body;
 mod components;
+mod facts;
 mod filename;
 mod find;
 mod host;
 mod props;
+mod slash;
 mod toolbar;
+mod usage;
 
 use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout, MediaReference};

@@ -80,6 +80,8 @@ impl PropsForm {
         props: &[MdxProp],
         cx: &mut Context<Self>,
     ) {
+        let given = props.iter().map(|prop| prop.name.clone()).collect();
+        self.form.update(cx, |form, _| form.set_given(given));
         let rows = prop_rows(schema, props, self.tag);
         let values = prop_values(&rows, props, self.tag);
         // An expression that isn't complete yet is in the form alone.
@@ -90,11 +92,14 @@ impl PropsForm {
             return;
         }
         let fields: Vec<Field> = rows.iter().map(|row| row.field.clone()).collect();
+        let declared = schema.map_or(&[][..], |schema| &schema.fields);
         let hints = rows.iter().map(|row| {
+            let field = declared.iter().find(|field| field.name == row.field.name);
             let hint = Hint {
                 placeholder: row.declared.clone(),
                 expression: row.is_expression(),
                 read_only: row.is_read_only(),
+                required: field.is_some_and(|field| field.required == Some(true)),
             };
             (row.field.name.clone(), hint)
         });
@@ -115,6 +120,10 @@ impl PropsForm {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    pub fn fields(&self) -> &Entity<FieldForm> {
+        &self.form
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
