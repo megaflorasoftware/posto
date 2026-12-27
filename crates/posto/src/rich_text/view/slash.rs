@@ -260,7 +260,7 @@ impl RichText {
                 .h(ROW)
                 .px_2()
                 .gap_2()
-                .rounded(cx.radius_row())
+                .rounded(cx.radius())
                 .role(Role::MenuItem)
                 .aria_label(item.label.clone())
                 .aria_selected(index == slash.chosen)

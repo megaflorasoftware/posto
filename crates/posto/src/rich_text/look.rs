@@ -5,7 +5,7 @@ use super::text_block::TextMetrics;
 use crate::theme::{default_font, hsla, ActiveColors as _, Align, Color, Line, Part, Style, Token};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
-use posto_richtext::model::Node;
+use posto_richtext::model::{Node, NodeKind};
 
 const BODY_SIZE: Pixels = px(15.);
 /// Times the size of the text.
@@ -39,6 +39,15 @@ pub(super) struct TextStyle {
 }
 
 impl TextStyle {
+    /// The same for a box inside of what this is in, which is as the page.
+    pub fn on_page(&self, cx: &App) -> Self {
+        let mut style = self.clone();
+        if style.below.take().is_some() {
+            style.color = body(cx).color;
+        }
+        style
+    }
+
     /// A color for text in here, or that of the rest of it if that couldn't be read.
     fn readable(&self, wanted: Hsla) -> Hsla {
         match self.below {
@@ -161,6 +170,16 @@ pub(super) fn heading(node: &Node, around: &TextStyle, cx: &App) -> TextStyle {
         look.line_height.unwrap_or(line / size),
     );
     style
+}
+
+/// How high a line is at the start of a block's content.
+pub(super) fn first_line(parent: &Node, style: &TextStyle, cx: &App) -> Pixels {
+    match parent.content.first() {
+        Some(first) if first.kind == NodeKind::Heading => {
+            heading(first, style, cx).metrics.line_height
+        }
+        _ => style.metrics.line_height,
+    }
 }
 
 /// What's behind text, once that is solid.
@@ -455,6 +474,9 @@ mod tests {
                 Node::new(NodeKind::Heading, attrs, Vec::new())
             };
             assert!(reads(heading(&node(1), &style, cx).color, dark));
+            // A box in there is as the page again.
+            let own = style.on_page(cx);
+            assert_eq!((own.color, own.below), (body(cx).color, None));
             for (code, link) in [(false, true), (true, false)] {
                 let marks = Marked {
                     code,

@@ -3,7 +3,7 @@
 
 use super::parts::Part;
 use crate::rich_text::document::Frame;
-use crate::rich_text::look::TextStyle;
+use crate::rich_text::look::{self, TextStyle};
 use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -11,6 +11,7 @@ use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{Node, NodeKind};
 use serde_json::Value;
 
+/// Of a row's title.
 const LINE: Pixels = px(24.);
 /// How far from a row's edge a press puts the caret beside it.
 const EDGE: Pixels = px(5.);
@@ -30,10 +31,16 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> AnyElement {
         let part = self.part(node, position, window, cx);
-        if part.is_container() {
-            return self.container(&part, style, window, cx);
-        }
-        let row = self.row(&part, true, style, window, cx);
+        let own = style.on_page(cx);
+        let row = match part.is_container() {
+            // On something else than the page, it needs a page of its own.
+            true if style.below.is_some() => {
+                let inner = self.container(&part, &own, window, cx);
+                div().p_2().child(inner).into_any_element()
+            }
+            true => return self.container(&part, style, window, cx),
+            false => self.row(&part, true, Ends::BOTH, &own, window, cx),
+        };
         list([row], cx).into_any_element()
     }
 
@@ -45,7 +52,7 @@ impl Frame<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let form = self.form(part, window, cx);
+        let form = self.form(part, Ends::BOTH, window, cx);
         let slots = self.slots(part, style, window, cx);
         let (border, ring) = (
             cx.color(Token::BackgroundModifierBorder),
@@ -56,7 +63,7 @@ impl Frame<'_> {
             .gap_2()
             .child(part.heading(true, cx))
             .child(div().flex_1())
-            .child(self.values(part, cx));
+            .child(self.values(part, LINE, cx));
         let header = h_flex()
             .relative()
             .w_full()
@@ -146,7 +153,14 @@ impl Frame<'_> {
                         let inner = self.container(&part, style, window, cx);
                         div().p_2().child(inner).into_any_element()
                     }
-                    false => self.row(&part, !alike, style, window, cx),
+                    false => {
+                        let next = slot.content.get(index + 1);
+                        let ends = Ends {
+                            first: rows.is_empty(),
+                            last: !next.is_some_and(|next| is_component(next)),
+                        };
+                        self.row(&part, !alike, ends, style, window, cx)
+                    }
                 };
                 let end = position + child.node_size();
                 let last = index + 1 == slot.content.len();
@@ -175,13 +189,19 @@ impl Frame<'_> {
         &self,
         part: &Part,
         named: bool,
+        ends: Ends,
         style: &TextStyle,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let id = part.target.id;
         let open = self.unfolded.contains(&id);
-        let form = self.form(part, window, cx);
+        // It's below the title, so never at the top.
+        let below = Ends {
+            first: false,
+            ..ends
+        };
+        let form = self.form(part, below, window, cx);
         let headed = named || part.facts.label.is_some() || !part.takes_content();
         let text = part
             .takes_content()
@@ -195,7 +215,12 @@ impl Frame<'_> {
         // Themes have a solid color for what's chosen in a list, which the row's quiet
         // text and what's in it may not be readable on.
         let tint = cx.color(Token::InteractiveAccent).opacity(0.08);
-        let values = self.values(part, cx);
+        // Beside its text, the rest is level with the first line of that.
+        let height = match part.node.content.first() {
+            Some(slot) if !headed => look::first_line(slot, style, cx),
+            _ => LINE,
+        };
+        let values = self.values(part, height, cx);
         // What takes drops beside the component. Its text takes them itself.
         let header = |element: Div| {
             let record = self.nodes.record(part.position, true);
@@ -227,7 +252,7 @@ impl Frame<'_> {
             .id(part.key("row"))
             .relative()
             .w_full()
-            .when(part.selected, |row| row.bg(tint))
+            .when(part.selected, |row| ends.round(row.bg(tint), cx))
             .when(part.dragged, |row| row.opacity(0.4))
             .child(self.nodes.record(part.position, false))
             .child(
@@ -238,7 +263,7 @@ impl Frame<'_> {
                     .px_2()
                     .py_1p5()
                     .child({
-                        let grip = h_flex().h(LINE).child(part.grip(cx));
+                        let grip = h_flex().h(height).child(part.grip(cx));
                         if headed {
                             grip
                         } else {
@@ -254,18 +279,24 @@ impl Frame<'_> {
                             .child(line)
                             .children(below),
                     )
-                    .child(h_flex().h(LINE).child(part.menu())),
+                    .child(h_flex().h(height).child(part.menu())),
             )
-            .children(form);
+            .children(form)
+            .when(part.selected, |row| {
+                // Over the row, whose size stays as it is.
+                let ring = div().absolute().inset_0().border_1();
+                let color = cx.color(Token::BackgroundModifierBorderFocus);
+                row.child(ends.round(ring.border_color(color), cx))
+            });
         self.pressable(part, row).into_any_element()
     }
 
     /// A component's props on one line, while it's closed.
-    fn values(&self, part: &Part, cx: &App) -> Div {
+    fn values(&self, part: &Part, height: Pixels, cx: &App) -> Div {
         let open = self.unfolded.contains(&part.target.id);
         h_flex()
             .min_w_0()
-            .h(LINE)
+            .h(height)
             .gap_1()
             .text_xs()
             .text_color(cx.color(Token::TextMuted))
@@ -326,23 +357,50 @@ impl Frame<'_> {
     }
 
     /// A component's form, when it's open. Its clicks and menus are its own.
-    fn form(&self, part: &Part, window: &mut Window, cx: &mut App) -> Option<Div> {
+    fn form(&self, part: &Part, ends: Ends, window: &mut Window, cx: &mut App) -> Option<Div> {
         if !self.unfolded.contains(&part.target.id) {
             return None;
         }
         let form = (self.host).card_form(part.target.clone(), &part.node, window, cx)?;
-        Some(
-            div()
-                .w_full()
-                .cursor_default()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .p_3()
-                .bg(cx.color(Token::BackgroundPrimaryAlt))
-                .border_t_1()
-                .border_color(cx.color(Token::BackgroundModifierBorder))
-                .child(form),
-        )
+        let form = div()
+            .w_full()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .p_3()
+            .bg(cx.color(Token::BackgroundPrimaryAlt))
+            .border_t_1()
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .child(form);
+        Some(ends.round(form, cx))
+    }
+}
+
+/// Which rows of a list its corners are at. What's behind those is as round, since
+/// a list only cuts off what's outside of it in a straight line.
+#[derive(Clone, Copy)]
+struct Ends {
+    first: bool,
+    last: bool,
+}
+
+impl Ends {
+    const BOTH: Self = Self {
+        first: true,
+        last: true,
+    };
+
+    fn round<E: Styled>(self, element: E, cx: &App) -> E {
+        // Inside of the list's border.
+        let radius = (cx.radius() - px(1.)).max(px(0.));
+        let element = match self.first {
+            true => element.rounded_t(radius),
+            false => element,
+        };
+        match self.last {
+            true => element.rounded_b(radius),
+            false => element,
+        }
     }
 }
 
