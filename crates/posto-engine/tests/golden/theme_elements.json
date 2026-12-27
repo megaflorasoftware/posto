@@ -1,0 +1,422 @@
+[
+  {
+    "css": "h1 { font: italic 600 2em/1.1 'A B', Georgia, serif }",
+    "element": "h1",
+    "property": "font-family",
+    "value": "\"??\", \"??\", sans-serif"
+  },
+  {
+    "css": "h1 { font: italic 600 2em/1.1 'A B', Georgia, serif }",
+    "element": "h1",
+    "property": "font-size",
+    "value": "25.888px"
+  },
+  {
+    "css": "h1 { font: italic 600 2em/1.1 'A B', Georgia, serif }",
+    "element": "h1",
+    "property": "font-weight",
+    "value": "700"
+  },
+  {
+    "css": "h1 { font: italic 600 2em/1.1 'A B', Georgia, serif }",
+    "element": "h1",
+    "property": "line-height",
+    "value": "31.0656px"
+  },
+  {
+    "css": "h1 { font: italic 600 2em/1.1 'A B', Georgia, serif }",
+    "element": "h1",
+    "property": "font-style",
+    "value": "normal"
+  },
+  {
+    "css": "body { --h2-size: 1.5rem }",
+    "element": "h2",
+    "property": "font-size",
+    "value": "24px"
+  },
+  {
+    "css": "body { --h2-size: calc(1em + 4px) }",
+    "element": "h2",
+    "property": "font-size",
+    "value": "20px"
+  },
+  {
+    "css": "body { --h2-size: clamp(1em, 3em, 40px) }",
+    "element": "h2",
+    "property": "font-size",
+    "value": "40px"
+  },
+  {
+    "css": "body { --font-text-size: 20px }",
+    "element": "h3",
+    "property": "font-size",
+    "value": "26.36px"
+  },
+  {
+    "css": ".markdown-preview-view h3 { font-size: larger }",
+    "element": "h3",
+    "property": "font-size",
+    "value": "19.2px"
+  },
+  {
+    "css": ".markdown-preview-view h3 { font-size: 150% }",
+    "element": "h3",
+    "property": "font-size",
+    "value": "24px"
+  },
+  {
+    "css": "body { --h1-weight: 0 }",
+    "element": "h1",
+    "property": "font-weight",
+    "value": "400"
+  },
+  {
+    "css": "strong { font-weight: bolder }",
+    "element": "bold",
+    "property": "font-weight",
+    "value": "700"
+  },
+  {
+    "css": "body { --bold-modifier: 100; --font-weight: 300 }",
+    "element": "bold",
+    "property": "font-weight",
+    "value": "400"
+  },
+  {
+    "css": "body { --font-text-theme: 'X', 'Y Z' }",
+    "element": "paragraph",
+    "property": "font-family",
+    "value": "\"??\", X, \"Y Z\", sans-serif"
+  },
+  {
+    "css": "body { --line-height-normal: 1.8 }",
+    "element": "paragraph",
+    "property": "line-height",
+    "value": "28.8px"
+  },
+  {
+    "css": "p { line-height: 150% }",
+    "element": "bold",
+    "property": "line-height",
+    "value": "24px"
+  },
+  {
+    "css": "body { --p-spacing: 1.25em }",
+    "element": "paragraph",
+    "property": "margin-bottom",
+    "value": "20px"
+  },
+  {
+    "css": "p { margin-block: 3px 5px }",
+    "element": "paragraph",
+    "property": "margin-bottom",
+    "value": "16px"
+  },
+  {
+    "css": "body { --p-spacing: 10px }",
+    "element": "h2",
+    "property": "margin-top",
+    "value": "25px"
+  },
+  {
+    "css": ".markdown-rendered h2 { margin: 1em 0 }",
+    "element": "h2",
+    "property": "margin-top",
+    "value": "40px"
+  },
+  {
+    "css": "body { --file-line-width: 40rem }",
+    "element": "text",
+    "property": "max-width",
+    "value": "640px"
+  },
+  {
+    "css": "body { --bold-color: red }",
+    "element": "bold",
+    "property": "color",
+    "value": "#ff0000ff"
+  },
+  {
+    "css": ".markdown-rendered p > em { color: color-mix(in srgb, currentcolor, red) }",
+    "element": "italic",
+    "property": "color",
+    "value": "#ed6d6dff"
+  },
+  {
+    "css": "blockquote p { color: teal }",
+    "element": "quote-text",
+    "property": "color",
+    "value": "#008080ff"
+  },
+  {
+    "css": "body { --blockquote-color: teal }",
+    "element": "quote-text",
+    "property": "color",
+    "value": "#008080ff"
+  },
+  {
+    "css": "body { --blockquote-font-style: italic }",
+    "element": "quote-text",
+    "property": "font-style",
+    "value": "italic"
+  },
+  {
+    "css": "body { --blockquote-border-thickness: 5px }",
+    "element": "quote",
+    "property": "border-left-width",
+    "value": "5px"
+  },
+  {
+    "css": ".markdown-rendered blockquote { border: none }",
+    "element": "quote",
+    "property": "border-left-width",
+    "value": "0px"
+  },
+  {
+    "css": ".markdown-rendered blockquote { border-left: thick dashed #123456 }",
+    "element": "quote",
+    "property": "border-left-width",
+    "value": "5px"
+  },
+  {
+    "css": ".markdown-rendered blockquote { border-left: thick dashed #123456 }",
+    "element": "quote",
+    "property": "border-left-color",
+    "value": "#123456ff"
+  },
+  {
+    "css": ".markdown-rendered blockquote { background: url(a.png) no-repeat, #abc }",
+    "element": "quote",
+    "property": "background-color",
+    "value": "#aabbccff"
+  },
+  {
+    "css": ".markdown-rendered blockquote { background: var }",
+    "element": "quote",
+    "property": "background-color",
+    "value": "#00000000"
+  },
+  {
+    "css": ".markdown-rendered blockquote { background: #abc; background-color: }",
+    "element": "quote",
+    "property": "background-color",
+    "value": "#aabbccff"
+  },
+  {
+    "css": "h2 { border-bottom: 1px solid }",
+    "element": "h2",
+    "property": "border-bottom-width",
+    "value": "1px"
+  },
+  {
+    "css": "h2 { border-bottom: 1px solid; color: #345 }",
+    "element": "h2",
+    "property": "border-bottom-color",
+    "value": "#dadadaff"
+  },
+  {
+    "css": "h2 { border-width: 1px 2px 3px; border-style: solid }",
+    "element": "h2",
+    "property": "border-bottom-width",
+    "value": "3px"
+  },
+  {
+    "css": "h2 { border-width: 1px 2px 3px; border-style: solid }",
+    "element": "h2",
+    "property": "border-left-width",
+    "value": "2px"
+  },
+  {
+    "css": "h2 { border-bottom: 1px solid red blue }",
+    "element": "h2",
+    "property": "border-bottom-width",
+    "value": "0px"
+  },
+  {
+    "css": "h2 { text-align: center }",
+    "element": "h2",
+    "property": "text-align",
+    "value": "center"
+  },
+  {
+    "css": "h2 { border-top-left-radius: 0; border-radius: 1em 2px }",
+    "element": "h2",
+    "property": "border-top-left-radius",
+    "value": "23.392px"
+  },
+  {
+    "css": "body { --radius-s: 0 }",
+    "element": "code",
+    "property": "border-top-left-radius",
+    "value": "0px"
+  },
+  {
+    "css": "body { --radius-s: 0px }",
+    "element": "code",
+    "property": "border-top-left-radius",
+    "value": "0px"
+  },
+  {
+    "css": "body { --code-size: 90% }",
+    "element": "code",
+    "property": "font-size",
+    "value": "14.4px"
+  },
+  {
+    "css": ".markdown-rendered pre { border: 1px solid #111 }",
+    "element": "code-block",
+    "property": "border-top-width",
+    "value": "1px"
+  },
+  {
+    "css": "a { text-decoration: none } .external-link { text-decoration: none }",
+    "element": "link",
+    "property": "text-decoration-line",
+    "value": "none"
+  },
+  {
+    "css": "a { text-decoration: none }",
+    "element": "link",
+    "property": "text-decoration-line",
+    "value": "underline"
+  },
+  {
+    "css": "tr:nth-child(2n) td { background: #eee }",
+    "element": "second-cell",
+    "property": "background-color",
+    "value": "#eeeeeeff"
+  },
+  {
+    "css": "tr:nth-child(2n) { background: #eee }",
+    "element": "second-row",
+    "property": "background-color",
+    "value": "#00000000"
+  },
+  {
+    "css": "tr:nth-child(2n) { background: #eee }",
+    "element": "first-row",
+    "property": "background-color",
+    "value": "#00000000"
+  },
+  {
+    "css": "body { --table-row-alt-background: #eee }",
+    "element": "first-row",
+    "property": "background-color",
+    "value": "#eeeeeeff"
+  },
+  {
+    "css": "thead { background: #eee }",
+    "element": "header-row",
+    "property": "background-color",
+    "value": "#00000000"
+  },
+  {
+    "css": ".markdown-rendered th { font-weight: lighter }",
+    "element": "header-cell",
+    "property": "font-weight",
+    "value": "100"
+  },
+  {
+    "css": "hr { border-top: 3px dotted red !important }",
+    "element": "rule",
+    "property": "border-top-width",
+    "value": "3px"
+  },
+  {
+    "css": "hr { border-top: 3px dotted red !important }",
+    "element": "rule",
+    "property": "border-top-color",
+    "value": "#ff0000ff"
+  },
+  {
+    "css": "button { background: tomato }",
+    "element": "button",
+    "property": "background-color",
+    "value": "#333333ff"
+  },
+  {
+    "css": "button:not(.clickable-icon) { background: tomato }",
+    "element": "button",
+    "property": "background-color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": "button:not(.clickable-icon) { background: tomato }",
+    "element": "main-button",
+    "property": "background-color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": "button.mod-cta:hover { background: tomato }",
+    "element": "main-button",
+    "property": "background-color",
+    "value": "#8a5cf5ff"
+  },
+  {
+    "css": "button { border-radius: 99px }",
+    "element": "button",
+    "property": "border-top-left-radius",
+    "value": "99px"
+  },
+  {
+    "css": "input[type='text'], input[type='search'] { border: 0 }",
+    "element": "input",
+    "property": "border-top-width",
+    "value": "0px"
+  },
+  {
+    "css": "input:checked { background: tomato }",
+    "element": "checkbox",
+    "property": "background-color",
+    "value": "#8a5cf5ff"
+  },
+  {
+    "css": "input:not(:checked) { background: tomato }",
+    "element": "checkbox",
+    "property": "background-color",
+    "value": "#8a5cf5ff"
+  },
+  {
+    "css": ".menu { border-radius: inherit }",
+    "element": "menu",
+    "property": "border-top-left-radius",
+    "value": "0px"
+  },
+  {
+    "css": "li:has(> input:checked) { color: gray }",
+    "element": "done-task",
+    "property": "color",
+    "value": "#b3b3b3ff"
+  },
+  {
+    "css": "h1 + h2, .el-p + .el-h2 > h2 { color: tomato }",
+    "element": "h2",
+    "property": "color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": ".el-h1 ~ .el-h3 > :first-child { color: tomato }",
+    "element": "h3",
+    "property": "color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": ".markdown-rendered { & h4 { color: tomato } }",
+    "element": "h4",
+    "property": "color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": "[data-type=markdown] [class^=markdown] h4 { color: tomato }",
+    "element": "h4",
+    "property": "color",
+    "value": "#ff6347ff"
+  },
+  {
+    "css": "body { --a: 2em } h4 { padding-left: var(--a) }",
+    "element": "h4",
+    "property": "padding-left",
+    "value": "38.016px"
+  }
+]

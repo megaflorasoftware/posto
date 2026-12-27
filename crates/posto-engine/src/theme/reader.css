@@ -165,8 +165,7 @@ body {
   --code-padding-x: var(--size-4-5);
   --code-padding-y: var(--size-4-4);
   --code-inline-radius: var(--radius-s);
-  --code-inline-padding-x: 0.3em;
-  --code-inline-padding-y: 0.15em;
+  --code-inline-border-width: 0px;
   --blockquote-border-thickness: 2px;
   --blockquote-border-color: var(--interactive-accent);
   --blockquote-font-style: normal;
@@ -200,6 +199,8 @@ body {
   --table-row-alt-background: var(--table-background);
   --table-row-last-border-width: var(--table-border-width);
   --table-column-first-border-width: var(--table-border-width);
+  --table-column-alt-background: var(--table-background);
+  --background-modifier-form-field: var(--color-base-00);
   --input-radius: 5px;
   --input-border-width: var(--border-width);
   --input-font-weight: var(--font-normal);
@@ -305,6 +306,7 @@ body {
     calc(var(--accent-s) * 1.05),
     calc(var(--accent-l) * 1.29)
   );
+  --background-modifier-form-field: var(--color-base-25);
   --interactive-normal: var(--color-base-30);
   --interactive-hover: var(--color-base-35);
   --interactive-accent: var(--color-accent);
@@ -330,9 +332,6 @@ body {
   font-family: var(--font-interface);
   font-size: var(--font-ui-medium);
   line-height: var(--line-height-tight);
-}
-a:any-link {
-  text-decoration: underline;
 }
 th {
   font-weight: bold;
@@ -368,6 +367,12 @@ h6,
 .markdown-rendered ul {
   margin-block-start: var(--p-spacing);
   margin-block-end: var(--p-spacing);
+}
+.markdown-rendered
+  div:is(.el-blockquote, .el-p, .el-pre, .el-table, .el-ul, .el-ol)
+  + div
+  > :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: var(--heading-spacing);
 }
 h1,
 .markdown-rendered h1 {
@@ -453,7 +458,8 @@ a {
   font-size: var(--code-inline-size, var(--code-size));
   background-color: var(--code-inline-background, var(--code-background));
   border-radius: var(--code-inline-radius);
-  padding: var(--code-inline-padding-y) var(--code-inline-padding-x);
+  border: var(--code-inline-border-width) solid
+    var(--code-inline-border-color, var(--code-border-color));
 }
 .markdown-rendered pre {
   padding: var(--code-padding-y) var(--code-padding-x);
@@ -538,10 +544,14 @@ hr,
   border-top-width: var(--table-header-border-width);
   border-color: var(--table-header-border-color);
 }
+.markdown-rendered thead tr > th:first-child,
+.markdown-rendered tbody tr > td:first-child {
+  border-left-width: var(--table-column-first-border-width);
+}
 .markdown-rendered tbody tr {
   background-color: var(--table-background);
 }
-.markdown-rendered tbody tr:nth-child(even) {
+.markdown-rendered tbody tr:nth-child(odd) {
   background-color: var(--table-row-alt-background);
 }
 .internal-embed img {

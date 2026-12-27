@@ -23,16 +23,28 @@ html
                       div.markdown-reading-view
                         div.markdown-preview-view.markdown-rendered.node-insert-event.is-readable-line-width.allow-fold-headings.show-indentation-guide.allow-fold-lists = page
                           div.markdown-preview-sizer.markdown-preview-section = text
+                            div.el-p
+                              p[dir=auto]
                             div.el-h1
                               h1[data-heading=x][dir=auto] = h1
+                            div.el-p
+                              p[dir=auto]
                             div.el-h2
                               h2[data-heading=x][dir=auto] = h2
+                            div.el-p
+                              p[dir=auto]
                             div.el-h3
                               h3[data-heading=x][dir=auto] = h3
+                            div.el-p
+                              p[dir=auto]
                             div.el-h4
                               h4[data-heading=x][dir=auto] = h4
+                            div.el-p
+                              p[dir=auto]
                             div.el-h5
                               h5[data-heading=x][dir=auto] = h5
+                            div.el-p
+                              p[dir=auto]
                             div.el-h6
                               h6[data-heading=x][dir=auto] = h6
                             div.el-p
@@ -66,7 +78,7 @@ html
                                     td[dir=auto] = cell
                                     td
                                   tr = second-row
-                                    td
+                                    td = second-cell
                                     td
                             div.el-p
                               p[dir=auto]

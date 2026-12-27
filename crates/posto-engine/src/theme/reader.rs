@@ -1,12 +1,13 @@
-//! Reads the colors of an Obsidian theme. A theme is a stylesheet, and can change
-//! all of Obsidian. Posto takes what Obsidian's own phone apps take, whose
-//! interface isn't a page either: what the variables come down to.
+//! Reads an Obsidian theme. A theme is a stylesheet, and can change all of
+//! Obsidian. Colors are what Obsidian's own phone apps take, whose interface isn't
+//! a page either: what the variables come down to. The rest is what the theme
+//! makes of a page that has the parts Posto has as well.
 //!
 //! <https://docs.obsidian.md/themes/native-interface>
 
 use super::css::dom::Dom;
 use super::css::Sheets;
-use super::{ColorSet, ThemeFile, Token};
+use super::{look_reader, ColorSet, Look, ThemeFile, Token};
 
 /// Which of light and dark a theme is made for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub fn sides(css: &str) -> Option<Sides> {
 pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -> ThemeFile {
     // Variables can be deep in others, and the threads of an app may have little
     // room for that.
-    let (light, dark) = std::thread::scope(|scope| {
+    let [light, dark] = std::thread::scope(|scope| {
         let roomy = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
         let read = roomy.spawn_scoped(scope, || read_sides(css, sides));
         // Without a thread to be had, this one will nearly always do.
@@ -43,34 +44,40 @@ pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -
             |read| read.join().unwrap_or_default(),
         )
     });
+    let (light, light_look) = light.unzip();
+    let (dark, dark_look) = dark.unzip();
     ThemeFile {
         id: id.to_string(),
         name: name.to_string(),
         author: author.to_string(),
-        source: None,
-        copyright: None,
-        license: None,
         light,
         dark,
+        light_look: light_look.unwrap_or_default(),
+        dark_look: dark_look.unwrap_or_default(),
+        ..ThemeFile::default()
     }
 }
 
-fn read_sides(css: &str, sides: Sides) -> (Option<ColorSet>, Option<ColorSet>) {
-    let sheets = Sheets::new(&[include_str!("reader.css"), css]);
-    let side = |dark: bool| -> ColorSet {
+/// What it comes down to in light and in dark, for the sides it's made for.
+fn read_sides(css: &str, sides: Sides) -> [Option<(ColorSet, Look)>; 2] {
+    let base = include_str!("reader.css");
+    let (plain, themed) = (Sheets::new(&[base]), Sheets::new(&[base, css]));
+    let side = |dark: bool| {
         let dom = page(dark);
-        let mut styles = sheets.on(&dom, dark);
+        let (mut plain, mut themed) = (plain.on(&dom, dark), themed.on(&dom, dark));
         let body = dom.named("body").expect("the page has a body");
         let colors = Token::ALL.iter().filter_map(|token| {
-            let color = styles.color(body, token.key())?;
+            let color = themed.color(body, token.key())?;
             Some((token.key().to_string(), color.to_string()))
         });
-        colors.collect()
+        let mut colors = colors.collect();
+        let look = look_reader::read(&dom, &mut plain, &mut themed, &mut colors);
+        (colors, look)
     };
-    (
+    [
         sides.light.then(|| side(false)),
         sides.dark.then(|| side(true)),
-    )
+    ]
 }
 
 /// Obsidian's window, as far as Posto has something like it.

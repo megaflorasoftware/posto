@@ -1,12 +1,13 @@
-use super::{Color, ThemeColors};
+use super::{Color, Look, ThemeColors};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Colors by the names of their variables.
 pub type ColorSet = BTreeMap<String, String>;
 
-/// A theme as Posto keeps it: its colors in light, in dark or in both. An
-/// Obsidian theme becomes one by reading what its stylesheet comes down to.
+/// A theme as Posto keeps it: its colors in light, in dark or in both, and what
+/// else it changes. An Obsidian theme becomes one by reading what its stylesheet
+/// comes down to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeFile {
     /// Its repository, `owner/name`, or one word for those that come with Posto.
@@ -28,6 +29,11 @@ pub struct ThemeFile {
     pub light: Option<ColorSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<ColorSet>,
+    /// What else it changes.
+    #[serde(default, skip_serializing_if = "Look::is_empty")]
+    pub light_look: Look,
+    #[serde(default, skip_serializing_if = "Look::is_empty")]
+    pub dark_look: Look,
 }
 
 impl ThemeFile {
@@ -86,6 +92,16 @@ impl ThemeFile {
         Some(ThemeColors::resolve(dark, |key| {
             set.get(key).and_then(|value| Color::parse(value))
         }))
+    }
+
+    /// What else it changes in light or in dark, as far as it goes with these
+    /// colors.
+    pub fn look(&self, dark: bool, colors: &ThemeColors) -> Look {
+        let look = match dark {
+            true => &self.dark_look,
+            false => &self.light_look,
+        };
+        look.clone().sound(colors)
     }
 }
 
