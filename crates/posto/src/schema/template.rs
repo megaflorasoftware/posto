@@ -3,7 +3,8 @@
 
 use super::{labeled, save_error, OnSaved};
 use crate::backend::run;
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
@@ -187,7 +188,7 @@ impl TemplateDialog {
             .accessibility_label(format!("{label}: {description}"))
             .w_full()
             .p_3()
-            .rounded(RADIUS)
+            .rounded(cx.radius())
             .border_1()
             .border_color(if checked {
                 cx.color(Token::InteractiveAccent)
@@ -237,7 +238,7 @@ impl Render for TemplateDialog {
                 labeled(
                     "Template",
                     Some("Use {fields.x} for a raw field value or {fields.x|slug} for a slug."),
-                    Textarea::new(&self.input).aria_label("Template"),
+                    Textarea::new(&self.input).themed(cx).aria_label("Template"),
                     cx,
                 )
                 .children(error.map(|error| {

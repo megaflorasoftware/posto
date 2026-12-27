@@ -85,7 +85,6 @@ impl SiteGit {
                     DialogFooter::new()
                         .child(
                             Button::new("conflict-cancel")
-                                .outline()
                                 .label(conflict_dialog::CANCEL)
                                 .on_click(move |_, window, cx| {
                                     cancel.update(cx, |git, cx| git.clear_conflict(cx));

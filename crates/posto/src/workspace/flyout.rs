@@ -3,7 +3,7 @@
 
 use super::Workspace;
 use crate::sidebar::SidebarView;
-use crate::theme::{ActiveColors as _, Token, GUTTER, RADIUS, RADIUS_LARGE};
+use crate::theme::{ActiveColors as _, Token, GUTTER};
 use crate::ui::{row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
@@ -171,7 +171,7 @@ impl Workspace {
             })
             .max_w(window_size.width - GUTTER * 2.)
             .items_start()
-            .rounded(RADIUS_LARGE)
+            .rounded(cx.radius_large())
             .border_1()
             .border_color(border)
             .bg(cx.color(Token::ModalBackground))
@@ -330,7 +330,7 @@ fn row(
         .h(ROW_HEIGHT)
         .px_2()
         .gap_1p5()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .text_sm()
         .cursor_pointer()
         .row_states(on, cx)

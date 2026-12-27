@@ -13,12 +13,14 @@ const USUAL_SIZE: f64 = 16.;
 
 pub(super) fn read<'a>(
     dom: &Dom,
+    dark: bool,
     plain: &mut Styles<'a>,
     themed: &mut Styles<'a>,
     colors: &mut ColorSet,
 ) -> Look {
     let mut reader = Reader {
         dom,
+        dark,
         text: 0,
         plain,
         themed,
@@ -30,6 +32,7 @@ pub(super) fn read<'a>(
 
 struct Reader<'a, 'b> {
     dom: &'a Dom,
+    dark: bool,
     /// The body of the page.
     text: usize,
     plain: &'a mut Styles<'b>,
@@ -290,13 +293,11 @@ impl Reader<'_, '_> {
         look.set(Part::Link, style);
 
         let code = self.find("code");
-        let (color, below) = (
-            self.variable("code-normal"),
-            self.variable("code-background"),
-        );
+        let below = self.variable("code-background");
         let border = self.variable("background-modifier-border");
         let style = Style {
-            color: self.own_color(code, color),
+            // Without this, Posto has it in the color of the text around it.
+            color: self.own_color(code, around),
             background: self.background(code, below),
             font: self.font(code),
             size: self.length(code, Property::FontSize),
@@ -426,53 +427,61 @@ impl Reader<'_, '_> {
     fn controls(&mut self, look: &mut Look) {
         let normal = self.variable("text-normal");
         let border = self.variable("background-modifier-border");
-        let outline = self.variable("background-modifier-border-hover");
+        // Obsidian has these like the page or like a raised surface, and has no
+        // other variable for that.
+        let raised = |light: &'static str, dark: &'static str| match self.dark {
+            true => dark,
+            false => light,
+        };
+        let raised_button = raised("color-base-00", "color-base-30");
+        let raised_input = raised("color-base-00", "color-base-25");
 
         let button = self.find("button");
-        let below = self.variable("interactive-normal");
+        let (below, usual) = (
+            self.variable("interactive-normal"),
+            self.variable(raised_button),
+        );
         let is = self.color(button, Property::Background);
         self.follow(Token::InteractiveNormal, below, is);
         let style = Style {
             color: self.own_color(button, normal),
-            ..self.frame(button, normal)
+            background: self.background(button, usual),
+            radius: self.number(button, Property::Radius),
+            ..Style::default()
         };
         look.set(Part::Button, style);
 
         let button = self.find("main-button");
-        let (color, below) = (
+        let (color, accent) = (
             self.variable("text-on-accent"),
             self.variable("interactive-accent"),
         );
         let style = Style {
             color: self.own_color(button, color),
-            background: self.background(button, below),
+            background: self.background(button, accent),
             ..Style::default()
         };
         look.set(Part::MainButton, style);
 
         let checkbox = self.find("checkbox");
         let style = Style {
-            background: self.background(checkbox, below),
+            background: self.background(checkbox, accent),
             radius: self.number(checkbox, Property::Radius),
             ..Style::default()
         };
         look.set(Part::Checkbox, style);
 
         let input = self.find("input");
-        let below = self.variable("background-modifier-form-field");
+        let usual = self.variable(raised_input);
         let style = Style {
             color: self.own_color(input, normal),
-            background: self.background(input, below),
-            ..self.frame(input, border)
+            background: self.background(input, usual),
+            radius: self.number(input, Property::Radius),
+            bottom: self.line(input, Side::Bottom, border),
+            ..Style::default()
         };
         look.set(Part::Input, style);
 
-        let row = self.find("row");
-        let style = Style {
-            radius: self.number(row, Property::Radius),
-            ..Style::default()
-        };
-        look.set(Part::Row, style);
         let row = self.find("open-row");
         for (token, property) in [
             (Token::NavItemBackgroundActive, Property::Background),
@@ -486,19 +495,24 @@ impl Reader<'_, '_> {
             }
         }
 
-        let menu = self.find("menu");
-        let below = self.variable("background-secondary");
-        let style = Style {
-            background: self.background(menu, below),
-            ..self.frame(menu, outline)
-        };
-        look.set(Part::Menu, style);
-
-        let dialog = self.find("dialog");
-        let below = self.variable("modal-background");
-        let is = self.color(dialog, Property::Background);
-        self.follow(Token::ModalBackground, below, is);
-        look.set(Part::Dialog, self.frame(dialog, outline));
+        // Posto's dialogs are as its page, so this is for what a menu is like.
+        let (dialog, menu) = (self.find("dialog"), self.find("menu"));
+        for (node, usual) in [(dialog, "modal-background"), (menu, "background-secondary")] {
+            let usual = self.variable(usual);
+            let is = self.color(node, Property::Background);
+            self.follow(Token::ModalBackground, usual, is);
+        }
+        for (part, node) in [
+            (Part::Row, self.find("row")),
+            (Part::Menu, menu),
+            (Part::Dialog, dialog),
+        ] {
+            let style = Style {
+                radius: self.number(node, Property::Radius),
+                ..Style::default()
+            };
+            look.set(part, style);
+        }
     }
 }
 
@@ -620,5 +634,23 @@ mod tests {
         assert_eq!(row(Part::TableRow), None);
         assert_eq!(row(Part::TableRowAlt), Some(Color::rgba(0xddddddff)));
         assert_eq!(style(css, Part::Button).radius, Some(99.));
+    }
+
+    #[test]
+    fn reads_controls() {
+        let css = "body { --background-modifier-form-field: #eee; --interactive-normal: #ddd;
+                --menu-background: #fafafa; --input-radius: 0 }
+            button.mod-cta { background: #00f; color: #ff0 }
+            input[type='checkbox'] { border-radius: 50% }";
+        let theme = theme(css);
+        let style = |part| theme.light_look.get(part);
+        let background = |part| style(part).background;
+        assert_eq!(background(Part::Input), Some(Color::rgba(0xeeeeeeff)));
+        assert_eq!(background(Part::Button), Some(Color::rgba(0xddddddff)));
+        assert_eq!(background(Part::MainButton), Some(Color::rgba(0x0000ffff)));
+        assert_eq!(style(Part::MainButton).color, Some(Color::rgba(0xffff00ff)));
+        assert_eq!(style(Part::Button).radius, Some(0.));
+        assert_eq!(style(Part::Checkbox).radius, Some(9999.));
+        assert_eq!(theme.light.as_ref().unwrap()["modal-background"], "#fafafa");
     }
 }

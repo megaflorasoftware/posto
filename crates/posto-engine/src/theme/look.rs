@@ -62,7 +62,6 @@ impl Part {
             Self::Button => (Token::InteractiveNormal, Token::TextNormal),
             Self::MainButton => (Token::InteractiveAccent, Token::TextOnAccent),
             Self::Checkbox => (Token::InteractiveAccent, Token::TextOnAccent),
-            Self::Menu | Self::Dialog => (Token::ModalBackground, Token::TextNormal),
             Self::Link => (Token::BackgroundPrimary, Token::LinkColor),
             _ => (Token::BackgroundPrimary, Token::TextNormal),
         }

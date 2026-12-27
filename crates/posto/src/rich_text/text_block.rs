@@ -31,6 +31,8 @@ pub struct Decorations {
     /// Inline code.
     pub code: Vec<Range<usize>>,
     pub code_color: Hsla,
+    pub code_radius: Pixels,
+    pub code_line: Option<(Pixels, Hsla)>,
     /// Search matches.
     pub matches: Vec<(Range<usize>, Hsla)>,
     /// Words the spell checker doesn't know.
@@ -90,6 +92,8 @@ impl TextBlock {
         self.decorations = Decorations {
             code: std::mem::take(&mut self.decorations.code),
             code_color: self.decorations.code_color,
+            code_radius: self.decorations.code_radius,
+            code_line: self.decorations.code_line,
             placeholder: self.decorations.placeholder.take(),
             ..Decorations::default()
         };
@@ -253,7 +257,12 @@ impl Element for TextBlock {
             for mut rect in layout.rects(range.clone(), px(0.)) {
                 rect.origin += origin + point(px(-2.), px(2.));
                 rect.size = rect.size + size(px(4.), px(-4.));
-                window.paint_quad(fill(rect, decorations.code_color).corner_radii(px(4.)));
+                let mut pill =
+                    fill(rect, decorations.code_color).corner_radii(decorations.code_radius);
+                if let Some((width, color)) = decorations.code_line {
+                    pill = pill.border_widths(width).border_color(color);
+                }
+                window.paint_quad(pill);
             }
         }
         for (range, color) in &decorations.matches {

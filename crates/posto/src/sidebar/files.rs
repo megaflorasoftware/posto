@@ -1,5 +1,5 @@
 use crate::preview::WebPreview;
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -331,7 +331,7 @@ impl FilesSidebar {
                 .aria_label(format!("Confirm deleting {}", file.name))
                 .flex_none()
                 .px_1p5()
-                .rounded(RADIUS_SMALL)
+                .rounded(cx.radius_small())
                 .bg(cx.color(Token::BackgroundModifierError))
                 .text_color(cx.color_on(Token::BackgroundModifierError))
                 .text_xs()
@@ -503,7 +503,7 @@ fn row_base(line: &Line, cx: &App) -> Stateful<Div> {
         .pl(px(6.) + INDENT * row.depth as f32)
         .pr_1()
         .gap_1p5()
-        .rounded(RADIUS)
+        .rounded(cx.radius_row())
         .text_sm()
         .children((0..row.depth).map(|level| {
             div()
@@ -557,7 +557,7 @@ fn row_action(
         .flex_none()
         .size_5()
         .justify_center()
-        .rounded(RADIUS_SMALL)
+        .rounded(cx.radius_small())
         .text_color(row_muted(line.active, cx))
         .hover(move |style| style.bg(hover).text_color(foreground))
         .focus_visible(move |style| {

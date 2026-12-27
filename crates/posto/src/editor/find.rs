@@ -2,7 +2,7 @@
 
 use super::body::BodyEditor;
 use crate::theme::{ActiveColors as _, Token};
-use crate::ui::icon_button;
+use crate::ui::{icon_button, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, Disableable as _, Icon, Sizable as _};
@@ -132,6 +132,7 @@ impl BodyEditor {
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&bar.input)
+                            .themed(cx)
                             .prefix(Icon::new(IconName::Search).small())
                             .aria_label("Find in body"),
                     ),

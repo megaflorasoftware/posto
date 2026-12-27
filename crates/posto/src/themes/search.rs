@@ -3,7 +3,8 @@
 use super::import::fetch;
 use super::report;
 use crate::backend::{backend, run};
-use crate::theme::{self, ActiveColors as _, Token, RADIUS_SMALL};
+use crate::theme::{self, ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
@@ -202,7 +203,6 @@ impl ThemeSearch {
             None => ("Import", false),
         };
         let button = Button::new(("import", index))
-            .outline()
             .small()
             .flex_none()
             .label(label)
@@ -260,7 +260,6 @@ impl ThemeSearch {
                 .child(Alert::error("list-error", error.clone()))
                 .child(
                     Button::new("retry")
-                        .outline()
                         .label("Try Again")
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 )
@@ -291,7 +290,7 @@ impl Render for ThemeSearch {
         v_flex()
             .w_full()
             .gap_3()
-            .child(Input::new(&self.query).aria_label(PLACEHOLDER))
+            .child(Input::new(&self.query).themed(cx).aria_label(PLACEHOLDER))
             .children(error.map(|error| Alert::error("import-error", error)))
             .child(div().w_full().h(LIST_HEIGHT).child(self.render_list(cx)))
     }
@@ -345,7 +344,7 @@ impl RenderOnce for Picture {
             .w(px(104.))
             .h(px(64.))
             .overflow_hidden()
-            .rounded(RADIUS_SMALL)
+            .rounded(cx.radius_small())
             .border_1()
             .border_color(cx.color(Token::BackgroundModifierBorder))
             .bg(cx.color(Token::BackgroundPrimaryAlt))

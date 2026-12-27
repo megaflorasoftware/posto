@@ -2,7 +2,7 @@ use super::browser::BrowserToolbar;
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
-use crate::theme::{ActiveColors as _, Token, GUTTER, RADIUS};
+use crate::theme::{ActiveColors as _, Token, GUTTER};
 use crate::ui::{icon_button, icon_toggle, pane_frame};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -602,7 +602,6 @@ impl PreviewPane {
                 pane.child(
                     h_flex().gap_2().children(open).child(
                         Button::new("retry")
-                            .outline()
                             .small()
                             .label("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -651,7 +650,7 @@ impl PreviewPane {
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .p_3()
-                    .rounded(RADIUS)
+                    .rounded(cx.radius())
                     .border_1()
                     .border_color(cx.color(Token::BackgroundModifierBorder))
                     .bg(cx.color(Token::BackgroundPrimaryAlt))

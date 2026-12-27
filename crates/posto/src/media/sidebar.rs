@@ -403,7 +403,7 @@ impl MediaSidebar {
         let button =
             |id: &'static str, label: &'static str| Button::new(id).small().w_full().label(label);
         let buttons = if selecting {
-            let move_items = button("move-items", "Move items").outline().on_click({
+            let move_items = button("move-items", "Move items").on_click({
                 let (context, browser, place) =
                     (self.context.clone(), browser.clone(), place.clone());
                 move |_, window, cx| {
@@ -431,7 +431,7 @@ impl MediaSidebar {
                 h_flex()
                     .gap_2()
                     .when(in_library, |row| {
-                        let validate = button("validate-items", "Validate items").outline();
+                        let validate = button("validate-items", "Validate items");
                         row.child(div().flex_1().child(validate.on_click(cx.listener(
                             move |this, _, window, cx| this.validate(&browser, window, cx),
                         ))))
@@ -442,7 +442,6 @@ impl MediaSidebar {
             ]
         } else {
             let folder = button("new-folder", "New folder")
-                .outline()
                 .icon(IconName::FolderPlus)
                 .on_click({
                     let (context, browser) = (self.context.clone(), browser.clone());

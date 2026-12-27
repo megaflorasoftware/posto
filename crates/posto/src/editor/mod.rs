@@ -15,7 +15,7 @@ use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::sidebar::SidebarView;
 use crate::site::{SiteEvent, SiteSession};
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, quiet_button, Slide, ICON};
 use crate::workspace::Place;
 use body::{BodyEditor, BodyEvent};
@@ -1079,7 +1079,7 @@ impl EditorPane {
         let left_over = left_over.map(|text| {
             div()
                 .p_3()
-                .rounded(RADIUS)
+                .rounded(cx.radius())
                 .bg(cx.color(Token::BackgroundPrimaryAlt))
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_sm()

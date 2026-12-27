@@ -68,14 +68,17 @@ body {
   --font-interface-override: "??";
   --font-interface-theme: "??";
   --default-font: "??";
-  --font-interface: var(--font-interface-override), var(--font-interface-theme), var(--default-font, "??"), var(--font-default);
+  --font-interface:
+    var(--font-interface-override), var(--font-interface-theme), var(--default-font, "??"),
+    var(--font-default);
   --font-text-override: "??";
   --font-text-theme: "??";
   --font-text: var(--font-text-override), var(--font-text-theme), var(--font-default);
   --font-monospace-override: "??";
   --font-monospace-theme: "??";
   --font-monospace-default: monospace;
-  --font-monospace: var(--font-monospace-override), var(--font-monospace-theme), var(--font-monospace-default);
+  --font-monospace:
+    var(--font-monospace-override), var(--font-monospace-theme), var(--font-monospace-default);
   --font-text-size: 16px;
   --font-preferred-size: var(--font-text-size);
   --font-smallest: 0.8em;

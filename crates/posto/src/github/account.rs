@@ -6,7 +6,7 @@
 //! so they redraw when it changes.
 
 use super::GitHub;
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_LARGE};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::avatar::Avatar;
@@ -87,7 +87,7 @@ fn badge(icon: IconName, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(RADIUS_LARGE)
+        .rounded(cx.radius_large())
         .bg(cx.color(Token::BackgroundModifierActiveHover))
         .text_color(cx.color(Token::TextAccent))
         .child(Icon::new(icon).with_size(px(30.)))
@@ -179,7 +179,7 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
                 .justify_center()
                 .border_1()
                 .border_color(link)
-                .rounded(RADIUS)
+                .rounded(cx.radius())
                 .bg(cx.color(Token::BackgroundModifierActiveHover))
                 .text_color(link)
                 .cursor_pointer()
@@ -266,7 +266,6 @@ impl RenderOnce for Account {
             }))
             .child(
                 Button::new("sign-out")
-                    .outline()
                     .small()
                     .label("Sign out")
                     .on_click(move |_, _, cx| entity.update(cx, GitHub::sign_out)),

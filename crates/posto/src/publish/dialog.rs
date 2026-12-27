@@ -3,7 +3,7 @@
 
 use super::controller::SiteGit;
 use crate::theme::{ActiveColors as _, Token};
-use crate::ui::icon_button;
+use crate::ui::{icon_button, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -246,7 +246,6 @@ impl PublishDialog {
                         .child(
                             h_flex().child(
                                 Button::new("ignore-left-out")
-                                    .outline()
                                     .small()
                                     .label(IGNORE_LEFT_OUT)
                                     .disabled(publishing)
@@ -349,6 +348,7 @@ impl Render for PublishDialog {
                     )
                     .child(
                         Input::new(&self.message)
+                            .themed(cx)
                             .aria_label("Commit message")
                             .disabled(publishing),
                     )
@@ -522,11 +522,11 @@ impl Render for CredentialForm {
                     .map(|error| Alert::error("credential-error", error)),
             )
             .when(form.needs_key_id, |form| {
-                form.child(field("Access key ID", Input::new(&self.key_id)))
+                form.child(field("Access key ID", Input::new(&self.key_id).themed(cx)))
             })
             .child(field(
                 form.secret_label,
-                Input::new(&self.secret).mask_toggle(),
+                Input::new(&self.secret).themed(cx).mask_toggle(),
             ))
             .child(
                 h_flex()
@@ -535,7 +535,6 @@ impl Render for CredentialForm {
                     .justify_end()
                     .child(
                         Button::new("cancel-credential")
-                            .outline()
                             .small()
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, _, cx| {

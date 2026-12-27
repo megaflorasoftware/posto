@@ -71,7 +71,7 @@ fn read_sides(css: &str, sides: Sides) -> [Option<(ColorSet, Look)>; 2] {
             Some((token.key().to_string(), color.to_string()))
         });
         let mut colors = colors.collect();
-        let look = look_reader::read(&dom, &mut plain, &mut themed, &mut colors);
+        let look = look_reader::read(&dom, dark, &mut plain, &mut themed, &mut colors);
         (colors, look)
     };
     [

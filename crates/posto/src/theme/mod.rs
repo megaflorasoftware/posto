@@ -1,25 +1,30 @@
-//! Posto's design system: its colors, which a theme sets, and its sizes, which
-//! are always the same. `docs/design-system.md` says when to use which.
+//! Posto's design system: its colors, corners, fonts and what else a theme sets,
+//! and its sizes, which are always the same. `docs/design-system.md` says when to
+//! use which.
 //!
-//! Every color drawn is a [`Token`], from [`ActiveColors::color`]. gpui-kit has
-//! its own names for colors, which its components use; [`kit`] gives those the
-//! same colors.
+//! Every color drawn is a [`Token`], from [`ActiveColors::color`]. gpui-kit has its
+//! own names for colors, which its components use; [`kit`] gives those the same
+//! colors.
 
+mod fonts;
 mod kit;
 #[cfg(test)]
 mod usage;
 
 use crate::backend::{backend, run};
 use crate::preview::WebPreview;
+use fonts::{Defaults, Fonts, Installed};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{px, Anchor, App, Global, Hsla, Pixels, Rgba, Task, Window, WindowAppearance};
+use gpui_kit::{
+    px, Anchor, App, Global, Hsla, Pixels, Rgba, SharedString, Task, Window, WindowAppearance,
+};
 use posto_backend::settings::{self, Appearance, ThemeChoice};
 use posto_backend::{themes, Backend};
-use posto_engine::theme::{bundled, Color, ThemeColors, ThemeFile, DEFAULT_THEME};
+use posto_engine::theme::{bundled, Color, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-pub use posto_engine::theme::Token;
+pub use posto_engine::theme::{Align, Line, Part, Style, Token};
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
 pub const HEADER_HEIGHT: Pixels = px(44.);
@@ -35,12 +40,45 @@ pub const TRAFFIC_LIGHT_INSET: Pixels = if cfg!(target_os = "macos") {
     px(8.)
 };
 
-/// Corners of what's inside a control or a row: badges, small buttons, pictures.
-pub const RADIUS_SMALL: Pixels = px(4.);
-/// Corners of controls and rows.
-pub const RADIUS: Pixels = px(6.);
-/// Corners of what holds those: panes, cards, menus and dialogs.
-pub const RADIUS_LARGE: Pixels = px(10.);
+/// How round corners are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Corners {
+    small: Pixels,
+    controls: Pixels,
+    rows: Pixels,
+    large: Pixels,
+}
+
+impl Corners {
+    const OWN: Self = Self {
+        small: px(4.),
+        controls: px(6.),
+        rows: px(6.),
+        large: px(10.),
+    };
+    /// Beyond these, what's in a corner would be cut off.
+    const MOST: Self = Self {
+        small: px(4.),
+        controls: px(14.),
+        rows: px(14.),
+        large: px(20.),
+    };
+
+    fn new(look: &Look) -> Self {
+        let first = |parts: [Part; 2], own: Pixels, most: Pixels| {
+            let mut set = parts.iter().filter_map(|part| look.get(*part).radius);
+            set.next().map_or(own, |radius| px(radius).min(most))
+        };
+        let (own, most) = (Self::OWN, Self::MOST);
+        let controls = first([Part::Button, Part::Input], own.controls, most.controls);
+        Self {
+            small: controls.min(most.small),
+            controls,
+            rows: first([Part::Row, Part::Row], own.rows, most.rows),
+            large: first([Part::Dialog, Part::Menu], own.large, most.large),
+        }
+    }
+}
 
 /// The themes there are, and the colors of the one in use. gpui-kit knows which
 /// of light and dark it is now.
@@ -51,6 +89,8 @@ struct Themes {
     system_dark: bool,
     light: Palette,
     dark: Palette,
+    installed_fonts: Installed,
+    default_fonts: Defaults,
 }
 
 impl Global for Themes {}
@@ -79,18 +119,25 @@ impl ToSave {
     }
 }
 
-/// Colors as GPUI takes them, in the order of [`Token::ALL`].
+/// What a theme makes of the app, in light or in dark.
 struct Palette {
     colors: ThemeColors,
+    /// The colors as GPUI takes them, in the order of [`Token::ALL`].
     ready: Vec<Hsla>,
+    look: Look,
+    corners: Corners,
+    fonts: Fonts,
 }
 
 impl Palette {
-    fn new(colors: ThemeColors) -> Self {
+    fn new(colors: ThemeColors, look: Look, fonts: Fonts) -> Self {
         let ready = Token::ALL.iter().map(|token| hsla(colors.get(*token)));
         Self {
             ready: ready.collect(),
             colors,
+            corners: Corners::new(&look),
+            look,
+            fonts,
         }
     }
 }
@@ -116,6 +163,25 @@ pub trait ActiveColors {
     fn color_on(&self, token: Token) -> Hsla {
         hsla(self.palette().on(token))
     }
+
+    /// What the theme changes of a part, beside its [`Token`]s.
+    fn look(&self, part: Part) -> &Style;
+
+    /// The font the theme has for a part. A page always has one.
+    fn font(&self, part: Part) -> Option<SharedString>;
+
+    /// Corners of what's inside a control or a row: badges, small buttons,
+    /// pictures.
+    fn radius_small(&self) -> Pixels;
+
+    /// Corners of controls, and of boxes like them.
+    fn radius(&self) -> Pixels;
+
+    /// Corners of rows to choose from.
+    fn radius_row(&self) -> Pixels;
+
+    /// Corners of what holds those: panes, cards, menus and dialogs.
+    fn radius_large(&self) -> Pixels;
 }
 
 impl ActiveColors for App {
@@ -126,13 +192,42 @@ impl ActiveColors for App {
     fn color(&self, token: Token) -> Hsla {
         active(self).ready[token as usize]
     }
+
+    fn look(&self, part: Part) -> &Style {
+        active(self).look.get(part)
+    }
+
+    fn font(&self, part: Part) -> Option<SharedString> {
+        active(self).fonts.get(&part).cloned()
+    }
+
+    fn radius_small(&self) -> Pixels {
+        active(self).corners.small
+    }
+
+    fn radius(&self) -> Pixels {
+        active(self).corners.controls
+    }
+
+    fn radius_row(&self) -> Pixels {
+        active(self).corners.rows
+    }
+
+    fn radius_large(&self) -> Pixels {
+        active(self).corners.large
+    }
 }
 
 /// Tests may draw something without any of the app around it.
 fn active(cx: &App) -> &Palette {
     static PLAIN: OnceLock<Palette> = OnceLock::new();
     cx.try_global::<Themes>().map_or_else(
-        || PLAIN.get_or_init(|| Palette::new(ThemeColors::resolve(false, |_| None))),
+        || {
+            PLAIN.get_or_init(|| {
+                let colors = ThemeColors::resolve(false, |_| None);
+                Palette::new(colors, Look::default(), Fonts::new())
+            })
+        },
         |themes| match Theme::global(cx).is_dark() {
             true => &themes.dark,
             false => &themes.light,
@@ -151,7 +246,18 @@ pub fn init(cx: &mut App) {
         .collect();
     sort(&mut saved);
     list.extend(saved);
-    let own = |dark| Palette::new(list[0].colors(dark).expect("Posto's own theme has both"));
+    let own = |dark| {
+        let colors = list[0].colors(dark).expect("Posto's own theme has both");
+        Palette::new(colors, Look::default(), Fonts::new())
+    };
+    // A theme may be in use already, and what's there is that theme's then.
+    let default_fonts = match cx.try_global::<Themes>() {
+        Some(themes) => themes.default_fonts.clone(),
+        None => Defaults {
+            text: Theme::global(cx).font_family.clone(),
+            code: Theme::global(cx).mono_font_family.clone(),
+        },
+    };
     cx.set_global(Themes {
         choice: settings::get_theme(&backend),
         to_save: Arc::default(),
@@ -159,6 +265,8 @@ pub fn init(cx: &mut App) {
         light: own(false),
         dark: own(true),
         list,
+        installed_fonts: Installed::new(cx),
+        default_fonts,
     });
     apply(cx);
     Theme::sync_scrollbar_appearance(cx);
@@ -201,8 +309,13 @@ fn apply(cx: &mut App) {
         // A side it doesn't have isn't shown, but gpui-kit wants both.
         let colors = theme.colors(dark).or_else(|| own(cx).colors(dark));
         let colors = colors.expect("Posto's own theme has both sides");
-        let config = kit::config(&theme.name, dark, &colors).into();
-        let (themes, palette) = (cx.global_mut::<Themes>(), Palette::new(colors));
+        let look = theme.look(dark, &colors);
+        let name = theme.name.clone();
+        let themes = cx.global::<Themes>();
+        let fonts = fonts::find(&look, &themes.installed_fonts, &themes.default_fonts);
+        let palette = Palette::new(colors, look, fonts);
+        let config = kit::config(&name, dark, &palette, &themes.default_fonts).into();
+        let themes = cx.global_mut::<Themes>();
         match dark {
             true => themes.dark = palette,
             false => themes.light = palette,

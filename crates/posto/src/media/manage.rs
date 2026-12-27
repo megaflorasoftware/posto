@@ -5,8 +5,8 @@ use super::credential::{CredentialInput, CredentialSubmitted};
 use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent, FormLayout};
-use crate::theme::{ActiveColors as _, Token, RADIUS};
-use crate::ui::Thumbnail;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{ThemedField as _, Thumbnail};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
@@ -346,7 +346,12 @@ impl Render for NewFolder {
                     .clone()
                     .map(|error| problem("folder-error", error)),
             )
-            .child(labeled("Folder name", Input::new(&self.name), error, cx))
+            .child(labeled(
+                "Folder name",
+                Input::new(&self.name).themed(cx),
+                error,
+                cx,
+            ))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("create-folder")
@@ -363,7 +368,6 @@ impl Render for NewFolder {
 
 pub fn cancel_button() -> Button {
     Button::new("cancel")
-        .outline()
         .small()
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx))
@@ -922,7 +926,7 @@ impl Render for EditDialog {
             .into_any_element(),
             None => {
                 let error = self.filename_error(cx);
-                let input = Input::new(&self.filename);
+                let input = Input::new(&self.filename).themed(cx);
                 labeled("Filename", input, error, cx).into_any_element()
             }
         };
@@ -976,7 +980,7 @@ pub fn preview_box(path: Option<String>, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .bg(cx.color(Token::BackgroundPrimaryAlt))
@@ -1222,7 +1226,6 @@ impl Render for ValidateDialog {
         v_flex().gap_3().child(content).child(
             h_flex().justify_end().child(
                 Button::new("close")
-                    .outline()
                     .small()
                     .label("Close")
                     .disabled(busy)

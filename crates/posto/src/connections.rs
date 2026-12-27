@@ -6,7 +6,7 @@ use crate::backend::run;
 use crate::github::{self, Account, GitHub, SignInPanel};
 use crate::media::{CredentialInput, CredentialSubmitted};
 use crate::site::SiteSession;
-use crate::theme::{ActiveColors as _, Token, RADIUS_LARGE};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::{prelude::*, *};
@@ -190,7 +190,7 @@ impl ConnectionsPanel {
                     move |this, _, window, cx| this.edit(source.clone(), window, cx)
                 }));
             let connect = match connected {
-                true => connect.outline(),
+                true => connect,
                 false => connect.primary(),
             };
             let confirming = self.confirming.as_ref() == Some(&name);
@@ -204,7 +204,7 @@ impl ConnectionsPanel {
                     }));
                 row.child(match confirming {
                     true => remove.danger(),
-                    false => remove.outline(),
+                    false => remove,
                 })
             })
         });
@@ -310,7 +310,7 @@ fn card(cx: &App) -> Div {
         .w_full()
         .p_3()
         .gap_2p5()
-        .rounded(RADIUS_LARGE)
+        .rounded(cx.radius_large())
         .border_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .bg(cx.color(Token::BackgroundPrimary))

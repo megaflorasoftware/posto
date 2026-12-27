@@ -13,7 +13,7 @@ use super::manage::{
 use super::{media_changed, problem, with_changes, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{icon_button, notify_error, row_muted, RowStates as _, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -1385,7 +1385,7 @@ impl LibraryPane {
         let at = self.columns.is_selected(row.key()) && self.drop_into.is_none();
         let (drag, dragged) = (self.row_drag(row, cx), self.is_dragged(row, cx));
         let line = |name: &str| {
-            list_row(("media-row", index), name)
+            list_row(("media-row", index), name, cx)
                 .when(dragged, |line| line.opacity(0.4))
                 .when_some(drag, |line, drag| {
                     line.on_drag(drag, |drag, _, _, cx| {
@@ -1481,7 +1481,7 @@ impl LibraryPane {
             .border_color(cx.color(Token::BackgroundModifierBorder))
             .child(measure.absolute().inset_0())
             .child(
-                list_row("media-up", &format!("Up to {name}"))
+                list_row("media-up", &format!("Up to {name}"), cx)
                     .text_color(cx.color(Token::TextMuted))
                     .map(|line| match self.drops_into(above) {
                         true => line.bg(target),
@@ -1572,7 +1572,6 @@ impl LibraryPane {
             .when(self.editable, |selection| {
                 selection.child(
                     Button::new("delete-selected")
-                        .outline()
                         .small()
                         .icon(IconName::Trash)
                         .label("Delete…")
@@ -1600,7 +1599,7 @@ impl LibraryPane {
             .when(!stacked, |footer| footer.border_r_1())
             .border_color(cx.color(Token::BackgroundModifierBorder))
             .child(
-                list_row("new-media-folder", "New folder")
+                list_row("new-media-folder", "New folder", cx)
                     .role(Role::Button)
                     .focusable()
                     .tab_index(0)
@@ -1936,7 +1935,7 @@ fn rendered_page(
 }
 
 /// A row of a column, for its icon and name.
-fn list_row(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
+fn list_row(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::TreeItem)
@@ -1945,7 +1944,7 @@ fn list_row(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
         .h(ROW_HEIGHT)
         .px_1p5()
         .gap_1p5()
-        .rounded(RADIUS)
+        .rounded(cx.radius_row())
         .text_sm()
         .cursor_pointer()
 }
@@ -1958,7 +1957,7 @@ fn row_face(face: impl IntoElement, on: bool, cx: &App) -> impl IntoElement {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .rounded(RADIUS_SMALL)
+        .rounded(cx.radius_small())
         .text_color(row_muted(on, cx))
         .child(face)
 }

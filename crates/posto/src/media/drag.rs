@@ -1,4 +1,4 @@
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
@@ -80,7 +80,7 @@ fn drag_label(icon: IconName, label: impl Into<SharedString>, cx: &App) -> impl 
         .gap_1p5()
         .px_2p5()
         .py_1p5()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(cx.color(Token::InteractiveAccent))
         .bg(cx.color(Token::ModalBackground))

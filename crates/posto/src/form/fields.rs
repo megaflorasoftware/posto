@@ -6,8 +6,8 @@ use super::number::number_field;
 use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
-use crate::theme::{ActiveColors as _, Token, RADIUS};
-use crate::ui::Thumbnail;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{ThemedField as _, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea};
@@ -470,7 +470,10 @@ impl FieldForm {
                     .map(|template| self.regenerate_button(&label, slot, template, cx));
                 if *rows > 1 {
                     let area = self.area(slot, value, Some(*rows), placeholder, window, cx);
-                    let area = Textarea::new(&area).aria_label(label).disabled(*disabled);
+                    let area = Textarea::new(&area)
+                        .themed(cx)
+                        .aria_label(label)
+                        .disabled(*disabled);
                     return h_flex()
                         .items_start()
                         .gap_1()
@@ -481,6 +484,7 @@ impl FieldForm {
                 let hint = self.hints.get(&row.key).cloned().unwrap_or_default();
                 let input = self.text(slot, value, hint.placeholder.or(placeholder), window, cx);
                 Input::new(&input)
+                    .themed(cx)
                     .aria_label(label)
                     .disabled(*disabled || hint.read_only)
                     .when(hint.expression, |input| {
@@ -497,7 +501,10 @@ impl FieldForm {
             }
             Control::LongText { value } => {
                 let area = self.area(slot, value, None, placeholder, window, cx);
-                Textarea::new(&area).aria_label(label).into_any_element()
+                Textarea::new(&area)
+                    .themed(cx)
+                    .aria_label(label)
+                    .into_any_element()
             }
             Control::Number {
                 text,
@@ -520,6 +527,7 @@ impl FieldForm {
             } => {
                 let input = self.text(slot, value, None, window, cx);
                 Input::new(&input)
+                    .themed(cx)
                     .aria_label(label)
                     .disabled(*disabled)
                     .into_any_element()
@@ -590,7 +598,7 @@ impl FieldForm {
                             .p_2p5()
                             .border_1()
                             .border_color(cx.color(Token::BackgroundModifierBorder))
-                            .rounded(RADIUS)
+                            .rounded(cx.radius())
                     })
                     .children(children)
                     .into_any_element()
@@ -611,7 +619,7 @@ impl FieldForm {
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
                                 .bg(cx.color(Token::BackgroundPrimaryAlt))
-                                .rounded(RADIUS)
+                                .rounded(cx.radius())
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .children(lines),
                         )
@@ -642,6 +650,7 @@ impl FieldForm {
     ) -> AnyElement {
         let state = self.select(slot, value.as_deref(), options, window, cx);
         Select::new(&state)
+            .themed(cx)
             .accessibility_label(label)
             .placeholder(placeholder.unwrap_or_default())
             .cleanable(clearable)
@@ -697,7 +706,6 @@ impl FieldForm {
                 "suggestion-{}-{index}",
                 slot.id
             )))
-            .outline()
             .xsmall()
             .track_focus(stop)
             .label(label.clone())
@@ -723,7 +731,7 @@ impl FieldForm {
                 .bg(cx.color(Token::ModalBackground))
                 .border_1()
                 .border_color(cx.color(Token::BackgroundModifierBorder))
-                .rounded(RADIUS)
+                .rounded(cx.radius())
                 .shadow_md()
                 .children(choices);
             deferred(menu)

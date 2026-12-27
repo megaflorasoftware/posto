@@ -1,0 +1,101 @@
+//! Finds the fonts a theme asks for among those there are.
+
+use gpui_kit::{App, SharedString};
+use posto_engine::theme::{Look, Part};
+use std::collections::HashMap;
+
+/// What the app is written in without a theme's own fonts.
+#[derive(Clone, Default)]
+pub struct Defaults {
+    pub text: SharedString,
+    pub code: SharedString,
+}
+
+/// Every font there is, by its name in lowercase.
+pub struct Installed(HashMap<String, SharedString>);
+
+impl Installed {
+    pub fn new(cx: &App) -> Self {
+        let names = cx.text_system().all_font_names().into_iter();
+        Self(
+            names
+                .map(|name| (name.to_lowercase(), name.into()))
+                .collect(),
+        )
+    }
+
+    fn get(&self, name: &str) -> Option<SharedString> {
+        self.0.get(&name.to_lowercase()).cloned()
+    }
+}
+
+/// The families of a theme, by what they're for. Only those that aren't as they'd
+/// be without it.
+pub type Fonts = HashMap<Part, SharedString>;
+
+pub fn find(look: &Look, installed: &Installed, defaults: &Defaults) -> Fonts {
+    let mut fonts: Fonts = look
+        .parts()
+        .filter_map(|(part, style)| {
+            let mut wanted = style.font.iter();
+            let font = wanted.find_map(|name| named(name, installed, defaults))?;
+            Some((part, font))
+        })
+        .collect();
+    // A page isn't in the interface's font just because it has none of its own.
+    fonts
+        .entry(Part::Page)
+        .or_insert_with(|| defaults.text.clone());
+    fonts
+}
+
+/// The font a theme means. Some names are for whatever the system has.
+fn named(name: &str, installed: &Installed, defaults: &Defaults) -> Option<SharedString> {
+    const SERIFS: &[&str] = &[
+        "New York",
+        "Georgia",
+        "Cambria",
+        "Noto Serif",
+        "DejaVu Serif",
+    ];
+    match name.to_ascii_lowercase().as_str() {
+        "sans-serif" | "ui-sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" => {
+            Some(defaults.text.clone())
+        }
+        "monospace" | "ui-monospace" => Some(defaults.code.clone()),
+        "serif" | "ui-serif" => SERIFS.iter().find_map(|serif| installed.get(serif)),
+        name => installed.get(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn look(json: &str) -> Look {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn takes_the_first_font_there_is() {
+        let names = ["Avenir Next", "Georgia", "Menlo"];
+        let names = names.map(|name| (name.to_lowercase(), name.into()));
+        let installed = Installed(names.into_iter().collect());
+        let defaults = Defaults {
+            text: "System".into(),
+            code: "Menlo".into(),
+        };
+        let find = |families: &str| {
+            let json = format!(r#"{{"h1":{{"font":[{families}]}}}}"#);
+            let fonts = find(&look(&json), &installed, &defaults);
+            assert_eq!(fonts[&Part::Page], "System");
+            fonts.get(&Part::H1).map(|name| name.to_string())
+        };
+        let found = |families: &str| find(families).unwrap();
+        assert_eq!(found(r#""Nowhere","avenir next","Georgia""#), "Avenir Next");
+        assert_eq!(found(r#""Nowhere","serif""#), "Georgia");
+        assert_eq!(found(r#""Nowhere","system-ui","Georgia""#), "System");
+        assert_eq!(found(r#""ui-monospace""#), "Menlo");
+        assert_eq!(find(r#""Nowhere""#), None);
+    }
+}

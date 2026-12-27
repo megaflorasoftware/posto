@@ -5,7 +5,7 @@ mod credits;
 mod import;
 mod search;
 
-use crate::theme::{self, hsla, ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{self, hsla, ActiveColors as _, Token};
 use crate::ui::{notify_error, row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -123,7 +123,6 @@ impl Render for ThemesPanel {
             )
             .child(
                 Button::new("import-theme")
-                    .outline()
                     .flex_none()
                     .w_full()
                     .icon(IconName::Download)
@@ -174,7 +173,7 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
         .p_1()
         .pr_1p5()
         .gap_2()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(transparent_black())
         .focus_visible(move |row| row.border_color(ring))
@@ -225,7 +224,7 @@ fn row_button(
         .items_center()
         .justify_center()
         .size_5()
-        .rounded(RADIUS_SMALL)
+        .rounded(cx.radius_small())
         .text_color(row_muted(on, cx))
         .focusable()
         .tab_index(0)
@@ -242,7 +241,7 @@ fn sample(theme: &ThemeFile, cx: &App) -> impl IntoElement {
         .flex_none()
         .w(px(60.))
         .h(px(32.))
-        .rounded(RADIUS_SMALL)
+        .rounded(cx.radius_small())
         .border_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .overflow_hidden()

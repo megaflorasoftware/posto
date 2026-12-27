@@ -2,7 +2,7 @@
 
 use crate::media::MediaDrag;
 use crate::rich_text::DraggedNode;
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -31,7 +31,7 @@ pub fn image_button(
         .size(px(128.))
         .flex_none()
         .overflow_hidden()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .bg(cx.color(Token::BackgroundPrimaryAlt))
