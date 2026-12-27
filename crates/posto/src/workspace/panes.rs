@@ -72,8 +72,9 @@ impl Panes {
         moving
     }
 
-    pub fn is_moving(&self) -> bool {
-        self.glide.is_some()
+    /// Whether the panes are as in `view`, and not still on their way there.
+    pub fn rests_at(&self, view: PaneView) -> bool {
+        self.view == view && self.glide.is_none()
     }
 
     /// Where the line is now.
@@ -169,10 +170,12 @@ mod tests {
         assert!(panes.advance(0.5, start + GLIDE / 2));
         let midway = panes.line(0.5);
         assert!(midway > 0.5 && midway < 1.);
+        assert!(!panes.rests_at(PaneView::Editor));
 
         panes.show(PaneView::Preview, 0.5, true, start + GLIDE / 2);
         assert_eq!(panes.line(0.5), midway);
         assert!(!panes.advance(0.5, start + GLIDE * 2));
         assert_eq!(panes.line(0.5), 0.);
+        assert!(panes.rests_at(PaneView::Preview));
     }
 }

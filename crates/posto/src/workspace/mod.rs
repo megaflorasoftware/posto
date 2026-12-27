@@ -26,8 +26,8 @@ use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT};
 use crate::ui::notify_error;
 use crate::ui::{
-    divider, drag_layer, header, icon_button, quiet_button, strip_button, Slide, Split, DIVIDER,
-    ICON,
+    divider, drag_layer, header, icon_button, quiet_button, split_handle, strip_button, Slide,
+    Split, DIVIDER, ICON,
 };
 use flyout::Flyout;
 use gpui_kit::assets::IconName;
@@ -922,9 +922,14 @@ impl Workspace {
             - sidebar(&self.git_slide, &self.git_split);
         let coming = moving.then(|| preview_frame(self.panes.target(split), split, room));
         let margin = preview_margin(self.panes.line(split), split);
+        // Beside the editor, the line between the two is what can be dragged.
+        let alone = self.panes.view() == PaneView::Preview;
+        let draggable = self.panes.rests_at(PaneView::Preview);
         self.preview.update(cx, |preview, cx| {
             preview.set_margin(margin);
             preview.expect_width(coming, cx);
+            preview.set_alone(alone, cx);
+            preview.set_draggable(draggable, cx);
         });
     }
 
@@ -1078,7 +1083,6 @@ impl Workspace {
         };
         let editor = (line > 0.).then(|| {
             let margin = editor_margin(line, share);
-            let both = line == share && !self.panes.is_moving();
             let pane = div()
                 .track_focus(&self.editor_focus)
                 .relative()
@@ -1086,22 +1090,7 @@ impl Workspace {
                 .py(GUTTER)
                 .pl(GUTTER)
                 .pr(margin)
-                .child(self.editor.clone())
-                .when(both, |pane| {
-                    pane.child(
-                        div()
-                            .absolute()
-                            .top(GUTTER)
-                            .bottom(GUTTER)
-                            .right(margin - px(1.))
-                            .child(divider(
-                                "editor-divider",
-                                &self.editor_split,
-                                transparent_black(),
-                                cx,
-                            )),
-                    )
-                });
+                .child(self.editor.clone());
             slot(line, share, true, pane.into_any_element())
                 .flex_none()
                 .w(relative(line))
@@ -1120,6 +1109,9 @@ impl Workspace {
             .h_full()
             .children(editor)
             .children(preview)
+            .when(self.panes.rests_at(PaneView::Combined), |panes| {
+                panes.child(split_handle("editor-split", &self.editor_split, GUTTER, cx))
+            })
             .child(drag_layer(&self.editor_split, cx))
     }
 

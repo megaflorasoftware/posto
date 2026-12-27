@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::dev_toolbars;
 use crate::env::{needs_install, package_folders, setup_path};
 pub use crate::proxy::PreviewRoutes;
 use crate::proxy::{connect_localhost, dechunk, header, lock, PreviewProxy};
@@ -172,6 +173,7 @@ impl DevServerSession {
     ) -> Result<ServerProcess, String> {
         // For a script that takes its port from there rather than from --port.
         cmd.env("PORT", port.to_string())
+            .envs(dev_toolbars::ENVIRONMENT.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

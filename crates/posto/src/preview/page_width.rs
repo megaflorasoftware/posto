@@ -1,9 +1,9 @@
 //! How wide the previewed page is, to try a site at the sizes of other devices.
 
 use super::WebPreview;
-use crate::ui::{icon_toggle, Glide};
+use crate::ui::{grip, icon_toggle, Glide};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{h_flex, Disableable as _};
 use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 
@@ -37,8 +37,12 @@ struct Drag {
 /// pulling on one side moves the other just as far.
 #[derive(Default)]
 pub struct PageWidth {
-    /// As wide as there is room for when `None`.
+    /// As wide as there is room for when `None`. See [`Self::wanted`].
     chosen: Option<f32>,
+    /// Whether the page is shown without the editor beside it.
+    alone: bool,
+    /// Whether the page's edges can be dragged.
+    draggable: bool,
     drag: Option<Drag>,
     /// On the way to the chosen width.
     glide: Option<Glide>,
@@ -52,10 +56,28 @@ impl PageWidth {
         (f32::from(self.container.size.width) - BORDERS).max(0.)
     }
 
-    /// The chosen width, as far as there is room for it.
+    /// The chosen width, if it counts here. One that no button stands for is
+    /// only for the page alone: beside the editor, the page fills its pane.
+    fn wanted(&self) -> Option<f32> {
+        self.chosen
+            .filter(|width| self.alone || [MOBILE, TABLET].contains(width))
+    }
+
+    /// The wanted width, as far as there is room for it.
     fn target(&self) -> f32 {
         let available = self.available();
-        self.chosen.map_or(available, |width| width.min(available))
+        self.wanted()
+            .map_or(available, |width| width.min(available))
+    }
+
+    /// The same once the container stops moving.
+    fn settled(&self) -> f32 {
+        let available = match self.coming {
+            Some(width) => width - BORDERS,
+            None => self.available(),
+        };
+        self.wanted()
+            .map_or(available, |width| width.min(available))
     }
 
     /// The width the page is shown at.
@@ -71,14 +93,28 @@ impl PageWidth {
         self.coming = coming.map(f32::from);
     }
 
+    /// Sets whether the page is shown without the editor, which changes what
+    /// widths it can have. Say how wide the container will be before this.
+    pub fn set_alone(&mut self, alone: bool, glide: bool, now: Instant) {
+        let (from, before) = (self.current(), self.wanted());
+        self.alone = alone;
+        if self.wanted() != before {
+            self.leave(from, glide, now);
+        }
+    }
+
+    /// Sets whether there are handles beside the page to drag its edges by.
+    pub fn set_draggable(&mut self, draggable: bool) {
+        self.draggable = draggable;
+        if !draggable {
+            self.drag = None;
+        }
+    }
+
     /// The width to lay the page out at while the window around it grows. The
     /// page takes a moment to follow each change, which would show as a gap.
     fn layout_width(&self) -> Option<f32> {
-        let available = match self.coming {
-            Some(width) => width - BORDERS,
-            None => self.available(),
-        };
-        let target = self.chosen.map_or(available, |width| width.min(available));
+        let target = self.settled();
         // A page that is always on top isn't cut off at the window's edge.
         (self.is_changing() && target > self.current() && !WebPreview::ALWAYS_ON_TOP)
             .then_some(target)
@@ -95,7 +131,12 @@ impl PageWidth {
         let from = self.current();
         self.chosen = width;
         self.drag = None;
-        let target = self.target();
+        self.leave(from, glide, now);
+    }
+
+    /// Goes from a width to the wanted one.
+    fn leave(&mut self, from: f32, glide: bool, now: Instant) {
+        let target = self.settled();
         self.glide = (glide && from != target).then(|| match target > from {
             true => Glide::making_room(from, now),
             false => Glide::new(from, now),
@@ -104,7 +145,7 @@ impl PageWidth {
 
     /// Moves a glide along. Returns whether it needs another frame after this.
     pub fn advance(&mut self, now: Instant) -> bool {
-        let target = self.target();
+        let target = self.settled();
         let moving = self
             .glide
             .as_mut()
@@ -117,7 +158,7 @@ impl PageWidth {
 
     /// Whether the page takes all the room there is.
     fn fills(&self) -> bool {
-        self.chosen.is_none_or(|width| width >= self.available())
+        self.wanted().is_none_or(|width| width >= self.available())
     }
 
     /// Whether there is room to show the page at `width`.
@@ -185,7 +226,8 @@ fn choose(width: f32, available: f32) -> Option<f32> {
     Some(device.unwrap_or_else(|| width.round().max(MIN_WIDTH)))
 }
 
-/// Centers the page's `window` at the chosen width, with a handle on each side.
+/// Centers the page's `window` at the chosen width, with a handle on each side
+/// if it can be dragged.
 pub fn resizable(
     page_width: &Entity<PageWidth>,
     window: impl IntoElement,
@@ -218,14 +260,17 @@ pub fn resizable(
                 .flex_none()
                 .h_full()
                 .max_w_full()
-                .map(|frame| match state.chosen {
+                .map(|frame| match state.wanted() {
                     _ if state.glide.is_some() => frame.w(px(state.current() + BORDERS)),
                     Some(width) => frame.w(px(width + BORDERS)),
                     None => frame.w_full(),
                 })
                 .child(window)
-                .child(handle(page_width, Side::Left, cx))
-                .child(handle(page_width, Side::Right, cx)),
+                .when(state.draggable, |frame| {
+                    frame
+                        .child(handle(page_width, Side::Left, cx))
+                        .child(handle(page_width, Side::Right, cx))
+                }),
         )
         .when(dragging, |area| area.child(drag_layer(page_width)))
 }
@@ -249,7 +294,7 @@ pub fn device_buttons(page_width: &Entity<PageWidth>, cx: &App) -> impl IntoElem
     let state = page_width.read(cx);
     let button = |id, icon, label, width: Option<f32>| {
         let on = match width {
-            Some(_) => state.chosen == width && !state.fills(),
+            Some(_) => state.wanted() == width && !state.fills(),
             None => state.fills(),
         };
         let page_width = page_width.clone();
@@ -290,33 +335,13 @@ fn handle(page_width: &Entity<PageWidth>, side: Side, cx: &App) -> impl IntoElem
         Side::Left => "page-width-left",
         Side::Right => "page-width-right",
     };
-    let active = cx.theme().drag_border;
-    let color = if dragging { active } else { cx.theme().input };
     let page_width = page_width.clone();
-    div()
-        .id(id)
-        .group(id)
-        .absolute()
-        .top_0()
-        .bottom_0()
+    grip(id, dragging, cx)
         .w(HANDLE_WIDTH)
         .map(|handle| match side {
             Side::Left => handle.left(-HANDLE_WIDTH),
             Side::Right => handle.right(-HANDLE_WIDTH),
         })
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_col_resize()
-        .occlude()
-        .child(
-            div()
-                .w(px(4.))
-                .h(px(40.))
-                .rounded_full()
-                .bg(color)
-                .group_hover(id, move |bar| bar.bg(active)),
-        )
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             page_width.update(cx, |width, cx| {
                 if event.click_count == 2 {
@@ -382,6 +407,7 @@ mod tests {
     fn page_width() -> PageWidth {
         PageWidth {
             container: Bounds::new(point(px(100.), px(0.)), size(px(1202.), px(800.))),
+            alone: true,
             ..PageWidth::default()
         }
     }
@@ -442,6 +468,60 @@ mod tests {
         assert_eq!(width.dragged_size(), Some("Tablet · 768 px".into()));
         width.chosen = Some(700.);
         assert_eq!(width.dragged_size(), Some("700 px".into()));
+    }
+
+    #[test]
+    fn lets_go_once_the_edges_cannot_be_dragged() {
+        let mut width = page_width();
+        width.set_draggable(true);
+        width.grab(Side::Right, px(1307.));
+        width.drag_to(px(1157.));
+        width.set_draggable(false);
+        width.drag_to(px(1057.));
+        assert!(!width.is_changing());
+        assert_eq!(width.current(), 900.);
+    }
+
+    #[test]
+    fn beside_the_editor_only_the_buttons_sizes_count() {
+        let now = Instant::now();
+        let mut width = page_width();
+        width.chosen = Some(500.);
+        width.set_alone(false, false, now);
+        assert!(width.fills());
+        assert_eq!(width.current(), 1200.);
+
+        // It's still there for the page alone.
+        width.set_alone(true, false, now);
+        assert_eq!(width.current(), 500.);
+
+        for device in [MOBILE, TABLET] {
+            width.go_to(Some(device), false, now);
+            width.set_alone(false, true, now);
+            assert!(width.glide.is_none());
+            assert_eq!(width.current(), device);
+            width.set_alone(true, true, now);
+        }
+    }
+
+    #[test]
+    fn grows_no_wider_than_its_pane_while_that_narrows() {
+        let start = Instant::now();
+        let mut width = page_width();
+        width.chosen = Some(500.);
+        width.expect(Some(px(602.)));
+        width.set_alone(false, true, start);
+        let mut last = width.current();
+        assert_eq!(last, 500.);
+        for step in 1..10 {
+            assert!(width.advance(start + GLIDE * step / 10));
+            assert!(width.current() >= last && width.current() <= 600.);
+            last = width.current();
+        }
+        width.container.size.width = px(602.);
+        width.expect(None);
+        assert!(!width.advance(start + GLIDE * 2));
+        assert_eq!(width.current(), 600.);
     }
 
     #[test]
