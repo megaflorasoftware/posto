@@ -5,6 +5,7 @@ use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
+use super::usage::{names, read_others};
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
@@ -13,6 +14,7 @@ use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
+use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
 use posto_core::project::layout::SiteLayout;
 use posto_core::shortcodes::TagForm;
@@ -62,6 +64,9 @@ pub struct BodyEditor {
     /// What the component schemas were last read for.
     components_read: Option<(Vec<String>, usize)>,
     components: Task<()>,
+    /// The same for which components go in which.
+    usage_read: Option<usize>,
+    usage: Task<()>,
     pub(super) rich: Entity<RichText>,
     pub(super) link_input: Entity<InputState>,
     pub(super) editing_link: bool,
@@ -97,6 +102,12 @@ impl BodyEditor {
                 let editor = this.rich.downgrade();
                 cx.emit(BodyEvent::EditImage(NodeRef { editor, id: *id }));
             }
+            RichTextEvent::AddComponent(add) => this.add_component(add, window, cx),
+            RichTextEvent::PickComponent { id, spot, inside } => {
+                this.pick(Some((*id, *spot)), inside.as_deref(), window, cx)
+            }
+            RichTextEvent::InsertMedia => cx.emit(BodyEvent::PickMedia),
+            RichTextEvent::InsertHtml => this.insert_html(window, cx),
         })
         .detach();
         cx.subscribe(&site, |this, _, event, cx| {
@@ -125,6 +136,8 @@ impl BodyEditor {
             emitted: None,
             components_read: None,
             components: Task::ready(()),
+            usage_read: None,
+            usage: Task::ready(()),
             rich,
             link_input,
             editing_link: false,
@@ -175,6 +188,8 @@ impl BodyEditor {
     /// Reads what the imported components take, if that may have changed.
     fn read_components(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.component_source(cx) else {
+            // Nor does "/" offer any then.
+            self.host.set_listed(Vec::new());
             return;
         };
         let data = self.site.read(cx).data.clone();
@@ -188,6 +203,7 @@ impl BodyEditor {
         if self.components_read.as_ref() == Some(&wanted) {
             return;
         }
+        self.list_components(source, cx);
         if source.form() != TagForm::Jsx {
             self.components_read = Some(wanted);
             let root = self.site.read(cx).root();
@@ -200,15 +216,58 @@ impl BodyEditor {
             return;
         }
         let (path, imports) = (self.path.clone(), wanted.0.clone());
-        let components = cx
-            .background_executor()
-            .spawn(async move { load_components(source, &path, &imports, &data.schemas.config) });
+        self.read_usage(source, wanted.1, cx);
+        let components = cx.background_executor().spawn(async move {
+            let config = &data.schemas.config;
+            let components = load_components(source, &path, &imports, config);
+            (components, names(source, &path, &imports))
+        });
         self.components_read = Some(wanted);
         self.components = cx.spawn(async move |this, cx| {
-            let components = components.await;
-            this.update(cx, |this, cx| this.show_components(components, cx))
-                .ok();
+            let (components, names) = components.await;
+            this.update(cx, |this, cx| {
+                this.host.update_usage(|usage| usage.set_names(names));
+                this.host.count_usage(&this.rich.read(cx).state().doc);
+                this.show_components(components, cx)
+            })
+            .ok();
         });
+    }
+
+    /// Reads which components the site's other pages have in which. That's all
+    /// of them, so nothing waits for it.
+    fn read_usage(
+        &mut self,
+        source: &'static dyn ComponentSchemaSource,
+        revision: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.usage_read.replace(revision) == Some(revision) {
+            return;
+        }
+        let (root, path) = (self.site.read(cx).root(), self.path.clone());
+        let others = cx
+            .background_executor()
+            .spawn(async move { read_others(source, &root, &path) });
+        self.usage = cx.spawn(async move |this, cx| {
+            let others = others.await;
+            this.update(cx, |this, cx| {
+                this.host.update_usage(|usage| usage.set_others(others));
+                this.rich.update(cx, |_, cx| cx.notify());
+            })
+            .ok();
+        });
+    }
+
+    /// Reads which components the site has, for "/" to offer them at once.
+    fn list_components(&self, source: &'static dyn ComponentSchemaSource, cx: &mut Context<Self>) {
+        let root = self.site.read(cx).root();
+        let listed = cx
+            .background_executor()
+            .spawn(async move { source.list_components(&root, &NativeIo).unwrap_or_default() });
+        let host = self.host.clone();
+        cx.spawn(async move |_, _| host.set_listed(listed.await))
+            .detach();
     }
 
     fn show_components(
@@ -252,6 +311,7 @@ impl BodyEditor {
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {
+        self.host.count_usage(&self.rich.read(cx).state().doc);
         let body = self.serialize(cx);
         let body = self.imports.compose(&body);
         self.emitted = Some(body.clone());

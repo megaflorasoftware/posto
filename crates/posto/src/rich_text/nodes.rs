@@ -1,8 +1,10 @@
 //! The parts of a document that aren't text: images, components and HTML.
 
+use super::components::Facts;
 use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
+use super::view::slash::SlashItem;
 use super::view::{RichText, RichTextEvent};
 use crate::media::MediaDrag;
 use crate::ui::ImagePreview;
@@ -13,6 +15,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{import_info, scan_html_element};
+use posto_core::project::adapter::ComponentRef;
 use posto_richtext::markdown::{read_table, ColumnAlign};
 use posto_richtext::model::{Node, NodeKind};
 use posto_richtext::state::Selection;
@@ -45,6 +48,15 @@ pub trait NodeHost {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement;
+    /// What a component's props say about it.
+    fn facts(&self, target: NodeRef, node: &Node, window: &mut Window, cx: &mut App) -> Facts;
+    /// The components that one has in it elsewhere on the site, the most
+    /// frequent first.
+    fn usual(&self, component: &str) -> Vec<ComponentRef>;
+    /// Asks for another image for a component's prop.
+    fn pick_image(&self, component: NodeId, prop: &str, cx: &mut App);
+    /// What "/" offers in the text, which can be in a component.
+    fn slash_items(&self, inside: Option<&str>) -> Vec<SlashItem>;
 }
 
 /// A node that a form outside the document edits.
@@ -124,7 +136,7 @@ impl Frame<'_> {
                 .flex()
                 .child(self.image(node, position, window, cx).0)
                 .into_any_element(),
-            NodeKind::MdxComponent => self.card(node, position, style, window, cx),
+            NodeKind::MdxComponent => self.component(node, position, style, window, cx),
             NodeKind::HtmlBlock => div()
                 .flex()
                 .child(self.chip(node, position, cx))
@@ -287,7 +299,7 @@ impl Frame<'_> {
         selectable.child(header).children(rows).into_any_element()
     }
 
-    fn reference(&self, position: usize) -> NodeRef {
+    pub(super) fn reference(&self, position: usize) -> NodeRef {
         NodeRef {
             editor: self.editor.clone(),
             id: self.ids.at(position).unwrap_or(NodeId(0)),
@@ -478,138 +490,6 @@ impl Frame<'_> {
             .into_any_element()
     }
 
-    /// A component as a card: its props, then a section for each slot's content.
-    fn card(
-        &self,
-        node: &Node,
-        position: usize,
-        style: &TextStyle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let target = self.reference(position);
-        let id = target.id;
-        let name = attr(node, "name").to_string();
-        let status = fields_status(id, self.host.unknown_fields(&name, cx), cx);
-        let form = self.host.card_form(target.clone(), node, window, cx);
-        let folded = self.folded.contains(&id);
-        let toggle = target.editor.clone();
-        let remove = target.clone();
-        let theme = cx.theme();
-        let (border, radius, muted) = (theme.border, theme.radius, theme.muted_foreground);
-        let dragged = DraggedNode {
-            source: target,
-            label: name.clone().into(),
-            image: None,
-        };
-        let has_form = form.is_some();
-        let title = h_flex()
-            .id(("card-title", id.0))
-            .gap_1p5()
-            .px_1p5()
-            .py_0p5()
-            .rounded(radius)
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .when(has_form, |title| {
-                let hover = theme.muted;
-                let label = if folded { "Show props" } else { "Hide props" };
-                title
-                    .role(Role::Button)
-                    .aria_label(format!("{label}: {name}"))
-                    .hover(|title| title.bg(hover))
-                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-                    .on_click(move |_, _, cx| {
-                        toggle
-                            .update(cx, |editor, cx| editor.toggle_fold(id, cx))
-                            .ok();
-                    })
-            })
-            .child(Icon::new(IconName::Component).small().text_color(muted))
-            .child(component_name(name, cx));
-        let header = h_flex()
-            .relative()
-            .child(self.nodes.record(position, true))
-            .px_1p5()
-            .py_1()
-            .child(title)
-            .child(div().flex_1())
-            .child(status)
-            .child(
-                Button::new(("delete-card", id.0))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .tooltip("Delete component")
-                    .accessibility_label("Delete component")
-                    .tab_stop(false)
-                    .on_click(move |_, _, cx| {
-                        remove
-                            .editor
-                            .update(cx, |editor, cx| editor.delete_node(id, cx))
-                            .ok();
-                    }),
-            );
-
-        let mut slots = Vec::with_capacity(node.content.len());
-        let mut slot_position = position + 1;
-        for slot in &node.content {
-            let content = self.slot_content(slot, slot_position + 1, style, window, cx);
-            let label = slot
-                .attrs
-                .get("slot")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            slots.push(
-                v_flex()
-                    .w_full()
-                    .border_1()
-                    .border_dashed()
-                    .border_color(border)
-                    .rounded(radius)
-                    .bg(cx.theme().background)
-                    .px_2p5()
-                    .py_1p5()
-                    .children(label.map(|label| {
-                        div()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(label)
-                    }))
-                    .child(content),
-            );
-            slot_position += slot.node_size();
-        }
-        let selected = self.selection.is_node() && self.selection.from() == position;
-        v_flex()
-            .w_full()
-            .border_1()
-            .border_color(if selected { cx.theme().ring } else { border })
-            .rounded(radius)
-            .bg(cx.theme().group_box)
-            .relative()
-            .child(self.nodes.record(position, false))
-            .when(self.dragged == Some(id), faded)
-            .child(
-                // Clicks on the card's own controls leave the caret alone, and
-                // its fields have their own context menus.
-                div()
-                    .cursor_default()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .children(
-                        form.filter(|_| !folded)
-                            .map(|form| div().px_3().pb_2().child(form)),
-                    ),
-            )
-            .when(!slots.is_empty(), |card| {
-                card.child(v_flex().gap_1p5().px_2().pb_2().children(slots))
-            })
-            .into_any_element()
-    }
-
     /// Space between two blocks, where a caret can stand when neither side
     /// takes text.
     pub(super) fn gap(&self, position: usize, height: Pixels, valid: bool, cx: &App) -> Div {
@@ -617,38 +497,43 @@ impl Frame<'_> {
         if !valid {
             return gap;
         }
+        // Easier to hit than the gap alone.
+        let strip = self.gap_strip(position, px(14.), cx);
+        gap.child(strip.top((height - px(14.)) / 2.))
+    }
+
+    /// Puts the caret between two blocks when it's pressed, and shows it there.
+    /// Goes over the edge of what's drawn before it.
+    pub(super) fn gap_strip(&self, position: usize, height: Pixels, cx: &App) -> Div {
         let editor = self.editor.clone();
         let here = self.selection.is_gap() && self.selection.head == position;
         let caret = cx.theme().caret;
-        gap.child(
-            // Easier to hit than the gap alone.
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top((height - px(14.)) / 2.)
-                .h(px(14.))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    editor
-                        .update(cx, |editor, cx| {
-                            editor.focus_handle(cx).focus(window, cx);
-                            editor.select(Selection::gap(position), cx);
-                        })
-                        .ok();
-                })
-                .when(here && self.caret_visible, |strip| {
-                    strip.child(
-                        div()
-                            .absolute()
-                            .top(px(6.))
-                            .left_0()
-                            .w(px(20.))
-                            .h(px(1.5))
-                            .bg(caret),
-                    )
-                }),
-        )
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(height)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.focus_handle(cx).focus(window, cx);
+                        editor.select(Selection::gap(position), cx);
+                    })
+                    .ok();
+            })
+            .when(here && self.caret_visible, |strip| {
+                strip.child(
+                    div()
+                        .absolute()
+                        .top((height - px(1.5)) / 2.)
+                        .left_0()
+                        .w(px(20.))
+                        .h(px(1.5))
+                        .bg(caret),
+                )
+            })
     }
 }
 

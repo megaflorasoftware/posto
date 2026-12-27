@@ -29,6 +29,7 @@ mod original;
 mod parse;
 pub(crate) mod serialize;
 mod sources;
+mod stand_ins;
 mod table;
 pub(crate) mod templates;
 

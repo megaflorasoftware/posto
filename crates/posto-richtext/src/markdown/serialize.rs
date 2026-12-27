@@ -720,9 +720,7 @@ impl Renderer<'_> {
             if slot.kind != NodeKind::MdxSlot {
                 continue;
             }
-            // `renderChildren(slot.content, "\n\n")`: rendered with the
-            // component as their parent.
-            let rendered = self.nodes(&slot.content, Some(node), "\n\n", child_level);
+            let rendered = self.nodes(&slot.content, Some(slot), "\n\n", child_level);
             let rendered = js_trim(&rendered).to_string();
             if is_empty_output(&rendered) {
                 continue;

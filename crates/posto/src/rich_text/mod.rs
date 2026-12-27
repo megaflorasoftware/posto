@@ -1,5 +1,6 @@
 //! The body editor: a formatted view of a markdown document.
 
+pub mod components;
 mod document;
 mod drop;
 mod find;
@@ -19,4 +20,5 @@ pub use drop::DropLocation;
 pub use keys::init;
 pub use node_ids::NodeId;
 pub use nodes::{DraggedNode, NodeHost, NodeRef};
-pub use view::{RichText, RichTextEvent};
+pub use view::slash::{Adds, SlashItem};
+pub use view::{AddComponent, RichText, RichTextEvent};

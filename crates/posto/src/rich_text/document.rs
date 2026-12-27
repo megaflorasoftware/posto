@@ -46,10 +46,10 @@ pub struct Frame<'a> {
     pub editor: WeakEntity<RichText>,
     pub host: Rc<dyn NodeHost>,
     pub ids: &'a NodeIds,
-    /// Cards whose props are hidden.
-    pub folded: &'a HashSet<NodeId>,
     /// How far out of focus to draw the text.
     pub blur: Pixels,
+    /// Components that show their props.
+    pub unfolded: &'a HashSet<NodeId>,
 }
 
 #[derive(Clone)]
@@ -73,7 +73,7 @@ pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div 
 
 impl Frame<'_> {
     /// Whether a caret can stand between two blocks, as neither takes text.
-    fn takes_gap(&self, position: usize) -> bool {
+    pub(super) fn takes_gap(&self, position: usize) -> bool {
         self.doc
             .resolve(position)
             .is_ok_and(|position| gap_valid(&position))
@@ -113,7 +113,7 @@ impl Frame<'_> {
         v_flex().w_full().children(children)
     }
 
-    fn block(
+    pub(super) fn block(
         &self,
         node: &Node,
         position: usize,
@@ -172,16 +172,19 @@ impl Frame<'_> {
         }
     }
 
-    /// A component slot's content.
-    pub(super) fn slot_content(
+    /// A component slot's content, with this between its blocks.
+    pub(super) fn stacked(
         &self,
         slot: &Node,
         start: usize,
         style: &TextStyle,
+        gap: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
-        self.blocks(slot, start, style, BLOCK_GAP, None, window, cx)
+        let empty = matches!(&slot.content[..], [only] if only.content.is_empty());
+        let placeholder = empty.then_some("Add text or components");
+        self.blocks(slot, start, style, gap, placeholder, window, cx)
     }
 
     fn list(

@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{BodySyntax, Loss, Original};
+use crate::markdown::{parse, BodySyntax, Loss, Original};
 use crate::model::{Node, NodeKind};
 use posto_core::js::ast::{Arena, Module};
 use posto_core::mdx::{import_bindings, import_info, scan_braces, split_leading_imports};
@@ -25,6 +25,9 @@ pub struct ManagedImport {
     /// Imports already unused when the body loaded are kept until first
     /// used; from then on they live and die with their component's usage.
     pub pinned: bool,
+    /// The body doesn't use it anymore, so it isn't written. It's kept for
+    /// when undo brings its component back.
+    pub dropped: bool,
 }
 
 /// The managed import list of one open file.
@@ -50,6 +53,7 @@ impl ManagedImports {
                     statement: statement.clone(),
                     names,
                     pinned,
+                    dropped: false,
                 }
             })
             .collect();
@@ -118,48 +122,65 @@ impl ManagedImports {
                 statement,
                 names: vec![name.clone()],
                 pinned: false,
+                dropped: false,
             });
         }
         name
     }
 
-    /// `composeMarkdown`: the imports the body still uses above it. Imports
-    /// the body has stopped using are dropped for good, so call this once
-    /// per save, as the editor does on every update.
+    /// `composeMarkdown`: the imports the body still uses above it. Call this
+    /// once per save, as the editor does on every update. Imports the body
+    /// stopped using come back in their place when it uses them again, unless
+    /// it has one of that name itself by then.
     pub fn compose(&mut self, body: &str) -> String {
         if !self.mdx {
             return body.to_string();
         }
         let used = used_names(body);
-        let before = self.list.len();
-        self.list.retain_mut(|imp| {
+        let mut own: Option<BTreeSet<String>> = None;
+        for imp in &mut self.list {
             if imp.names.is_empty() {
-                return true;
+                continue;
             }
-            if imp.names.iter().any(|name| used.contains(name)) {
-                imp.pinned = false;
-                return true;
-            }
-            imp.pinned
-        });
-        if self.list.len() < before {
-            self.source = None;
+            let is_used = imp.names.iter().any(|name| used.contains(name));
+            let taken = is_used && imp.dropped && {
+                let own = own.get_or_insert_with(|| own_imports(body));
+                imp.names.iter().any(|name| own.contains(name))
+            };
+            imp.pinned &= !is_used;
+            imp.dropped = !is_used && !imp.pinned || taken;
         }
-        if let Some(source) = &self.source {
+        let all = self.list.iter().all(|imp| !imp.dropped);
+        if let Some(source) = self.source.as_ref().filter(|_| all) {
             if body.is_empty() || source.ends_with('\n') {
                 return format!("{source}{body}");
             }
         }
-        if self.list.is_empty() {
+        let written = self.list.iter().filter(|imp| !imp.dropped);
+        if written.clone().next().is_none() {
             return body.to_string();
         }
-        let statements = self.list.iter().map(|imp| imp.statement.trim_end());
+        let statements = written.map(|imp| imp.statement.trim_end());
         let imports = statements.collect::<Vec<_>>().join("\n") + "\n\n";
         match self.crlf {
             true => imports.replace("\r\n", "\n").replace('\n', "\r\n") + body,
             false => imports + body,
         }
     }
+}
+
+/// The names that the body imports itself, below other text. An import in code
+/// isn't one.
+fn own_imports(body: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    parse(body, &BodySyntax::MDX).descendants(|node, _, _, _| {
+        let statement = node.attrs.get("statement").and_then(Value::as_str);
+        let statement = statement.filter(|_| node.kind == NodeKind::MdxImport);
+        let bindings = statement.into_iter().flat_map(import_bindings);
+        names.extend(bindings.map(|import| import.local));
+        true
+    });
+    names
 }
 
 /// Where the text before each blank line ends, and the end of the text.

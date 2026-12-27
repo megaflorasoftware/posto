@@ -108,14 +108,15 @@ fn managed_imports() {
         loaded.compose(&doc),
         "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />\n"
     );
-    // Once the body stops using Card, its import goes for good.
+    // Once the body stops using Card, its import goes. It comes back with it,
+    // as when that's undone.
     assert_eq!(
         loaded.imports.compose("text"),
         "import Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\ntext"
     );
     assert_eq!(
         loaded.imports.compose("<Card />"),
-        "import Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
+        "import Card from \"../Card.astro\";\nimport Unused from \"../Unused.astro\";\nimport \"../global.css\";\n\n<Card />"
     );
     let mut plain = ManagedImports::new(&[], "", &BodySyntax::MARKDOWN);
     assert_eq!(plain.compose("import x"), "import x");
