@@ -82,6 +82,9 @@ impl Reader<'_, '_> {
 
     /// What's behind it, if that isn't as `usual`.
     fn background(&mut self, node: usize, usual: Color) -> Option<Color> {
+        if self.themed.get(node, Property::BehindLetters) == Computed::Yes(true) {
+            return None;
+        }
         let color = self.color(node, Property::Background);
         let changed = color != usual && (color.alpha, usual.alpha) != (0, 0);
         changed.then_some(color)
@@ -90,6 +93,16 @@ impl Reader<'_, '_> {
     fn number(&mut self, node: usize, property: Property) -> Option<f32> {
         match self.changed(node, property)? {
             Computed::Number(number) => Some(short(number)),
+            _ => None,
+        }
+    }
+
+    /// How round its corners are, if that has changed, for one that's usually this
+    /// high.
+    fn radius(&mut self, node: usize, height: f64) -> Option<f32> {
+        match self.changed(node, Property::Radius)? {
+            Computed::Number(radius) => Some(short(radius)),
+            Computed::Share(share) => Some(short(share * height)),
             _ => None,
         }
     }
@@ -235,6 +248,7 @@ impl Reader<'_, '_> {
         let normal = self.variable("text-normal");
         let mut styles = nodes.map(|node| {
             let color = self.text_color(node);
+            let background = self.background(node, Color::rgba(0));
             let align = match self.changed(node, Property::TextAlign) {
                 Some(Computed::Align(align)) => Some(aligned(align)),
                 _ => None,
@@ -246,14 +260,18 @@ impl Reader<'_, '_> {
                 line_height: self.line_height(node),
                 italic: self.italic(node),
                 align,
-                background: self.background(node, Color::rgba(0)),
+                // The two go together, whatever the page is like.
+                color: background.map(|_| color),
+                background,
                 gap: self.length(node, Property::Margin(Side::Top)),
                 ..self.frame(node, color)
             }
         });
         for (token, node) in TOKENS.into_iter().zip(nodes) {
             let color = self.text_color(node);
-            self.follow(token, normal, color);
+            let set = self.colors.get(token.key());
+            let usual = set.and_then(|set| Color::parse(set)).unwrap_or(normal);
+            self.follow(token, usual, color);
         }
         // These go together. With only some of a theme's, one heading could be
         // larger than that above it.
@@ -412,34 +430,37 @@ impl Reader<'_, '_> {
         };
         look.set(Part::Table, style);
 
+        let group = self.find("header-group");
         let (row, cell) = (self.find("header-row"), self.find("header-cell"));
         let normal = self.variable("text-normal");
         let style = Style {
             color: self.own_color(cell, normal),
-            background: self.row_background(row, cell),
+            background: self.row_background(&[cell, row, group, table]),
             weight: self.number(cell, Property::FontWeight),
             bottom: self.line(cell, Side::Bottom, border),
             ..Style::default()
         };
         look.set(Part::TableHeader, style);
 
+        let rows = self.find("row-group");
         for (part, row, cell) in [
             (Part::TableRow, "first-row", "cell"),
             (Part::TableRowAlt, "second-row", "second-cell"),
         ] {
             let (row, cell) = (self.find(row), self.find(cell));
             let style = Style {
-                background: self.row_background(row, cell),
+                background: self.row_background(&[cell, row, rows, table]),
                 ..Style::default()
             };
             look.set(part, style);
         }
     }
 
-    fn row_background(&mut self, row: usize, cell: usize) -> Option<Color> {
+    /// What's behind a row: the first color there is, from the innermost out.
+    fn row_background(&mut self, layers: &[usize]) -> Option<Color> {
         let none = Color::rgba(0);
-        self.background(cell, none)
-            .or_else(|| self.background(row, none))
+        let mut layers = layers.iter();
+        layers.find_map(|layer| self.background(*layer, none))
     }
 
     fn controls(&mut self, look: &mut Look) {
@@ -464,7 +485,7 @@ impl Reader<'_, '_> {
         let style = Style {
             color: self.own_color(button, normal),
             background: self.background(button, usual),
-            radius: self.number(button, Property::Radius),
+            radius: self.radius(button, 30.),
             ..Style::default()
         };
         look.set(Part::Button, style);
@@ -484,7 +505,7 @@ impl Reader<'_, '_> {
         let checkbox = self.find("checkbox");
         let style = Style {
             background: self.background(checkbox, accent),
-            radius: self.number(checkbox, Property::Radius),
+            radius: self.radius(checkbox, 16.),
             ..Style::default()
         };
         look.set(Part::Checkbox, style);
@@ -494,23 +515,28 @@ impl Reader<'_, '_> {
         let style = Style {
             color: self.own_color(input, normal),
             background: self.background(input, usual),
-            radius: self.number(input, Property::Radius),
+            radius: self.radius(input, 30.),
             bottom: self.line(input, Side::Bottom, border),
             ..Style::default()
         };
         look.set(Part::Input, style);
 
-        let row = self.find("open-row");
+        let (row, idle) = (self.find("open-row"), self.find("row"));
         for (token, property) in [
             (Token::NavItemBackgroundActive, Property::Background),
             (Token::NavItemColorActive, Property::Color),
         ] {
             let usual = self.variable(token.key());
-            let is = self.color(row, property);
             // Without a variable for it, the text is as that of any row.
-            if property == Property::Background || usual.alpha > 0 {
-                self.follow(token, usual, is);
-            }
+            let usual = match property {
+                Property::Color if usual.alpha == 0 => self.text_color(idle),
+                _ => usual,
+            };
+            let is = match property {
+                Property::Color => self.text_color(row),
+                _ => self.color(row, property),
+            };
+            self.follow(token, usual, is);
         }
 
         // Posto's dialogs are as its page, so this is for what a menu is like.
@@ -520,13 +546,13 @@ impl Reader<'_, '_> {
             let is = self.color(node, Property::Background);
             self.follow(Token::ModalBackground, usual, is);
         }
-        for (part, node) in [
-            (Part::Row, self.find("row")),
-            (Part::Menu, menu),
-            (Part::Dialog, dialog),
+        for (part, node, height) in [
+            (Part::Row, idle, 28.),
+            (Part::Menu, menu, 100.),
+            (Part::Dialog, dialog, 300.),
         ] {
             let style = Style {
-                radius: self.number(node, Property::Radius),
+                radius: self.radius(node, height),
                 ..Style::default()
             };
             look.set(part, style);
@@ -536,7 +562,9 @@ impl Reader<'_, '_> {
 
 /// As many digits as matter.
 fn short(number: f64) -> f32 {
-    ((number * 1000.).round() / 1000.) as f32
+    // One that has no end couldn't be kept.
+    let number = if number.is_nan() { 0. } else { number };
+    ((number.clamp(-9999., 9999.) * 1000.).round() / 1000.) as f32
 }
 
 fn aligned(align: Aligned) -> Align {
@@ -608,6 +636,36 @@ mod tests {
             ..Style::default()
         };
         assert_eq!(style(css, Part::H1), only_gap);
+    }
+
+    #[test]
+    fn removes_what_a_theme_removes() {
+        let css = ".markdown-rendered code { background: none }
+            body { --blockquote-border-color: red }
+            .markdown-rendered blockquote { border-left: 1e40px solid red }";
+        let theme = theme(css);
+        // It has to survive being kept.
+        let text = serde_json::to_string(&theme).unwrap();
+        let theme: ThemeFile = serde_json::from_str(&text).unwrap();
+        let colors = theme.colors(false).unwrap();
+        let look = theme.look(false, &colors);
+        let code = look.get(Part::Code).background.unwrap();
+        assert_eq!(code.alpha, 0);
+        assert_eq!(look.get(Part::Quote).left.unwrap().width, 8.);
+    }
+
+    #[test]
+    fn colors_of_a_filled_heading_go_together() {
+        let css = ".markdown-rendered h1 { background: #5b21b6; color: #ffffff }
+            .markdown-rendered h2 { background: red; background-clip: text; color: #800000 }";
+        let theme = theme(css);
+        let colors = theme.colors(false).unwrap();
+        let look = theme.look(false, &colors);
+        let white = Some(Color::rgba(0xffffffff));
+        assert_eq!(look.get(Part::H1).color, white);
+        assert!(look.get(Part::H1).background.is_some());
+        assert_eq!(look.get(Part::H2).background, None);
+        assert_eq!(theme.light.unwrap()["h2-color"], "#800000");
     }
 
     #[test]
@@ -693,5 +751,12 @@ mod tests {
         assert_eq!(style(Part::Button).radius, Some(0.));
         assert_eq!(style(Part::Checkbox).radius, Some(9999.));
         assert_eq!(theme.light.as_ref().unwrap()["modal-background"], "#fafafa");
+        let css = "body { --checkbox-radius: 25% } thead { background: #eee }
+            .nav-file-title.is-active { color: #ff0000 }";
+        let theme = self::theme(css);
+        assert_eq!(theme.light_look.get(Part::Checkbox).radius, Some(4.));
+        let header = theme.light_look.get(Part::TableHeader).background;
+        assert_eq!(header, Some(Color::rgba(0xeeeeeeff)));
+        assert_eq!(theme.light.unwrap()["nav-item-color-active"], "#ff0000");
     }
 }

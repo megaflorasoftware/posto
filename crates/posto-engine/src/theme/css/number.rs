@@ -89,6 +89,7 @@ fn value(pieces: &[Piece], context: &Context, depth: usize) -> Option<Number> {
             }
             match name.as_str() {
                 "pi" if depth > 0 => plain(std::f64::consts::PI),
+                "infinity" if depth > 0 => plain(f64::INFINITY),
                 "e" if depth > 0 => plain(std::f64::consts::E),
                 _ => None,
             }

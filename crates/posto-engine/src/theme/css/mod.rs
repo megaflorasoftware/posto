@@ -35,6 +35,9 @@ const MOST_WORK: usize = 4_000_000;
 const LONGEST_CHAIN: usize = 200;
 /// How often an element may be held against a part of a selector.
 const MOST_TESTS: usize = 80_000_000;
+/// How many values all rules together may set on elements. Real themes stay below a
+/// fifth of it, and each takes some memory.
+const MOST_SET: usize = 500_000;
 /// How deep rules may be in others.
 const DEEPEST: usize = 24;
 
@@ -466,7 +469,13 @@ impl<'a> Styles<'a> {
     fn new(rules: Rules<'a>) -> Self {
         let mut variables: HashMap<(usize, &str), (Strength, &Declaration)> = HashMap::new();
         let mut properties: HashMap<(usize, Property), (Strength, &Declaration)> = HashMap::new();
+        let mut room = MOST_SET;
         for (order, declaration) in rules.declarations.iter().enumerate() {
+            let sets = declaration.selectors.matched().len() * declaration.properties.len().max(1);
+            let Some(left) = room.checked_sub(sets) else {
+                break;
+            };
+            room = left;
             for (node, weight) in declaration.selectors.matched() {
                 let strength = || Strength {
                     important: declaration.important,
@@ -484,13 +493,16 @@ impl<'a> Styles<'a> {
                 }
             }
         }
+        // Elements share the names of their variables.
+        let mut names: HashMap<&str, Rc<str>> = HashMap::new();
         Self {
             dom: rules.matcher.dom,
             dark: rules.dark,
             variables: variables
                 .into_iter()
                 .map(|((node, name), (_, declaration))| {
-                    ((node, name.into()), declaration.value.clone())
+                    let name = names.entry(name).or_insert_with(|| name.into());
+                    ((node, name.clone()), declaration.value.clone())
                 })
                 .collect(),
             properties: properties
@@ -756,6 +768,7 @@ mod tests {
                 "#111111",
             ),
             (":root { --x: #111 } * { --x: #222 }", "#222222"),
+            ("\u{feff}body { --x: #111 }", "#111111"),
             (
                 "body { --x: #111 } @layer a { body { --x: #222 } }",
                 "#111111",
@@ -883,6 +896,33 @@ mod tests {
             assert!(read.join().is_ok(), "{begins}");
             // Slow computers test this, and without optimizing.
             assert!(start.elapsed().as_secs() < 20, "{begins}");
+        }
+    }
+
+    /// The same on a page with many elements, all of which these are for.
+    #[test]
+    fn does_not_run_away_on_a_real_page() {
+        let many = |count: usize, part: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(part).collect()
+        };
+        let long = "a".repeat(1_000_000);
+        let sheets = [
+            format!("*{{{}}}", many(200_000, &|n| format!("--{n}:0;"))),
+            format!("*{{{}}}", many(50_000, &|_| "font:1px a;".to_string())),
+            format!("[class={long}] * * * * *{{--x:0}}"),
+            format!("[class*={long} i],[class~={long}] * * *{{--x:0}}"),
+            many(5000, &|n| {
+                format!("div:has(div > p:not(.a{n})) *{{color:red}}")
+            }),
+        ];
+        for sheet in sheets {
+            let start = std::time::Instant::now();
+            let begins: String = sheet.chars().take(60).collect();
+            let dom = crate::theme::reader::page(true);
+            let mut styles = Sheets::new(&[&sheet]).on(&dom, true);
+            styles.text_color(dom.nodes.len() - 1);
+            assert!(start.elapsed().as_secs() < 20, "{begins}");
+            assert!(styles.variables.len() + styles.properties.len() <= MOST_SET);
         }
     }
 

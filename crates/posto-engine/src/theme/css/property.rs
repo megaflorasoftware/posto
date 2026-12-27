@@ -23,6 +23,8 @@ pub enum Property {
     /// What letters are filled with, if that isn't the text's color.
     Fill,
     Background,
+    /// Whether what's behind it only shows through its letters.
+    BehindLetters,
     FontFamily,
     FontSize,
     FontWeight,
@@ -97,6 +99,9 @@ pub enum Computed {
     Line(LineStyle),
     /// A width without a limit.
     Unlimited,
+    /// Some part of how large the element is, which isn't known here.
+    Share(f64),
+    Yes(bool),
 }
 
 /// More than half of anything: a corner as round as it can be.
@@ -116,7 +121,9 @@ pub fn properties_of(name: &str) -> Vec<Property> {
     match name {
         "color" => vec![Color],
         "-webkit-text-fill-color" => vec![Fill],
-        "background" | "background-color" => vec![Background],
+        "background" => vec![Background, BehindLetters],
+        "background-color" => vec![Background],
+        "background-clip" | "-webkit-background-clip" => vec![BehindLetters],
         "font" => vec![FontStyle, FontWeight, FontSize, LineHeight, FontFamily],
         "font-family" => vec![FontFamily],
         "font-size" => vec![FontSize],
@@ -169,6 +176,11 @@ pub fn part_of(name: &str, property: Property, value: &[Piece]) -> Option<Vec<Pi
     let ident = |word: &str| vec![Piece::Ident(word.to_string())];
     match (name, property) {
         ("font", _) => font_part(property, value),
+        ("background", Property::BehindLetters) => {
+            let is_text = |word: &&[Piece]| matches!(word, [Piece::Ident(name)] if name.eq_ignore_ascii_case("text"));
+            let clips = words.iter().any(is_text);
+            Some(ident(if clips { "text" } else { "border-box" }))
+        }
         ("background", _) => {
             // Each picture may have words of its own, and the last one the color.
             let last = parts(value, ',').pop()?;
@@ -412,6 +424,7 @@ pub fn compute(property: Property, value: &[Piece], context: &Context) -> Option
         Property::Color | Property::Fill | Property::Background | Property::BorderColor(_) => {
             Computed::Color(color::read(value, context.around)?)
         }
+        Property::BehindLetters => Computed::Yes(ident? == "text"),
         Property::FontFamily => {
             let families: Vec<String> = parts(value, ',')
                 .into_iter()
@@ -440,6 +453,10 @@ pub fn compute(property: Property, value: &[Piece], context: &Context) -> Option
                 _ => 700.,
             },
             _ => match read_length(value, lengths)? {
+                // Only what's worked out may be beyond that.
+                (number, Kind::Plain) if matches!(value, [Piece::Function(_), ..]) => {
+                    number.clamp(1., 1000.)
+                }
                 (number, Kind::Plain) if (1. ..=1000.).contains(&number) => number,
                 _ => return None,
             },
@@ -482,16 +499,22 @@ pub fn compute(property: Property, value: &[Piece], context: &Context) -> Option
             }
             Computed::Decoration(decoration)
         }
-        Property::Radius => Computed::Number(match read_length(first_word(value), lengths)? {
-            (number, Kind::Percent) if number >= 50. => ROUND,
-            // It depends on how large the element is.
-            (_, Kind::Percent) => return None,
-            (number, Kind::Length) if number >= 0. => number.min(ROUND),
-            (0., Kind::Plain) => 0.,
+        Property::Radius => match read_length(first_word(value), lengths)? {
+            (number, Kind::Percent) if number >= 50. => Computed::Number(ROUND),
+            (number, Kind::Percent) if number >= 0. => Computed::Share(number / 100.),
+            (number, Kind::Length) if number >= 0. => Computed::Number(number.min(ROUND)),
+            (0., Kind::Plain) => Computed::Number(0.),
             _ => return None,
-        }),
+        },
         Property::BorderStyle(_) => Computed::Line(line_style(ident?)?),
         Property::BorderWidth(_) => Computed::Number(line_width(value, lengths)?),
+        // A part of the width of what it's in, which says nothing here.
+        Property::Padding(Side::Left | Side::Right)
+        | Property::Margin(Side::Left | Side::Right)
+            if matches!(read_length(value, lengths), Some((_, Kind::Percent))) =>
+        {
+            Computed::Number(0.)
+        }
         Property::Padding(_) => {
             Computed::Number(length(value, lengths).filter(|padding| *padding >= 0.)?)
         }
@@ -557,6 +580,7 @@ pub fn initial(property: Property, current: Color, dark: bool) -> Computed {
         Property::Color => Computed::Color(if dark { Color::WHITE } else { Color::BLACK }),
         Property::Fill => Computed::TextColor,
         Property::Background => Computed::Color(Color::rgba(0)),
+        Property::BehindLetters => Computed::Yes(false),
         Property::BorderColor(_) => Computed::Color(current),
         Property::FontFamily => Computed::Families(Vec::new()),
         Property::FontSize => Computed::Number(16.),

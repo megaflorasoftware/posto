@@ -20,6 +20,8 @@ pub enum Piece {
 }
 
 pub fn split(css: &str) -> Vec<Piece> {
+    // Some files start with a mark that says they're in Unicode.
+    let css = css.strip_prefix('\u{feff}').unwrap_or(css);
     let mut lexer = Lexer {
         text: css.as_bytes(),
         css,

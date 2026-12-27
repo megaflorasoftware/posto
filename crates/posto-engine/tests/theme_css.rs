@@ -118,6 +118,7 @@ fn makes_of_elements_what_chromium_makes() {
             Computed::LineHeight(LineHeight::Fixed(height)) => is(*height),
             Computed::LineHeight(LineHeight::Times(times)) => is(times * styles.size(node)),
             Computed::Align(align) => (*align == Align::Center) == (value == "center"),
+            Computed::Share(_) | Computed::Yes(_) => false,
             Computed::Decoration(line) => line.underline == (value == "underline"),
             Computed::Line(_) | Computed::Unlimited | Computed::TextColor => value == "none",
         };

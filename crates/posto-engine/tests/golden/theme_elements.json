@@ -324,6 +324,60 @@
     "value": "#00000000"
   },
   {
+    "css": ".el-p:has(> p > strong) strong { color: red }",
+    "element": "bold",
+    "property": "color",
+    "value": "#ff0000ff"
+  },
+  {
+    "css": ".el-h1:has(+ .el-p strong) h1 { color: red }",
+    "element": "h1",
+    "property": "color",
+    "value": "#dadadaff"
+  },
+  {
+    "css": ".el-h1:has(+ .el-p em, + .el-p) h1 { color: red }",
+    "element": "h1",
+    "property": "color",
+    "value": "#ff0000ff"
+  },
+  {
+    "css": ".el-h1:has(+ .el-quote p) h1 { color: red }",
+    "element": "h1",
+    "property": "color",
+    "value": "#dadadaff"
+  },
+  {
+    "css": "body { --bold-modifier: 700 }",
+    "element": "bold",
+    "property": "font-weight",
+    "value": "1000"
+  },
+  {
+    "css": ".markdown-rendered h2 { margin: 3em 5% 1em }",
+    "element": "h2",
+    "property": "margin-bottom",
+    "value": "23.392px"
+  },
+  {
+    "css": "li:nth-child(-n-9223372036854775807) { color: red }",
+    "element": "item",
+    "property": "color",
+    "value": "#dadadaff"
+  },
+  {
+    "css": "[class~='external-link'][class*='NAL' i] { color: red }",
+    "element": "link",
+    "property": "color",
+    "value": "#ff0000ff"
+  },
+  {
+    "css": "[class|='external'] { color: red }",
+    "element": "link",
+    "property": "color",
+    "value": "#ff0000ff"
+  },
+  {
     "css": ".markdown-rendered th { font-weight: lighter }",
     "element": "header-cell",
     "property": "font-weight",

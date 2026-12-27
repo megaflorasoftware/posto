@@ -55,6 +55,14 @@ pub enum Part {
 impl Part {
     pub const HEADINGS: [Self; 6] = [Self::H1, Self::H2, Self::H3, Self::H4, Self::H5, Self::H6];
 
+    /// Whether something is behind it unless a theme takes that away.
+    fn is_filled(self) -> bool {
+        matches!(
+            self,
+            Self::Code | Self::CodeBlock | Self::Button | Self::Input
+        )
+    }
+
     /// What's below its text, and what that looks like, if a theme doesn't say.
     fn colors(self) -> (Token, Token) {
         match self {
@@ -63,6 +71,12 @@ impl Part {
             Self::MainButton => (Token::InteractiveAccent, Token::TextOnAccent),
             Self::Checkbox => (Token::InteractiveAccent, Token::TextOnAccent),
             Self::Link => (Token::BackgroundPrimary, Token::LinkColor),
+            Self::H1 => (Token::BackgroundPrimary, Token::H1Color),
+            Self::H2 => (Token::BackgroundPrimary, Token::H2Color),
+            Self::H3 => (Token::BackgroundPrimary, Token::H3Color),
+            Self::H4 => (Token::BackgroundPrimary, Token::H4Color),
+            Self::H5 => (Token::BackgroundPrimary, Token::H5Color),
+            Self::H6 => (Token::BackgroundPrimary, Token::H6Color),
             _ => (Token::BackgroundPrimary, Token::TextNormal),
         }
     }
@@ -157,7 +171,7 @@ impl Style {
         self.background = self.background.filter(|background| {
             let background = background.over(page);
             let text = self.color.unwrap_or(colors.get(text));
-            background != page && reads(text, background, UNREADABLE)
+            (background != page || part.is_filled()) && reads(text, background, UNREADABLE)
         });
         let below = self.background.map_or(below, |own| own.over(page));
         self.color = self.color.filter(|color| reads(*color, below, INVISIBLE));

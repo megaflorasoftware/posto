@@ -58,14 +58,29 @@ impl Scanner<'_> {
             };
             self.at = match bytes[self.at] {
                 b'/' if bytes.get(self.at + 1) == Some(&b'*') => after(self.at + 2, "*/"),
-                b'"' => after(self.at + 1, "\""),
-                b'\'' => after(self.at + 1, "'"),
+                quote @ (b'"' | b'\'') => self.past_text(quote),
                 b'(' => self.past_brackets(),
                 b'\\' => self.at + 2,
                 _ => self.at + 1,
             };
         }
         None
+    }
+
+    /// A text that isn't closed ends with its line.
+    fn past_text(&self, quote: u8) -> usize {
+        let bytes = self.css.as_bytes();
+        let mut at = self.at + 1;
+        while let Some(byte) = bytes.get(at) {
+            at += 1;
+            match byte {
+                b'\\' => at += 1,
+                b'\n' => return at,
+                byte if *byte == quote => return at,
+                _ => {}
+            }
+        }
+        bytes.len()
     }
 
     fn past_brackets(&self) -> usize {
@@ -98,15 +113,17 @@ fn face(block: &str) -> Option<Face<'_>> {
     while scanner.at < block.len() {
         let start = scanner.at;
         let end = scanner.find(|css| css.starts_with(';'));
-        let declaration = &block[start..end.unwrap_or(block.len())];
+        let mut declaration = block[start..end.unwrap_or(block.len())].trim_start();
         scanner.at = end.unwrap_or(block.len()) + 1;
+        while let Some(comment) = declaration.strip_prefix("/*") {
+            let after = comment.split_once("*/").map_or("", |(_, after)| after);
+            declaration = after.trim_start();
+        }
         let Some((name, value)) = declaration.split_once(':') else {
             continue;
         };
-        // A comment may be before it.
-        let name = name.rsplit("*/").next().unwrap_or(name).trim();
         let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
+        match name.trim().to_ascii_lowercase().as_str() {
             "font-family" => {
                 let name = value.trim_matches(['"', '\'']).trim();
                 family = Some(name.to_string()).filter(|name| !name.is_empty());
@@ -181,9 +198,10 @@ mod tests {
     fn finds_packed_fonts() {
         let css = "/* @font-face { font-family: No; src: url(data:a;base64,AA) } */
             @font-face { font-family: 'A B'; font-weight: bold; font-style: italic;
-                src: local('x;}'), url(b.woff2), url(\"data:font/woff2;charset=utf-8;base64,d09G\")
+                /* src: none; it's: this */ src: local('x;}'), url(b.woff2), url(\"data:font/woff2;charset=utf-8;base64,d09G\")
                     format('woff2') }
-            body { content: '@font-face {' }
+            body { content: '@font-face {' } p { content: 'not closed
+ }
             @media screen { @FONT-FACE{font-family:C;src:url(data:font/ttf;base64,AAE=)
                 format(\"ttf\");font-weight:100 900} }
             @font-face { font-family: D; src: url(https://example.com/d.woff2) }

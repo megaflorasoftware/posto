@@ -69,11 +69,11 @@ html
                               hr = rule
                             div.el-table
                               table = table
-                                thead
+                                thead = header-group
                                   tr = header-row
                                     th[dir=auto] = header-cell
                                     th
-                                tbody
+                                tbody = row-group
                                   tr = first-row
                                     td[dir=auto] = cell
                                     td

@@ -46,8 +46,10 @@ enum Test {
     Is(Vec<Selector>),
     Where(Vec<Selector>),
     Not(Vec<Selector>),
-    /// What's to be in it, or after it.
+    /// What's to be in it, or after it. Each starts with [`Test::SeenFrom`].
     Has(Vec<(Combinator, Selector)>),
+    /// The element that a `:has()` is about.
+    SeenFrom,
     /// Its place is some multiple of the first number, and the second.
     Nth {
         every: i64,
@@ -171,6 +173,7 @@ impl Selectors {
         let page = Page {
             dom: matcher.dom,
             tests_left: &matcher.tests_left,
+            seen_from: Cell::new(None),
             around,
         };
         let weights: Vec<_> = any.iter().map(|selector| page.weight(selector)).collect();
@@ -204,6 +207,7 @@ impl Selectors {
 struct Page<'a> {
     dom: &'a Dom,
     tests_left: &'a Cell<usize>,
+    seen_from: Cell<Option<usize>>,
     around: Option<&'a Selectors>,
 }
 
@@ -271,6 +275,7 @@ impl Page<'_> {
                 })
             }
             Test::Root => node == 0,
+            Test::SeenFrom => self.seen_from.get() == Some(node),
             Test::Around => match self.around {
                 Some(around) => around.is_for(node),
                 None => node == 0,
@@ -292,10 +297,15 @@ impl Page<'_> {
                     false => beside[..=here.place].iter().filter(alike).count(),
                     true => beside[here.place..].iter().filter(alike).count(),
                 };
-                let more = place as i64 - from;
+                let Some(more) = (place as i64).checked_sub(*from) else {
+                    return false;
+                };
                 match every {
                     0 => more == 0,
-                    every => more % every == 0 && more / every >= 0,
+                    every => {
+                        more.checked_rem(*every) == Some(0)
+                            && more.checked_div(*every).is_some_and(|times| times >= 0)
+                    }
                 }
             }
             Test::Empty => here.children.is_empty(),
@@ -305,22 +315,27 @@ impl Page<'_> {
         }
     }
 
+    /// Whether there's an element that a selector is for, seen from this one. The
+    /// selector itself starts with it.
     fn has(&self, node: usize, how: Combinator, selector: &Selector) -> bool {
         let here = &self.dom.nodes[node];
-        let later = || &self.dom.beside(node)[here.place + 1..];
-        match how {
-            Combinator::Inside => here.children.iter().any(|child| {
-                self.matches(selector, *child) || self.has(*child, Combinator::Inside, selector)
-            }),
-            Combinator::DirectlyInside => {
-                let mut children = here.children.iter();
-                children.any(|child| self.matches(selector, *child))
+        let around = self.seen_from.replace(Some(node));
+        let found = match how {
+            Combinator::Inside | Combinator::DirectlyInside => {
+                (here.children.iter()).any(|child| self.has_within(*child, selector))
             }
-            Combinator::Next => later()
-                .first()
-                .is_some_and(|node| self.matches(selector, *node)),
-            Combinator::After => later().iter().any(|node| self.matches(selector, *node)),
-        }
+            Combinator::Next | Combinator::After => {
+                let later = &self.dom.beside(node)[here.place + 1..];
+                later.iter().any(|other| self.has_within(*other, selector))
+            }
+        };
+        self.seen_from.set(around);
+        found
+    }
+
+    fn has_within(&self, node: usize, selector: &Selector) -> bool {
+        let mut children = self.dom.nodes[node].children.iter();
+        self.matches(selector, node) || children.any(|child| self.has_within(*child, selector))
     }
 
     fn weight(&self, selector: &[(Vec<Test>, Combinator)]) -> Weight {
@@ -331,7 +346,7 @@ impl Page<'_> {
         let tests = selector.iter().flat_map(|(tests, _)| tests);
         tests.fold((0, 0, 0), |sum, test| {
             let (ids, classes, types) = match test {
-                Test::Any | Test::Where(_) => (0, 0, 0),
+                Test::Any | Test::Where(_) | Test::SeenFrom => (0, 0, 0),
                 Test::Type(_) | Test::Part => (0, 0, 1),
                 Test::Id(_) => (1, 0, 0),
                 Test::Is(selectors) | Test::Not(selectors) => heaviest(selectors),
@@ -342,27 +357,33 @@ impl Page<'_> {
                 Test::Around => self.around.map_or((0, 0, 0), |around| around.heaviest),
                 _ => (0, 1, 0),
             };
-            (sum.0 + ids, sum.1 + classes, sum.2 + types)
+            // Rules in rules can come to more than there are numbers for.
+            (
+                sum.0.saturating_add(ids),
+                sum.1.saturating_add(classes),
+                sum.2.saturating_add(types),
+            )
         })
     }
 }
 
-/// Whether an attribute's value is what a selector asks for.
+/// Whether an attribute's value is what a selector asks for. The text may be very
+/// long, so this never goes through more of it than the value has.
 fn is(value: &str, sign: char, text: &str, exactly: bool) -> bool {
-    let (mut value, mut text) = (value.to_string(), text.to_string());
-    if !exactly {
-        value.make_ascii_lowercase();
-        text.make_ascii_lowercase();
-    }
-    let text = text.as_str();
+    let (value, text) = (value.as_bytes(), text.as_bytes());
+    let alike = |one: &[u8]| match exactly {
+        true => one == text,
+        false => one.eq_ignore_ascii_case(text),
+    };
+    let start = value.get(..text.len());
     match sign {
-        '=' => value == text,
-        '~' => value.split_whitespace().any(|word| word == text),
-        '|' => value == text || value.starts_with(&format!("{text}-")),
-        _ if text.is_empty() => false,
-        '^' => value.starts_with(text),
-        '$' => value.ends_with(text),
-        _ => value.contains(text),
+        '=' => alike(value),
+        '~' => value.split(u8::is_ascii_whitespace).any(alike) && !text.is_empty(),
+        '|' => start.is_some_and(alike) && matches!(value.get(text.len()), None | Some(b'-')),
+        _ if text.is_empty() || text.len() > value.len() => false,
+        '^' => start.is_some_and(alike),
+        '$' => alike(&value[value.len() - text.len()..]),
+        _ => value.windows(text.len()).any(alike),
     }
 }
 
@@ -570,8 +591,11 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
                         .into_iter()
                         .map(|part| {
                             let (how, next) = read_combinator(part, 0);
-                            let selector = read_selector(&part[next..], false, depth + 1)?;
-                            Some((how.unwrap_or(Combinator::Inside), selector))
+                            let how = how.unwrap_or(Combinator::Inside);
+                            let mut selector = read_selector(&part[next..], false, depth + 1)?;
+                            selector.last_mut()?.1 = how;
+                            selector.push((vec![Test::SeenFrom], Combinator::Inside));
+                            Some((how, selector))
                         })
                         .collect::<Option<_>>()?,
                 ),
